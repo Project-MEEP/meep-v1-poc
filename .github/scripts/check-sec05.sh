@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SEC-05 items 1 and 2: SQL only as static text through the storage wrapper (check 5: static SQL inside crates/meep-storage/src, with the one D11 key-statement exception); templates escape by default.
-# Fails on: Box::leak, String::leak or Vec::leak anywhere; set_use_isolating(false) outside test code; rusqlite use outside crates/meep-storage; `|safe` in any template. Check 5 fails on: a format!, format_args!, concat!, write!, writeln! or .push_str( line in crates/meep-storage/src without the D11 marker; a .execute(, .execute_batch(, .prepare(, .prepare_cached(, .query_row( or .query_map( call whose first argument is neither a string literal nor an UPPER_SNAKE_CASE constant, without the marker.
+# Fails on: Box::leak, String::leak or Vec::leak anywhere; set_use_isolating(false) outside test code; rusqlite use outside crates/meep-storage; `|safe` in any template. Check 5 fails on: a format!, format_args!, concat!, write!, writeln!, .push_str( or .replace( line in crates/meep-storage/src without the D11 marker; a .execute(, .execute_batch(, .prepare(, .prepare_cached(, .query_row( or .query_map( call (or the Type::execute(conn, ...) path form, SQL as second argument) whose SQL argument is neither a string literal nor an UPPER_SNAKE_CASE name declared as a const or static &str, without the marker; any number of markers other than exactly one.
 # Passes while no Rust or templates exist.
 set -u
 fail=0
@@ -34,26 +34,37 @@ if [ -n "$src" ]; then
   (
     export LC_ALL=C   # byte offsets below must match bytes
     bad=0
-    # (a) no text-building macro or push_str unless the same line ends with the marker
-    hits=$(printf '%s\n' "$src" | xargs -d '\n' grep -nHE 'format!|format_args!|concat!|write!|writeln!|\.push_str\(' 2>/dev/null | grep -vE "${marker_re}[[:space:]]*$" || true)
+    # (a) no text-building macro, push_str or replace unless the same line ends with the marker
+    hits=$(printf '%s\n' "$src" | xargs -d '\n' grep -nHE 'format!|format_args!|concat!|write!|writeln!|\.push_str\(|\.replace\(' 2>/dev/null | grep -vE "${marker_re}[[:space:]]*$" || true)
     [ -n "$hits" ] && { echo "FAIL: text built at run time in crates/meep-storage/src without the D11 marker (SEC-05 item 1):"; echo "$hits"; bad=1; }
-    # (b) the first argument of every SQL call is a string literal or an UPPER_SNAKE_CASE constant
+    # (b) the SQL argument of every SQL call (the first for .call(, the second for Type::call(c, ...))
+    #     is a string literal, or an UPPER_SNAKE_CASE name declared as `const NAME: &str` or `static NAME: &str`
     sql_hits=""
     while IFS= read -r f; do
       joined=$(tr '\n\r' '  ' < "$f")   # one line, as check 2 does; offsets stay equal to file bytes
-      while IFS=: read -r off _; do
+      while IFS=: read -r off tok; do
         [ -n "$off" ] || continue
         call=${joined:$off}
         call=${call%%;*}   # up to the next semicolon
         case $call in *"$marker"*) continue ;; esac
         arg=${call#*\(}
+        case $tok in ::*) arg=${arg#*,} ;; esac   # path-call form: the SQL is the second argument
         arg=${arg#"${arg%%[![:space:]]*}"}
-        if [[ $arg =~ ^(\"|r\"|r#\") ]] || [[ $arg =~ ^[A-Z][A-Z0-9_]*[[:space:]]*[,\)] ]]; then continue; fi
+        if [[ $arg =~ ^(\"|r\"|r#\") ]]; then continue; fi
+        if [[ $arg =~ ^([A-Z][A-Z0-9_]*)[[:space:]]*[,\)] ]]; then
+          name=${BASH_REMATCH[1]}
+          # (c) the name must be declared as a &str constant or static somewhere in the storage sources
+          if printf '%s\n' "$src" | xargs -d '\n' grep -qE "(const|static)[[:space:]]+$name[[:space:]]*:[[:space:]]*&('static[[:space:]]+)?str" 2>/dev/null; then continue; fi
+        fi
         line=$(( $(head -c "$off" "$f" | tr -cd '\n' | wc -c) + 1 ))
         sql_hits="$sql_hits$f:$line: ${call:0:70}"$'\n'
-      done < <(printf '%s' "$joined" | grep -obE '\.(execute|execute_batch|prepare|prepare_cached|query_row|query_map)\(')
+      done < <(printf '%s' "$joined" | grep -obE '(\.|::)(execute|execute_batch|prepare|prepare_cached|query_row|query_map)\(')
     done <<< "$src"
-    [ -n "$sql_hits" ] && { echo "FAIL: SQL that is not a string literal or an UPPER_SNAKE_CASE constant in crates/meep-storage/src (SEC-05 item 1):"; printf '%s' "$sql_hits"; bad=1; }
+    [ -n "$sql_hits" ] && { echo "FAIL: SQL that is not a string literal or a declared UPPER_SNAKE_CASE &str constant in crates/meep-storage/src (SEC-05 item 1):"; printf '%s' "$sql_hits"; bad=1; }
+    # (d) exactly one D11 marker: the key statement
+    marks=$(printf '%s\n' "$src" | xargs -d '\n' grep -nHF "$marker" 2>/dev/null || true)
+    count=0; [ -n "$marks" ] && count=$(printf '%s\n' "$marks" | wc -l)
+    if [ "$count" -ne 1 ]; then echo "FAIL: crates/meep-storage/src must hold exactly one '$marker' marker, found $count (SEC-05 item 1):"; [ -n "$marks" ] && echo "$marks"; bad=1; fi
     exit "$bad"
   ) || fail=1
 fi
