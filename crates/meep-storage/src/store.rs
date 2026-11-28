@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 /// File names (data-model.md).
 const STORE_FILE: &str = "store.db";
 const STORE_WAL_FILE: &str = "store.db-wal";
+const STORE_SHM_FILE: &str = "store.db-shm";
 
 /// D9: the layout version a new store starts at.
 const FORMAT_VERSION: u32 = 1;
@@ -79,6 +80,7 @@ pub struct StoreSettings {
     pub foreign_keys: bool,
     pub busy_timeout_ms: u64,
     pub cipher_memory_security: bool,
+    pub cipher_log_level: String,
 }
 
 /// An open store: the SQLCipher connection.
@@ -95,6 +97,12 @@ impl Store {
 
     /// Open the existing encrypted store in `dir`. No key, a wrong key and a file that is not a
     /// store are one refusal (`StoreKeyRejected`): SQLCipher cannot tell them apart (FR-003).
+    ///
+    /// A file shorter than one page is refused before any connection is made. A refused
+    /// read-write open of a longer file may still checkpoint write-ahead log frames into
+    /// `store.db` when its connection closes: the frames are already-encrypted pages, copied as
+    /// they are, so nothing is decrypted and nothing is lost (PLAN-20, T028; 1155 S1.2). Damaged
+    /// stores are therefore copied before they are opened.
     pub fn open(dir: &Path, key: &DbKey) -> Result<Store, Error> {
         Store::open_with(dir, Some(key))
     }
@@ -146,23 +154,45 @@ impl Store {
     }
 
     fn create_with(dir: &Path, key: Option<&DbKey>, clock: &dyn Clock) -> Result<Store, Error> {
+        require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
-        if exists(&path)? || exists(&dir.join(STORE_WAL_FILE))? {
+        if exists(&dir.join(STORE_WAL_FILE))? || exists(&dir.join(STORE_SHM_FILE))? {
             return Err(Error::StoreExists);
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut conn = Connection::open_with_flags(&path, flags).map_err(|e| open_failed(&e))?;
-        start(&conn, key).map_err(|e| match e {
-            Start::NotADatabase(c) | Start::Failed(c) => Error::StoreOpenFailed { cause: c },
-        })?;
-        write_header(&mut conn, clock)?;
-        restrict_to_owner(&path)?;
-        Ok(Store { conn })
+        // The file is made here, owner-only from its first byte, so SQLite gives its `-wal` and
+        // `-shm` files the same mode (1155 S2.2, FR-003). `create_new` is also the existence check.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(file) => drop(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::StoreExists);
+            }
+            Err(e) => {
+                return Err(Error::StoreOpenFailed {
+                    cause: Cause::Io(e.kind()),
+                });
+            }
+        }
+        // This call made the file, so on failure it removes what it made and nothing else (1155 S6.2).
+        match initialize(&path, key, clock) {
+            Ok(conn) => Ok(Store { conn }),
+            Err(e) => {
+                for name in [STORE_FILE, STORE_WAL_FILE, STORE_SHM_FILE] {
+                    let _ = std::fs::remove_file(dir.join(name));
+                }
+                Err(e)
+            }
+        }
     }
 
     fn open_with(dir: &Path, key: Option<&DbKey>) -> Result<Store, Error> {
+        require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
         if !exists(&path)? {
             return Err(Error::StoreMissing);
@@ -205,11 +235,17 @@ enum Start {
     Failed(Cause),
 }
 
-/// The opening order, shared by create and open (directive S4.2 as changed by the orchestrator
-/// after the S4.4 finding): memory security first, then the key (keyed path only), then the
-/// remaining pragmas, the first read and the read-back.
+/// The opening order, shared by create and open (directive S4.2 as changed by the orchestrator,
+/// and 1155 S4.1): the log level first, then memory security, then the key (keyed path only), then
+/// the first read, the remaining pragmas and the read-back.
 fn start(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     let failed = |e: rusqlite::Error| Start::Failed(sqlite_cause(&e));
+    // SQLCipher writes a log line to standard error when a key is rejected; nothing may be written
+    // outside the typed log API (LOG-01), so its log level is the first statement (1155 S4.1).
+    #[cfg(test)]
+    trace("cipher-log-level");
+    conn.execute_batch("PRAGMA cipher_log_level = NONE;")
+        .map_err(failed)?;
     // SQLCipher's memory wipe is a process-wide switch that only turns on. It is set before the key
     // statement so that every allocation made for that statement is wiped when it is freed.
     #[cfg(test)]
@@ -263,6 +299,7 @@ fn expected_settings() -> StoreSettings {
         foreign_keys: true,
         busy_timeout_ms: BUSY_TIMEOUT_MS,
         cipher_memory_security: true,
+        cipher_log_level: "NONE".to_string(),
     }
 }
 
@@ -275,6 +312,7 @@ fn read_settings(conn: &Connection) -> Result<StoreSettings, rusqlite::Error> {
     // SQLCipher reports this one as text: "1" once memory security is on and has run.
     let memory_security: String =
         conn.query_row("PRAGMA cipher_memory_security", [], |r| r.get(0))?;
+    let cipher_log_level: String = conn.query_row("PRAGMA cipher_log_level", [], |r| r.get(0))?;
     Ok(StoreSettings {
         journal_mode,
         synchronous,
@@ -283,6 +321,7 @@ fn read_settings(conn: &Connection) -> Result<StoreSettings, rusqlite::Error> {
         busy_timeout_ms: u64::try_from(busy_timeout)
             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, busy_timeout))?,
         cipher_memory_security: memory_security == "1",
+        cipher_log_level,
     })
 }
 
@@ -327,20 +366,25 @@ fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
     tx.commit().map_err(|e| open_failed(&e))
 }
 
-/// `store.db` readable and writable by the owner only (FR-003).
-#[cfg(unix)]
-fn restrict_to_owner(path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
-        Error::StoreOpenFailed {
-            cause: Cause::Io(e.kind()),
-        }
-    })
+/// A store directory must be absolute, so a path is never read as a `file:` URI and never depends on
+/// the working directory (1155 S3.2, FR-003). Checked before anything touches the file system.
+fn require_absolute(dir: &Path) -> Result<(), Error> {
+    if dir.is_absolute() {
+        Ok(())
+    } else {
+        Err(Error::StoreOpenFailed { cause: Cause::None })
+    }
 }
 
-#[cfg(not(unix))]
-fn restrict_to_owner(_path: &Path) -> Result<(), Error> {
-    Ok(())
+/// Open the store file `create_with` just made, start it, and write the header.
+fn initialize(path: &Path, key: Option<&DbKey>, clock: &dyn Clock) -> Result<Connection, Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut conn = Connection::open_with_flags(path, flags).map_err(|e| open_failed(&e))?;
+    start(&conn, key).map_err(|e| match e {
+        Start::NotADatabase(c) | Start::Failed(c) => Error::StoreOpenFailed { cause: c },
+    })?;
+    write_header(&mut conn, clock)?;
+    Ok(conn)
 }
 
 fn exists(path: &Path) -> Result<bool, Error> {
@@ -405,7 +449,7 @@ mod tests {
         TRACE.with(|t| t.take())
     }
 
-    /// PLAN-14 (D11, S4.4 finding): SQLCipher's memory wipe is a process-wide switch, so it must
+    /// FR-005, PLAN-14 (D11, S4.4 finding): SQLCipher's memory wipe is a process-wide switch, so it must
     /// be on before the key statement is built and run, or the first open leaves the statement's
     /// copies unwiped. Create and open, keyed and plaintext, all issue it first.
     #[test]

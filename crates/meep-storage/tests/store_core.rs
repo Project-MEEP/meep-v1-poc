@@ -107,7 +107,7 @@ fn the_store_cannot_be_read_without_a_key() {
     assert!(read.is_err());
 }
 
-/// D10: opening where no store exists is refused, and opening does not create one.
+/// FR-003, D10: opening where no store exists is refused, and opening does not create one.
 #[test]
 fn opening_a_missing_store_is_refused_and_creates_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -116,7 +116,7 @@ fn opening_a_missing_store_is_refused_and_creates_nothing() {
     assert_eq!(dir_entries(dir.path()), 0);
 }
 
-/// D10: create never overwrites. The refusal changes nothing, and the first key still works.
+/// FR-015, D10: create never overwrites. The refusal changes nothing, and the first key still works.
 #[test]
 fn create_refuses_an_existing_store_and_leaves_it_unchanged() {
     let dir = tempfile::tempdir().unwrap();
@@ -130,7 +130,7 @@ fn create_refuses_an_existing_store_and_leaves_it_unchanged() {
     assert!(Store::open(dir.path(), &key(0x11)).is_ok());
 }
 
-/// PLAN-14, D8-A, D9: the pinned settings are in effect on the open connection.
+/// FR-010, FR-015, PLAN-14, D8-A, D9: the pinned settings (secure delete, WAL, full sync) are in effect on the open connection.
 #[test]
 fn the_settings_are_in_effect_after_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +143,7 @@ fn the_settings_are_in_effect_after_open() {
     assert!(s.foreign_keys);
     assert_eq!(s.busy_timeout_ms, 5000);
     assert!(s.cipher_memory_security);
+    assert_eq!(s.cipher_log_level, "NONE");
 }
 
 /// FR-003, SC-001: neither the file nor its log shows plaintext, the ids, or the SQLite magic.
@@ -172,14 +173,14 @@ fn the_store_file_holds_no_plaintext() {
     check(dir.path());
 }
 
-/// PLAN-14: a key never shows in debug output.
+/// FR-005, PLAN-14: a key never shows in debug output.
 #[test]
 fn a_database_key_never_shows_in_debug_output() {
     let key = DbKey::from_bytes([0x42; 32]);
     assert_eq!(format!("{key:?}"), "DbKey(<redacted>)");
 }
 
-/// FOUND-07: the test-only plaintext store is a plain SQLite file anyone can read.
+/// FR-001, FOUND-07: the test-only plaintext store is a plain SQLite file anyone can read, which is why it is test-only.
 #[cfg(feature = "plaintext-test-store")]
 #[test]
 fn the_plaintext_test_store_is_readable_without_a_key() {
@@ -219,35 +220,63 @@ fn opening_a_short_file_is_refused_and_changes_nothing() {
     }
 }
 
-/// FR-003, FR-015 (H-61): a wrong key against a store that still has its write-ahead log changes
-/// neither the store file nor the log.
+/// FR-003, FR-015 (H-61, 1155 S1.2, PLAN-20): a refused open with a wrong key does not lose
+/// committed data. The store is in the state a crash leaves, with its header and further rows only
+/// in the write-ahead log. Closing a refused read-write connection may checkpoint that log into
+/// `store.db` (so the files may change), but the right key still opens the store afterwards, with
+/// the header and every committed row intact.
 #[test]
-fn a_wrong_key_with_a_wal_present_changes_nothing() {
+fn a_wrong_key_open_keeps_the_committed_data() {
     let dir = tempfile::tempdir().unwrap();
-    let wal = dir.path().join(WAL_FILE);
-    let shm = dir.path().join(SHM_FILE);
-
-    // Closing the last connection folds the log into the store file and removes it, so keep a copy
-    // from while the store is open and put it back after closing.
     let store = Store::create(dir.path(), &key(0x11), &clock()).unwrap();
-    let wal_copy = std::fs::read(&wal).expect("a log exists while the store is open");
-    let shm_copy = std::fs::read(&shm).ok();
-    assert!(!wal_copy.is_empty(), "the log holds the header write");
+    let header = store.header().unwrap();
     drop(store);
-    if !wal.exists() {
-        std::fs::write(&wal, &wal_copy).unwrap();
-        if let Some(shm_copy) = shm_copy {
-            std::fs::write(&shm, shm_copy).unwrap();
+
+    // Further committed rows, written through a second connection that stays open.
+    let raw = rusqlite::Connection::open(store_path(dir.path())).unwrap();
+    raw.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "11".repeat(32)))
+        .unwrap();
+    raw.execute_batch("PRAGMA cipher_compatibility = 4;")
+        .unwrap();
+    raw.execute_batch(
+        "CREATE TABLE test_rows (n INTEGER NOT NULL);
+         INSERT INTO test_rows VALUES (1), (2), (3);",
+    )
+    .unwrap();
+
+    // Copy the files while that connection is open: what a crash would leave behind.
+    let crashed = tempfile::tempdir().unwrap();
+    for name in [STORE_FILE, WAL_FILE, SHM_FILE] {
+        if let Ok(bytes) = std::fs::read(dir.path().join(name)) {
+            std::fs::write(crashed.path().join(name), bytes).unwrap();
         }
     }
-    let db_before = std::fs::read(store_path(dir.path())).unwrap();
-    let wal_before = std::fs::read(&wal).unwrap();
+    drop(raw);
+    assert!(
+        std::fs::metadata(crashed.path().join(WAL_FILE))
+            .unwrap()
+            .len()
+            > 0,
+        "the copy has committed data only in its log"
+    );
 
-    let refused = Store::open(dir.path(), &key(0x22)).err();
+    let refused = Store::open(crashed.path(), &key(0x22)).err();
     assert_eq!(refused, Some(Error::StoreKeyRejected));
 
-    assert!(std::fs::read(store_path(dir.path())).unwrap() == db_before, "store.db changed");
-    assert!(std::fs::read(&wal).ok().as_deref() == Some(&wal_before[..]), "store.db-wal changed or is gone");
+    let reopened = Store::open(crashed.path(), &key(0x11)).unwrap();
+    assert_eq!(reopened.header().unwrap(), header);
+    drop(reopened);
+    let check = rusqlite::Connection::open(store_path(crashed.path())).unwrap();
+    check
+        .execute_batch(&format!("PRAGMA key = \"x'{}'\";", "11".repeat(32)))
+        .unwrap();
+    check
+        .execute_batch("PRAGMA cipher_compatibility = 4;")
+        .unwrap();
+    let sum: i64 = check
+        .query_row("SELECT sum(n) FROM test_rows", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sum, 6);
 }
 
 /// FR-003 (Codex P1, F2): while the store is open, the store file and both of SQLite's side files
