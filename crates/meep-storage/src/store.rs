@@ -22,6 +22,8 @@ const STORE_WAL_FILE: &str = "store.db-wal";
 const FORMAT_VERSION: u32 = 1;
 /// D9 item d: how long a busy database is waited for.
 const BUSY_TIMEOUT_MS: u64 = 5000;
+/// One SQLCipher page (PLAN-14): the smallest file that can be a store.
+const MIN_STORE_FILE_BYTES: u64 = 4096;
 
 const KEY_PREFIX: &str = "PRAGMA key = \"x'";
 /// A raw 256-bit key is 64 lowercase hex characters.
@@ -164,6 +166,16 @@ impl Store {
         let path = dir.join(STORE_FILE);
         if !exists(&path)? {
             return Err(Error::StoreMissing);
+        }
+        // One SQLCipher page. A shorter file cannot hold a store, and opening it would write a page
+        // before the key is proven, and let SQLite remove a log sitting next to it (1155 S1.3, H-61).
+        let len = std::fs::metadata(&path)
+            .map_err(|e| Error::StoreOpenFailed {
+                cause: Cause::Io(e.kind()),
+            })?
+            .len();
+        if len < MIN_STORE_FILE_BYTES {
+            return Err(Error::StoreKeyRejected);
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&path, flags).map_err(|e| open_failed(&e))?;
