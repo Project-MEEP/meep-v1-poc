@@ -21,7 +21,7 @@ subtle = "2"
 data-encoding = "2"
 tempfile = "3"
 
-# SQLCipher: vendored OpenSSL on Windows, bundled elsewhere pending the macOS and Linux check (T034).
+# SQLCipher: vendored OpenSSL on Windows, bundled elsewhere pending the macOS and Linux check (T038).
 [target.'cfg(windows)'.dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 
