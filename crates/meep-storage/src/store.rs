@@ -329,13 +329,17 @@ fn read_settings(conn: &Connection) -> Result<StoreSettings, rusqlite::Error> {
 /// take its key as a bound parameter. The statement holds only the key's 64 lowercase hex
 /// characters, in one buffer that is wiped when this function returns.
 ///
-/// What else holds the text, and what covers it (D11, the S4.4 finding): SQLite copies the
-/// statement while it prepares it and keeps a copy in the prepared statement until it is
-/// finalized, which happens inside `execute_batch`. `start` turns SQLCipher's memory security on
-/// before this runs, so those copies are overwritten when freed. Not covered: rusqlite copies the
-/// text into the error value if a prepare fails with a syntax error (unwiped; the key statement
-/// has a fixed form, so this should not occur), and the caller's own `[u8; 32]` passed to
-/// `DbKey::from_bytes`.
+/// What else holds the text, and what covers it (D11; 1215 S1). While the statement is prepared,
+/// SQLite makes three copies of it: its own copy of the SQL, the prepared statement's copy, and the
+/// pragma's value. Small allocations normally come from SQLite's lookaside slots, which are put
+/// back on a free list without being wiped. `SQLITE_PREPARE_PERSISTENT` turns lookaside off for
+/// this one prepare, so all three copies come from the heap, and the heap is wiped on free because
+/// `start` has turned SQLCipher's memory security on (bundled sqlcipher.c, around lines
+/// 32374-32400 and 155192-155195, from the orchestrator's research F1 to F3, not re-checked here). SQLite documents the flag
+/// as a hint, so re-check this on every SQLCipher upgrade. `PRAGMA key` returns a row, so the
+/// statement is stepped through its rows. Not covered: rusqlite copies the text into the error
+/// value if a prepare fails with a syntax error (unwiped; the key statement has a fixed form, so
+/// this should not occur), and the caller's own `[u8; 32]` passed to `DbKey::from_bytes`.
 fn apply_key(conn: &Connection, key: &DbKey) -> Result<(), rusqlite::Error> {
     let mut stmt = Zeroizing::new(String::from(KEY_PREFIX));
     // Make all the room first, so the key characters are never copied to a new allocation.
@@ -343,7 +347,16 @@ fn apply_key(conn: &Connection, key: &DbKey) -> Result<(), rusqlite::Error> {
     HEXLOWER.encode_append(key.0.as_ref(), &mut stmt);
     stmt.push('\'');
     stmt.push('"');
-    conn.execute_batch(&stmt) // SEC-05 exception (D11)
+    let mut prepared = conn.prepare_with_flags(
+        &stmt, // SEC-05 exception (D11)
+        rusqlite::PrepFlags::SQLITE_PREPARE_PERSISTENT,
+    )?;
+    let mut rows = prepared.query([])?;
+    while rows.next()?.is_some() {}
+    // Finalize the statement (and so free its copies) before the key text is wiped.
+    drop(rows);
+    drop(prepared);
+    Ok(())
 }
 
 /// Create the header table and its one row, in one transaction (data-model.md store_header).

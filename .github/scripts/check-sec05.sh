@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SEC-05 items 1 and 2: SQL only as static text through the storage wrapper (check 5: static SQL inside crates/meep-storage/src, with the one D11 key-statement exception); templates escape by default.
-# Fails on: Box::leak, String::leak or Vec::leak anywhere; set_use_isolating(false) outside test code; rusqlite use outside crates/meep-storage; `|safe` in any template. Check 5 fails on: a format!, format_args!, concat!, write!, writeln!, .push_str( or .replace( line in crates/meep-storage/src without the D11 marker; a .execute(, .execute_batch(, .prepare(, .prepare_cached(, .query_row( or .query_map( call (or the Type::execute(conn, ...) path form, SQL as second argument) whose SQL argument is neither a string literal nor an UPPER_SNAKE_CASE name declared as a const or static &str, without the marker; any number of markers other than exactly one.
+# Fails on: Box::leak, String::leak or Vec::leak anywhere; set_use_isolating(false) outside test code; rusqlite use outside crates/meep-storage; `|safe` in any template. Check 5 fails on: a format!, format_args!, concat!, write!, writeln!, .push_str( or .replace( line in crates/meep-storage/src without the D11 marker; a .execute(, .execute_batch(, .prepare(, .prepare_cached(, .prepare_with_flags(, .query_row( or .query_map( call (or the Type::execute(conn, ...) path form, SQL as second argument) whose SQL argument is neither a string literal nor an UPPER_SNAKE_CASE name declared as a const or static &str, without the marker; any number of markers other than exactly one.
 # Passes while no Rust or templates exist.
 set -u
 fail=0
@@ -58,7 +58,7 @@ if [ -n "$src" ]; then
         fi
         line=$(( $(head -c "$off" "$f" | tr -cd '\n' | wc -c) + 1 ))
         sql_hits="$sql_hits$f:$line: ${call:0:70}"$'\n'
-      done < <(printf '%s' "$joined" | grep -obE '(\.|::)(execute|execute_batch|prepare|prepare_cached|query_row|query_map)\(')
+      done < <(printf '%s' "$joined" | grep -obE '(\.|::)(execute|execute_batch|prepare|prepare_cached|prepare_with_flags|query_row|query_map)\(')
     done <<< "$src"
     [ -n "$sql_hits" ] && { echo "FAIL: SQL that is not a string literal or a declared UPPER_SNAKE_CASE &str constant in crates/meep-storage/src (SEC-05 item 1):"; printf '%s' "$sql_hits"; bad=1; }
     # (d) exactly one D11 marker: the key statement
