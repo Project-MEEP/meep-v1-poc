@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::clock::{FixedClock, parse_rfc3339};
-use meep_core::errors::Error;
+use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, StoreId};
 use meep_storage::store::{DbKey, Store};
 use std::path::Path;
@@ -179,20 +179,6 @@ fn a_database_key_never_shows_in_debug_output() {
     assert_eq!(format!("{key:?}"), "DbKey(<redacted>)");
 }
 
-/// FR-003: only the owner can read the store file (Unix).
-#[cfg(unix)]
-#[test]
-fn the_store_file_is_owner_only_on_unix() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    create_closed(dir.path(), 0x11);
-    let mode = std::fs::metadata(store_path(dir.path()))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
-}
-
 /// FOUND-07: the test-only plaintext store is a plain SQLite file anyone can read.
 #[cfg(feature = "plaintext-test-store")]
 #[test]
@@ -207,4 +193,136 @@ fn the_plaintext_test_store_is_readable_without_a_key() {
         .query_row("SELECT count(*) FROM store_header", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 1);
+}
+
+const WAL_FILE: &str = "store.db-wal";
+const SHM_FILE: &str = "store.db-shm";
+
+/// FR-003, FR-015 (H-61): a file too short to hold one encrypted page is refused as a rejected key,
+/// and nothing is written: not to the file, and not to a log sitting next to it.
+#[test]
+fn opening_a_short_file_is_refused_and_changes_nothing() {
+    // Synthetic bytes standing in for a leftover write-ahead log.
+    let wal_bytes: Vec<u8> = (0..4120u32).map(|i| (i % 251) as u8).collect();
+    for len in [0usize, 1, 100, 4095] {
+        let dir = tempfile::tempdir().unwrap();
+        let short = vec![0x5a_u8; len];
+        std::fs::write(store_path(dir.path()), &short).unwrap();
+        std::fs::write(dir.path().join(WAL_FILE), &wal_bytes).unwrap();
+
+        let refused = Store::open(dir.path(), &key(0x11)).err();
+        assert_eq!(refused, Some(Error::StoreKeyRejected), "length {len}");
+
+        assert!(std::fs::read(store_path(dir.path())).unwrap() == short);
+        assert!(std::fs::read(dir.path().join(WAL_FILE)).unwrap() == wal_bytes);
+        assert_eq!(dir_entries(dir.path()), 2, "length {len}");
+    }
+}
+
+/// FR-003, FR-015 (H-61): a wrong key against a store that still has its write-ahead log changes
+/// neither the store file nor the log.
+#[test]
+fn a_wrong_key_with_a_wal_present_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let wal = dir.path().join(WAL_FILE);
+    let shm = dir.path().join(SHM_FILE);
+
+    // Closing the last connection folds the log into the store file and removes it, so keep a copy
+    // from while the store is open and put it back after closing.
+    let store = Store::create(dir.path(), &key(0x11), &clock()).unwrap();
+    let wal_copy = std::fs::read(&wal).expect("a log exists while the store is open");
+    let shm_copy = std::fs::read(&shm).ok();
+    assert!(!wal_copy.is_empty(), "the log holds the header write");
+    drop(store);
+    if !wal.exists() {
+        std::fs::write(&wal, &wal_copy).unwrap();
+        if let Some(shm_copy) = shm_copy {
+            std::fs::write(&shm, shm_copy).unwrap();
+        }
+    }
+    let db_before = std::fs::read(store_path(dir.path())).unwrap();
+    let wal_before = std::fs::read(&wal).unwrap();
+
+    let refused = Store::open(dir.path(), &key(0x22)).err();
+    assert_eq!(refused, Some(Error::StoreKeyRejected));
+
+    assert!(std::fs::read(store_path(dir.path())).unwrap() == db_before, "store.db changed");
+    assert!(std::fs::read(&wal).ok().as_deref() == Some(&wal_before[..]), "store.db-wal changed or is gone");
+}
+
+/// FR-003 (Codex P1, F2): while the store is open, the store file and both of SQLite's side files
+/// are readable and writable by the owner only.
+#[cfg(unix)]
+#[test]
+fn the_store_files_are_owner_only_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::create(dir.path(), &key(0x11), &clock()).unwrap();
+    // The header write has been committed by now; the side files exist while the store is open.
+    for name in [STORE_FILE, WAL_FILE, SHM_FILE] {
+        let mode = std::fs::metadata(dir.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+    drop(store);
+}
+
+/// FR-003 (F3): a store directory must be absolute, so a path can never be read as a `file:` URI.
+/// Both calls refuse before touching the file system.
+#[test]
+fn a_relative_store_directory_is_refused() {
+    let refused = Some(Error::StoreOpenFailed { cause: Cause::None });
+    for relative in ["meep-test-no-such-dir", "file:meep-test-no-such-dir"] {
+        let dir = Path::new(relative);
+        assert_eq!(Store::create(dir, &key(0x11), &clock()).err(), refused);
+        assert_eq!(Store::open(dir, &key(0x11)).err(), refused);
+        assert!(!dir.exists(), "{relative} was created");
+    }
+}
+
+/// FR-015 (F6): a create that fails after it has made the store file removes what it made, so the
+/// directory is empty and a later create works.
+#[test]
+fn a_failed_create_leaves_the_directory_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    // Year -1 cannot be written as RFC 3339, so the header write fails after the store file exists.
+    let bad = parse_rfc3339(CREATED_AT).unwrap().replace_year(-1).unwrap();
+    let refused = Store::create(dir.path(), &key(0x11), &FixedClock::new(bad)).err();
+    assert!(matches!(refused, Some(Error::StoreOpenFailed { .. })));
+    assert_eq!(dir_entries(dir.path()), 0);
+
+    assert!(Store::create(dir.path(), &key(0x11), &clock()).is_ok());
+}
+
+/// FR-003, LOG-01 (F4): a rejected key writes nothing to standard error. The test runs itself as a
+/// child process, because only a child's standard error can be captured.
+#[test]
+fn a_rejected_key_writes_nothing_to_stderr() {
+    const CHILD_DIR: &str = "MEEP_TEST_CHILD_STORE_DIR";
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let refused = Store::open(Path::new(&dir), &key(0x22)).err();
+        assert_eq!(refused, Some(Error::StoreKeyRejected));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    create_closed(dir.path(), 0x11);
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_rejected_key_writes_nothing_to_stderr",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_DIR, dir.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "the child failed");
+    assert!(
+        stdout.contains("1 passed"),
+        "the child did not run the test"
+    );
+    assert_eq!(out.stderr.len(), 0, "the child wrote to standard error");
 }

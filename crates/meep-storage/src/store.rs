@@ -399,6 +399,7 @@ mod tests {
     #[test]
     fn memory_security_is_on_before_the_key_is_applied() {
         let keyed = [
+            "cipher-log-level",
             "memory-security",
             "key",
             "cipher-compatibility",
@@ -415,7 +416,12 @@ mod tests {
 
         #[cfg(feature = "plaintext-test-store")]
         {
-            let plain = ["memory-security", "cipher-compatibility", "first-read"];
+            let plain = [
+                "cipher-log-level",
+                "memory-security",
+                "cipher-compatibility",
+                "first-read",
+            ];
             let dir = tempfile::tempdir().unwrap();
             drop(Store::create_plaintext(dir.path(), &clock()).unwrap());
             assert_eq!(take_trace(), plain, "create_plaintext");
