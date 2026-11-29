@@ -279,6 +279,93 @@ fn a_wrong_key_open_keeps_the_committed_data() {
     assert_eq!(sum, 6);
 }
 
+/// A crash-state copy of a store made with `key(0x11)`: extra rows exist only in its `-wal`, copied
+/// while a raw keyed connection is still open. Returns the copy and the header the store had.
+fn crash_state_copy() -> (tempfile::TempDir, meep_storage::store::StoreHeader) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::create(dir.path(), &key(0x11), &clock()).unwrap();
+    let header = store.header().unwrap();
+    drop(store);
+    let raw = rusqlite::Connection::open(store_path(dir.path())).unwrap();
+    raw.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "11".repeat(32)))
+        .unwrap();
+    raw.execute_batch("PRAGMA cipher_compatibility = 4;")
+        .unwrap();
+    raw.execute_batch(
+        "CREATE TABLE test_rows (n INTEGER NOT NULL);
+         INSERT INTO test_rows VALUES (1), (2), (3);",
+    )
+    .unwrap();
+    let crashed = tempfile::tempdir().unwrap();
+    for name in [STORE_FILE, WAL_FILE, SHM_FILE] {
+        if let Ok(bytes) = std::fs::read(dir.path().join(name)) {
+            std::fs::write(crashed.path().join(name), bytes).unwrap();
+        }
+    }
+    drop(raw);
+    assert!(
+        std::fs::metadata(crashed.path().join(WAL_FILE))
+            .unwrap()
+            .len()
+            > 0,
+        "the copy has committed data only in its log"
+    );
+    (crashed, header)
+}
+
+/// FR-003, FR-015, FR-029, PLAN-20 (D15-A): a refused open changes neither `store.db` nor its
+/// write-ahead log, and leaves no side file behind that was not there before.
+#[test]
+fn a_refused_open_leaves_the_store_and_its_log_unchanged() {
+    let snapshot = |dir: &Path| {
+        (
+            std::fs::read(dir.join(STORE_FILE)).unwrap(),
+            std::fs::read(dir.join(WAL_FILE)).unwrap(),
+        )
+    };
+
+    // Case 1: crash-state copy, `-shm` deleted.
+    let (copy, header) = crash_state_copy();
+    std::fs::remove_file(copy.path().join(SHM_FILE)).ok();
+    let before = snapshot(copy.path());
+    let entries = dir_entries(copy.path());
+    assert_eq!(
+        Store::open(copy.path(), &key(0x22)).err(),
+        Some(Error::StoreKeyRejected),
+        "case 1"
+    );
+    assert!(snapshot(copy.path()) == before, "case 1 files");
+    assert_eq!(dir_entries(copy.path()), entries, "case 1 entries");
+    let reopened = Store::open(copy.path(), &key(0x11)).unwrap();
+    assert_eq!(reopened.header().unwrap(), header);
+    drop(reopened);
+
+    // Case 2: crash-state copy, `-shm` kept.
+    let (copy, _) = crash_state_copy();
+    let before = snapshot(copy.path());
+    assert_eq!(
+        Store::open(copy.path(), &key(0x22)).err(),
+        Some(Error::StoreKeyRejected),
+        "case 2"
+    );
+    assert!(snapshot(copy.path()) == before, "case 2 files");
+
+    // Case 3: synthetic bytes for the file and the log.
+    let dir = tempfile::tempdir().unwrap();
+    let db_bytes: Vec<u8> = (0..8192u32).map(|i| (i % 241) as u8).collect();
+    let wal_bytes: Vec<u8> = (0..4120u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(store_path(dir.path()), &db_bytes).unwrap();
+    std::fs::write(dir.path().join(WAL_FILE), &wal_bytes).unwrap();
+    assert_eq!(
+        Store::open(dir.path(), &key(0x11)).err(),
+        Some(Error::StoreKeyRejected),
+        "case 3"
+    );
+    assert!(std::fs::read(store_path(dir.path())).unwrap() == db_bytes);
+    assert!(std::fs::read(dir.path().join(WAL_FILE)).unwrap() == wal_bytes);
+    assert_eq!(dir_entries(dir.path()), 2, "case 3 entries");
+}
+
 /// FR-003 (Codex P1, F2): while the store is open, the store file and both of SQLite's side files
 /// are readable and writable by the owner only.
 #[cfg(unix)]
