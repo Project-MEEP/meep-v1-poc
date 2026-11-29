@@ -5,6 +5,7 @@ name: CI
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches: [main]
 
 permissions:
@@ -22,6 +23,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Secret, data and personal-info guard
         run: bash .github/scripts/guard.sh
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
       - name: Injection and logging checks (SEC-05, LOG-01)
         run: |
           bash .github/scripts/check-sec05.sh

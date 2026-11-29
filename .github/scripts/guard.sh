@@ -33,5 +33,32 @@ if [ -n "$emails" ]; then
   echo "FAIL: email address found:"; echo "$emails"; fail=1
 fi
 
+
+# 5. Local user paths (CLAUDE.md rule 4, SEC-06): a Windows Users-folder, /home or /Users path
+#    that names an account, a Claude temp folder, or a Claude worktree path. Only the synthetic
+#    names bob, alice and example, and GitHub's runner, are allowed. Hits print with the name masked.
+path_re='([A-Za-z]:[\\/]Users[\\/]|/home/|/Users/)[A-Za-z0-9._-]+|AppData[\\/]Local[\\/]Temp[\\/]claude|[\\/][.]claude[\\/]worktrees[\\/]'
+allow_re='^([A-Za-z]:[\\/]Users[\\/]|/home/|/Users/)(bob|alice|example|runner)$'
+mask_paths() {
+  grep -Eiv "$allow_re" | sed -E 's#(Users[\\/]|home/)[A-Za-z0-9._-]+#\1<name>#I'
+}
+paths=$(printf '%s\n' "$scan" | xargs -r -d '\n' grep -InEoi "$path_re" 2>/dev/null \
+  | awk '{ i = index($0, ":"); rest = substr($0, i + 1); j = index(rest, ":"); print substr($0, 1, i + j - 1) "\t" substr(rest, j + 1) }' \
+  | while IFS=$'\t' read -r where hit; do
+      printf '%s\n' "$hit" | mask_paths | sed "s#^#$where: #"
+    done || true)
+if [ -n "$paths" ]; then
+  echo "FAIL: local user path found:"; echo "$paths"; fail=1
+fi
+
+# 6. The same check on the pull request title and body (SEC-06, owner D16-A). CI passes them in
+#    through env, never by interpolating them into the script.
+if [ -n "${PR_TITLE:-}${PR_BODY:-}" ]; then
+  prpaths=$(printf '%s\n%s\n' "${PR_TITLE:-}" "${PR_BODY:-}" | grep -Eoi "$path_re" | mask_paths || true)
+  if [ -n "$prpaths" ]; then
+    echo "FAIL: local user path in the pull request title or body:"; echo "$prpaths"; fail=1
+  fi
+fi
+
 [ "$fail" -eq 0 ] && echo "guard: clean"
 exit "$fail"
