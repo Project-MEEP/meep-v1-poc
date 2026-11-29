@@ -6,6 +6,8 @@
 //! store core's own failpoints fire inside it as they are added. `hold` opens the store, writes
 //! `ready` on stdout and keeps it open until stdin closes (the two-process helper).
 
+#![forbid(unsafe_code)]
+
 use meep_core::clock::SystemClock;
 use meep_storage::store::{DbKey, Store};
 use std::io::{Read, Write};
