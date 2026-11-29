@@ -37,17 +37,19 @@ fi
 # 5. Local user paths (CLAUDE.md rule 4, SEC-06): a Windows Users-folder, /home or /Users path
 #    that names an account, a Claude temp folder, or a Claude worktree path. Only the synthetic
 #    names bob, alice and example, and GitHub's runner, are allowed. Hits print with the name masked.
-path_re='([A-Za-z]:[\\/]Users[\\/]|/home/|/Users/)[A-Za-z0-9._-]+|AppData[\\/]Local[\\/]Temp[\\/]claude|[\\/][.]claude[\\/]worktrees[\\/]'
-allow_re='^([A-Za-z]:[\\/]Users[\\/]|/home/|/Users/)(bob|alice|example|runner)$'
+# Separators may be doubled (JSON or escaped source literals), so each one is [\\/]+. All tracked
+# files are scanned, binaries as text (-a), and this script and the workflow too.
+path_re='([A-Za-z]:[\\/]+Users[\\/]+|/home/|/Users/)[A-Za-z0-9._-]+|AppData[\\/]+Local[\\/]+Temp[\\/]+claude|[\\/]+[.]claude[\\/]+worktrees[\\/]+'
+allow_re='^([A-Za-z]:[\\/]+Users[\\/]+|/home/|/Users/)(bob|alice|example|runner)$'
 mask_paths() {
-  grep -Eiv "$allow_re" | sed -E -e 's#(Users[\\/]|home/)[A-Za-z0-9._-]+#\1<name>#I' \
-    -e 's#AppData[\\/]Local[\\/]Temp[\\/]claude#<claude-temp>#I' \
-    -e 's#[\\/][.]claude[\\/]worktrees[\\/]#<claude-worktree>#I'
+  grep -Eiv "$allow_re" | sed -E -e 's#(Users[\\/]+|home/)[A-Za-z0-9._-]+#\1<name>#I' \
+    -e 's#AppData[\\/]+Local[\\/]+Temp[\\/]+claude#<claude-temp>#I' \
+    -e 's#[\\/]+[.]claude[\\/]+worktrees[\\/]+#<claude-worktree>#I'
 }
-paths=$(printf '%s\n' "$scan" | xargs -r -d '\n' grep -InEoi "$path_re" 2>/dev/null \
+paths=$(printf '%s\n' "$files" | xargs -r -d '\n' grep -HanEoi "$path_re" 2>/dev/null \
   | awk '{ i = index($0, ":"); rest = substr($0, i + 1); j = index(rest, ":"); print substr($0, 1, i + j - 1) "\t" substr(rest, j + 1) }' \
   | while IFS=$'\t' read -r where hit; do
-      printf '%s\n' "$hit" | mask_paths | sed "s#^#$where: #"
+      printf '%s\n' "$hit" | mask_paths | while IFS= read -r masked; do printf '%s: %s\n' "$where" "$masked"; done
     done || true)
 if [ -n "$paths" ]; then
   echo "FAIL: local user path found:"; echo "$paths"; fail=1
