@@ -49,7 +49,9 @@ work=$(mktemp -d) || { echo "FAIL: no temporary folder"; exit 1; }
 trap 'rm -rf "$work"' EXIT
 # Blobs that hold a NUL byte anywhere (not only in the first 8000 bytes, which is all that `git grep -I`
 # looks at).
-nul_blobs=$(git grep --cached -a -l -z -P '\x00' | tr '\000' '\n')
+# `git grep --cached` does not search symlink entries, so their blobs (the link targets) are read here too.
+nul_blobs=$({ git grep --cached -a -l -z -P '\x00' | tr '\000' '\n'
+  git ls-files -s -z | tr '\000' '\n' | sed -n "s/^120000 [0-9a-f]* 0"$'\t'"//p"; })
 k=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
