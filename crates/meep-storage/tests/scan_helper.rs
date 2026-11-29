@@ -47,6 +47,18 @@ fn the_scan_reads_the_write_ahead_log() {
     assert!(found.wal);
 }
 
+/// PLAN-16: a write-ahead log that exists but cannot be read fails the scan instead of counting
+/// as empty (here a directory stands in for an unreadable log).
+#[test]
+#[should_panic(expected = "read the write-ahead log")]
+fn the_scan_fails_when_the_write_ahead_log_cannot_be_read() {
+    let dir = plaintext_store();
+    let wal = dir.path().join(support::WAL_FILE);
+    let _ = std::fs::remove_file(&wal);
+    std::fs::create_dir(&wal).unwrap();
+    let _ = scan(dir.path(), SENTINEL);
+}
+
 /// PLAN-16: with `secure_delete` off, deleted content stays on the free pages, and the scan sees
 /// it there. This is the control that proves the free-page scan can find a leftover.
 #[test]

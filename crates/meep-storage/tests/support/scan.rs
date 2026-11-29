@@ -61,7 +61,11 @@ pub fn unplant(conn: &rusqlite::Connection) {
 /// Scan the store at `dir` for `needle`.
 pub fn scan(dir: &Path, needle: &[u8]) -> Found {
     let db = std::fs::read(dir.join(STORE_FILE)).expect("read store.db");
-    let wal = std::fs::read(dir.join(WAL_FILE)).unwrap_or_default();
+    // Only a missing log counts as empty; any other read error must fail the scan.
+    let wal = match std::fs::read(dir.join(WAL_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        other => other.expect("read the write-ahead log"),
+    };
     Found {
         store_file: contains(&db, needle),
         wal: contains(&wal, needle),
