@@ -3,7 +3,7 @@
 //! (spec 002 T029; contracts/change-log-entry.md, PLAN-17, FR-013, FR-014, ERR-01).
 
 use meep_core::address::Address;
-use meep_core::change_log::{canonical_body, ChainHash, ChainedEntry};
+use meep_core::change_log::{ChainHash, ChainedEntry, canonical_body};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::errors::{Cause, Error};
 use meep_core::ports::{Actor, EventKind, LogEntryView, Outcome};
@@ -135,9 +135,11 @@ fn an_entry_without_details_has_an_empty_details_object() {
     entry.kind = EventKind::new("record_deleted");
     entry.details = Vec::new();
     let body = canonical_body(&entry, genesis_hash()).unwrap();
-    assert!(std::str::from_utf8(&body)
-        .unwrap()
-        .contains(r#""details":{}"#));
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains(r#""details":{}"#)
+    );
 }
 
 // ERR-01: an object cannot hold one key twice; refuse rather than lose a value.
