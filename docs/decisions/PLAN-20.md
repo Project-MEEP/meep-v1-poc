@@ -4,6 +4,7 @@
 - **Status:** Confirmed (owner, 2026-11-20, as proposed in the plan for spec 002)
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 002)
+- **Update 2026-11-28 (owner, D15-A):** a refused unlock must leave a store and its log as they were. `Store::open` proves the key on a read-only connection before any read-write open (T028, #54). Until that landed, the owner accepted at the #51 merge that a refused read-write open could checkpoint or remove the log beside the store.
 
 ## Decision
 

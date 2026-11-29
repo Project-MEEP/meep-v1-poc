@@ -4,6 +4,7 @@
 - **Status:** Confirmed
 - **Date:** 2026-11-19
 - **Owner:** Owner decision (spec 001 clarification)
+- **Update 2026-11-27 (owner, D2-A):** commits and pull requests carry no vendor co-author trailers and no "Generated with" lines. Earlier commits that carry such a trailer are kept; history is not rewritten for them. A committed setting and a CI check that enforce this are a separate, later change.
 
 ## Decision
 
