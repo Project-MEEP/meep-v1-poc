@@ -56,8 +56,7 @@ mask_paths() {
     -e 's#^[\\/]+[.]claude[\\/]+worktrees[\\/]+$#<claude-worktree>#I'
 }
 paths=$(printf '%s\n' "$files" | while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    grep -naEoi -- "$path_re" "$f" 2>/dev/null | while IFS= read -r hit; do
+    git cat-file blob ":$f" 2>/dev/null | grep -naEoi -- "$path_re" | while IFS= read -r hit; do
       printf '%s\n' "${hit#*:}" | mask_paths | while IFS= read -r masked; do
         printf '%s:%s: %s\n' "$f" "${hit%%:*}" "$masked"
       done
