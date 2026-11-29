@@ -47,10 +47,9 @@ utf16_kind() {
 
 work=$(mktemp -d) || { echo "FAIL: no temporary folder"; exit 1; }
 trap 'rm -rf "$work"' EXIT
-# Blobs that hold NUL bytes: every tracked name that `git grep -I` (which skips them) does not list.
-nul_blobs=$(LC_ALL=C comm -13 \
-  <(git grep --cached -I -l -z -e '' | tr '\000' '\n' | LC_ALL=C sort -u) \
-  <(printf '%s\n' "$files" | LC_ALL=C sort -u))
+# Blobs that hold a NUL byte anywhere (not only in the first 8000 bytes, which is all that `git grep -I`
+# looks at).
+nul_blobs=$(git grep --cached -a -l -z -P '\x00' | tr '\000' '\n')
 k=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
