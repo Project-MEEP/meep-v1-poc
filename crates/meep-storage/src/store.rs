@@ -98,11 +98,12 @@ impl Store {
     /// Open the existing encrypted store in `dir`. No key, a wrong key and a file that is not a
     /// store are one refusal (`StoreKeyRejected`): SQLCipher cannot tell them apart (FR-003).
     ///
-    /// A file shorter than one page is refused before any connection is made. A refused
-    /// read-write open of a longer file may still checkpoint write-ahead log frames into
-    /// `store.db` when its connection closes: the frames are already-encrypted pages, copied as
-    /// they are, so nothing is decrypted and nothing is lost (PLAN-20, T028; 1155 S1.2). Damaged
-    /// stores are therefore copied before they are opened.
+    /// A file shorter than one page is refused before any connection is made. The key is then
+    /// proven on a read-only connection, which never changes `store.db` or its write-ahead log; a
+    /// side file that connection created is removed again. Only a proven key opens the read-write
+    /// connection, so a refused open leaves the store and its log as they were (D15-A, T028). An
+    /// in-place read-write open does change a store that has a pending log (T028), so damaged
+    /// stores are still copied before they are opened (PLAN-20).
     pub fn open(dir: &Path, key: &DbKey) -> Result<Store, Error> {
         Store::open_with(dir, Some(key))
     }
@@ -207,6 +208,33 @@ impl Store {
         if len < MIN_STORE_FILE_BYTES {
             return Err(Error::StoreKeyRejected);
         }
+        // Prove the key on a read-only connection first: it never changes `store.db` or an existing
+        // log, so a refused open leaves both as they were (D15-A, T028).
+        let wal_path = dir.join(STORE_WAL_FILE);
+        let shm_path = dir.join(STORE_SHM_FILE);
+        let wal_existed = exists(&wal_path)?;
+        let shm_existed = exists(&shm_path)?;
+        #[cfg(test)]
+        trace("read-only-open");
+        let proof = prove_read_only(&path, key);
+        // The probe may leave a side file that was not there before; a later create would refuse
+        // on it (F4). Remove only what this probe made.
+        for (side, existed) in [(&wal_path, wal_existed), (&shm_path, shm_existed)] {
+            if !existed {
+                match std::fs::remove_file(side) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(Error::StoreOpenFailed {
+                            cause: Cause::Io(e.kind()),
+                        });
+                    }
+                }
+            }
+        }
+        proof?;
+        #[cfg(test)]
+        trace("read-write-open");
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&path, flags).map_err(|e| open_failed(&e))?;
         start(&conn, key).map_err(|e| match e {
@@ -214,18 +242,35 @@ impl Store {
             Start::Failed(c) => Error::StoreOpenFailed { cause: c },
         })?;
         // A database the key opens but that has no header is not a Meep store.
-        let has_header: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'store_header'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|e| open_failed(&e))?;
-        if has_header == 0 {
+        if !has_store_header(&conn).map_err(|e| open_failed(&e))? {
             return Err(Error::StoreKeyRejected);
         }
         Ok(Store { conn })
     }
+}
+
+/// Prove the key on a read-only connection, which closes before this returns.
+fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(|e| open_failed(&e))?;
+    prove(&conn, key).map_err(|e| match e {
+        Start::NotADatabase(_) => Error::StoreKeyRejected,
+        Start::Failed(c) => Error::StoreOpenFailed { cause: c },
+    })?;
+    if !has_store_header(&conn).map_err(|e| open_failed(&e))? {
+        return Err(Error::StoreKeyRejected);
+    }
+    Ok(())
+}
+
+/// Whether the opened database has the `store_header` table.
+fn has_store_header(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    let has_header: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'store_header'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(has_header != 0)
 }
 
 /// Why the opening sequence stopped.
@@ -239,6 +284,29 @@ enum Start {
 /// and 1155 S4.1): the log level first, then memory security, then the key (keyed path only), then
 /// the first read, the remaining pragmas and the read-back.
 fn start(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
+    prove(conn, key)?;
+    let failed = |e: rusqlite::Error| Start::Failed(sqlite_cause(&e));
+    conn.execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(failed)?;
+    conn.execute_batch("PRAGMA synchronous = FULL;")
+        .map_err(failed)?;
+    conn.execute_batch("PRAGMA secure_delete = ON;")
+        .map_err(failed)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(failed)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(failed)?;
+    let in_effect = read_settings(conn).map_err(failed)?;
+    if in_effect != expected_settings() {
+        return Err(Start::Failed(Cause::None));
+    }
+    Ok(())
+}
+
+/// The first part of the opening order: the log level, memory security, the key (keyed path only),
+/// the compatibility setting and the first read, which is where SQLCipher finds out whether the
+/// key fits the file. It changes nothing on disk, so it also runs on a read-only connection.
+fn prove(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     let failed = |e: rusqlite::Error| Start::Failed(sqlite_cause(&e));
     // SQLCipher writes a log line to standard error when a key is rejected; nothing may be written
     // outside the typed log API (LOG-01), so its log level is the first statement (1155 S4.1).
@@ -274,20 +342,6 @@ fn start(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
             failed(e)
         }
     })?;
-    conn.execute_batch("PRAGMA journal_mode = WAL;")
-        .map_err(failed)?;
-    conn.execute_batch("PRAGMA synchronous = FULL;")
-        .map_err(failed)?;
-    conn.execute_batch("PRAGMA secure_delete = ON;")
-        .map_err(failed)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(failed)?;
-    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
-        .map_err(failed)?;
-    let in_effect = read_settings(conn).map_err(failed)?;
-    if in_effect != expected_settings() {
-        return Err(Start::Failed(Cause::None));
-    }
     Ok(())
 }
 
@@ -462,6 +516,16 @@ mod tests {
         TRACE.with(|t| t.take())
     }
 
+    /// D15-A: an open proves the key on a read-only connection, then runs the same list again on
+    /// the read-write connection.
+    fn proven_then_opened(list: &[&'static str]) -> Vec<&'static str> {
+        let mut steps = vec!["read-only-open"];
+        steps.extend_from_slice(list);
+        steps.push("read-write-open");
+        steps.extend_from_slice(list);
+        steps
+    }
+
     /// FR-005, PLAN-14 (D11, S4.4 finding): SQLCipher's memory wipe is a process-wide switch, so it must
     /// be on before the key statement is built and run, or the first open leaves the statement's
     /// copies unwiped. Create and open, keyed and plaintext, all issue it first.
@@ -481,7 +545,7 @@ mod tests {
         drop(Store::create(dir.path(), &key, &clock()).unwrap());
         assert_eq!(take_trace(), keyed, "create");
         drop(Store::open(dir.path(), &key).unwrap());
-        assert_eq!(take_trace(), keyed, "open");
+        assert_eq!(take_trace(), proven_then_opened(&keyed), "open");
 
         #[cfg(feature = "plaintext-test-store")]
         {
@@ -495,7 +559,7 @@ mod tests {
             drop(Store::create_plaintext(dir.path(), &clock()).unwrap());
             assert_eq!(take_trace(), plain, "create_plaintext");
             drop(Store::open_plaintext(dir.path()).unwrap());
-            assert_eq!(take_trace(), plain, "open_plaintext");
+            assert_eq!(take_trace(), proven_then_opened(&plain), "open_plaintext");
         }
     }
 }
