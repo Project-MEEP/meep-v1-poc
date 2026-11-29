@@ -462,6 +462,16 @@ mod tests {
         TRACE.with(|t| t.take())
     }
 
+    /// D15-A: an open proves the key on a read-only connection, then runs the same list again on
+    /// the read-write connection.
+    fn proven_then_opened(list: &[&'static str]) -> Vec<&'static str> {
+        let mut steps = vec!["read-only-open"];
+        steps.extend_from_slice(list);
+        steps.push("read-write-open");
+        steps.extend_from_slice(list);
+        steps
+    }
+
     /// FR-005, PLAN-14 (D11, S4.4 finding): SQLCipher's memory wipe is a process-wide switch, so it must
     /// be on before the key statement is built and run, or the first open leaves the statement's
     /// copies unwiped. Create and open, keyed and plaintext, all issue it first.
@@ -481,7 +491,7 @@ mod tests {
         drop(Store::create(dir.path(), &key, &clock()).unwrap());
         assert_eq!(take_trace(), keyed, "create");
         drop(Store::open(dir.path(), &key).unwrap());
-        assert_eq!(take_trace(), keyed, "open");
+        assert_eq!(take_trace(), proven_then_opened(&keyed), "open");
 
         #[cfg(feature = "plaintext-test-store")]
         {
@@ -495,7 +505,7 @@ mod tests {
             drop(Store::create_plaintext(dir.path(), &clock()).unwrap());
             assert_eq!(take_trace(), plain, "create_plaintext");
             drop(Store::open_plaintext(dir.path()).unwrap());
-            assert_eq!(take_trace(), plain, "open_plaintext");
+            assert_eq!(take_trace(), proven_then_opened(&plain), "open_plaintext");
         }
     }
 }
