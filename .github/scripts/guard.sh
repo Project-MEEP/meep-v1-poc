@@ -4,7 +4,11 @@
 set -u
 fail=0
 
-files=$(git ls-files)
+# Tracked names unquoted, so a name with non-ASCII letters reaches every check below as itself.
+files=$(git -c core.quotePath=false ls-files)
+if [ "$(git ls-files -z | tr -cd '\n' | wc -c)" -ne 0 ]; then
+  echo "FAIL: a tracked file name contains a line break, so the checks below cannot read it"; fail=1
+fi
 
 # 1. Real-data folder must never be tracked
 if printf '%s\n' "$files" | grep -E '^data/' >/dev/null; then
@@ -36,21 +40,29 @@ fi
 
 # 5. Local user paths (CLAUDE.md rule 4, SEC-06): a Windows Users-folder, /home or /Users path
 #    that names an account, a Claude temp folder, or a Claude worktree path. Only the synthetic
-#    names bob, alice and example, and GitHub's runner, are allowed. Hits print with the name masked.
-# Separators may be doubled (JSON or escaped source literals), so each one is [\\/]+. All tracked
-# files are scanned, binaries as text (-a), and this script and the workflow too.
-path_re='([A-Za-z]:[\\/]+Users[\\/]+|/home/|/Users/)[A-Za-z0-9._-]+|AppData[\\/]+Local[\\/]+Temp[\\/]+claude|[\\/]+[.]claude[\\/]+worktrees[\\/]+'
-allow_re='^([A-Za-z]:[\\/]+Users[\\/]+|/home/|/Users/)(bob|alice|example|runner)$'
+#    names bob, alice and example, GitHub's runner, and the placeholders … and ... are allowed.
+#    An account name runs to the next separator: on Windows it may hold spaces and non-ASCII
+#    letters, and elsewhere it ends at whitespace. A name never holds % or $, so placeholders such
+#    as %s or $USER are not names. The allowlist must match the whole name.
+#    Separators may be doubled (JSON or escaped literals). Every tracked file is scanned, binaries
+#    as text (-a), one file at a time so no file name is ever parsed out of grep's output. Hits
+#    print with everything after the prefix masked.
+path_re='[A-Za-z]:[\\/]+Users[\\/]+[^\\/:*?"<>|`%$[:cntrl:]]+|/(home|Users)/[^/\\:*?"<>|`%$,;()[:space:][:cntrl:]]+|AppData[\\/]+Local[\\/]+Temp[\\/]+claude|[\\/]+[.]claude[\\/]+worktrees[\\/]+'
+allow_re='^([A-Za-z]:[\\/]+Users[\\/]+|/(home|Users)/)(bob|alice|example|runner|…|[.][.][.])$'
 mask_paths() {
-  grep -Eiv "$allow_re" | sed -E -e 's#(Users[\\/]+|home/)[A-Za-z0-9._-]+#\1<name>#I' \
-    -e 's#AppData[\\/]+Local[\\/]+Temp[\\/]+claude#<claude-temp>#I' \
-    -e 's#[\\/]+[.]claude[\\/]+worktrees[\\/]+#<claude-worktree>#I'
+  grep -Eiv "$allow_re" | sed -E \
+    -e 's#^([A-Za-z]:[\\/]+Users[\\/]+|/(home|Users)/).*$#\1<name>#I' \
+    -e 's#^AppData[\\/]+Local[\\/]+Temp[\\/]+claude$#<claude-temp>#I' \
+    -e 's#^[\\/]+[.]claude[\\/]+worktrees[\\/]+$#<claude-worktree>#I'
 }
-paths=$(printf '%s\n' "$files" | xargs -r -d '\n' grep -HanEoi "$path_re" 2>/dev/null \
-  | awk '{ i = index($0, ":"); rest = substr($0, i + 1); j = index(rest, ":"); print substr($0, 1, i + j - 1) "\t" substr(rest, j + 1) }' \
-  | while IFS=$'\t' read -r where hit; do
-      printf '%s\n' "$hit" | mask_paths | while IFS= read -r masked; do printf '%s: %s\n' "$where" "$masked"; done
-    done || true)
+paths=$(printf '%s\n' "$files" | while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    grep -naEoi -- "$path_re" "$f" 2>/dev/null | while IFS= read -r hit; do
+      printf '%s\n' "${hit#*:}" | mask_paths | while IFS= read -r masked; do
+        printf '%s:%s: %s\n' "$f" "${hit%%:*}" "$masked"
+      done
+    done
+  done)
 if [ -n "$paths" ]; then
   echo "FAIL: local user path found:"; echo "$paths"; fail=1
 fi
