@@ -40,7 +40,9 @@ fi
 path_re='([A-Za-z]:[\\/]Users[\\/]|/home/|/Users/)[A-Za-z0-9._-]+|AppData[\\/]Local[\\/]Temp[\\/]claude|[\\/][.]claude[\\/]worktrees[\\/]'
 allow_re='^([A-Za-z]:[\\/]Users[\\/]|/home/|/Users/)(bob|alice|example|runner)$'
 mask_paths() {
-  grep -Eiv "$allow_re" | sed -E 's#(Users[\\/]|home/)[A-Za-z0-9._-]+#\1<name>#I'
+  grep -Eiv "$allow_re" | sed -E -e 's#(Users[\\/]|home/)[A-Za-z0-9._-]+#\1<name>#I' \
+    -e 's#AppData[\\/]Local[\\/]Temp[\\/]claude#<claude-temp>#I' \
+    -e 's#[\\/][.]claude[\\/]worktrees[\\/]#<claude-worktree>#I'
 }
 paths=$(printf '%s\n' "$scan" | xargs -r -d '\n' grep -InEoi "$path_re" 2>/dev/null \
   | awk '{ i = index($0, ":"); rest = substr($0, i + 1); j = index(rest, ":"); print substr($0, 1, i + j - 1) "\t" substr(rest, j + 1) }' \
@@ -51,10 +53,16 @@ if [ -n "$paths" ]; then
   echo "FAIL: local user path found:"; echo "$paths"; fail=1
 fi
 
-# 6. The same check on the pull request title and body (SEC-06, owner D16-A). CI passes them in
-#    through env, never by interpolating them into the script.
-if [ -n "${PR_TITLE:-}${PR_BODY:-}" ]; then
-  prpaths=$(printf '%s\n%s\n' "${PR_TITLE:-}" "${PR_BODY:-}" | grep -Eoi "$path_re" | mask_paths || true)
+# 6. The same check on the pull request title and body (SEC-06, owner D16-A). CI passes only the
+#    pull request number; the title and body are fetched here with the job's read-only token, so
+#    they never appear in the workflow log. PR_TEXT stands in for them in local tests.
+if [ -n "${PR_NUMBER:-}" ]; then
+  if ! PR_TEXT=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.title, (.body // "")' 2>/dev/null); then
+    echo "FAIL: could not read the pull request title and body"; fail=1
+  fi
+fi
+if [ -n "${PR_TEXT:-}" ]; then
+  prpaths=$(printf '%s\n' "$PR_TEXT" | grep -Eoi "$path_re" | mask_paths || true)
   if [ -n "$prpaths" ]; then
     echo "FAIL: local user path in the pull request title or body:"; echo "$prpaths"; fail=1
   fi

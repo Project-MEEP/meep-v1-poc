@@ -9,7 +9,7 @@
 ## Decision
 
 1. CI's `guard` job fails when a tracked file holds a local user path: a Windows `Users`-folder path, a `/home` path or a `/Users` path that names an account, a Claude temp-folder path, or a Claude worktree path. Only the synthetic names `bob`, `alice` and `example`, and GitHub's `runner`, are allowed. Each hit is printed with the account name masked as `<name>`, so the CI log never repeats it.
-2. The same check runs on the pull request title and body. CI runs on the pull request events `opened`, `synchronize`, `reopened` and `edited`, so editing a title or body re-runs CI, and `all-green` (which needs `guard`) fails while a path is there. The title and body reach the script through `env`, never by interpolation into the script.
+2. The same check runs on the pull request title and body. CI runs on the pull request events `opened`, `synchronize`, `reopened` and `edited`, so editing a title or body re-runs CI, and `all-green` (which needs `guard`) fails while a path is there. CI passes the script only the pull request number; the script reads the title and body itself with the job's read-only token, so they never appear in the workflow log, and never by interpolation into the script.
 
 ## Why
 
