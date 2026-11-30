@@ -103,6 +103,26 @@ jobs:
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; Windows build skipped."
 
+  build-macos:
+    name: build-macos
+    runs-on: macos-latest
+    # PLAN-14, T038: the SQLCipher build on macOS. With no OPENSSL_DIR set, `bundled-sqlcipher`
+    # uses Apple CommonCrypto; `tests/cipher_build.rs` checks the provider each platform gets.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo build --workspace --all-targets
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo test --workspace
+      - if: hashFiles('Cargo.toml') == ''
+        run: echo "No Cargo.toml yet; macOS build skipped."
+
   release-features:
     name: release-features
     runs-on: ubuntu-latest
@@ -276,7 +296,7 @@ jobs:
   all-green:
     name: all-green
     if: always()
-    needs: [guard, lint, deps, unit, build-windows, release-features, forbid-unsafe, ai-security-review, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web]
+    needs: [guard, lint, deps, unit, build-windows, build-macos, release-features, forbid-unsafe, ai-security-review, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to pass

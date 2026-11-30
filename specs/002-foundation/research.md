@@ -16,6 +16,7 @@ Phase 0 output. Every technology choice is **Proposed** until the owner confirms
 | In-place open of a store with a pending log (T028 a, 2026-11-28) | `crates/meep-storage/tests/engine_behavior.rs` `an_in_place_open_changes_a_store_with_a_pending_log`, run locally on Windows and in CI | **Holds.** A read-write open in place, with the right key and only one read, changed `store.db` and removed its `-wal` and `-shm` when the connection closed (the log was checkpointed). PLAN-20's copy-first rule stands. A wrong key does the same, which is why `open` now proves the key on a read-only connection first (D15-A). |
 | `cipher_integrity_check` (T028 b, 2026-11-28) | `engine_behavior.rs` `cipher_integrity_check_flags_a_corrupted_page` | **Holds.** A clean store reports no rows; one changed byte in the third page reports `HMAC verification failed for page 3`. |
 | `secure_delete` (T028 c, 2026-11-28) | `engine_behavior.rs` `secure_delete_zeroes_freed_content`, with the control `secure_delete_off_leaves_freed_content`, in the unencrypted test-store run | **Holds.** After a delete and a truncating checkpoint, a planted sentinel is gone from `store.db` and its log; with `secure_delete` off it stays in `store.db`. |
+| macOS and Linux SQLCipher builds (T038, 2026-11-29) | CI jobs `build-macos` (macos-latest) and `unit` (ubuntu-latest), with `crates/meep-storage/tests/cipher_build.rs` | **Both build and pass.** SQLCipher 4.20 on each. Crypto provider: `openssl` (vendored) on Windows, `openssl` (system) on Linux, `commoncrypto` on macOS. |
 | Standard-library file locking | Rust release notes | `File::lock`, `try_lock` and `unlock` were added to the standard library; confirmed present in the installed 1.100.0 by compiling the spike. |
 | License fit with MIT (principle 18) | crate licenses | All MIT, Apache-2.0, BSD-3-Clause or Unicode-3.0 family. `deny.toml` must allow **Unicode-3.0 and BSD-3-Clause** and handle the **blessing** (SQLite public-domain notice) and **WTFPL** terms that `sqlcipher-src` carries; confirm they pass `cargo-deny` or add reviewed exceptions. |
 
@@ -139,7 +140,7 @@ Ports and adapters (the three ports, with the store and fakes as adapters); Stra
 
 ## Remaining open items (none block planning)
 
-1. The macOS and Linux SQLCipher builds. (Windows long paths were enabled on this PC but do not help the OpenSSL build; the working rule is a short build-folder path, see Spike status.)
+1. The macOS and Linux SQLCipher builds. (Windows long paths were enabled on this PC but do not help the OpenSSL build; the working rule is a short build-folder path, see Spike status.) **Closed 2026-11-29 (T038):** both build in CI with no extra setup; the crypto provider differs by platform (PLAN-14 update 2026-11-29).
 2. `keyring` per-platform backend features, (the recovery-key presentation is settled by PLAN-29). Settled by T035 (2026-11-29, PLAN-15); the Windows persistence choice is owner decision D21.
 3. `cargo-deny` configuration for BSD-3-Clause, blessing and WTFPL.
 4. Whether `sqlcipher-src`'s libtomcrypt option can avoid OpenSSL on Windows (not exposed by `libsqlite3-sys` today).
