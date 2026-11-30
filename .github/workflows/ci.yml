@@ -111,6 +111,9 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         run: cargo build --workspace --all-targets
       - if: hashFiles('Cargo.toml') != ''
+        # The OS keychain tests (T046, PLAN-15); ignored elsewhere, since Linux runners have no keychain.
+        run: cargo test -p meep-storage --test os_keystore -- --ignored --test-threads=1
+      - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace
         env:
           # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
@@ -133,6 +136,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: hashFiles('Cargo.toml') != ''
         run: cargo build --workspace --all-targets
+      - if: hashFiles('Cargo.toml') != ''
+        # The OS keychain tests (T046, PLAN-15); ignored elsewhere, since Linux runners have no keychain.
+        run: cargo test -p meep-storage --test os_keystore -- --ignored --test-threads=1
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace
         env:
