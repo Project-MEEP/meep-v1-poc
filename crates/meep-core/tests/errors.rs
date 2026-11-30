@@ -35,6 +35,7 @@ fn ordinal(e: &Error) -> usize {
         Error::StoreMissing => 12,
         Error::StoreExists => 13,
         Error::StoreOpenFailed { .. } => 14,
+        Error::TestBuildRefused => 15,
     }
 }
 
@@ -84,6 +85,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::StoreMissing => "E-STORE-MISSING",
         Error::StoreExists => "E-STORE-EXISTS",
         Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
+        Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
     }
 }
 
@@ -119,6 +121,7 @@ fn every_error() -> Vec<Error> {
         Error::StoreMissing,
         Error::StoreExists,
         Error::StoreOpenFailed { cause: Cause::None },
+        Error::TestBuildRefused,
     ]
 }
 
