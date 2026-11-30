@@ -5,6 +5,7 @@
 //! There are no `From` impls and no logging here.
 
 use crate::log_store;
+use crate::sql;
 use data_encoding::HEXLOWER;
 use meep_core::clock::{Clock, to_rfc3339};
 use meep_core::errors::{Cause, Error};
@@ -123,23 +124,22 @@ impl Store {
 
     /// The store header row.
     pub fn header(&self) -> Result<StoreHeader, Error> {
-        let (store_id, account_id, version, created_at, backup) = self
-            .conn
-            .query_row(
-                "SELECT store_id, account_id, format_version, created_at, last_successful_backup_at
+        let (store_id, account_id, version, created_at, backup) = sql::query_row(
+            &self.conn,
+            "SELECT store_id, account_id, format_version, created_at, last_successful_backup_at
                  FROM store_header WHERE id = 1",
-                [],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                },
-            )
-            .map_err(|e| store_failed(&e))?;
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .map_err(|e| store_failed(&e))?;
         let unreadable = Error::StoreFailed { cause: Cause::None };
         Ok(StoreHeader {
             store_id: store_id.parse().map_err(|_| unreadable.clone())?,
@@ -270,7 +270,8 @@ fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
 
 /// Whether the opened database has the `store_header` table.
 fn has_store_header(conn: &Connection) -> Result<bool, rusqlite::Error> {
-    let has_header: i64 = conn.query_row(
+    let has_header: i64 = sql::query_row(
+        conn,
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'store_header'",
         [],
         |r| r.get(0),
@@ -291,14 +292,10 @@ enum Start {
 fn start(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     prove(conn, key)?;
     let failed = |e: rusqlite::Error| Start::Failed(sqlite_cause(&e));
-    conn.execute_batch("PRAGMA journal_mode = WAL;")
-        .map_err(failed)?;
-    conn.execute_batch("PRAGMA synchronous = FULL;")
-        .map_err(failed)?;
-    conn.execute_batch("PRAGMA secure_delete = ON;")
-        .map_err(failed)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA journal_mode = WAL;").map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA synchronous = FULL;").map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA secure_delete = ON;").map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA foreign_keys = ON;").map_err(failed)?;
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
         .map_err(failed)?;
     let in_effect = read_settings(conn).map_err(failed)?;
@@ -317,14 +314,12 @@ fn prove(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     // outside the typed log API (LOG-01), so its log level is the first statement (1155 S4.1).
     #[cfg(test)]
     trace("cipher-log-level");
-    conn.execute_batch("PRAGMA cipher_log_level = NONE;")
-        .map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA cipher_log_level = NONE;").map_err(failed)?;
     // SQLCipher's memory wipe is a process-wide switch that only turns on. It is set before the key
     // statement so that every allocation made for that statement is wiped when it is freed.
     #[cfg(test)]
     trace("memory-security");
-    conn.execute_batch("PRAGMA cipher_memory_security = ON;")
-        .map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA cipher_memory_security = ON;").map_err(failed)?;
     if let Some(key) = key {
         #[cfg(test)]
         trace("key");
@@ -332,12 +327,11 @@ fn prove(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     }
     #[cfg(test)]
     trace("cipher-compatibility");
-    conn.execute_batch("PRAGMA cipher_compatibility = 4;")
-        .map_err(failed)?;
+    sql::execute_batch(conn, "PRAGMA cipher_compatibility = 4;").map_err(failed)?;
     // The first read: this is where SQLCipher finds out whether the key fits the file.
     #[cfg(test)]
     trace("first-read");
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+    sql::query_row(conn, "SELECT count(*) FROM sqlite_master", [], |r| {
         r.get::<_, i64>(0)
     })
     .map_err(|e| {
@@ -363,15 +357,16 @@ fn expected_settings() -> StoreSettings {
 }
 
 fn read_settings(conn: &Connection) -> Result<StoreSettings, rusqlite::Error> {
-    let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    let synchronous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
-    let secure_delete: i64 = conn.query_row("PRAGMA secure_delete", [], |r| r.get(0))?;
-    let foreign_keys: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-    let busy_timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    let journal_mode: String = sql::query_row(conn, "PRAGMA journal_mode", [], |r| r.get(0))?;
+    let synchronous: i64 = sql::query_row(conn, "PRAGMA synchronous", [], |r| r.get(0))?;
+    let secure_delete: i64 = sql::query_row(conn, "PRAGMA secure_delete", [], |r| r.get(0))?;
+    let foreign_keys: i64 = sql::query_row(conn, "PRAGMA foreign_keys", [], |r| r.get(0))?;
+    let busy_timeout: i64 = sql::query_row(conn, "PRAGMA busy_timeout", [], |r| r.get(0))?;
     // SQLCipher reports this one as text: "1" once memory security is on and has run.
     let memory_security: String =
-        conn.query_row("PRAGMA cipher_memory_security", [], |r| r.get(0))?;
-    let cipher_log_level: String = conn.query_row("PRAGMA cipher_log_level", [], |r| r.get(0))?;
+        sql::query_row(conn, "PRAGMA cipher_memory_security", [], |r| r.get(0))?;
+    let cipher_log_level: String =
+        sql::query_row(conn, "PRAGMA cipher_log_level", [], |r| r.get(0))?;
     Ok(StoreSettings {
         journal_mode,
         synchronous,
@@ -424,9 +419,9 @@ fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
     let now = clock.now();
     let created_at = to_rfc3339(now).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
     let tx = conn.transaction().map_err(|e| open_failed(&e))?;
-    tx.execute_batch(CREATE_STORE_HEADER)
-        .map_err(|e| open_failed(&e))?;
-    tx.execute(
+    sql::execute_batch(&tx, CREATE_STORE_HEADER).map_err(|e| open_failed(&e))?;
+    sql::execute(
+        &tx,
         INSERT_STORE_HEADER,
         params![
             StoreId::new().to_string(),

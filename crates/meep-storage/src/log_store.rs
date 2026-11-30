@@ -6,6 +6,7 @@
 //! with the change it records or not at all. Kind registration, allowed-detail checks and
 //! `verify()` come with the ports (T077 and on).
 
+use crate::sql;
 use meep_core::change_log::{ChainHash, ChainedEntry};
 use meep_core::clock::to_rfc3339;
 use meep_core::detail::DetailValue;
@@ -76,17 +77,16 @@ pub fn genesis(ts: OffsetDateTime, format_version: u32) -> NewEntry {
 
 /// Create the `change_log` table and its triggers inside `tx`.
 pub fn create(tx: &Transaction<'_>) -> Result<(), Error> {
-    tx.execute_batch(CREATE_CHANGE_LOG)
-        .map_err(|e| store_failed(&e))
+    sql::execute_batch(tx, CREATE_CHANGE_LOG).map_err(|e| store_failed(&e))
 }
 
 /// Append `new` as the next entry inside `tx`: the previous entry's `seq` and hash are read in
 /// `tx`, the entry is sealed, and its row is inserted. Nothing is kept unless the caller commits.
 pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error> {
-    let last: Option<(i64, String)> = tx
-        .query_row(SELECT_LAST, [], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(|e| store_failed(&e))?;
+    let last: Option<(i64, String)> =
+        sql::query_row(tx, SELECT_LAST, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|e| store_failed(&e))?;
     let unreadable = Error::StoreFailed { cause: Cause::None };
     let (seq, prev_hash) = match last {
         None => (0, ChainHash::GENESIS),
@@ -114,7 +114,8 @@ pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error
     let entry = sealed.entry();
     let ts = to_rfc3339(entry.ts).map_err(|_| unreadable.clone())?;
     let details = details_text(&entry.details).ok_or_else(|| unreadable.clone())?;
-    tx.execute(
+    sql::execute(
+        tx,
         INSERT_ENTRY,
         params![
             i64::try_from(entry.seq).map_err(|_| unreadable)?,

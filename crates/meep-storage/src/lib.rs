@@ -3,5 +3,6 @@
 
 pub mod keychain;
 pub mod log_store;
+pub mod sql;
 pub mod store;
 pub mod test_features;
