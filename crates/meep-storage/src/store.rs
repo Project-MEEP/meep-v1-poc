@@ -21,8 +21,8 @@ const STORE_FILE: &str = "store.db";
 const STORE_WAL_FILE: &str = "store.db-wal";
 const STORE_SHM_FILE: &str = "store.db-shm";
 
-/// D9: the layout version a new store starts at.
-const FORMAT_VERSION: u32 = 1;
+/// D9: the layout version a new store starts at, and the newest one this Meep opens (T051).
+pub const FORMAT_VERSION: u32 = 1;
 /// D9 item d: how long a busy database is waited for.
 const BUSY_TIMEOUT_MS: u64 = 5000;
 /// One SQLCipher page (PLAN-14): the smallest file that can be a store.
@@ -264,6 +264,18 @@ fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
     })?;
     if !has_store_header(&conn).map_err(|e| open_failed(&e))? {
         return Err(Error::StoreKeyRejected);
+    }
+    // D24: a store made by a newer Meep is refused here, on the read-only connection, so a pending
+    // log is neither applied nor removed (T051).
+    let version: i64 = sql::query_row(
+        &conn,
+        "SELECT format_version FROM store_header WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| open_failed(&e))?;
+    if version > i64::from(FORMAT_VERSION) {
+        return Err(Error::StoreTooNew);
     }
     Ok(())
 }

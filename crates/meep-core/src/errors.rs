@@ -74,6 +74,9 @@ pub enum Error {
     /// A test-only cargo feature is compiled in outside a test run, so no store is created or
     /// opened (FOUND-07 item 3, D13). A build error, shown with `internal-error`.
     TestBuildRefused,
+    /// The store or its key-slot file was made by a newer version of Meep, so it is not opened and
+    /// nothing in it is changed (T051, owner decision D24).
+    StoreTooNew,
 }
 
 impl fmt::Display for Error {
@@ -117,6 +120,7 @@ impl Error {
             Error::StoreMissing | Error::StoreOpenFailed { .. } => {
                 (MessageId::StoreUnreadable, Vec::new())
             }
+            Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -160,6 +164,7 @@ impl Error {
             Error::StoreExists => "E-STORE-EXISTS",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
+            Error::StoreTooNew => "E-STORE-TOO-NEW",
         }
     }
 
@@ -181,7 +186,8 @@ impl Error {
             | Error::StoreMissing
             | Error::StoreExists
             | Error::StoreOpenFailed { .. }
-            | Error::TestBuildRefused => None,
+            | Error::TestBuildRefused
+            | Error::StoreTooNew => None,
         }
     }
 
@@ -203,7 +209,8 @@ impl Error {
             | Error::StoreKeyRejected
             | Error::StoreMissing
             | Error::StoreExists
-            | Error::TestBuildRefused => Cause::None,
+            | Error::TestBuildRefused
+            | Error::StoreTooNew => Cause::None,
         }
     }
 }

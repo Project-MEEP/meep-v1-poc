@@ -157,15 +157,27 @@ pub fn create(
     Ok(())
 }
 
-/// Read `store.keys`. A missing file is `StoreMissing`; a file that is not a slot file, or has a
-/// newer layout than this Meep reads, is `StoreOpenFailed`.
+/// Read `store.keys`. A missing file is `StoreMissing`; a file with a newer layout than this Meep
+/// reads is `StoreTooNew` (T051, D24); any other file that is not a slot file is
+/// `StoreOpenFailed`.
 pub fn read(dir: &Path) -> Result<Slots, Error> {
     let bytes = match std::fs::read(dir.join(SLOTS_FILE)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::StoreMissing),
         Err(e) => return Err(io_failed(&e)),
     };
+    if newer_layout(&bytes) {
+        return Err(Error::StoreTooNew);
+    }
     decode(&bytes).ok_or_else(unreadable)
+}
+
+/// Whether the file is a JSON document whose `format_version` is newer than this Meep reads.
+fn newer_layout(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|doc| doc.get("format_version")?.as_u64())
+        .is_some_and(|version| version > SLOTS_FORMAT_VERSION)
 }
 
 /// Unwrap the data key through the keychain slot. `Ok(None)` when the keychain holds no wrapping

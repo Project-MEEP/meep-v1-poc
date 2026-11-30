@@ -9,6 +9,7 @@ Phase 1 output. What the store holds, how keys relate, and the rules that keep i
 | `store.db` | The SQLCipher-encrypted database (all tables below) |
 | `store.db-wal` | The database's write-ahead log, created and removed by the database engine |
 | `store.lock` | A lock file the running Meep holds with an operating-system lock (PLAN-19); contains nothing the owner needs |
+| `store.creating` | Present only while a first run is being made. A start that finds it removes what that unfinished run made, keychain entry included, and makes the store again (owner decision D26, FOUND-02) |
 | `backups/` | Default folder for owner backups, with `.partial` files only while one is being written (PLAN-21) |
 | `damaged-work/` | Private owner-only working folder used only while a damaged store is examined; empty otherwise, and any leftover is deleted at the next start (FR-045, PLAN-20) |
 

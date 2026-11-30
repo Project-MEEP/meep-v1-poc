@@ -6,6 +6,8 @@ use meep_core::clock::{FixedClock, parse_rfc3339};
 use meep_storage::store::{DbKey, Store};
 
 pub mod scan;
+#[cfg(feature = "in-memory-key-store")]
+pub mod startup_kit;
 
 /// The store file name inside a store directory (data-model.md file names).
 pub const STORE_FILE: &str = "store.db";

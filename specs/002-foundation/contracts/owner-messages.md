@@ -11,6 +11,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `store-wrong-key` | Wrong key or no key (FR-003) | "That key does not open this store. Check it and try again." |
 | `store-damaged-readonly` | Partly damaged store opened read-only (FR-028, FOUND-03) | "Some of your data could not be read. Meep has opened what it can, and you cannot make changes. You can make a rescue backup of what can be read." |
 | `store-unreadable` | Nothing can be read (FR-028) | "Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store." |
+| `store-version-too-new` | The store or its key-slot file was made by a newer version of Meep (T051, D24) | "This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed." |
 | `history-does-not-verify` | Chain check fails (FR-033) | "Your history does not verify. The first entry that does not match is number {seq}. The most likely causes are a software fault or the store being edited outside Meep." |
 | `backup-not-encrypted-warning` | Making an owner backup (FR-023, FOUND-02) | "This backup is not encrypted. Anyone who has the file can read everything in it. Keep it somewhere safe." |
 | `backup-made` | Backup verified and named (FR-043) | "Backup saved. It shows your data as of {time}." |

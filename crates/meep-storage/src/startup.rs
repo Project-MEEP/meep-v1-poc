@@ -1,0 +1,376 @@
+//! Start-up (spec 002 T051; FR-001, FR-002, FR-003, FR-004, R5, PLAN-14, PLAN-15, FOUND-12, D25).
+//! One call takes the one-running-copy lock, then creates the store on first run or opens it on
+//! every later run. A first run makes a random data key, a random keychain wrapping key and a
+//! recovery key; the store is encrypted with the database key derived from the data key, the
+//! data key is wrapped once per unlock method in `store.keys`, the keychain wrapping key goes to
+//! the `KeyStore`, and the recovery key is returned once, to be shown and dropped (FR-002). A
+//! later run opens silently through the keychain slot (FR-003). When the keychain has no key, or
+//! its key does not open the slot, the recovery key opens the store and a fresh keychain key is
+//! put back (FR-004). With neither key the store stays closed; there is no other way in (FR-004).
+//! A store or slot file made by a newer Meep is refused and left unchanged (D24).
+//!
+//! A first run writes `store.creating` before it makes anything and removes it, durably, before it
+//! returns the recovery key. A start that finds the file knows a first run stopped before the
+//! owner saw the recovery key, so it removes what that run made, keychain entry included, and
+//! starts again (owner decision D26). Nothing here logs, prints or formats text; owner messages
+//! are message IDs (PLAN-26).
+
+use crate::keychain::{KeyStore, KeychainKey};
+use crate::keys::DataKey;
+use crate::lock::{self, LockOutcome, StoreLock};
+use crate::recovery::RecoveryKey;
+use crate::slots::{self, Method};
+use crate::store::{self, Store};
+use meep_core::clock::Clock;
+use meep_core::errors::{Cause, Error};
+use meep_core::ids::StoreId;
+use meep_core::messages::{MessageId, OwnerMessage};
+use std::path::Path;
+
+/// Present only while a first run is being made (owner decision D26).
+pub const CREATING_FILE: &str = "store.creating";
+
+/// The store's database file (data-model.md file names).
+const STORE_FILE: &str = "store.db";
+
+/// What a first run makes, removed again when that run did not finish.
+const MADE_BY_A_FIRST_RUN: [&str; 4] = [
+    STORE_FILE,
+    "store.db-wal",
+    "store.db-shm",
+    slots::SLOTS_FILE,
+];
+
+/// The recovery key, as far as the owner has given it.
+#[derive(Debug, Clone, Copy)]
+pub enum Recovery<'a> {
+    /// The owner has not been asked yet.
+    NotGiven,
+    /// The key the owner typed, already read and checked by `RecoveryKey::parse`.
+    Key(&'a RecoveryKey),
+    /// The owner says they do not have the recovery key (FR-004).
+    Lost,
+}
+
+/// An open store and the lock that keeps it this program's for as long as it is held (FR-024).
+pub struct OpenStore {
+    store: Store,
+    _lock: StoreLock,
+}
+
+impl OpenStore {
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+}
+
+/// How the store was opened.
+pub enum Started {
+    /// First run: a new store. The recovery key is returned this one time, to be shown to the
+    /// owner and dropped; Meep keeps it nowhere (FR-002).
+    Created {
+        open: OpenStore,
+        recovery_key: RecoveryKey,
+    },
+    /// Opened with the key kept on this computer, with no typing (FR-003).
+    Opened(OpenStore),
+    /// Opened with the recovery key. `keychain_key_stored` says whether a fresh key was put back
+    /// on this computer, so the next start needs no typing (FR-004).
+    Recovered {
+        open: OpenStore,
+        keychain_key_stored: bool,
+    },
+}
+
+/// Why the store was not opened. No refusal carries anything from the store (FR-003).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Another running Meep holds the store, or Meep cannot tell (FR-024, FR-035).
+    AlreadyOpen,
+    /// The key on this computer is missing or does not fit; ask for the recovery key (FR-004).
+    NeedsRecoveryKey,
+    /// Neither key is available; the store stays closed and there is no way around it (FR-004).
+    LostBothKeys,
+    /// The recovery key given does not open this store.
+    WrongKey,
+    /// Any other failure, including a store made by a newer Meep (`StoreTooNew`, D24).
+    Failed(Error),
+}
+
+impl Refusal {
+    /// The owner message for this refusal (PLAN-26).
+    pub fn message(&self) -> OwnerMessage {
+        let id = match self {
+            Refusal::AlreadyOpen => MessageId::StoreAlreadyOpen,
+            Refusal::NeedsRecoveryKey => MessageId::StoreNeedsRecoveryKey,
+            Refusal::LostBothKeys => MessageId::StoreLostBothKeys,
+            Refusal::WrongKey => MessageId::StoreWrongKey,
+            Refusal::Failed(e) => {
+                return e.message().unwrap_or(OwnerMessage {
+                    id: MessageId::InternalError,
+                    args: vec![("code", e.diagnostic_code().to_string())],
+                });
+            }
+        };
+        OwnerMessage {
+            id,
+            args: Vec::new(),
+        }
+    }
+}
+
+/// Take the store in `dir`: create it on first run, open it on every later run.
+pub fn start(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    recovery: Recovery<'_>,
+    clock: &dyn Clock,
+) -> Result<Started, Refusal> {
+    // FOUND-07 item 3, D13a: a build with a test-only feature changes nothing outside tests, not
+    // even the files of an unfinished first run, so the guard comes before anything else.
+    crate::test_features::check(&crate::test_features::BuildProfile::current())
+        .map_err(Refusal::Failed)?;
+    make_dir(dir).map_err(Refusal::Failed)?;
+    let lock = match lock::acquire(dir) {
+        LockOutcome::Acquired(lock) => lock,
+        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
+    };
+    if exists(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)? {
+        clean_up_first_run(dir, key_store).map_err(Refusal::Failed)?;
+    }
+    let has_store = exists(&dir.join(STORE_FILE)).map_err(Refusal::Failed)?;
+    let has_slots = exists(&dir.join(slots::SLOTS_FILE)).map_err(Refusal::Failed)?;
+    match (has_store, has_slots) {
+        // A log or shared-memory file with no database beside it was not made by this run, so it
+        // is refused before anything is written, and kept (D26).
+        (false, false) if has_side_file(dir).map_err(Refusal::Failed)? => {
+            Err(Refusal::Failed(Error::StoreExists))
+        }
+        (false, false) => create(dir, key_store, clock, lock),
+        (true, true) => open(dir, key_store, recovery, clock, lock),
+        // A store without its slots cannot be opened by anyone, and is kept as it is (D26).
+        (true, false) => Err(Refusal::Failed(Error::StoreOpenFailed {
+            cause: Cause::None,
+        })),
+        (false, true) => Err(Refusal::Failed(Error::StoreMissing)),
+    }
+}
+
+/// First run. Every key is random; nothing is shown or kept but the recovery key returned.
+fn create(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    clock: &dyn Clock,
+    lock: StoreLock,
+) -> Result<Started, Refusal> {
+    let marker = dir.join(CREATING_FILE);
+    write_marker(&marker).map_err(Refusal::Failed)?;
+    let data_key = DataKey::from_bytes(rand::random());
+    let keychain_key = KeychainKey::from_bytes(rand::random());
+    let recovery_key = RecoveryKey::generate();
+    let mut entry = None;
+    let made = make(
+        dir,
+        key_store,
+        &data_key,
+        &keychain_key,
+        &recovery_key,
+        clock,
+        &mut entry,
+    )
+    .and_then(|store| {
+        // The marker goes, durably, before the recovery key is returned; until then a later start
+        // treats this run as unfinished (D26).
+        remove_durably(dir, &marker).map(|()| store)
+    });
+    match made {
+        Ok(store) => Ok(Started::Created {
+            open: OpenStore { store, _lock: lock },
+            recovery_key,
+        }),
+        Err(e) => {
+            undo(dir, key_store, entry.as_ref());
+            Err(Refusal::Failed(e))
+        }
+    }
+}
+
+/// The steps of a first run, in order. `entry` is set before the keychain is written, so a
+/// failure undoes a partial write too.
+fn make(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    data_key: &DataKey,
+    keychain_key: &KeychainKey,
+    recovery_key: &RecoveryKey,
+    clock: &dyn Clock,
+    entry: &mut Option<StoreId>,
+) -> Result<Store, Error> {
+    let store = Store::create(dir, &data_key.db_key()?, clock)?;
+    let store_id = store.header()?.store_id;
+    slots::create(dir, &store_id, data_key, keychain_key, recovery_key, clock)?;
+    *entry = Some(store_id);
+    key_store.set(&store_id, keychain_key)?;
+    Ok(store)
+}
+
+/// Remove what a failed first run made. The marker stays when anything could not be removed, so
+/// the next start tries again.
+fn undo(dir: &Path, key_store: &dyn KeyStore, entry: Option<&StoreId>) {
+    let mut removed = true;
+    if let Some(store_id) = entry {
+        removed &= key_store.delete(store_id).is_ok();
+    }
+    for name in MADE_BY_A_FIRST_RUN {
+        removed &= remove_if_present(&dir.join(name)).is_ok();
+    }
+    if removed {
+        let _ = remove_if_present(&dir.join(CREATING_FILE));
+    }
+}
+
+/// A first run stopped before the owner saw the recovery key: remove what it made (D26).
+fn clean_up_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    // The keychain entry is named by the store id, which only the slot file holds in the clear.
+    if let Ok(found) = slots::read(dir) {
+        key_store.delete(&found.store_id)?;
+    }
+    for name in MADE_BY_A_FIRST_RUN {
+        remove_if_present(&dir.join(name))?;
+    }
+    remove_durably(dir, &dir.join(CREATING_FILE))
+}
+
+/// Every later run.
+fn open(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    recovery: Recovery<'_>,
+    clock: &dyn Clock,
+    lock: StoreLock,
+) -> Result<Started, Refusal> {
+    let store_id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
+    // D27-A: a keychain that cannot be reached counts as a missing key, so the recovery key still
+    // opens the store (FR-004). Its failure has the same shape as an unreadable slot file, so the
+    // keychain is asked here, apart from the slot file.
+    let from_keychain = if key_store.get(&store_id).is_err() {
+        None
+    } else {
+        match slots::unwrap_with_keychain(dir, key_store) {
+            Ok(found) => found,
+            // A key on this computer that does not open the slot counts as lost (FR-004).
+            Err(Error::StoreKeyRejected) => None,
+            Err(e) => return Err(Refusal::Failed(e)),
+        }
+    };
+    if let Some(data_key) = from_keychain {
+        let store = open_checked(dir, &data_key, &store_id)?;
+        return Ok(Started::Opened(OpenStore { store, _lock: lock }));
+    }
+    let recovery_key = match recovery {
+        Recovery::NotGiven => return Err(Refusal::NeedsRecoveryKey),
+        Recovery::Lost => return Err(Refusal::LostBothKeys),
+        Recovery::Key(key) => key,
+    };
+    let data_key = match slots::unwrap_with_recovery(dir, recovery_key) {
+        Ok(key) => key,
+        Err(Error::StoreKeyRejected) => return Err(Refusal::WrongKey),
+        Err(e) => return Err(Refusal::Failed(e)),
+    };
+    let store = open_checked(dir, &data_key, &store_id)?;
+    // FR-004: a fresh key on this computer, so the next start needs no typing. The store is
+    // already open; if this fails the owner keeps working and is asked again next time.
+    let fresh = KeychainKey::from_bytes(rand::random());
+    let keychain_key_stored = slots::replace(
+        dir,
+        &data_key,
+        Method::Keychain,
+        fresh.expose(),
+        None,
+        clock,
+    )
+    .and_then(|()| key_store.set(&store_id, &fresh))
+    .is_ok();
+    Ok(Started::Recovered {
+        open: OpenStore { store, _lock: lock },
+        keychain_key_stored,
+    })
+}
+
+/// Open the database with the key the slot gave, then check it is the store the slot file belongs
+/// to and that this Meep can read its format.
+fn open_checked(dir: &Path, data_key: &DataKey, store_id: &StoreId) -> Result<Store, Refusal> {
+    let db_key = data_key.db_key().map_err(Refusal::Failed)?;
+    let store = Store::open(dir, &db_key).map_err(|e| match e {
+        // The slot opened, so the key is right for the slot file: this database is not its store.
+        Error::StoreKeyRejected => Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None }),
+        other => Refusal::Failed(other),
+    })?;
+    let header = store.header().map_err(Refusal::Failed)?;
+    if header.format_version > store::FORMAT_VERSION {
+        return Err(Refusal::Failed(Error::StoreTooNew));
+    }
+    if header.store_id != *store_id {
+        return Err(Refusal::Failed(Error::StoreOpenFailed {
+            cause: Cause::None,
+        }));
+    }
+    Ok(store)
+}
+
+fn make_dir(dir: &Path) -> Result<(), Error> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|e| io_failed(&e))
+}
+
+fn write_marker(path: &Path) -> Result<(), Error> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| io_failed(&e))?;
+    file.sync_all().map_err(|e| io_failed(&e))
+}
+
+/// Remove `path` and, where the platform allows it, make the removal durable before returning.
+fn remove_durably(dir: &Path, path: &Path) -> Result<(), Error> {
+    remove_if_present(path)?;
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| io_failed(&e))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn remove_if_present(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_failed(&e)),
+    }
+}
+
+/// Whether the database's log or shared-memory file is present in `dir`.
+fn has_side_file(dir: &Path) -> Result<bool, Error> {
+    Ok(exists(&dir.join("store.db-wal"))? || exists(&dir.join("store.db-shm"))?)
+}
+
+fn exists(path: &Path) -> Result<bool, Error> {
+    path.try_exists().map_err(|e| io_failed(&e))
+}
+
+fn io_failed(e: &std::io::Error) -> Error {
+    Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    }
+}

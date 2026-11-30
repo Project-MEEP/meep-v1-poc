@@ -30,6 +30,7 @@ messages! {
     StoreWrongKey => "store-wrong-key",
     StoreDamagedReadonly => "store-damaged-readonly",
     StoreUnreadable => "store-unreadable",
+    StoreVersionTooNew => "store-version-too-new",
     HistoryDoesNotVerify => "history-does-not-verify",
     BackupNotEncryptedWarning => "backup-not-encrypted-warning",
     BackupMade => "backup-made",
