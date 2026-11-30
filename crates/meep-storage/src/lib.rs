@@ -8,5 +8,6 @@ pub mod log_store;
 pub mod recovery;
 pub mod slots;
 pub mod sql;
+pub mod startup;
 pub mod store;
 pub mod test_features;
