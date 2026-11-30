@@ -20,6 +20,10 @@ rand = "0.10.4"
 subtle = "2"
 data-encoding = "2"
 tempfile = "3"
+# The stored change log: the details object as canonical JSON, and entry times (T034, PLAN-17).
+serde_json = "1"
+serde_json_canonicalizer = "0.4.1"
+time = "0.3"
 
 # SQLCipher: vendored OpenSSL on Windows, bundled elsewhere pending the macOS and Linux check (T038).
 [target.'cfg(windows)'.dependencies]
