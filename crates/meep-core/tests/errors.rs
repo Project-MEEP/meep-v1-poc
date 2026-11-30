@@ -36,6 +36,7 @@ fn ordinal(e: &Error) -> usize {
         Error::StoreExists => 13,
         Error::StoreOpenFailed { .. } => 14,
         Error::TestBuildRefused => 15,
+        Error::StoreTooNew => 16,
     }
 }
 
@@ -86,6 +87,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::StoreExists => "E-STORE-EXISTS",
         Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
         Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
+        Error::StoreTooNew => "E-STORE-TOO-NEW",
     }
 }
 
@@ -122,6 +124,7 @@ fn every_error() -> Vec<Error> {
         Error::StoreExists,
         Error::StoreOpenFailed { cause: Cause::None },
         Error::TestBuildRefused,
+        Error::StoreTooNew,
     ]
 }
 
@@ -167,6 +170,12 @@ fn store_open_failures_map_to_their_messages() {
     };
     assert_eq!(id_of(&failed), Some(MessageId::StoreUnreadable));
     assert_eq!(failed.cause(), Cause::Sqlite(14));
+    // T051, owner decision D24: a store made by a newer Meep has its own message.
+    assert_eq!(
+        id_of(&Error::StoreTooNew),
+        Some(MessageId::StoreVersionTooNew)
+    );
+    assert_eq!(Error::StoreTooNew.cause(), Cause::None);
 }
 
 #[test]
