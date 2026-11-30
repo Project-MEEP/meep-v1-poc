@@ -20,3 +20,5 @@
 ## Notes
 
 Amends the encoding in PLAN-15 (base32 replaced). Nothing is open.
+
+- **Implementation note 2026-11-30 (orchestrator, reversible until the first key is shown; T050):** the 78 digits are the key read as one big-endian 256-bit number, most significant digit first; reading back refuses a number of 2^256 or more. Spaces and hyphens may be typed between digits. The key ID is HKDF-SHA-256 of the key with no salt and the label `meep/recovery-key-id/v1`, its first 8 bytes read as a big-endian number modulo 10^8, zero-padded to 8 digits. Known-answer tests in `crates/meep-storage/tests/recovery_key.rs` fix the format.
