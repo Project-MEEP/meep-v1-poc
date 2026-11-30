@@ -31,7 +31,7 @@ Phase 0 output. Every technology choice is **Proposed** until the owner confirms
   4. **Keep the build folder path short.** The OpenSSL source tree is copied into the build folder and its longest file path inside is 70 characters; with the fixed folders Cargo adds (69 characters) the total must stay under Windows' 260-character limit, so the `target` folder path must be **121 characters or fewer**. Verified: a scratch folder with a 128-character `target` path failed with "files missing" during OpenSSL's configure step (267 characters in total), `C:\mt` passed (144), and the repository's own `<repo>\target` fits (173). **Enabling Windows long paths did not fix it**: with `LongPathsEnabled` set to 1 (on this PC, 2026-11-19) and `git config core.longpaths true`, the deep scratch build failed the same way, because the OpenSSL build tools (Perl and friends) do not opt in to long paths. The settings are harmless and stay on, but the rule is: keep the repository and its build folder at a short path, or set `CARGO_TARGET_DIR` to a short folder such as `C:\mt`.
   5. A cold build takes several minutes because OpenSSL is compiled from source; CI caches the build (PLAN-14).
 - **Windows CI:** a `windows-latest` build job (build plus unit tests) is added to the workflow and the `all-green` gate so Windows-only failures are caught. The runner image already provides Perl 5.42.0, the C++ tools and Rust; it was not run yet because the workspace does not exist.
-- **Still to confirm in the scaffold:** the macOS and Linux builds. The `keyring` per-platform backends are settled (T035, PLAN-15).
+- **Settled in the scaffold:** the macOS and Linux builds (T038, PLAN-14) and the `keyring` per-platform backends (T035, PLAN-15).
 
 ## Decisions
 
