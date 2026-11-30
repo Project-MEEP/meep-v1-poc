@@ -22,3 +22,14 @@ A passphrase-derived recovery key; a 24-word phrase encoding; a single key for e
 Both keys are full-strength random values so no password-stretching is needed. Open: `keyring` backends per platform (recovery-key presentation was closed by PLAN-29, 2026-11-20). Refines PLAN-03, PLAN-04, PLAN-05.
 
 Analysis fix (2026-11-19): key access goes through a `KeyStore` trait with `OsKeyStore` (keyring) and a test-only `InMemoryKeyStore`, so tests run on CI runners without a keychain (FOUND-07).
+
+## Spike result (T035, 2026-11-29)
+
+Checked against the sources of `keyring` 4.2.0, `keyring-core` 1.1.0 and the three platform store crates, and by `crates/meep-storage/tests/keyring_spike.rs` run by hand on Windows 11.
+
+- **Features.** `keyring` 4.2.0 is a thin layer over `keyring-core` 1.1.0. Its default feature `v1` picks one store per platform; `cli` links every store and is not needed. Meep keeps the default feature set, so no dependency changes for the backends.
+- **Windows.** `v1` uses `windows-native-keyring-store` 1.1.0: a generic credential in the Windows Credential Manager whose target name is `<user>.<service>`, holding at most 2,560 bytes (the 32-byte wrapping key fits). Verified: a synthetic secret is stored, read and deleted, and no entry is left afterwards.
+- **Windows persistence.** A `v1` entry is written with `Enterprise` persistence, which Windows also makes visible to the same user's logon sessions on other computers (a roaming profile). `Local` persistence keeps the credential on this computer. It needs `keyring_core::Entry::new_with_modifiers` with `persistence` set to `Local`, because a `v1` entry takes no modifiers. Both verified on Windows 11. Which one T048 uses is owner decision D21.
+- **macOS.** `v1` uses `apple-native-keyring-store` 1.0.2 with its `keychain` feature: a generic-password item in the legacy (login) keychain, through `security-framework`. Not run here; T046 runs it in the macOS CI job (T038).
+- **Linux and other Unix.** `v1` uses `zbus-secret-service-keyring-store` 1.0.1 with `crypto-rust`: the Secret Service over the session D-Bus. It needs a running session bus and a Secret Service provider (for example GNOME Keyring or KeePassXC). The store connects when it is created, so without them every entry fails with `NoDefaultStore`. GitHub's Linux runners have neither, which is why T046 is ignored there. The kernel keyutils store is reachable only through `cli`, so it is not used.
+- **Licenses.** All four crates are MIT OR Apache-2.0 and already in `Cargo.lock`, so `cargo deny` sees no new crate. The spike adds `keyring-core` 1.1.0 as a dev-dependency only.
