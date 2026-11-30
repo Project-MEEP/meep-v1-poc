@@ -156,6 +156,8 @@ impl Store {
     }
 
     fn create_with(dir: &Path, key: Option<&DbKey>, clock: &dyn Clock) -> Result<Store, Error> {
+        // FOUND-07 item 3, D13a: a build with a test-only feature opens nothing outside tests.
+        crate::test_features::check(&crate::test_features::BuildProfile::current())?;
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
         if exists(&dir.join(STORE_WAL_FILE))? || exists(&dir.join(STORE_SHM_FILE))? {
@@ -194,6 +196,8 @@ impl Store {
     }
 
     fn open_with(dir: &Path, key: Option<&DbKey>) -> Result<Store, Error> {
+        // FOUND-07 item 3, D13a: a build with a test-only feature opens nothing outside tests.
+        crate::test_features::check(&crate::test_features::BuildProfile::current())?;
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
         if !exists(&path)? {
