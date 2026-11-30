@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 meep-core = { path = "../meep-core", version = "0.0.0" }
 keyring = "4.2.0"
+# Windows keychain entries are written with `Local` persistence (owner D21-A, PLAN-15, T048).
+keyring-core = "1.1.0"
 chacha20poly1305 = "0.11.0"
 hkdf = "0.13.0"
 sha2 = "0.11.1"
@@ -46,7 +48,3 @@ failpoints = ["meep-core/failpoints"]
 name = "crash_child"
 path = "src/bin/crash_child.rs"
 required-features = ["failpoints"]
-
-# The keyring spike reads a credential's persistence through keyring-core (T035, PLAN-15).
-[dev-dependencies]
-keyring-core = "1.1.0"
