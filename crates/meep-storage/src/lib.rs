@@ -2,4 +2,5 @@
 #![forbid(unsafe_code)]
 
 pub mod keychain;
+pub mod log_store;
 pub mod store;

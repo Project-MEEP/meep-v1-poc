@@ -4,6 +4,7 @@
 //! with a content-free `Cause`; no error text from rusqlite or std is kept (ERR-01 item 3).
 //! There are no `From` impls and no logging here.
 
+use crate::log_store;
 use data_encoding::HEXLOWER;
 use meep_core::clock::{Clock, to_rfc3339};
 use meep_core::errors::{Cause, Error};
@@ -413,10 +414,11 @@ fn apply_key(conn: &Connection, key: &DbKey) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// Create the header table and its one row, in one transaction (data-model.md store_header).
+/// Create the header table and its one row, and the change log with its genesis entry, in one
+/// transaction (data-model.md store_header and change_log; PLAN-17, T034).
 fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
-    let created_at =
-        to_rfc3339(clock.now()).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
+    let now = clock.now();
+    let created_at = to_rfc3339(now).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
     let tx = conn.transaction().map_err(|e| open_failed(&e))?;
     tx.execute_batch(CREATE_STORE_HEADER)
         .map_err(|e| open_failed(&e))?;
@@ -430,7 +432,17 @@ fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
         ],
     )
     .map_err(|e| open_failed(&e))?;
+    log_store::create(&tx).map_err(during_create)?;
+    log_store::append(&tx, log_store::genesis(now, FORMAT_VERSION)).map_err(during_create)?;
     tx.commit().map_err(|e| open_failed(&e))
+}
+
+/// A store failure while the store is being created is reported as a failed create.
+fn during_create(e: Error) -> Error {
+    match e {
+        Error::StoreFailed { cause } => Error::StoreOpenFailed { cause },
+        other => other,
+    }
 }
 
 /// A store directory must be absolute, so a path is never read as a `file:` URI and never depends on
