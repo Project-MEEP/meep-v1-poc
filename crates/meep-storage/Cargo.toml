@@ -32,3 +32,12 @@ rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
 # Test-only features: never default, never in a release build or artifact (FOUND-07).
 plaintext-test-store = []
 in-memory-key-store = []
+# Crash hooks and the crash-test child process (PLAN-18, T031).
+failpoints = ["meep-core/failpoints"]
+
+# The crash-test child process: built only with the test-only `failpoints` feature, so a release
+# build never contains it (FOUND-07, T031).
+[[bin]]
+name = "crash_child"
+path = "src/bin/crash_child.rs"
+required-features = ["failpoints"]
