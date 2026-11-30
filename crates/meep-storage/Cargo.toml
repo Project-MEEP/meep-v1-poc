@@ -46,3 +46,7 @@ failpoints = ["meep-core/failpoints"]
 name = "crash_child"
 path = "src/bin/crash_child.rs"
 required-features = ["failpoints"]
+
+# The keyring spike reads a credential's persistence through keyring-core (T035, PLAN-15).
+[dev-dependencies]
+keyring-core = "1.1.0"
