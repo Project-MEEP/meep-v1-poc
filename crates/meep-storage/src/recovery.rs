@@ -155,13 +155,26 @@ pub struct KeyId(u64);
 impl KeyId {
     /// The form kept in the `recovery` slot: 8 digits, no space.
     pub fn stored(&self) -> String {
-        format!("{:08}", self.0)
+        // Digits built by arithmetic, not a formatting macro: SEC-05 check 5 allows no
+        // formatting macro in this crate outside the one D11 statement.
+        let mut digits = ['0'; 8];
+        let mut rest = self.0;
+        for slot in digits.iter_mut().rev() {
+            let digit = u8::try_from(rest % 10).unwrap_or(0);
+            *slot = char::from(b'0' + digit);
+            rest /= 10;
+        }
+        digits.iter().collect()
     }
 }
 
 impl fmt::Display for KeyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:04} {:04}", self.0 / 10_000, self.0 % 10_000)
+        let stored = self.stored();
+        let (first, second) = stored.split_at(4);
+        f.write_str(first)?;
+        f.write_str(" ")?;
+        f.write_str(second)
     }
 }
 
