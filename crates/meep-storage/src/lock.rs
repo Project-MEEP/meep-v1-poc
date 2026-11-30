@@ -1,0 +1,63 @@
+//! One running copy (spec 002 T047; FR-024, FR-035, PLAN-19, FOUND-04). The running Meep holds
+//! an operating-system lock on `store.lock` for the life of the process. The operating system
+//! releases it when the process ends, crash and power loss included, so there is no marker whose
+//! owner has to be guessed. Meep never reads, writes or removes anything in the file.
+//! Wiring the outcomes into start-up is T051 and T052 (`startup.rs`).
+
+use meep_core::errors::Cause;
+use meep_core::messages::MessageId;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::Path;
+
+/// The lock file inside a store directory (data-model.md file names).
+pub const LOCK_FILE: &str = "store.lock";
+
+/// The held lock. Keep it for the life of the process; dropping it, or the process ending,
+/// releases the store.
+#[derive(Debug)]
+pub struct StoreLock {
+    _file: File,
+}
+
+/// What one attempt to take the store found (PLAN-19).
+#[derive(Debug)]
+pub enum LockOutcome {
+    /// This program now holds the store.
+    Acquired(StoreLock),
+    /// Another running program holds the store.
+    Held,
+    /// Meep cannot tell whether another program holds the store, so it refuses as if one does
+    /// (FOUND-04 item 3). The cause is content-free and only for the diagnostic log.
+    CannotTell(Cause),
+}
+
+impl LockOutcome {
+    /// The owner message for a refusal: `store-already-open` for both `Held` and `CannotTell`.
+    /// No outcome asks the owner to confirm anything (FR-035). `None` when the lock was taken.
+    pub fn refusal(&self) -> Option<MessageId> {
+        match self {
+            LockOutcome::Acquired(_) => None,
+            LockOutcome::Held | LockOutcome::CannotTell(_) => Some(MessageId::StoreAlreadyOpen),
+        }
+    }
+}
+
+/// Try once, without waiting, to take the store in `dir`. Creates an empty `store.lock` when
+/// there is none, and never truncates, reads or deletes an existing one.
+pub fn acquire(dir: &Path) -> LockOutcome {
+    let opened = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE));
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) => return LockOutcome::CannotTell(Cause::Io(e.kind())),
+    };
+    match file.try_lock() {
+        Ok(()) => LockOutcome::Acquired(StoreLock { _file: file }),
+        Err(TryLockError::WouldBlock) => LockOutcome::Held,
+        Err(TryLockError::Error(e)) => LockOutcome::CannotTell(Cause::Io(e.kind())),
+    }
+}
