@@ -139,6 +139,10 @@ fn a_key_of_the_wrong_length_or_with_other_characters_is_refused() {
         RecoveryKey::parse("").unwrap_err(),
         FormatError::WrongLength { digits: 0 }
     );
+    assert_eq!(
+        RecoveryKey::parse(&format!("{SEQ_PRINTED}1")).unwrap_err(),
+        FormatError::WrongLength { digits: 92 }
+    );
     let mut lettered = SEQ_PRINTED.to_string();
     lettered.replace_range(0..1, "O");
     assert_eq!(

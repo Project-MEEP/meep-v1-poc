@@ -98,18 +98,24 @@ impl RecoveryKey {
     /// Reads a typed key. Spaces and hyphens are ignored; every group's check digit is checked
     /// before the number is read.
     pub fn parse(typed: &str) -> Result<RecoveryKey, FormatError> {
-        let mut digits = Zeroizing::new(Vec::with_capacity(PRINTED_DIGITS));
+        let mut digits = Zeroizing::new([0u8; PRINTED_DIGITS]);
+        let mut count = 0usize;
         for c in typed.chars() {
             match c {
-                '0'..='9' => digits.push(c as u8 - b'0'),
+                '0'..='9' => {
+                    // A fixed buffer never reallocates, so no unwiped copy of the key is left
+                    // behind; digits past the expected count are only counted.
+                    if let Some(slot) = digits.get_mut(count) {
+                        *slot = c as u8 - b'0';
+                    }
+                    count += 1;
+                }
                 ' ' | '-' => {}
                 _ => return Err(FormatError::NotDigits),
             }
         }
-        if digits.len() != PRINTED_DIGITS {
-            return Err(FormatError::WrongLength {
-                digits: digits.len(),
-            });
+        if count != PRINTED_DIGITS {
+            return Err(FormatError::WrongLength { digits: count });
         }
         let mistyped: Vec<usize> = digits
             .chunks(GROUP_DIGITS + 1)
