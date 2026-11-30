@@ -194,6 +194,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/check-agent-rules-sync.sh
 
+  commit-identity:
+    name: commit-identity
+    runs-on: ubuntu-latest
+    # COMMIT-ID, owner D2-A: no co-author trailer, "Generated with" line or AI session link in the
+    # commits a pull request adds or in its title and body. Only commit hashes and the PR number
+    # reach the step environment; the script fetches the title and body itself.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash .github/scripts/check-commit-identity.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   codeql:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest
@@ -255,7 +276,7 @@ jobs:
   all-green:
     name: all-green
     if: always()
-    needs: [guard, lint, deps, unit, build-windows, release-features, forbid-unsafe, ai-security-review, agent-rules, codeql, acceptance-domain, acceptance-web]
+    needs: [guard, lint, deps, unit, build-windows, release-features, forbid-unsafe, ai-security-review, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to pass
