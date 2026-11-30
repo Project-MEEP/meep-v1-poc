@@ -265,6 +265,18 @@ fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
     if !has_store_header(&conn).map_err(|e| open_failed(&e))? {
         return Err(Error::StoreKeyRejected);
     }
+    // D24: a store made by a newer Meep is refused here, on the read-only connection, so a pending
+    // log is neither applied nor removed (T051).
+    let version: i64 = sql::query_row(
+        &conn,
+        "SELECT format_version FROM store_header WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| open_failed(&e))?;
+    if version > i64::from(FORMAT_VERSION) {
+        return Err(Error::StoreTooNew);
+    }
     Ok(())
 }
 

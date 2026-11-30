@@ -126,6 +126,10 @@ pub fn start(
     recovery: Recovery<'_>,
     clock: &dyn Clock,
 ) -> Result<Started, Refusal> {
+    // FOUND-07 item 3, D13a: a build with a test-only feature changes nothing outside tests, not
+    // even the files of an unfinished first run, so the guard comes before anything else.
+    crate::test_features::check(&crate::test_features::BuildProfile::current())
+        .map_err(Refusal::Failed)?;
     make_dir(dir).map_err(Refusal::Failed)?;
     let lock = match lock::acquire(dir) {
         LockOutcome::Acquired(lock) => lock,
@@ -137,6 +141,11 @@ pub fn start(
     let has_store = exists(&dir.join(STORE_FILE)).map_err(Refusal::Failed)?;
     let has_slots = exists(&dir.join(slots::SLOTS_FILE)).map_err(Refusal::Failed)?;
     match (has_store, has_slots) {
+        // A log or shared-memory file with no database beside it was not made by this run, so it
+        // is refused before anything is written, and kept (D26).
+        (false, false) if has_side_file(dir).map_err(Refusal::Failed)? => {
+            Err(Refusal::Failed(Error::StoreExists))
+        }
         (false, false) => create(dir, key_store, clock, lock),
         (true, true) => open(dir, key_store, recovery, clock, lock),
         // A store without its slots cannot be opened by anyone, and is kept as it is (D26).
@@ -241,11 +250,18 @@ fn open(
     lock: StoreLock,
 ) -> Result<Started, Refusal> {
     let store_id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-    let from_keychain = match slots::unwrap_with_keychain(dir, key_store) {
-        Ok(found) => found,
-        // A key on this computer that does not open the slot counts as lost (FR-004).
-        Err(Error::StoreKeyRejected) => None,
-        Err(e) => return Err(Refusal::Failed(e)),
+    // D27-A: a keychain that cannot be reached counts as a missing key, so the recovery key still
+    // opens the store (FR-004). Its failure has the same shape as an unreadable slot file, so the
+    // keychain is asked here, apart from the slot file.
+    let from_keychain = if key_store.get(&store_id).is_err() {
+        None
+    } else {
+        match slots::unwrap_with_keychain(dir, key_store) {
+            Ok(found) => found,
+            // A key on this computer that does not open the slot counts as lost (FR-004).
+            Err(Error::StoreKeyRejected) => None,
+            Err(e) => return Err(Refusal::Failed(e)),
+        }
     };
     if let Some(data_key) = from_keychain {
         let store = open_checked(dir, &data_key, &store_id)?;
@@ -342,6 +358,11 @@ fn remove_if_present(path: &Path) -> Result<(), Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_failed(&e)),
     }
+}
+
+/// Whether the database's log or shared-memory file is present in `dir`.
+fn has_side_file(dir: &Path) -> Result<bool, Error> {
+    Ok(exists(&dir.join("store.db-wal"))? || exists(&dir.join("store.db-shm"))?)
 }
 
 fn exists(path: &Path) -> Result<bool, Error> {
