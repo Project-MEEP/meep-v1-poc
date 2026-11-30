@@ -152,8 +152,15 @@ fn a_second_attempt_in_the_same_program_is_refused_and_the_lock_file_stays_empty
     assert_eq!(len, 0, "the lock file holds nothing");
 
     drop(first);
-    assert!(matches!(
-        lock::acquire(dir.path()),
-        LockOutcome::Acquired(_)
-    ));
+    // Another test in this binary may be starting its child process at this moment. On Linux the
+    // child gets a copy of every open file, this lock's included, until its exec closes them, so
+    // the release can lag for a moment. Wait for it, as the hard-kill test does.
+    let start = Instant::now();
+    loop {
+        match lock::acquire(dir.path()) {
+            LockOutcome::Acquired(_) => break,
+            other => assert!(start.elapsed() < RELEASE_DEADLINE, "{other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
