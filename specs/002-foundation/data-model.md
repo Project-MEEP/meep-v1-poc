@@ -40,6 +40,8 @@ The data key (called the store key elsewhere in this document, FOUND-12) is neve
 
 The `keychain` slot's wrapping key is a random 256-bit key held in the operating-system keychain (FR-005); the `recovery` slot's wrapping key comes from the recovery key (PLAN-15, PLAN-29). Adding or replacing a slot rewraps the data key only (FOUND-12).
 
+**Where the slots live (owner, 2026-11-30, D25):** the slots are kept in `store.keys`, a JSON file beside `store.db`, not in the database. They must be read before the database key exists, and adding or replacing a slot must leave every database page unchanged (FR-055). The file holds `format_version` (1), the `store_id` (which names the keychain entry before the store is open) and one entry per slot with the fields above. `wrapped_data_key` is the 32-byte ciphertext followed by the 16-byte tag (96 hex characters), and `wrap_nonce` is 24 random bytes (48 hex characters). Each wrap's associated data is `meep/key-slot/v1`, then the 16 raw bytes of `store_id`, then the method's name, so a slot cannot be moved to another store or method. Nothing in the file is secret on its own.
+
 ### `records` (one row per record)
 
 | Field | Meaning | Rule |
