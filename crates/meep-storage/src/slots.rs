@@ -392,7 +392,11 @@ mod tests {
         let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
         let store_id = store.header().unwrap().store_id;
         drop(store);
-        let old = KeychainKey::from_bytes([0xC3; 32]);
+        // Random test keys: CodeQL flags a hard-coded value that reaches a key parameter.
+        let old_bytes: [u8; 32] = rand::random();
+        let new_bytes: [u8; 32] = rand::random();
+        assert_ne!(old_bytes, new_bytes);
+        let old = KeychainKey::from_bytes(old_bytes);
         let recovery = RecoveryKey::from_bytes([0x17; 32]);
         create(dir.path(), &store_id, &data_key, &old, &recovery, &clock()).unwrap();
         let before = read(dir.path()).unwrap();
@@ -402,7 +406,7 @@ mod tests {
             dir.path(),
             &data_key,
             Method::Keychain,
-            &[0x3C; 32],
+            &new_bytes,
             None,
             &clock(),
         )
@@ -418,10 +422,10 @@ mod tests {
         assert_ne!(new_slot.wrap_nonce, old_slot.wrap_nonce, "a fresh nonce");
         assert_ne!(new_slot.wrapped_data_key, old_slot.wrapped_data_key);
         assert_eq!(after.slot(Method::Recovery), before.slot(Method::Recovery));
-        let opened = open(&store_id, new_slot, &[0x3C; 32]).unwrap();
+        let opened = open(&store_id, new_slot, &new_bytes).unwrap();
         assert_eq!(opened.expose(), data_key.expose());
         assert!(matches!(
-            open(&store_id, new_slot, &[0xC3; 32]),
+            open(&store_id, new_slot, &old_bytes),
             Err(Error::StoreKeyRejected)
         ));
         assert!(!dir.path().join("store.keys.new").exists());
