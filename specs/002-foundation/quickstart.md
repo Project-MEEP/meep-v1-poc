@@ -28,6 +28,8 @@ cargo run -p meep-web                           # loopback server shell
 
 CI runs the same checks on every pull request; `main` merges only when `all-green` passes (ENG-02, ENG-03).
 
+Test runs that compile a test-only feature in (`cargo test --workspace`, the meep-storage `--features` runs and the crash tests) need `MEEP_ALLOW_TEST_FEATURES=1` set; without it the store refuses to create or open with `E-BUILD-TEST-FEATURES` (FOUND-07 item 3, D13).
+
 ## End-to-end validation scenarios
 
 Run each against a fresh store directory unless stated.

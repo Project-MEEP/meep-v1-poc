@@ -72,12 +72,24 @@ jobs:
           toolchain: stable
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test -p meep-storage --features plaintext-test-store
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test -p meep-storage --features in-memory-key-store
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test -p meep-storage --features failpoints
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; unit tests skipped."
 
@@ -100,6 +112,9 @@ jobs:
         run: cargo build --workspace --all-targets
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; Windows build skipped."
 
@@ -120,6 +135,9 @@ jobs:
         run: cargo build --workspace --all-targets
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; macOS build skipped."
 
