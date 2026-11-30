@@ -23,6 +23,11 @@ impl KeychainKey {
     pub fn ct_eq(&self, other: &KeychainKey) -> bool {
         self.0.as_slice().ct_eq(other.0.as_slice()).into()
     }
+
+    /// The raw bytes, for sealing and opening the keychain slot inside this crate (T149).
+    pub(crate) fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 impl fmt::Debug for KeychainKey {

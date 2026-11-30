@@ -1,0 +1,429 @@
+//! Key slots (spec 002 T149; FR-055, FOUND-12, FOUND-02 item 3, FR-004, FR-005, FR-054).
+//!
+//! The store has one random data key. Each unlock method has its own wrapped copy of it, sealed
+//! with XChaCha20-Poly1305 under that method's wrapping key with a fresh random 24-byte nonce:
+//! the `keychain` slot under a random 256-bit key held in the operating-system keychain, the
+//! `recovery` slot under the key HKDF derives from the recovery key and the store id. The slots
+//! live in `store.keys` beside `store.db`, not in the database, because they must be read before
+//! the database can be opened and because adding or replacing a slot must leave every database
+//! page unchanged (owner decision D25). The file holds only the store id, wrapped copies, nonces,
+//! key IDs and times: nothing in it is secret on its own.
+//!
+//! v1.0 exposes no operation to add or replace a method (FOUND-02 item 3). The crate-internal
+//! `replace` exists so the rewrap rule (FR-055) is tested; nothing outside this crate can call it.
+//! Opening needs only the keychain or the recovery key: no sign-in, network or account service is
+//! on the path to the data key (FR-054). Nothing here logs.
+
+use crate::keychain::{KeyStore, KeychainKey};
+use crate::keys::{DataKey, recovery_wrap_key};
+use crate::recovery::RecoveryKey;
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
+use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
+use data_encoding::HEXLOWER;
+use meep_core::clock::{Clock, to_rfc3339};
+use meep_core::errors::{Cause, Error};
+use meep_core::ids::StoreId;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::Path;
+use zeroize::Zeroizing;
+
+/// The slot file beside `store.db` (owner decision D25).
+pub const SLOTS_FILE: &str = "store.keys";
+/// The slot file's own layout version.
+pub const SLOTS_FORMAT_VERSION: u64 = 1;
+/// The first 16 bytes of every slot's associated data (owner decision D25).
+pub const SLOT_AAD_LABEL: &[u8] = b"meep/key-slot/v1";
+/// Bytes of a wrapped data key: the 32-byte ciphertext, then the 16-byte tag.
+pub const WRAPPED_LEN: usize = 48;
+/// Bytes of an XChaCha20-Poly1305 nonce.
+pub const NONCE_LEN: usize = 24;
+
+/// An unlock method (data-model.md key_slots.method). v1.0 has two (FR-055).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Keychain,
+    Recovery,
+}
+
+impl Method {
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Keychain => "keychain",
+            Method::Recovery => "recovery",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Method> {
+        match text {
+            "keychain" => Some(Method::Keychain),
+            "recovery" => Some(Method::Recovery),
+            _ => None,
+        }
+    }
+
+    fn slot_id(self) -> u64 {
+        match self {
+            Method::Keychain => 1,
+            Method::Recovery => 2,
+        }
+    }
+}
+
+/// One slot as stored (data-model.md key_slots). Nothing in it is secret on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub slot_id: u64,
+    pub method: Method,
+    pub wrapped_data_key: [u8; WRAPPED_LEN],
+    pub wrap_nonce: [u8; NONCE_LEN],
+    /// The recovery key's ID in its stored form (8 digits); `None` for the keychain slot.
+    pub key_id: Option<String>,
+    /// UTC, RFC 3339.
+    pub created_at: String,
+}
+
+/// The slot file's contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slots {
+    pub format_version: u64,
+    pub store_id: StoreId,
+    pub slots: Vec<Slot>,
+}
+
+impl Slots {
+    /// The slot for `method`, if the file has one.
+    pub fn slot(&self, method: Method) -> Option<&Slot> {
+        self.slots.iter().find(|s| s.method == method)
+    }
+}
+
+/// Write `store.keys` for a new store: the keychain slot under `keychain_key` and the recovery
+/// slot under the key derived from `recovery_key`, each with its own fresh nonce. Refuses, writing
+/// nothing, where the file already exists.
+pub fn create(
+    dir: &Path,
+    store_id: &StoreId,
+    data_key: &DataKey,
+    keychain_key: &KeychainKey,
+    recovery_key: &RecoveryKey,
+    clock: &dyn Clock,
+) -> Result<(), Error> {
+    let created_at = now(clock)?;
+    let recovery_wrap = recovery_wrap_key(recovery_key.secret(), store_id)?;
+    let slots = Slots {
+        format_version: SLOTS_FORMAT_VERSION,
+        store_id: *store_id,
+        slots: vec![
+            seal(
+                store_id,
+                Method::Keychain,
+                data_key,
+                keychain_key.expose(),
+                None,
+                &created_at,
+            )?,
+            seal(
+                store_id,
+                Method::Recovery,
+                data_key,
+                recovery_wrap.expose(),
+                Some(recovery_key.key_id().stored()),
+                &created_at,
+            )?,
+        ],
+    };
+    let bytes = encode(&slots)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let path = dir.join(SLOTS_FILE);
+    let mut file = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::StoreExists),
+        Err(e) => return Err(io_failed(&e)),
+    };
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    if let Err(e) = written {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(io_failed(&e));
+    }
+    Ok(())
+}
+
+/// Read `store.keys`. A missing file is `StoreMissing`; a file that is not a slot file, or has a
+/// newer layout than this Meep reads, is `StoreOpenFailed`.
+pub fn read(dir: &Path) -> Result<Slots, Error> {
+    let bytes = match std::fs::read(dir.join(SLOTS_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::StoreMissing),
+        Err(e) => return Err(io_failed(&e)),
+    };
+    decode(&bytes).ok_or_else(unreadable)
+}
+
+/// Unwrap the data key through the keychain slot. `Ok(None)` when the keychain holds no wrapping
+/// key for this store, so the caller can ask for the recovery key (FR-004). A wrapping key that
+/// does not open the slot is `StoreKeyRejected`.
+pub fn unwrap_with_keychain(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+) -> Result<Option<DataKey>, Error> {
+    let slots = read(dir)?;
+    let Some(keychain_key) = key_store.get(&slots.store_id)? else {
+        return Ok(None);
+    };
+    let slot = slots.slot(Method::Keychain).ok_or_else(unreadable)?;
+    open(&slots.store_id, slot, keychain_key.expose()).map(Some)
+}
+
+/// Unwrap the data key through the recovery slot. No keychain and no outside service is involved
+/// (FR-054). A key that passes every check digit but is not this store's is `StoreKeyRejected`.
+pub fn unwrap_with_recovery(dir: &Path, recovery_key: &RecoveryKey) -> Result<DataKey, Error> {
+    let slots = read(dir)?;
+    let slot = slots.slot(Method::Recovery).ok_or_else(unreadable)?;
+    let wrap = recovery_wrap_key(recovery_key.secret(), &slots.store_id)?;
+    open(&slots.store_id, slot, wrap.expose())
+}
+
+/// Rewrap the data key for `method` under `wrapping_key`, with a fresh nonce, replacing that slot
+/// in `store.keys` atomically. No database page is touched (FR-055). Crate-internal: v1.0 offers
+/// no way to add or replace a method (FOUND-02 item 3).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn replace(
+    dir: &Path,
+    data_key: &DataKey,
+    method: Method,
+    wrapping_key: &[u8; 32],
+    key_id: Option<String>,
+    clock: &dyn Clock,
+) -> Result<(), Error> {
+    let mut slots = read(dir)?;
+    let created_at = now(clock)?;
+    let fresh = seal(
+        &slots.store_id,
+        method,
+        data_key,
+        wrapping_key,
+        key_id,
+        &created_at,
+    )?;
+    slots.slots.retain(|s| s.method != method);
+    slots.slots.push(fresh);
+    slots.slots.sort_by_key(|s| s.slot_id);
+    let bytes = encode(&slots)?;
+    let path = dir.join(SLOTS_FILE);
+    let staged = dir.join("store.keys.new");
+    let written = std::fs::File::create(&staged).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&staged);
+        return Err(io_failed(&e));
+    }
+    std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))
+}
+
+/// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
+/// that binds the slot to this store and this method.
+fn seal(
+    store_id: &StoreId,
+    method: Method,
+    data_key: &DataKey,
+    wrapping_key: &[u8; 32],
+    key_id: Option<String>,
+    created_at: &str,
+) -> Result<Slot, Error> {
+    let cipher = XChaCha20Poly1305::new_from_slice(wrapping_key).map_err(|_| sealing_failed())?;
+    let nonce: [u8; NONCE_LEN] = rand::random();
+    let mut buffer = Zeroizing::new(*data_key.expose());
+    let tag = cipher
+        .encrypt_inout_detached(
+            &XNonce::from(nonce),
+            &associated_data(store_id, method),
+            buffer.as_mut_slice().into(),
+        )
+        .map_err(|_| sealing_failed())?;
+    let mut wrapped = [0u8; WRAPPED_LEN];
+    for (slot, byte) in wrapped.iter_mut().zip(buffer.iter().chain(tag.iter())) {
+        *slot = *byte;
+    }
+    Ok(Slot {
+        slot_id: method.slot_id(),
+        method,
+        wrapped_data_key: wrapped,
+        wrap_nonce: nonce,
+        key_id,
+        created_at: created_at.to_owned(),
+    })
+}
+
+/// Open one slot. The plaintext is written into a fixed buffer that is wiped when dropped.
+fn open(store_id: &StoreId, slot: &Slot, wrapping_key: &[u8; 32]) -> Result<DataKey, Error> {
+    let cipher =
+        XChaCha20Poly1305::new_from_slice(wrapping_key).map_err(|_| Error::StoreKeyRejected)?;
+    let (ciphertext, tag_bytes) = slot.wrapped_data_key.split_at(32);
+    let mut buffer = Zeroizing::new([0u8; 32]);
+    for (out, byte) in buffer.iter_mut().zip(ciphertext) {
+        *out = *byte;
+    }
+    let tag = Tag::try_from(tag_bytes).map_err(|_| unreadable())?;
+    cipher
+        .decrypt_inout_detached(
+            &XNonce::from(slot.wrap_nonce),
+            &associated_data(store_id, slot.method),
+            buffer.as_mut_slice().into(),
+            &tag,
+        )
+        .map_err(|_| Error::StoreKeyRejected)?;
+    Ok(DataKey::from_bytes(*buffer))
+}
+
+/// `meep/key-slot/v1`, the 16 raw bytes of the store id, then the method's stored name (D25).
+fn associated_data(store_id: &StoreId, method: Method) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(SLOT_AAD_LABEL.len() + 16 + 8);
+    aad.extend_from_slice(SLOT_AAD_LABEL);
+    aad.extend_from_slice(store_id.as_uuid().as_bytes());
+    aad.extend_from_slice(method.as_str().as_bytes());
+    aad
+}
+
+fn encode(slots: &Slots) -> Result<Vec<u8>, Error> {
+    let list: Vec<Value> = slots
+        .slots
+        .iter()
+        .map(|s| {
+            json!({
+                "slot_id": s.slot_id,
+                "method": s.method.as_str(),
+                "wrapped_data_key": HEXLOWER.encode(&s.wrapped_data_key),
+                "wrap_nonce": HEXLOWER.encode(&s.wrap_nonce),
+                "key_id": s.key_id,
+                "created_at": s.created_at,
+            })
+        })
+        .collect();
+    let doc = json!({
+        "format_version": slots.format_version,
+        "store_id": slots.store_id.to_string(),
+        "slots": list,
+    });
+    serde_json::to_vec_pretty(&doc).map_err(|_| sealing_failed())
+}
+
+fn decode(bytes: &[u8]) -> Option<Slots> {
+    let doc: Value = serde_json::from_slice(bytes).ok()?;
+    let format_version = doc.get("format_version")?.as_u64()?;
+    if format_version != SLOTS_FORMAT_VERSION {
+        return None;
+    }
+    let store_id: StoreId = doc.get("store_id")?.as_str()?.parse().ok()?;
+    let mut slots = Vec::new();
+    for s in doc.get("slots")?.as_array()? {
+        let method = Method::parse(s.get("method")?.as_str()?)?;
+        let key_id = match s.get("key_id")? {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            _ => return None,
+        };
+        slots.push(Slot {
+            slot_id: s.get("slot_id")?.as_u64()?,
+            method,
+            wrapped_data_key: hex_array(s.get("wrapped_data_key")?.as_str()?)?,
+            wrap_nonce: hex_array(s.get("wrap_nonce")?.as_str()?)?,
+            key_id,
+            created_at: s.get("created_at")?.as_str()?.to_owned(),
+        });
+    }
+    Some(Slots {
+        format_version,
+        store_id,
+        slots,
+    })
+}
+
+fn hex_array<const N: usize>(text: &str) -> Option<[u8; N]> {
+    HEXLOWER.decode(text.as_bytes()).ok()?.try_into().ok()
+}
+
+fn now(clock: &dyn Clock) -> Result<String, Error> {
+    to_rfc3339(clock.now()).map_err(|_| sealing_failed())
+}
+
+fn sealing_failed() -> Error {
+    Error::StoreFailed { cause: Cause::None }
+}
+
+fn unreadable() -> Error {
+    Error::StoreOpenFailed { cause: Cause::None }
+}
+
+fn io_failed(e: &std::io::Error) -> Error {
+    Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    fn clock() -> FixedClock {
+        FixedClock::new(parse_rfc3339("2026-11-30T08:00:00Z").unwrap())
+    }
+
+    /// FR-055, FOUND-12: replacing a slot rewraps the data key only. The database file is byte for
+    /// byte unchanged, the new wrapping key opens the slot with a fresh nonce, the old one no
+    /// longer does, and the other slot is untouched.
+    #[test]
+    fn replacing_a_slot_rewraps_the_data_key_and_leaves_the_database_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let old = KeychainKey::from_bytes([0xC3; 32]);
+        let recovery = RecoveryKey::from_bytes([0x17; 32]);
+        create(dir.path(), &store_id, &data_key, &old, &recovery, &clock()).unwrap();
+        let before = read(dir.path()).unwrap();
+        let db_before = std::fs::read(dir.path().join("store.db")).unwrap();
+
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &[0x3C; 32],
+            None,
+            &clock(),
+        )
+        .unwrap();
+
+        let after = read(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("store.db")).unwrap(),
+            db_before
+        );
+        let new_slot = after.slot(Method::Keychain).unwrap();
+        let old_slot = before.slot(Method::Keychain).unwrap();
+        assert_ne!(new_slot.wrap_nonce, old_slot.wrap_nonce, "a fresh nonce");
+        assert_ne!(new_slot.wrapped_data_key, old_slot.wrapped_data_key);
+        assert_eq!(after.slot(Method::Recovery), before.slot(Method::Recovery));
+        let opened = open(&store_id, new_slot, &[0x3C; 32]).unwrap();
+        assert_eq!(opened.expose(), data_key.expose());
+        assert!(matches!(
+            open(&store_id, new_slot, &[0xC3; 32]),
+            Err(Error::StoreKeyRejected)
+        ));
+        assert!(!dir.path().join("store.keys.new").exists());
+    }
+}
