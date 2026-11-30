@@ -19,10 +19,12 @@ pub const DATA_KEY: [u8; 32] = [0x5A; 32];
 pub const KEYCHAIN_KEY: [u8; 32] = [0xC3; 32];
 pub const RECOVERY_KEY: [u8; 32] = [0x17; 32];
 
-/// A key store in memory that counts its writes and can be told to refuse them.
+/// A key store in memory that counts its writes and can be told to refuse them, or to fail every
+/// read as an unreachable keychain does.
 #[derive(Default)]
 pub struct Keys {
     inner: InMemoryKeyStore,
+    pub refuse_get: Cell<bool>,
     pub refuse_set: Cell<bool>,
     pub sets: Cell<usize>,
 }
@@ -35,6 +37,9 @@ impl Keys {
 
 impl KeyStore for Keys {
     fn get(&self, store_id: &StoreId) -> Result<Option<KeychainKey>, Error> {
+        if self.refuse_get.get() {
+            return Err(Error::StoreOpenFailed { cause: Cause::None });
+        }
         self.inner.get(store_id)
     }
 
