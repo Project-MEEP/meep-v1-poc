@@ -25,7 +25,8 @@ serde_json = "1"
 serde_json_canonicalizer = "0.4.1"
 time = "0.3"
 
-# SQLCipher: vendored OpenSSL on Windows, bundled elsewhere pending the macOS and Linux check (T038).
+# SQLCipher: vendored OpenSSL on Windows; bundled elsewhere, which uses the system OpenSSL on Linux
+# and Apple CommonCrypto on macOS (T038, PLAN-14; checked by tests/cipher_build.rs).
 [target.'cfg(windows)'.dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 
