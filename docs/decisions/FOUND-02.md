@@ -14,3 +14,5 @@
 Cross-reference (2026-11-20): item 2 is amended by FOUND-11; access layers are ACCESS-02; key wrapping is FOUND-12.
 
 See FOUND-14 for owner-backup encryption from v1.1.
+
+- **Update 2026-11-30 (owner, D26; T051):** a first run writes `store.creating` before it makes anything and removes it, durably, before the recovery key is returned. A start that finds the file removes what that unfinished run made, keychain entry included, and makes the store again: the owner never saw that run's recovery key, and nothing in it is data. A store file without its `store.keys` and without the marker is not a first run; it is kept as it is and refused with `store-unreadable`.
