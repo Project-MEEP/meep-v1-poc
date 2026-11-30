@@ -4,6 +4,7 @@
 - **Status:** Confirmed (owner, 2026-11-20, as proposed in the plan for spec 002)
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 002)
+- **Update 2026-11-29 (owner, D21-A):** on Windows, `OsKeyStore` writes the keychain slot's wrapping key as a generic credential with `Local` persistence, not the `Enterprise` persistence that `keyring` 4.2.0's `v1` store uses by default, so the credential never roams to the owner's logon sessions on other computers (FR-005: the key stays on the owner's machine). This makes `keyring-core` a direct dependency of `meep-storage`; it adds no new crate to `Cargo.lock`. The T035 spike confirmed both settings on Windows; T048 implements this.
 
 ## Decision
 

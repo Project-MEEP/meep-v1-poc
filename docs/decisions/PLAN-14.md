@@ -4,6 +4,7 @@
 - **Status:** Confirmed (owner, 2026-11-20, as proposed in the plan for spec 002)
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 002)
+- **Update 2026-11-29 (owner, D22 accepted):** SQLCipher's crypto provider may differ by platform, as `libsqlite3-sys` selects it when `OPENSSL_DIR` is not set: vendored OpenSSL on Windows, Apple CommonCrypto on macOS, and the system `libcrypto` on Linux. The choice is reversible by changing the `rusqlite` feature. Not yet verified: whether a store written with one provider opens with another.
 
 ## Decision
 
