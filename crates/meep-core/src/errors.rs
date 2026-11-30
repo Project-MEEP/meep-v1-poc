@@ -71,6 +71,9 @@ pub enum Error {
     StoreOpenFailed {
         cause: Cause,
     },
+    /// A test-only cargo feature is compiled in outside a test run, so no store is created or
+    /// opened (FOUND-07 item 3, D13). A build error, shown with `internal-error`.
+    TestBuildRefused,
 }
 
 impl fmt::Display for Error {
@@ -117,7 +120,8 @@ impl Error {
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
-            | Error::StoreExists => (
+            | Error::StoreExists
+            | Error::TestBuildRefused => (
                 MessageId::InternalError,
                 vec![("code", self.diagnostic_code().to_string())],
             ),
@@ -155,6 +159,7 @@ impl Error {
             Error::StoreMissing => "E-STORE-MISSING",
             Error::StoreExists => "E-STORE-EXISTS",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
+            Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
         }
     }
 
@@ -175,7 +180,8 @@ impl Error {
             | Error::StoreKeyRejected
             | Error::StoreMissing
             | Error::StoreExists
-            | Error::StoreOpenFailed { .. } => None,
+            | Error::StoreOpenFailed { .. }
+            | Error::TestBuildRefused => None,
         }
     }
 
@@ -196,7 +202,8 @@ impl Error {
             | Error::RecordKeyDestroyed
             | Error::StoreKeyRejected
             | Error::StoreMissing
-            | Error::StoreExists => Cause::None,
+            | Error::StoreExists
+            | Error::TestBuildRefused => Cause::None,
         }
     }
 }
