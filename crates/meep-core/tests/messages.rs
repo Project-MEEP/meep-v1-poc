@@ -47,7 +47,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         );
         assert!(seen.insert(id), "duplicate {id}");
     }
-    assert_eq!(MessageId::ALL.len(), 31);
+    assert_eq!(MessageId::ALL.len(), 36);
 }
 
 #[test]
@@ -135,5 +135,28 @@ fn the_owner_approved_record_texts_are_exact() {
     assert_eq!(
         c["internal-error"],
         "Something went wrong inside Meep. If this keeps happening, report this code: { $code }"
+    );
+}
+
+/// Owner-approved wording (D29, 2026-11-30; T146). Exact; do not reword.
+#[test]
+fn the_owner_approved_recovery_and_delete_texts_are_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["store-recovered-new-key"],
+        "Your data is open. Meep has stored a new key on this computer, so next time it opens without your recovery key."
+    );
+    assert_eq!(
+        c["store-recovered-key-not-stored"],
+        "Your data is open, but Meep could not store a new key on this computer. You will be asked for your recovery key next time."
+    );
+    assert_eq!(
+        c["recovery-key-group-mistyped"],
+        "Group { $group } of your recovery key has a typing mistake. Check that group and try again."
+    );
+    assert_eq!(c["recovery-key-id"], "Recovery key ID: { $key_id }");
+    assert_eq!(
+        c["record-delete-backups-note"],
+        "Backups you made before this deletion still contain this item until you delete those backups."
     );
 }

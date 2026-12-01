@@ -1,0 +1,85 @@
+//! The Fluent loader gives the catalog text for every foundation message (spec 002 T115; R10,
+//! PLAN-08, PLAN-26).
+
+// ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use meep_core::messages::{MessageId, OwnerMessage};
+use meep_web::i18n::render;
+use std::collections::BTreeMap;
+
+const CATALOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en/foundation.ftl");
+
+/// A value for every named value a foundation message uses.
+const VALUES: [(&str, &str); 7] = [
+    ("seq", "42"),
+    ("time", "2026-11-30 09:15"),
+    ("problems", "the file is cut short"),
+    ("unreadable", "2 records"),
+    ("code", "E-KIND-EXISTS"),
+    ("group", "7"),
+    ("key_id", "1234 5678"),
+];
+
+/// The catalog's `id = text` lines (every foundation message is a single line).
+fn catalog() -> BTreeMap<String, String> {
+    std::fs::read_to_string(CATALOG)
+        .expect("catalog file")
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (id, text) = l.split_once(" = ").expect("`id = text` line");
+            (id.to_string(), text.to_string())
+        })
+        .collect()
+}
+
+fn with_values(id: MessageId) -> OwnerMessage {
+    OwnerMessage {
+        id,
+        args: VALUES.iter().map(|(n, v)| (*n, (*v).to_string())).collect(),
+    }
+}
+
+/// Every message renders as its catalog text, with each named value put in its place.
+#[test]
+fn every_foundation_message_renders_as_its_catalog_text() {
+    let c = catalog();
+    for id in MessageId::ALL {
+        let mut expected = c[id.as_str()].clone();
+        for (name, value) in VALUES {
+            expected = expected.replace(&["{ $", name, " }"].concat(), value);
+        }
+        assert_eq!(render(&with_values(*id)), Some(expected), "{}", id.as_str());
+    }
+}
+
+/// The owner-specified text is rendered exactly, with no direction marks around values.
+#[test]
+fn rendered_text_is_exact_and_has_no_direction_marks() {
+    let none = |id| OwnerMessage {
+        id,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&none(MessageId::StoreAlreadyOpen)).unwrap(),
+        "Meep may already be open. If it isn't, restart your computer and try again."
+    );
+    let code = OwnerMessage {
+        id: MessageId::InternalError,
+        args: vec![("code", "E-STORE-TOO-NEW".to_string())],
+    };
+    let text = render(&code).unwrap();
+    assert_eq!(
+        text,
+        "Something went wrong inside Meep. If this keeps happening, report this code: E-STORE-TOO-NEW"
+    );
+    for id in MessageId::ALL {
+        let text = render(&with_values(*id)).unwrap();
+        assert!(
+            !text.contains(['\u{2068}', '\u{2069}']),
+            "{} has direction marks",
+            id.as_str()
+        );
+    }
+}
