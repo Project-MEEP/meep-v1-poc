@@ -12,9 +12,8 @@ static_loader! {
     static LOCALES = {
         locales: "./locales",
         fallback_language: "en",
-        // The text is also written to standard error, so values are not wrapped in Unicode
-        // direction marks. v1.0 is English only (PLAN-08).
-        customise: |bundle| bundle.set_use_isolating(false),
+        // Isolation stays on, the library default: every value is wrapped in Unicode direction
+        // isolation marks (SEC-05 item 5, Confirmed). v1.0 is English only (PLAN-08).
     };
 }
 
