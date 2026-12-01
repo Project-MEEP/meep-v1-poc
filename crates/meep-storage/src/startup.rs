@@ -82,6 +82,30 @@ pub enum Started {
     },
 }
 
+impl Started {
+    /// The owner message for how the store was opened, if any (PLAN-26). `Created`'s message goes
+    /// with the one-time display of the recovery key, which the shell's first-run page shows
+    /// (owner decision D28-C).
+    pub fn message(&self) -> Option<OwnerMessage> {
+        let id = match self {
+            Started::Created { .. } => MessageId::StoreCreatedRecoveryKey,
+            Started::Opened(_) => return None,
+            Started::Recovered {
+                keychain_key_stored: true,
+                ..
+            } => MessageId::StoreRecoveredNewKey,
+            Started::Recovered {
+                keychain_key_stored: false,
+                ..
+            } => MessageId::StoreRecoveredKeyNotStored,
+        };
+        Some(OwnerMessage {
+            id,
+            args: Vec::new(),
+        })
+    }
+}
+
 /// Why the store was not opened. No refusal carries anything from the store (FR-003).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -279,18 +303,23 @@ fn open(
     };
     let store = open_checked(dir, &data_key, &store_id)?;
     // FR-004: a fresh key on this computer, so the next start needs no typing. The store is
-    // already open; if this fails the owner keeps working and is asked again next time.
+    // already open; if this fails the owner keeps working and is asked again next time. The key
+    // is stored first and the slot rewrapped only after that, so a keychain that cannot take the
+    // key leaves the slot as it was, and the key it already holds still opens the store (D27-A).
     let fresh = KeychainKey::from_bytes(rand::random());
-    let keychain_key_stored = slots::replace(
-        dir,
-        &data_key,
-        Method::Keychain,
-        fresh.expose(),
-        None,
-        clock,
-    )
-    .and_then(|()| key_store.set(&store_id, &fresh))
-    .is_ok();
+    let keychain_key_stored = key_store
+        .set(&store_id, &fresh)
+        .and_then(|()| {
+            slots::replace(
+                dir,
+                &data_key,
+                Method::Keychain,
+                fresh.expose(),
+                None,
+                clock,
+            )
+        })
+        .is_ok();
     Ok(Started::Recovered {
         open: OpenStore { store, _lock: lock },
         keychain_key_stored,
