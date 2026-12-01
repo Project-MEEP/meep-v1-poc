@@ -302,9 +302,12 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-      # Given/When/Then tests from the AT list; wired up once the first feature lands.
+      # Given/When/Then tests (spec 002 T053 onward). The steps use the test-only in-memory key store.
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test -p meep-acceptance --test acceptance --no-fail-fast
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; domain acceptance skipped."
 
