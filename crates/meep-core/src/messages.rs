@@ -54,6 +54,11 @@ messages! {
     RecordUnreadable => "record-unreadable",
     RecordDeleted => "record-deleted",
     InternalError => "internal-error",
+    StoreRecoveredNewKey => "store-recovered-new-key",
+    StoreRecoveredKeyNotStored => "store-recovered-key-not-stored",
+    RecoveryKeyGroupMistyped => "recovery-key-group-mistyped",
+    RecoveryKeyId => "recovery-key-id",
+    RecordDeleteBackupsNote => "record-delete-backups-note",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.
