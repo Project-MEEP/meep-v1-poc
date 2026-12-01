@@ -41,22 +41,29 @@ fn with_values(id: MessageId) -> OwnerMessage {
     }
 }
 
-/// Every message renders as its catalog text, with each named value put in its place.
+/// First strong isolate and pop directional isolate: Fluent wraps every named value in them, so
+/// right-to-left text in a value cannot reorder the words around it (SEC-05 item 5).
+const FSI: &str = "\u{2068}";
+const PDI: &str = "\u{2069}";
+
+/// Every message renders as its catalog text, with each named value put in its place inside
+/// direction isolation marks.
 #[test]
 fn every_foundation_message_renders_as_its_catalog_text() {
     let c = catalog();
     for id in MessageId::ALL {
         let mut expected = c[id.as_str()].clone();
         for (name, value) in VALUES {
-            expected = expected.replace(&["{ $", name, " }"].concat(), value);
+            expected = expected.replace(&["{ $", name, " }"].concat(), &[FSI, value, PDI].concat());
         }
         assert_eq!(render(&with_values(*id)), Some(expected), "{}", id.as_str());
     }
 }
 
-/// The owner-specified text is rendered exactly, with no direction marks around values.
+/// The owner-specified text is rendered exactly, and isolation stays on: each named value gets
+/// one pair of marks, and a message without values gets none (SEC-05 item 5).
 #[test]
-fn rendered_text_is_exact_and_has_no_direction_marks() {
+fn rendered_text_is_exact_and_values_are_isolated() {
     let none = |id| OwnerMessage {
         id,
         args: Vec::new(),
@@ -69,17 +76,15 @@ fn rendered_text_is_exact_and_has_no_direction_marks() {
         id: MessageId::InternalError,
         args: vec![("code", "E-STORE-TOO-NEW".to_string())],
     };
-    let text = render(&code).unwrap();
     assert_eq!(
-        text,
-        "Something went wrong inside Meep. If this keeps happening, report this code: E-STORE-TOO-NEW"
+        render(&code).unwrap(),
+        "Something went wrong inside Meep. If this keeps happening, report this code: \u{2068}E-STORE-TOO-NEW\u{2069}"
     );
+    let c = catalog();
     for id in MessageId::ALL {
         let text = render(&with_values(*id)).unwrap();
-        assert!(
-            !text.contains(['\u{2068}', '\u{2069}']),
-            "{} has direction marks",
-            id.as_str()
-        );
+        let values = c[id.as_str()].matches("{ $").count();
+        assert_eq!(text.matches(FSI).count(), values, "{}", id.as_str());
+        assert_eq!(text.matches(PDI).count(), values, "{}", id.as_str());
     }
 }
