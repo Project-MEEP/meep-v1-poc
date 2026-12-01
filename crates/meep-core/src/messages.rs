@@ -59,6 +59,7 @@ messages! {
     RecoveryKeyGroupMistyped => "recovery-key-group-mistyped",
     RecoveryKeyId => "recovery-key-id",
     RecordDeleteBackupsNote => "record-delete-backups-note",
+    RecoveryKeyNotValid => "recovery-key-not-valid",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

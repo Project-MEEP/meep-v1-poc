@@ -7,6 +7,7 @@
 //! logs or prints key bytes, and no operation replaces a recovery key (FOUND-02 item 3).
 
 use hkdf::Hkdf;
+use meep_core::messages::{MessageId, OwnerMessage};
 use sha2::Sha256;
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -52,6 +53,29 @@ pub enum FormatError {
     MistypedGroups(Vec<usize>),
     /// Every check digit passes, but the number does not fit in 256 bits.
     OutOfRange,
+}
+
+impl FormatError {
+    /// The owner messages for this mistake (FR-056): one `recovery-key-group-mistyped` line per
+    /// mistyped group, in group order (owner decision D39-A), and `recovery-key-not-valid` for
+    /// text that is not a recovery key at all (D38-B).
+    pub fn messages(&self) -> Vec<OwnerMessage> {
+        match self {
+            FormatError::MistypedGroups(groups) => groups
+                .iter()
+                .map(|group| OwnerMessage {
+                    id: MessageId::RecoveryKeyGroupMistyped,
+                    args: vec![("group", group.to_string())],
+                })
+                .collect(),
+            FormatError::NotDigits | FormatError::WrongLength { .. } | FormatError::OutOfRange => {
+                vec![OwnerMessage {
+                    id: MessageId::RecoveryKeyNotValid,
+                    args: Vec::new(),
+                }]
+            }
+        }
+    }
 }
 
 /// The recovery key. It is wiped when dropped, cannot be copied, cloned or serialized, and its
@@ -159,6 +183,14 @@ impl fmt::Debug for RecoveryKey {
 pub struct KeyId(u64);
 
 impl KeyId {
+    /// The key ID from its stored form (8 digits, no space), or `None` for anything else.
+    pub fn from_stored(stored: &str) -> Option<KeyId> {
+        if stored.len() != 8 || !stored.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        stored.parse().ok().map(KeyId)
+    }
+
     /// The form kept in the `recovery` slot: 8 digits, no space.
     pub fn stored(&self) -> String {
         // Digits built by arithmetic, not a formatting macro: SEC-05 check 5 allows no
