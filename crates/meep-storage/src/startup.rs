@@ -143,6 +143,21 @@ impl Refusal {
     }
 }
 
+/// The messages of a recovery prompt: `lead`, which says why the recovery key is asked for (a
+/// refusal's message, or a typed key's `FormatError::messages`), then one `recovery-key-id` line
+/// per recovery slot, so the key ID is listed at every recovery prompt (FR-056, T152, owner
+/// decision D37-A). It reads `store.keys` only, takes no lock and changes nothing. Showing the
+/// prompt is the shell's.
+pub fn recovery_prompt(dir: &Path, lead: Vec<OwnerMessage>) -> Result<Vec<OwnerMessage>, Refusal> {
+    let ids = slots::recovery_key_ids(dir).map_err(Refusal::Failed)?;
+    let mut messages = lead;
+    messages.extend(ids.iter().map(|id| OwnerMessage {
+        id: MessageId::RecoveryKeyId,
+        args: vec![("key_id", id.to_string())],
+    }));
+    Ok(messages)
+}
+
 /// Take the store in `dir`: create it on first run, open it on every later run.
 pub fn start(
     dir: &Path,

@@ -37,3 +37,4 @@ store-recovered-key-not-stored = Your data is open, but Meep could not store a n
 recovery-key-group-mistyped = Group { $group } of your recovery key has a typing mistake. Check that group and try again.
 recovery-key-id = Recovery key ID: { $key_id }
 record-delete-backups-note = Backups you made before this deletion still contain this item until you delete those backups.
+recovery-key-not-valid = That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again.
