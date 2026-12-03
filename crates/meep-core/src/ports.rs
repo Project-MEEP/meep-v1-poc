@@ -6,36 +6,12 @@
 use crate::address::Address;
 use crate::detail::{DetailKey, DetailValue};
 use crate::errors::Error;
-use crate::ids::{AccountId, RecordId};
+use crate::ids::RecordId;
 use std::ops::Range;
 use time::OffsetDateTime;
 
-/// Where a record came from (data-model.md records.provenance, PLAN-24).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Provenance {
-    Entered,
-    Imported,
-    Restored,
-}
-
-/// The standard outer wrapper of every record (FR-006). Meep claims no authority over the
-/// content, so `authority` is always `none`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Envelope {
-    pub id: RecordId,
-    pub account_id: AccountId,
-    pub address: Address,
-    pub provenance: Provenance,
-    pub created_at: OffsetDateTime,
-    pub updated_at: OffsetDateTime,
-}
-
-impl Envelope {
-    /// The statement that Meep claims no authority over the record (FR-006).
-    pub fn authority(&self) -> &'static str {
-        "none"
-    }
-}
+/// The record envelope and its provenance live in `envelope` (T060); features keep this path.
+pub use crate::envelope::{Envelope, Provenance};
 
 /// A record as read back: its envelope and its decrypted content.
 #[derive(Debug, Clone, PartialEq, Eq)]
