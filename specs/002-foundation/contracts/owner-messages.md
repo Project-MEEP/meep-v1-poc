@@ -40,10 +40,13 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `recovery-key-group-mistyped` | A group of a typed recovery key fails its check digit (FR-056, PLAN-29) | "Group {group} of your recovery key has a typing mistake. Check that group and try again." |
 | `recovery-key-id` | Shown at every recovery prompt (FR-056, PLAN-29) | "Recovery key ID: {key_id}" |
 | `record-delete-backups-note` | The delete confirmation (FR-010, CHK009) | "Backups you made before this deletion still contain this item until you delete those backups." |
+| `recovery-key-not-valid` | Typed text is not a recovery key: other characters, the wrong number of digits, or a number too large (FR-056, PLAN-29) | "That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again." |
 
 The five rows from `record-changed` to `internal-error` were added on the owner's instruction (2026-11-21): the four record messages, and one generic message with a diagnostic code (`E-KIND-EXISTS`, `E-KIND-UNKNOWN`, `E-DETAIL-REFUSED`; registry in diagnostic-codes.md) in place of wording for each programmer error. The wording of `record-changed`, `record-not-found`, `record-deleted` and `internal-error` was approved by the owner on 2026-11-22 and is exact (tests assert it). `record-unreadable` is still draft wording. `record-changed` is shown with the owner's typed input still on screen (VAL-01), so they can copy it before reloading.
 
-The last five rows were added on the owner's instruction (2026-11-30, D29, T146), with the wording approved by the owner and exact (tests assert it). Where each is shown: `store-recovered-new-key` and `store-recovered-key-not-stored` with a recovery open (`Started::message`); `recovery-key-group-mistyped` and `recovery-key-id` at the recovery prompt (T151, T152); `record-delete-backups-note` in the delete confirmation (spec 001).
+The five rows from `store-recovered-new-key` to `record-delete-backups-note` were added on the owner's instruction (2026-11-30, D29, T146), with the wording approved by the owner and exact (tests assert it). Where each is shown: `store-recovered-new-key` and `store-recovered-key-not-stored` with a recovery open (`Started::message`); `recovery-key-group-mistyped` and `recovery-key-id` at the recovery prompt (T151, T152); `record-delete-backups-note` in the delete confirmation (spec 001).
+
+The last row, `recovery-key-not-valid`, was added on the owner's instruction (2026-12-01, D38-B), with the wording approved by the owner and exact (tests assert it). It is shown at the recovery prompt (T151, T152) for typed text that is not a recovery key; a mistyped group gets `recovery-key-group-mistyped` instead, one line per group (D39-A).
 
 ## Planned messages
 

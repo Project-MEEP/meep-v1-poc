@@ -16,7 +16,7 @@
 
 use crate::keychain::{KeyStore, KeychainKey};
 use crate::keys::{DataKey, recovery_wrap_key};
-use crate::recovery::RecoveryKey;
+use crate::recovery::{KeyId, RecoveryKey};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use data_encoding::HEXLOWER;
@@ -178,6 +178,23 @@ fn newer_layout(bytes: &[u8]) -> bool {
         .ok()
         .and_then(|doc| doc.get("format_version")?.as_u64())
         .is_some_and(|version| version > SLOTS_FORMAT_VERSION)
+}
+
+/// The key ID of every `recovery` slot, in slot order, read without any key (FR-056, owner
+/// decision D37-A). v1.0 has one; listing them all lets an owner holding several printed keys
+/// find the one that fits. A recovery slot without a readable key ID makes the file unreadable.
+pub fn recovery_key_ids(dir: &Path) -> Result<Vec<KeyId>, Error> {
+    read(dir)?
+        .slots
+        .iter()
+        .filter(|s| s.method == Method::Recovery)
+        .map(|s| {
+            s.key_id
+                .as_deref()
+                .and_then(KeyId::from_stored)
+                .ok_or_else(unreadable)
+        })
+        .collect()
 }
 
 /// Unwrap the data key through the keychain slot. `Ok(None)` when the keychain holds no wrapping

@@ -47,7 +47,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         );
         assert!(seen.insert(id), "duplicate {id}");
     }
-    assert_eq!(MessageId::ALL.len(), 36);
+    assert_eq!(MessageId::ALL.len(), 37);
 }
 
 #[test]
@@ -158,5 +158,15 @@ fn the_owner_approved_recovery_and_delete_texts_are_exact() {
     assert_eq!(
         c["record-delete-backups-note"],
         "Backups you made before this deletion still contain this item until you delete those backups."
+    );
+}
+
+/// Owner-approved wording (D38-B, 2026-12-01; T151, T152). Exact; do not reword.
+#[test]
+fn the_owner_approved_recovery_key_not_valid_text_is_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["recovery-key-not-valid"],
+        "That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again."
     );
 }
