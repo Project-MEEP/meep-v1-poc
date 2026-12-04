@@ -5,6 +5,7 @@ pub mod keychain;
 pub mod keys;
 pub mod lock;
 pub mod log_store;
+pub mod records;
 pub mod recovery;
 pub mod slots;
 pub mod sql;
