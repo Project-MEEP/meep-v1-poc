@@ -4,12 +4,19 @@
 set -u
 fail=0
 
+# A check that cannot run fails, never passes (PL-56): outside a git working tree, or when a git or
+# grep command errors, the guard says so and fails instead of printing "guard: clean".
+git rev-parse --is-inside-work-tree > /dev/null 2>&1 \
+  || { echo "FAIL: not inside a git working tree, so the guard cannot read the tracked files"; exit 1; }
+git ls-files -z > /dev/null || { echo "FAIL: git ls-files failed, so the guard cannot read the tracked files"; exit 1; }
+
 # Tracked names, exactly as stored: read NUL-delimited, so Git never quotes a name. A name with a
 # line break would be split below, so it fails here instead.
 if [ "$(git ls-files -z | tr -cd '\n' | wc -c)" -ne 0 ]; then
   echo "FAIL: a tracked file name contains a line break, so the checks below cannot read it"; fail=1
 fi
 files=$(git ls-files -z | tr '\000' '\n')
+[ -n "$files" ] || { echo "FAIL: git listed no tracked files, so the guard cannot run"; exit 1; }
 
 # 1. Real-data folder must never be tracked
 if printf '%s\n' "$files" | grep -E '^data/' >/dev/null; then
@@ -50,13 +57,20 @@ trap 'rm -rf "$work"' EXIT
 # Blobs that hold a NUL byte anywhere (not only in the first 8000 bytes, which is all that `git grep -I`
 # looks at).
 # `git grep --cached` does not search symlink entries, so their blobs (the link targets) are read here too.
-nul_blobs=$({ git grep --cached -a -l -z -P '\x00' | tr '\000' '\n'
-  git ls-files -s -z | tr '\000' '\n' | sed -n "s/^120000 [0-9a-f]* 0"$'\t'"//p"; })
+nul_list=$(git grep --cached -a -l -z -P '\x00' | tr '\000' '\n'; exit "${PIPESTATUS[0]}")
+rc=$?
+[ "$rc" -le 1 ] || { echo "FAIL: git grep failed (exit $rc), so the guard cannot find the blobs that hold NUL bytes"; exit 1; }
+links=$(git ls-files -s -z | tr '\000' '\n' | sed -n "s/^120000 [0-9a-f]* 0"$'\t'"//p"; exit "${PIPESTATUS[0]}") \
+  || { echo "FAIL: git ls-files failed, so the guard cannot read the symlink entries"; exit 1; }
+nul_blobs=$nul_list$'\n'$links
 k=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   k=$((k + 1))
-  git cat-file blob ":0:$f" > "$work/blob" 2>/dev/null || continue
+  git cat-file blob ":0:$f" > "$work/blob" 2>/dev/null || {
+    echo "FAIL: could not read the staged copy of a tracked file that holds NUL bytes, so checks 3 to 5 cannot read it:"
+    printf '%s\n' "$f"; fail=1; continue
+  }
   printf '%s' "$f" > "$work/name$k"
   tr -d '\000' < "$work/blob" > "$work/text$k.0"
   enc=$(utf16_kind "$work/blob")
@@ -67,13 +81,16 @@ done <<< "$nul_blobs"
 
 # scan ERE [-i]: one record per hit, "name NUL line NUL match LF", from every blob as it is and
 # from the extra readings of blobs that hold NUL bytes.
+# A git grep or grep that fails (exit 2 or more) leaves the file scan-failed in $work, and the guard fails.
 scan() {
-  git -c grep.column=false -c grep.patternType=extended grep --cached --no-color -z -n -o -a ${2:-} -e "$1"
+  local rc=0
+  git -c grep.column=false -c grep.patternType=extended grep --cached --no-color -z -n -o -a ${2:-} -e "$1" || rc=$?
+  [ "$rc" -le 1 ] || : > "$work/scan-failed"
   local t k
   for t in "$work"/text*; do
     [ -e "$t" ] || continue
     k=${t##*/text}; k=${k%.*}
-    grep -naEo ${2:-} -e "$1" -- "$t" | while IFS= read -r hit; do
+    { grep -naEo ${2:-} -e "$1" -- "$t" || [ "$?" -le 1 ] || : > "$work/scan-failed"; } | while IFS= read -r hit; do
       printf '%s\0%s\0%s\n' "$(cat "$work/name$k")" "${hit%%:*}" "${hit#*:}"
     done
   done
@@ -154,6 +171,10 @@ if [ -n "${PR_TEXT:-}" ]; then
   if [ -n "$prpaths" ]; then
     echo "FAIL: local user path in the pull request title or body:"; echo "$prpaths"; fail=1
   fi
+fi
+
+if [ -e "$work/scan-failed" ]; then
+  echo "FAIL: git grep or grep failed, so checks 3 to 5 did not read every file"; fail=1
 fi
 
 [ "$fail" -eq 0 ] && echo "guard: clean"
