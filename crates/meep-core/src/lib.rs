@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod address;
+pub mod alias;
 pub mod change_log;
 pub mod clock;
 pub mod detail;
