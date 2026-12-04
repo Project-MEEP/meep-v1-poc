@@ -118,6 +118,13 @@ jobs:
         env:
           # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
           MEEP_ALLOW_TEST_FEATURES: "1"
+      - if: hashFiles('Cargo.toml') != ''
+        # FOUND-07, PL-56: the release-feature check on a platform Meep ships on.
+        shell: bash
+        run: bash .github/scripts/check-release-features.sh
+        env:
+          # Git Bash puts its own Perl first; the vendored OpenSSL build needs Strawberry Perl (DEV-SETUP).
+          OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl.exe
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; Windows build skipped."
 
@@ -144,6 +151,10 @@ jobs:
         env:
           # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
           MEEP_ALLOW_TEST_FEATURES: "1"
+      - if: hashFiles('Cargo.toml') != ''
+        # FOUND-07, PL-56: the release-feature check on a platform Meep ships on.
+        shell: bash
+        run: bash .github/scripts/check-release-features.sh
       - if: hashFiles('Cargo.toml') == ''
         run: echo "No Cargo.toml yet; macOS build skipped."
 
