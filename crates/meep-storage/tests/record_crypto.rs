@@ -18,10 +18,20 @@ use meep_storage::records::{
     WRAPPED_KEY_LEN, WrappedRecordKey, open_content, seal_content, unwrap_key, wrap_key,
 };
 
-/// Synthetic inputs only.
+/// Synthetic inputs only. The test keys are drawn at random once per run, so no key is written in
+/// the source (CodeQL `rust/hard-coded-cryptographic-value`).
 const CONTENT: &[u8] = b"Synthetic record content, used only by these tests.";
-const KEY_BYTES: [u8; 32] = [7u8; 32];
-const SUBKEY_BYTES: [u8; 32] = [9u8; 32];
+static TEST_KEYS: std::sync::OnceLock<([u8; 32], [u8; 32])> = std::sync::OnceLock::new();
+
+/// The record key's bytes, the same for the whole run.
+fn key_bytes() -> [u8; 32] {
+    TEST_KEYS.get_or_init(|| (rand::random(), rand::random())).0
+}
+
+/// The record-wrap subkey's bytes, the same for the whole run.
+fn subkey_bytes() -> [u8; 32] {
+    TEST_KEYS.get_or_init(|| (rand::random(), rand::random())).1
+}
 
 fn wrap_subkey() -> Subkey {
     DataKey::from_bytes(std::array::from_fn(|i| i as u8))
@@ -74,16 +84,16 @@ fn the_labels_and_sizes_are_the_chosen_ones() {
 /// the record id as associated data, and holds the record key.
 #[test]
 fn a_wrapped_key_is_bound_to_its_record_id() {
-    let subkey = Subkey::from_bytes(SUBKEY_BYTES);
-    let wrapped = wrap_key(&subkey, &record_id(), &RecordKey::from_bytes(KEY_BYTES)).unwrap();
+    let subkey = Subkey::from_bytes(subkey_bytes());
+    let wrapped = wrap_key(&subkey, &record_id(), &RecordKey::from_bytes(key_bytes())).unwrap();
     let aad = [RECORD_KEY_AAD_LABEL, record_id().as_uuid().as_bytes()].concat();
     let opened = open_directly(
-        &SUBKEY_BYTES,
+        &subkey_bytes(),
         wrapped.wrap_nonce,
         &aad,
         &wrapped.wrapped_key,
     );
-    assert_eq!(opened, KEY_BYTES);
+    assert_eq!(opened, key_bytes());
 }
 
 /// D44, D45: content opens under the record key with `meep/record-content/v1`, the 16 raw bytes of
@@ -91,7 +101,7 @@ fn a_wrapped_key_is_bound_to_its_record_id() {
 /// length plus the tag, and the content does not appear in it.
 #[test]
 fn content_is_sealed_with_the_records_own_key_bound_to_id_and_address() {
-    let key = RecordKey::from_bytes(KEY_BYTES);
+    let key = RecordKey::from_bytes(key_bytes());
     let sealed = seal_content(&key, &record_id(), &address(), CONTENT).unwrap();
     assert_eq!(sealed.content_ct.len(), CONTENT.len() + TAG_LEN);
     assert!(
@@ -107,7 +117,7 @@ fn content_is_sealed_with_the_records_own_key_bound_to_id_and_address() {
         address().as_str().as_bytes(),
     ]
     .concat();
-    let opened = open_directly(&KEY_BYTES, sealed.content_nonce, &aad, &sealed.content_ct);
+    let opened = open_directly(&key_bytes(), sealed.content_nonce, &aad, &sealed.content_ct);
     assert_eq!(opened, CONTENT);
 }
 
@@ -220,7 +230,7 @@ fn keys_and_nonces_are_fresh() {
             assert!(!a.ct_eq(b), "two records got the same key");
         }
     }
-    let key = RecordKey::from_bytes(KEY_BYTES);
+    let key = RecordKey::from_bytes(key_bytes());
     let first = seal_content(&key, &record_id(), &address(), CONTENT).unwrap();
     let second = seal_content(&key, &record_id(), &address(), CONTENT).unwrap();
     assert_ne!(first.content_nonce, second.content_nonce);
@@ -235,7 +245,7 @@ fn keys_and_nonces_are_fresh() {
 #[test]
 fn a_record_key_is_redacted() {
     assert_eq!(
-        format!("{:?}", RecordKey::from_bytes(KEY_BYTES)),
+        format!("{:?}", RecordKey::from_bytes(key_bytes())),
         "RecordKey(<redacted>)"
     );
 }
