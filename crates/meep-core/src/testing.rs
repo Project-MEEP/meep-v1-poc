@@ -216,6 +216,8 @@ impl State {
                 if stored.envelope.updated_at != expected_updated_at {
                     return Err(Error::Stale);
                 }
+                // Every update checks the stored address, as the record store does (FOUND-13).
+                self.registry.check_address(&stored.envelope.address)?;
                 self.registry.check_events(&events)?;
                 let alias = stored.alias.clone();
                 let address = stored.envelope.address.clone();

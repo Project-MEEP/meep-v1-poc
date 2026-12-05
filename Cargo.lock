@@ -1768,6 +1768,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "meep-core",
+ "proptest",
  "rand",
  "rusqlite",
  "serde_json",

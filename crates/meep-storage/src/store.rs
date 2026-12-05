@@ -5,6 +5,7 @@
 //! There are no `From` impls and no logging here.
 
 use crate::log_store;
+use crate::records;
 use crate::sql;
 use data_encoding::HEXLOWER;
 use meep_core::clock::{Clock, to_rfc3339};
@@ -120,6 +121,11 @@ impl Store {
     #[cfg(feature = "plaintext-test-store")]
     pub fn open_plaintext(dir: &Path) -> Result<Store, Error> {
         Store::open_with(dir, None)
+    }
+
+    /// The connection, for the record store's transactions (T062).
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     /// The store header row.
@@ -425,8 +431,9 @@ fn apply_key(conn: &Connection, key: &DbKey) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// Create the header table and its one row, and the change log with its genesis entry, in one
-/// transaction (data-model.md store_header and change_log; PLAN-17, T034).
+/// Create the header table and its one row, the change log with its genesis entry, and the empty
+/// `records` and `record_keys` tables, in one transaction (data-model.md store_header, change_log,
+/// records and record_keys; PLAN-17, T034, T062).
 fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
     let now = clock.now();
     let created_at = to_rfc3339(now).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
@@ -444,6 +451,7 @@ fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
     )
     .map_err(|e| open_failed(&e))?;
     log_store::create(&tx).map_err(during_create)?;
+    records::create(&tx).map_err(during_create)?;
     log_store::append(&tx, log_store::genesis(now, FORMAT_VERSION)).map_err(during_create)?;
     tx.commit().map_err(|e| open_failed(&e))
 }

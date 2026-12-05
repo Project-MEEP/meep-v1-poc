@@ -51,3 +51,23 @@ where
 {
     conn.query_row(sql, params, f)
 }
+
+/// Run a query with bound parameters and map every row with `f`, in the order the query gives.
+pub fn query_rows<T, P, F>(
+    conn: &Connection,
+    sql: &'static str,
+    params: P,
+    mut f: F,
+) -> rusqlite::Result<Vec<T>>
+where
+    P: Params,
+    F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
+{
+    let mut statement = conn.prepare(sql)?;
+    let mut rows = statement.query(params)?;
+    let mut mapped = Vec::new();
+    while let Some(row) = rows.next()? {
+        mapped.push(f(row)?);
+    }
+    Ok(mapped)
+}
