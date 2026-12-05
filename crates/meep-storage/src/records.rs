@@ -347,7 +347,9 @@ impl Records {
             registry: Mutex::new(Registry::new()),
             access,
             left_out: AtomicU64::new(0),
-            checkpoint_owed: AtomicBool::new(false),
+            // A store opened again may hold a log whose delete was never folded in (a crash after
+            // the commit), so a writable store owes a checkpoint before its first write (D56-A).
+            checkpoint_owed: AtomicBool::new(access == Access::ReadWrite),
             checkpoints_failed: AtomicU64::new(0),
             _lock: lock,
         })
@@ -383,20 +385,25 @@ impl Records {
     }
 
     /// Fold and truncate the write-ahead log after a delete. One that cannot finish is owed and
-    /// counted, never a failure of the committed change (D56-A).
+    /// counted, never a failure of the committed change (D56-A). The crash tests stop or fail
+    /// here, after the commit (T067).
     fn checkpoint(&self, conn: &Connection) {
-        let done = shred::checkpoint(conn).is_ok();
-        self.checkpoint_owed.store(!done, Ordering::Relaxed);
-        if !done {
-            self.checkpoints_failed.fetch_add(1, Ordering::Relaxed);
-        }
+        let done = shred::failpoint("delete.checkpoint").is_ok() && shred::checkpoint(conn).is_ok();
+        self.owe_checkpoint(!done);
     }
 
     /// Before each write, retry a checkpoint that is owed (D56-A). When the store closes, SQLite's
     /// own checkpoint folds the log in.
     fn settle(&self, conn: &Connection) {
         if self.checkpoint_owed.load(Ordering::Relaxed) {
-            self.checkpoint(conn);
+            self.owe_checkpoint(shred::checkpoint(conn).is_err());
+        }
+    }
+
+    fn owe_checkpoint(&self, owed: bool) {
+        self.checkpoint_owed.store(owed, Ordering::Relaxed);
+        if owed {
+            self.checkpoints_failed.fetch_add(1, Ordering::Relaxed);
         }
     }
 

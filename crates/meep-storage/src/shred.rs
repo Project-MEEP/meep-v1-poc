@@ -49,7 +49,6 @@ pub(crate) fn shred(tx: &Transaction<'_>, id: &RecordId) -> Result<(), Error> {
 /// Fold the write-ahead log into the store file and truncate it, without waiting for readers.
 /// `Err` when it could not finish; the busy timeout is put back either way.
 pub(crate) fn checkpoint(conn: &Connection) -> Result<(), Error> {
-    failpoint("delete.checkpoint")?;
     conn.busy_timeout(Duration::ZERO)
         .map_err(|e| store_failed(&e))?;
     let blocked = sql::query_row(conn, CHECKPOINT, [], |r| r.get::<_, i64>(0));

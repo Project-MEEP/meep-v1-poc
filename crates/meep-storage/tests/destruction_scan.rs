@@ -171,4 +171,47 @@ mod plaintext {
             assert!(!found.anywhere(), "{found:?}");
         }
     }
+
+    /// D56-A, FR-010: a checkpoint still owed when the record store goes away (a crash after the
+    /// commit, or a close while another connection holds the log) is owed again by the next record
+    /// store opened on the same store, and is done before its first write.
+    #[test]
+    fn a_checkpoint_owed_when_the_store_closed_is_done_before_the_first_write_after_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let (records, wrap) = plaintext(dir.path());
+        let saved = records
+            .save(NOTES, content(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = Connection::open(dir.path().join(support::STORE_FILE)).unwrap();
+        let needles = needles(&conn, &wrap, saved.id);
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        let reader = Connection::open(dir.path().join(support::STORE_FILE)).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM records;")
+            .unwrap();
+        records.delete(saved.id, vec![]).unwrap();
+        assert_eq!(records.checkpoints_failed(), 1);
+        // Another connection is still open, so closing the record store folds nothing in.
+        drop(records);
+        reader.execute_batch("COMMIT;").unwrap();
+        assert!(needles.iter().any(|n| scan(dir.path(), n).anywhere()));
+        let reopened = super::records(
+            Store::open_plaintext(dir.path()).unwrap(),
+            Subkey::from_bytes(wrap),
+        );
+        reopened
+            .save(
+                NOTES,
+                b"after reopening".to_vec(),
+                Provenance::Entered,
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(reopened.checkpoints_failed(), 0);
+        for needle in &needles {
+            let found = scan(dir.path(), needle);
+            assert!(!found.anywhere(), "{found:?}");
+        }
+    }
 }
