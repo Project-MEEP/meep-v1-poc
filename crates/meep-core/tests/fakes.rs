@@ -192,6 +192,23 @@ fn the_log_is_append_only_and_holds_no_content() {
 }
 
 #[test]
+fn the_alias_and_the_update_entry_match_the_real_store() {
+    // The fake draws its aliases from the curated `Alias` (D41, D42) and logs `record_updated`
+    // with the address only, as the real store does (D52-A).
+    let (s, _) = store();
+    let e = save(&s, b"x");
+    s.update(e.id, e.updated_at, b"y".to_vec(), vec![]).unwrap();
+    let log = s.read_log(0..100);
+    let alias = log[0].record_alias.clone().unwrap();
+    assert!(
+        meep_core::alias::Alias::from_stored(&alias).is_some(),
+        "{alias}"
+    );
+    assert_eq!(log[1].kind.as_str(), "record_updated");
+    assert_eq!(log[1].details, [DetailValue::Address(e.address.clone())]);
+}
+
+#[test]
 fn a_delete_entry_carries_only_the_date() {
     let (s, _) = store();
     let e = save(&s, b"x");

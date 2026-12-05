@@ -2,14 +2,17 @@
 //! specs 001 and 010 can be built and tested before the real store lands. They follow the same
 //! rules as the real store: an envelope on every record, addresses checked, stale updates
 //! refused, delete destroys the key, an append-only log with registered kinds and no content,
-//! read-only mode, and all-or-nothing writes and batches. They are test aids only: nothing is
-//! encrypted, the log has no hash chain (that is the real store's, `change_log.rs`), and the
-//! alias source is not the curated one of FR-048. Never in a release build (FOUND-07).
+//! read-only mode, and all-or-nothing writes and batches. Kinds and addresses are checked by the
+//! same `Registry` the real store uses, and aliases come from the same `Alias` (D41, D42, D47-A).
+//! They are test aids only: nothing is encrypted and the log has no hash chain (that is the real
+//! store's, `change_log.rs`). Never in a release build (FOUND-07).
 
 use crate::address::Address;
+use crate::alias::Alias;
+use crate::change_log::Registry;
 use crate::clock::Clock;
 use crate::detail::{DetailKey, DetailValue};
-use crate::errors::{AddressReason, Error};
+use crate::errors::Error;
 use crate::fragment::Snapshot;
 use crate::ids::{AccountId, RecordId};
 use crate::ports::{
@@ -22,24 +25,6 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use time::{Duration, OffsetDateTime, Time, UtcOffset};
 use uuid::Uuid;
-
-/// The foundation's own kinds and the detail keys each may carry (contracts/change-log-entry.md).
-const FOUNDATION_KINDS: &[(&str, &[DetailKey])] = &[
-    ("store_created", &[DetailKey::FormatVersion]),
-    ("record_created", &[DetailKey::Address]),
-    (
-        "record_updated",
-        &[DetailKey::Address, DetailKey::ChangedParts],
-    ),
-    ("record_deleted", &[]),
-    ("backup_made", &[DetailKey::AsOf, DetailKey::RecordCount]),
-    ("restored_from_rescue_backup", &[DetailKey::Date]),
-    ("restored_from_backup", &[DetailKey::Date]),
-    ("notice_dismissed", &[DetailKey::NoticeId]),
-];
-
-/// Letters and digits that cannot spell words or look like names (a stand-in for PLAN-28).
-const ALIAS_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ23456789";
 
 #[derive(Clone)]
 struct Stored {
@@ -54,9 +39,7 @@ struct State {
     records: BTreeMap<RecordId, Stored>,
     keys: BTreeMap<RecordId, [u8; 32]>,
     destroyed: BTreeSet<RecordId>,
-    kinds: BTreeMap<String, BTreeSet<DetailKey>>,
-    /// Registered addresses, lowercased for the ASCII case-insensitive comparison (R16).
-    addresses: BTreeSet<String>,
+    registry: Registry,
     log: Vec<LogEntryView>,
     read_only: bool,
 }
@@ -70,10 +53,6 @@ pub struct FakeStore {
 
 impl FakeStore {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        let kinds = FOUNDATION_KINDS
-            .iter()
-            .map(|(k, d)| ((*k).to_string(), d.iter().copied().collect()))
-            .collect();
         Self {
             clock,
             state: Mutex::new(State {
@@ -81,8 +60,7 @@ impl FakeStore {
                 records: BTreeMap::new(),
                 keys: BTreeMap::new(),
                 destroyed: BTreeSet::new(),
-                kinds,
-                addresses: BTreeSet::new(),
+                registry: Registry::new(),
                 log: Vec::new(),
                 read_only: false,
             }),
@@ -164,44 +142,6 @@ impl FakeStore {
 }
 
 impl State {
-    fn check_registered(&self, address: &Address) -> Result<(), Error> {
-        if self
-            .addresses
-            .contains(&address.as_str().to_ascii_lowercase())
-        {
-            Ok(())
-        } else {
-            Err(Error::AddressInvalid {
-                reason: AddressReason::Unregistered,
-            })
-        }
-    }
-
-    fn validate_events(&self, events: &[Event]) -> Result<(), Error> {
-        for event in events {
-            self.validate_details(&event.kind, &event.details)?;
-        }
-        Ok(())
-    }
-
-    fn validate_details(&self, kind: &EventKind, details: &[DetailValue]) -> Result<(), Error> {
-        let allowed = self.kinds.get(kind.as_str()).ok_or(Error::UnknownKind)?;
-        for value in details {
-            if let DetailValue::Address(address) = value {
-                self.check_registered(address)?;
-            }
-            let key = value.key();
-            if !allowed.contains(&key) {
-                return Err(Error::DetailRefused { key });
-            }
-            // A value that would not survive its own stored round trip is refused (e.g. empty or over-long ChangedParts).
-            if !key.accepts(&value.to_stored()) {
-                return Err(Error::DetailRefused { key });
-            }
-        }
-        Ok(())
-    }
-
     fn push(
         &mut self,
         ts: OffsetDateTime,
@@ -236,8 +176,8 @@ impl State {
                 events,
             } => {
                 let address = Address::parse(&address)?;
-                self.check_registered(&address)?;
-                self.validate_events(&events)?;
+                self.registry.check_address(&address)?;
+                self.registry.check_events(&events)?;
                 let id = RecordId::new();
                 let alias = new_alias();
                 let envelope = Envelope {
@@ -276,11 +216,18 @@ impl State {
                 if stored.envelope.updated_at != expected_updated_at {
                     return Err(Error::Stale);
                 }
-                self.validate_events(&events)?;
+                self.registry.check_events(&events)?;
                 let alias = stored.alias.clone();
-                // Strictly later than before, so two updates in one instant still conflict.
+                let address = stored.envelope.address.clone();
+                // Strictly later than before, so two updates in one instant still conflict (D50-A).
                 let updated_at = now.max(stored.envelope.updated_at + Duration::nanoseconds(1));
-                self.push(now, Some(&alias), "record_updated", Vec::new());
+                // The foundation's entry carries the address only (D52-A).
+                self.push(
+                    now,
+                    Some(&alias),
+                    "record_updated",
+                    vec![DetailValue::Address(address)],
+                );
                 self.push_events(now, &alias, events);
                 let stored = self.records.get_mut(&id).ok_or(Error::NotFound)?;
                 stored.content = content;
@@ -289,7 +236,7 @@ impl State {
             }
             Change::Delete { id, events } => {
                 let stored = self.records.get(&id).ok_or(Error::NotFound)?;
-                self.validate_events(&events)?;
+                self.registry.check_events(&events)?;
                 let alias = stored.alias.clone();
                 let last = stored.envelope.clone();
                 // Only the date is kept for a deletion (R8, FR-048).
@@ -313,12 +260,7 @@ fn new_key() -> [u8; 32] {
 }
 
 fn new_alias() -> String {
-    Uuid::new_v4()
-        .as_bytes()
-        .iter()
-        .take(8)
-        .map(|b| char::from(ALIAS_ALPHABET[usize::from(*b) % ALIAS_ALPHABET.len()]))
-        .collect()
+    Alias::new().as_str().to_string()
 }
 
 impl RecordStore for FakeStore {
@@ -384,28 +326,11 @@ impl RecordStore for FakeStore {
 
 impl ChangeLog for FakeStore {
     fn register_address(&self, address: Address) -> Result<(), Error> {
-        let mut state = self.lock();
-        if !state
-            .addresses
-            .insert(address.as_str().to_ascii_lowercase())
-        {
-            return Err(Error::AddressInvalid {
-                reason: AddressReason::AlreadyRegistered,
-            });
-        }
-        Ok(())
+        self.lock().registry.register_address(&address)
     }
 
     fn register_kind(&self, kind: EventKind, allowed_details: &[DetailKey]) -> Result<(), Error> {
-        let mut state = self.lock();
-        if state.kinds.contains_key(kind.as_str()) {
-            return Err(Error::KindExists);
-        }
-        state.kinds.insert(
-            kind.as_str().to_string(),
-            allowed_details.iter().copied().collect(),
-        );
-        Ok(())
+        self.lock().registry.register_kind(&kind, allowed_details)
     }
 
     fn verify(&self) -> Result<u64, Error> {
@@ -441,7 +366,7 @@ impl FoundationLog for FakeStore {
         if state.read_only {
             return Err(Error::StoreReadOnly);
         }
-        state.validate_details(&kind, &details)?;
+        state.registry.check_details(&kind, &details)?;
         let alias = record
             .and_then(|id| state.records.get(&id))
             .map(|r| r.alias.clone());

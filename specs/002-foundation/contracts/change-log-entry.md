@@ -39,7 +39,7 @@ Each registered detail key has exactly one value type. Code builds details from 
 |---|---|---|
 | `store_created` | Genesis entry when a store is created | `format_version` |
 | `record_created` | After a save | `address` |
-| `record_updated` | After an update | `address`, `changed_parts` (role and position only, supplied by the feature) |
+| `record_updated` | After an update | `address`. The foundation writes only the address; a feature that reports which parts changed sends `changed_parts` (role and position only) in its own event (owner decision D52-A, 2026-12-04) |
 | `record_deleted` | After a delete | none (only the date and the record alias, R8, FR-048) |
 | `backup_made` | After a verified backup | `as_of`, `record_count` |
 | `restored_from_rescue_backup` | First normal entry of a store restored from a rescue backup | `date` (FOUND-03) |
