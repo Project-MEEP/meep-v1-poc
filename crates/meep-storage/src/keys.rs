@@ -6,11 +6,17 @@
 //! data key comes from (a key slot unwrapped by the keychain or recovery wrapping key) is not
 //! this module's concern: `slots.rs` (T149) and `recovery.rs` (T050) unwrap it and hand it here.
 //!
+//! A purpose value (T068, FR-012) is HMAC-SHA-256 of the feature's input under a purpose subkey,
+//! HKDF-SHA-256 of the record's own key with the label `meep/purpose/<purpose>`. It is tied to that
+//! record's key, so it means nothing once the key is destroyed, and the input cannot be read back.
+//!
 //! Every secret is wiped when dropped, cannot be copied, cloned, printed or serialized, and its
 //! `Debug` output never shows the bytes. Nothing here logs.
 
+use crate::records::RecordKey;
 use crate::store::DbKey;
 use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use sha2::Sha256;
@@ -24,6 +30,8 @@ pub const DB_KEY_LABEL: &[u8] = b"meep/db-key/v1";
 pub const RECORD_WRAP_LABEL: &[u8] = b"meep/record-wrap/v1";
 /// HKDF label for the key that unwraps the data key in the recovery slot.
 pub const RECOVERY_WRAP_LABEL: &[u8] = b"meep/recovery-wrap/v1";
+/// The start of a purpose subkey's HKDF label; the purpose follows (data-model.md key hierarchy).
+pub const PURPOSE_LABEL: &[u8] = b"meep/purpose/";
 
 /// The store's 256-bit data key (FOUND-12).
 pub struct DataKey(Zeroizing<[u8; 32]>);
@@ -102,6 +110,25 @@ pub fn recovery_wrap_key(recovery_secret: &[u8; 32], store_id: &StoreId) -> Resu
         recovery_secret.as_slice(),
         RECOVERY_WRAP_LABEL,
     )
+}
+
+/// The purpose value for `purpose` and `input` under `record_key` (T068, FR-012, PLAN-15):
+/// HMAC-SHA-256 of `input` under HKDF-SHA-256 of the record key, no salt, label
+/// `meep/purpose/<purpose>`. The purpose is the whole rest of the label, so two purposes never
+/// share a subkey. The subkey is wiped when this returns; nothing is kept.
+pub fn purpose_value(
+    record_key: &RecordKey,
+    purpose: &str,
+    input: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let mut label = Vec::with_capacity(PURPOSE_LABEL.len() + purpose.len());
+    label.extend_from_slice(PURPOSE_LABEL);
+    label.extend_from_slice(purpose.as_bytes());
+    let subkey = derive(None, record_key.expose(), &label)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(subkey.expose())
+        .map_err(|_| Error::StoreFailed { cause: Cause::None })?;
+    mac.update(input);
+    Ok(mac.finalize().into_bytes().to_vec())
 }
 
 /// HKDF-SHA-256 to 32 bytes. Expanding 32 bytes cannot fail; if the library ever says otherwise

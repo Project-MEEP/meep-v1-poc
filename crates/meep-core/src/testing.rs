@@ -1,7 +1,7 @@
 //! In-memory fakes of the three ports (T021, BUILD-01, FOUND-01), behind the `testing` feature so
 //! specs 001 and 010 can be built and tested before the real store lands. They follow the same
 //! rules as the real store: an envelope on every record, addresses checked, stale updates
-//! refused, delete destroys the key, an append-only log with registered kinds and no content,
+//! refused, delete destroys the key and keeps nothing about the record (D55-A), an append-only log with registered kinds and no content,
 //! read-only mode, and all-or-nothing writes and batches. Kinds and addresses are checked by the
 //! same `Registry` the real store uses, and aliases come from the same `Alias` (D41, D42, D47-A).
 //! They are test aids only: nothing is encrypted and the log has no hash chain (that is the real
@@ -20,7 +20,7 @@ use crate::ports::{
     LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use time::{Duration, OffsetDateTime, Time, UtcOffset};
@@ -38,7 +38,6 @@ struct State {
     account_id: AccountId,
     records: BTreeMap<RecordId, Stored>,
     keys: BTreeMap<RecordId, [u8; 32]>,
-    destroyed: BTreeSet<RecordId>,
     registry: Registry,
     log: Vec<LogEntryView>,
     read_only: bool,
@@ -59,7 +58,6 @@ impl FakeStore {
                 account_id: AccountId::new(),
                 records: BTreeMap::new(),
                 keys: BTreeMap::new(),
-                destroyed: BTreeSet::new(),
                 registry: Registry::new(),
                 log: Vec::new(),
                 read_only: false,
@@ -245,9 +243,10 @@ impl State {
                 let date_only = now.replace_time(Time::MIDNIGHT);
                 self.push(date_only, Some(&alias), "record_deleted", Vec::new());
                 self.push_events(date_only, &alias, events);
+                // Nothing is kept about a deleted record: every later call for it is `NotFound`
+                // (D55-A).
                 self.records.remove(&id);
                 self.keys.remove(&id);
-                self.destroyed.insert(id);
                 Ok(last)
             }
         }
@@ -387,7 +386,8 @@ impl KeyCustody for FakeStore {
     ) -> Result<Vec<u8>, Error> {
         let state = self.lock();
         let Some(key) = state.keys.get(&record) else {
-            return Err(if state.destroyed.contains(&record) {
+            // The key alone was destroyed (restore) while the record is still there (D55-A).
+            return Err(if state.records.contains_key(&record) {
                 Error::RecordKeyDestroyed
             } else {
                 Error::NotFound
@@ -406,10 +406,8 @@ impl KeyCustody for FakeStore {
         if state.read_only {
             return Err(Error::StoreReadOnly);
         }
-        if state.keys.remove(&record).is_some() {
-            state.destroyed.insert(record);
-            Ok(())
-        } else if state.destroyed.contains(&record) {
+        state.keys.remove(&record);
+        if state.records.contains_key(&record) {
             Ok(())
         } else {
             Err(Error::NotFound)
