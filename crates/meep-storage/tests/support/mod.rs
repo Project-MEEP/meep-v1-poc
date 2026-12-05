@@ -39,6 +39,52 @@ pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// A second, raw connection to the encrypted store in `dir` made under the data key `data_key`.
+/// The test derives the database key itself (HKDF-SHA-256, label `meep/db-key/v1`), so it checks
+/// the stored rows without any crate-only access (T065, T067).
+pub fn keyed(dir: &std::path::Path, data_key: &[u8; 32]) -> rusqlite::Connection {
+    // Random, then overwritten: no constant ever reaches a key parameter (PL-57).
+    let mut db_key: [u8; 32] = rand::random();
+    hkdf::Hkdf::<sha2::Sha256>::new(None, data_key)
+        .expand(meep_storage::keys::DB_KEY_LABEL, &mut db_key)
+        .expect("derive the database key");
+    let conn = rusqlite::Connection::open(dir.join(STORE_FILE)).expect("open the store file");
+    let hex = data_encoding::HEXLOWER.encode(&db_key);
+    conn.execute_batch(&format!(
+        "PRAGMA key = \"x'{hex}'\"; PRAGMA cipher_compatibility = 4;"
+    ))
+    .expect("key the raw connection");
+    conn
+}
+
+/// Record `id`'s own key, unwrapped by the test from its stored `wrapped_key` and `wrap_nonce`
+/// under the record-wrapping subkey `wrap` (data-model.md record_keys; D44), so a test can look
+/// for the key's bytes (T065) or recompute a purpose value (T066).
+pub fn unwrap_record_key(
+    wrap: &[u8; 32],
+    id: meep_core::ids::RecordId,
+    wrapped: &[u8],
+    nonce: &[u8],
+) -> Vec<u8> {
+    use chacha20poly1305::aead::{AeadInOut, KeyInit};
+    use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
+    let cipher = XChaCha20Poly1305::new_from_slice(wrap).expect("a 32-byte subkey");
+    let mut aad = meep_storage::records::RECORD_KEY_AAD_LABEL.to_vec();
+    aad.extend_from_slice(id.as_uuid().as_bytes());
+    let (body, tag) = wrapped.split_at(32);
+    let mut key = body.to_vec();
+    let nonce: [u8; 24] = nonce.try_into().expect("a 24-byte nonce");
+    cipher
+        .decrypt_inout_detached(
+            &XNonce::from(nonce),
+            &aad,
+            key.as_mut_slice().into(),
+            &Tag::try_from(tag).expect("a 16-byte tag"),
+        )
+        .expect("the stored key unwraps");
+    key
+}
+
 /// Exit codes of `crash_child` (see `src/bin/crash_child.rs`).
 pub mod child_exit {
     pub const OK: i32 = 0;

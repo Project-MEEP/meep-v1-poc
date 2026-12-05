@@ -139,10 +139,12 @@ fn delete_makes_the_content_unreadable_and_destroys_the_key() {
     s.purpose_value(e.id, "fingerprint", b"x").unwrap();
     s.delete(e.id, vec![]).unwrap();
     assert_eq!(s.read(e.id).unwrap_err(), Error::NotFound);
+    // Nothing is kept about a deleted record, as in the real store (D55-A).
     assert_eq!(
         s.purpose_value(e.id, "fingerprint", b"x"),
-        Err(Error::RecordKeyDestroyed)
+        Err(Error::NotFound)
     );
+    assert_eq!(s.destroy_record_key(e.id), Err(Error::NotFound));
     assert!(!s.holds_bytes(b"secret-sentinel"));
 }
 
@@ -152,6 +154,17 @@ fn a_destroyed_key_without_a_delete_makes_the_record_unreadable() {
     let e = save(&s, b"content");
     s.destroy_record_key(e.id).unwrap();
     assert_eq!(s.read(e.id).unwrap_err(), Error::Unreadable { id: e.id });
+    assert_eq!(
+        s.purpose_value(e.id, "fingerprint", b"x"),
+        Err(Error::RecordKeyDestroyed)
+    );
+    // Destroying it again is not an error; the record still deletes (D55-A).
+    s.destroy_record_key(e.id).unwrap();
+    s.delete(e.id, vec![]).unwrap();
+    assert_eq!(
+        s.purpose_value(e.id, "fingerprint", b"x"),
+        Err(Error::NotFound)
+    );
 }
 
 #[test]
