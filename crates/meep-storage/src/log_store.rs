@@ -161,7 +161,7 @@ fn outcome_text(outcome: Outcome) -> &'static str {
     }
 }
 
-fn store_failed(e: &rusqlite::Error) -> Error {
+pub(crate) fn store_failed(e: &rusqlite::Error) -> Error {
     let cause = match e {
         rusqlite::Error::SqliteFailure(err, _) => Cause::Sqlite(err.extended_code),
         _ => Cause::None,

@@ -16,8 +16,9 @@
 //! are message IDs (PLAN-26).
 
 use crate::keychain::{KeyStore, KeychainKey};
-use crate::keys::DataKey;
+use crate::keys::{DataKey, Subkey};
 use crate::lock::{self, LockOutcome, StoreLock};
+use crate::records::{Access, Records};
 use crate::recovery::RecoveryKey;
 use crate::slots::{self, Method};
 use crate::store::{self, Store};
@@ -26,6 +27,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Present only while a first run is being made (owner decision D26).
 pub const CREATING_FILE: &str = "store.creating";
@@ -52,15 +54,36 @@ pub enum Recovery<'a> {
     Lost,
 }
 
-/// An open store and the lock that keeps it this program's for as long as it is held (FR-024).
+/// An open store, its record-wrapping subkey, and the lock that keeps it this program's for as
+/// long as it is held (FR-024).
 pub struct OpenStore {
     store: Store,
-    _lock: StoreLock,
+    record_wrap: Subkey,
+    lock: StoreLock,
 }
 
 impl OpenStore {
+    fn new(store: Store, data_key: &DataKey, lock: StoreLock) -> Result<OpenStore, Error> {
+        Ok(OpenStore {
+            store,
+            record_wrap: data_key.record_wrap_subkey()?,
+            lock,
+        })
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The record store over this store (T062). It keeps the lock for as long as it lives.
+    pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
+        Records::with_lock(
+            self.store,
+            self.record_wrap,
+            clock,
+            Access::ReadWrite,
+            Some(self.lock),
+        )
     }
 }
 
@@ -222,11 +245,8 @@ fn create(
         // treats this run as unfinished (D26).
         remove_durably(dir, &marker).map(|()| store)
     });
-    match made {
-        Ok(store) => Ok(Started::Created {
-            open: OpenStore { store, _lock: lock },
-            recovery_key,
-        }),
+    match made.and_then(|store| OpenStore::new(store, &data_key, lock)) {
+        Ok(open) => Ok(Started::Created { open, recovery_key }),
         Err(e) => {
             undo(dir, key_store, entry.as_ref());
             Err(Refusal::Failed(e))
@@ -304,7 +324,8 @@ fn open(
     };
     if let Some(data_key) = from_keychain {
         let store = open_checked(dir, &data_key, &store_id)?;
-        return Ok(Started::Opened(OpenStore { store, _lock: lock }));
+        let open = OpenStore::new(store, &data_key, lock).map_err(Refusal::Failed)?;
+        return Ok(Started::Opened(open));
     }
     let recovery_key = match recovery {
         Recovery::NotGiven => return Err(Refusal::NeedsRecoveryKey),
@@ -317,6 +338,7 @@ fn open(
         Err(e) => return Err(Refusal::Failed(e)),
     };
     let store = open_checked(dir, &data_key, &store_id)?;
+    let open = OpenStore::new(store, &data_key, lock).map_err(Refusal::Failed)?;
     // FR-004: a fresh key on this computer, so the next start needs no typing. The store is
     // already open; if this fails the owner keeps working and is asked again next time. The key
     // is stored first and the slot rewrapped only after that, so a keychain that cannot take the
@@ -336,7 +358,7 @@ fn open(
         })
         .is_ok();
     Ok(Started::Recovered {
-        open: OpenStore { store, _lock: lock },
+        open,
         keychain_key_stored,
     })
 }

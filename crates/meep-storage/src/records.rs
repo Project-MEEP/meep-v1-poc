@@ -1,5 +1,5 @@
-//! Per-record keys and record content encryption (spec 002 T061, and T062's sealing; FR-009,
-//! PLAN-15). data-model.md `record_keys` and `records.content_ct`, `records.content_nonce`.
+//! Per-record keys, record content encryption and the record store (spec 002 T061 and T062;
+//! FR-006, FR-009, FR-015, PLAN-15). data-model.md `records` and `record_keys`.
 //!
 //! Every record has its own random 256-bit key. The key is wrapped with XChaCha20-Poly1305 under
 //! the record-wrapping subkey (`DataKey::record_wrap_subkey`), with associated data that binds it
@@ -7,17 +7,38 @@
 //! content is sealed with XChaCha20-Poly1305 under the record key, with associated data that binds
 //! the record id and the address as written, so ciphertext cannot be moved to another record or
 //! another address (D44, D45). Each seal draws a fresh random 24-byte nonce. Anything that does
-//! not open is `Unreadable { id }`. The record store (T062) keeps what this returns in its rows;
-//! nothing here touches the database, and nothing here logs.
+//! not open is `Unreadable { id }`.
+//!
+//! `Records` is the record store (T062): save, update, read and list, each write one transaction
+//! holding the record row, its `record_keys` row and its log entries (FR-015, PLAN-18). An update
+//! keeps the record's key, so purpose values stay stable for the record (FR-012, T066), and seals
+//! the new content with a fresh nonce. Delete and the batch (`apply`) come later (D48-A, wave 4d2).
+//! Nothing here logs; the change log carries the record's alias, never its id or content (FR-048).
 
 use crate::keys::Subkey;
+use crate::lock::StoreLock;
+use crate::log_store::{self, NewEntry, store_failed};
+use crate::sql;
+use crate::store::Store;
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use meep_core::address::Address;
+use meep_core::alias::Alias;
+use meep_core::change_log::Registry;
+use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
+use meep_core::detail::{DetailKey, DetailValue};
+use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
-use meep_core::ids::RecordId;
+use meep_core::ids::{AccountId, RecordId};
+use meep_core::ports::{
+    Actor, ApplyError, Change, Envelope, Event, EventKind, Outcome, Provenance, Record, RecordStore,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use subtle::ConstantTimeEq;
+use time::{Duration, OffsetDateTime, UtcOffset};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// The start of a wrapped record key's associated data; the 16 raw bytes of the record id follow
@@ -207,4 +228,464 @@ fn sealing_failed() -> Error {
 
 fn unreadable(id: &RecordId) -> Error {
     Error::Unreadable { id: *id }
+}
+
+/// The `records` and `record_keys` tables (data-model.md). Provenance and authority are checked
+/// when a row is read, not by the table, so a damaged row is reported, not hidden (D51-C).
+const CREATE_RECORDS: &str = "CREATE TABLE records (
+    id TEXT PRIMARY KEY,
+    alias TEXT NOT NULL UNIQUE,
+    address TEXT NOT NULL,
+    provenance TEXT NOT NULL,
+    authority TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    content_ct BLOB NOT NULL,
+    content_nonce BLOB NOT NULL
+) STRICT;
+CREATE TABLE record_keys (
+    record_id TEXT PRIMARY KEY REFERENCES records (id),
+    wrapped_key BLOB NOT NULL,
+    wrap_nonce BLOB NOT NULL
+) STRICT;";
+
+const INSERT_RECORD: &str = "INSERT INTO records
+    (id, alias, address, provenance, authority, created_at, updated_at, content_ct, content_nonce)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+
+const INSERT_KEY: &str =
+    "INSERT INTO record_keys (record_id, wrapped_key, wrap_nonce) VALUES (?1, ?2, ?3)";
+
+/// An alias is taken while a live record has it or any log entry ever named it (D43-A).
+const ALIAS_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM records WHERE alias = ?1)
+    OR EXISTS (SELECT 1 FROM change_log WHERE record_alias = ?1)";
+
+const SELECT_RECORD: &str = "SELECT r.alias, r.address, r.provenance, r.authority, r.created_at,
+    r.updated_at, r.content_ct, r.content_nonce, k.wrapped_key, k.wrap_nonce
+    FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
+
+const SELECT_ENVELOPES: &str =
+    "SELECT id, address, provenance, authority, created_at, updated_at FROM records";
+
+const UPDATE_CONTENT: &str =
+    "UPDATE records SET content_ct = ?2, content_nonce = ?3, updated_at = ?4 WHERE id = ?1";
+
+/// How many aliases are drawn before a save gives up (D43-A). With 25^8 aliases a second draw is
+/// already rare; reaching the cap means something is wrong, and the save fails rather than reuse.
+const ALIAS_DRAWS: usize = 16;
+
+/// Create the `records` and `record_keys` tables inside `tx`, with the store (D53-A).
+pub fn create(tx: &Transaction<'_>) -> Result<(), Error> {
+    sql::execute_batch(tx, CREATE_RECORDS).map_err(|e| store_failed(&e))
+}
+
+/// Whether the store takes writes. A read-only store refuses every write with `StoreReadOnly`
+/// (FR-028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    ReadWrite,
+    ReadOnly,
+}
+
+/// The record store (T062): `RecordStore` over the open store, with the record-wrapping subkey,
+/// the store's one account ID (FR-007) and the kind and address registry (D47-A). The connection
+/// is behind a mutex because a transaction needs it mutably and the ports take `&self`.
+pub struct Records {
+    store: Mutex<Store>,
+    wrap_subkey: Subkey,
+    account_id: AccountId,
+    clock: Arc<dyn Clock>,
+    registry: Mutex<Registry>,
+    access: Access,
+    left_out: AtomicU64,
+    _lock: Option<StoreLock>,
+}
+
+impl Records {
+    /// The record store over `store`, whose records are wrapped under `wrap_subkey`.
+    pub fn new(
+        store: Store,
+        wrap_subkey: Subkey,
+        clock: Arc<dyn Clock>,
+        access: Access,
+    ) -> Result<Records, Error> {
+        Records::with_lock(store, wrap_subkey, clock, access, None)
+    }
+
+    /// As `new`, keeping the one-running-copy lock for as long as the record store lives (FR-024).
+    pub(crate) fn with_lock(
+        store: Store,
+        wrap_subkey: Subkey,
+        clock: Arc<dyn Clock>,
+        access: Access,
+        lock: Option<StoreLock>,
+    ) -> Result<Records, Error> {
+        let account_id = store.header()?.account_id;
+        Ok(Records {
+            store: Mutex::new(store),
+            wrap_subkey,
+            account_id,
+            clock,
+            registry: Mutex::new(Registry::new()),
+            access,
+            left_out: AtomicU64::new(0),
+            _lock: lock,
+        })
+    }
+
+    /// Declare an address a feature owns (FOUND-13).
+    pub fn register_address(&self, address: Address) -> Result<(), Error> {
+        self.registry()?.register_address(&address)
+    }
+
+    /// Declare an event kind and the only detail keys it may carry (FR-014).
+    pub fn register_kind(&self, kind: EventKind, allowed: &[DetailKey]) -> Result<(), Error> {
+        self.registry()?.register_kind(&kind, allowed)
+    }
+
+    /// How many times `list` has left something out since this record store was made: one for
+    /// each stored row it could not read as an envelope, and one for each list whose query failed
+    /// (D51-C, D54-A). A count only, with nothing about the rows. The Diagnostic log reports it
+    /// once it exists (T133).
+    pub fn left_out(&self) -> u64 {
+        self.left_out.load(Ordering::Relaxed)
+    }
+
+    fn count_left_out(&self) {
+        self.left_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn registry(&self) -> Result<MutexGuard<'_, Registry>, Error> {
+        self.registry.lock().map_err(|_| poisoned())
+    }
+
+    fn store(&self) -> Result<MutexGuard<'_, Store>, Error> {
+        self.store.lock().map_err(|_| poisoned())
+    }
+
+    fn writable(&self) -> Result<(), Error> {
+        match self.access {
+            Access::ReadWrite => Ok(()),
+            Access::ReadOnly => Err(Error::StoreReadOnly),
+        }
+    }
+
+    fn now(&self) -> OffsetDateTime {
+        self.clock.now().to_offset(UtcOffset::UTC)
+    }
+
+    /// The envelope of a row, or `None` when any field is not what the store writes (D51-C).
+    fn envelope(&self, id: RecordId, row: &EnvelopeRow) -> Option<Envelope> {
+        if row.authority != AUTHORITY {
+            return None;
+        }
+        Some(Envelope {
+            id,
+            account_id: self.account_id,
+            address: Address::parse(&row.address).ok()?,
+            provenance: Provenance::from_stored(&row.provenance)?,
+            created_at: parse_rfc3339(&row.created_at).ok()?,
+            updated_at: parse_rfc3339(&row.updated_at).ok()?,
+        })
+    }
+
+    /// Record `id`'s row as stored: `NotFound` when there is none, `Unreadable { id }` when it is
+    /// not what the store writes.
+    fn stored(&self, conn: &Connection, id: RecordId) -> Result<Stored, Error> {
+        let row = sql::query_row(conn, SELECT_RECORD, [id.to_string()], |r| {
+            Ok(StoredRow {
+                alias: r.get(0)?,
+                envelope: EnvelopeRow {
+                    address: r.get(1)?,
+                    provenance: r.get(2)?,
+                    authority: r.get(3)?,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                },
+                content_ct: r.get(6)?,
+                content_nonce: r.get(7)?,
+                wrapped_key: r.get(8)?,
+                wrap_nonce: r.get(9)?,
+            })
+        })
+        .optional()
+        .map_err(|e| store_failed(&e))?
+        .ok_or(Error::NotFound)?;
+        let unreadable = || Error::Unreadable { id };
+        let envelope = self.envelope(id, &row.envelope).ok_or_else(unreadable)?;
+        let alias = Alias::from_stored(&row.alias).ok_or_else(unreadable)?;
+        let wrapped = WrappedRecordKey {
+            wrapped_key: fixed(row.wrapped_key).ok_or_else(unreadable)?,
+            wrap_nonce: fixed(row.wrap_nonce).ok_or_else(unreadable)?,
+        };
+        let sealed = SealedContent {
+            content_ct: row.content_ct,
+            content_nonce: fixed(Some(row.content_nonce)).ok_or_else(unreadable)?,
+        };
+        Ok(Stored {
+            alias,
+            envelope,
+            wrapped,
+            sealed,
+        })
+    }
+}
+
+impl RecordStore for Records {
+    fn save(
+        &self,
+        address: &str,
+        content: Vec<u8>,
+        provenance: Provenance,
+        events: Vec<Event>,
+    ) -> Result<Envelope, Error> {
+        self.writable()?;
+        let address = Address::parse(address)?;
+        {
+            let registry = self.registry()?;
+            registry.check_address(&address)?;
+            registry.check_events(&events)?;
+        }
+        let now = self.now();
+        let id = RecordId::new();
+        let key = RecordKey::generate();
+        let wrapped = wrap_key(&self.wrap_subkey, &id, &key)?;
+        let sealed = seal_content(&key, &id, &address, &content)?;
+        let stamp = stamp(now)?;
+        let mut store = self.store()?;
+        let tx = store
+            .conn_mut()
+            .transaction()
+            .map_err(|e| store_failed(&e))?;
+        let alias = fresh_alias(&tx)?;
+        sql::execute(
+            &tx,
+            INSERT_RECORD,
+            params![
+                id.to_string(),
+                alias.as_str(),
+                address.as_str(),
+                provenance.as_str(),
+                AUTHORITY,
+                stamp,
+                stamp,
+                sealed.content_ct,
+                sealed.content_nonce.as_slice(),
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        sql::execute(
+            &tx,
+            INSERT_KEY,
+            params![
+                id.to_string(),
+                wrapped.wrapped_key.as_slice(),
+                wrapped.wrap_nonce.as_slice(),
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        let created = vec![DetailValue::Address(address.clone())];
+        append_entries(&tx, now, &alias, "record_created", created, events)?;
+        tx.commit().map_err(|e| store_failed(&e))?;
+        Ok(Envelope {
+            id,
+            account_id: self.account_id,
+            address,
+            provenance,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    fn update(
+        &self,
+        id: RecordId,
+        expected_updated_at: OffsetDateTime,
+        content: Vec<u8>,
+        events: Vec<Event>,
+    ) -> Result<Envelope, Error> {
+        self.writable()?;
+        let mut store = self.store()?;
+        let tx = store
+            .conn_mut()
+            .transaction()
+            .map_err(|e| store_failed(&e))?;
+        let stored = self.stored(&tx, id)?;
+        if stored.envelope.updated_at != expected_updated_at {
+            return Err(Error::Stale);
+        }
+        self.registry()?.check_events(&events)?;
+        let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
+        let now = self.now();
+        // Strictly later than before, so a clock that went back never puts it before
+        // `created_at`, and two updates in one instant still conflict (D50-A).
+        let updated_at = now.max(stored.envelope.updated_at + Duration::nanoseconds(1));
+        let address = stored.envelope.address.clone();
+        let sealed = seal_content(&key, &id, &address, &content)?;
+        sql::execute(
+            &tx,
+            UPDATE_CONTENT,
+            params![
+                id.to_string(),
+                sealed.content_ct,
+                sealed.content_nonce.as_slice(),
+                stamp(updated_at)?,
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        // The foundation's entry carries the address only (D52-A).
+        let updated = vec![DetailValue::Address(address)];
+        append_entries(&tx, now, &stored.alias, "record_updated", updated, events)?;
+        tx.commit().map_err(|e| store_failed(&e))?;
+        Ok(Envelope {
+            updated_at,
+            ..stored.envelope
+        })
+    }
+
+    fn read(&self, id: RecordId) -> Result<Record, Error> {
+        let mut store = self.store()?;
+        let stored = self.stored(store.conn_mut(), id)?;
+        let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
+        let content = open_content(&key, &id, &stored.envelope.address, &stored.sealed)?;
+        Ok(Record {
+            envelope: stored.envelope,
+            content,
+        })
+    }
+
+    /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an
+    /// envelope is left out, and a store that cannot be queried lists nothing; each is counted
+    /// (`left_out`, D51-C, D54-A).
+    fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope> {
+        let Ok(mut store) = self.store() else {
+            self.count_left_out();
+            return Vec::new();
+        };
+        let rows = sql::query_rows(store.conn_mut(), SELECT_ENVELOPES, [], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                EnvelopeRow {
+                    address: r.get(1)?,
+                    provenance: r.get(2)?,
+                    authority: r.get(3)?,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                },
+            ))
+        });
+        let Ok(rows) = rows else {
+            self.count_left_out();
+            return Vec::new();
+        };
+        let mut envelopes = Vec::with_capacity(rows.len());
+        for (id, row) in &rows {
+            match id.parse().ok().and_then(|id| self.envelope(id, row)) {
+                Some(envelope) => envelopes.push(envelope),
+                None => self.count_left_out(),
+            }
+        }
+        envelopes.retain(|e| address_prefix.is_none_or(|p| e.address.has_prefix(p)));
+        envelopes.sort_by_key(|e| (e.created_at, e.id));
+        envelopes
+    }
+
+    /// Not yet: delete with crypto-shredding is Phase 5 (T069). Until then it is refused, so no
+    /// record is ever removed without its key being destroyed (D48-A, FR-010).
+    fn delete(&self, _id: RecordId, _events: Vec<Event>) -> Result<(), Error> {
+        self.writable()?;
+        Err(Error::StoreFailed { cause: Cause::None })
+    }
+
+    /// Not yet: the batch is wave 4d2 (T062, FOUND-09). Until then it is refused as a whole.
+    fn apply(&self, _changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
+        let error = match self.writable() {
+            Ok(()) => Error::StoreFailed { cause: Cause::None },
+            Err(e) => e,
+        };
+        Err(ApplyError { index: None, error })
+    }
+}
+
+/// A record's envelope columns as stored.
+struct EnvelopeRow {
+    address: String,
+    provenance: String,
+    authority: String,
+    created_at: String,
+    updated_at: String,
+}
+
+/// A record's row and its key row as stored; the key columns are `None` when the key row is
+/// missing.
+struct StoredRow {
+    alias: String,
+    envelope: EnvelopeRow,
+    content_ct: Vec<u8>,
+    content_nonce: Vec<u8>,
+    wrapped_key: Option<Vec<u8>>,
+    wrap_nonce: Option<Vec<u8>>,
+}
+
+/// A record's row and key, read and checked.
+struct Stored {
+    alias: Alias,
+    envelope: Envelope,
+    wrapped: WrappedRecordKey,
+    sealed: SealedContent,
+}
+
+/// The foundation's entry for the change, then the feature's events in the order given, all with
+/// the record's alias (FOUND-08, FR-048).
+fn append_entries(
+    tx: &Transaction<'_>,
+    now: OffsetDateTime,
+    alias: &Alias,
+    kind: &'static str,
+    details: Vec<DetailValue>,
+    events: Vec<Event>,
+) -> Result<(), Error> {
+    let entry = |kind: EventKind, details: Vec<DetailValue>| NewEntry {
+        ts: now,
+        record_alias: Some(alias.as_str().to_string()),
+        actor: Actor::Owner,
+        outcome: Outcome::Ok,
+        kind,
+        details,
+    };
+    log_store::append(tx, entry(EventKind::new(kind), details))?;
+    for event in events {
+        log_store::append(tx, entry(event.kind, event.details))?;
+    }
+    Ok(())
+}
+
+/// Whether `alias` is taken: a live record has it, or a log entry ever named it (D43-A).
+pub fn alias_taken(conn: &Connection, alias: &Alias) -> Result<bool, Error> {
+    sql::query_row(conn, ALIAS_TAKEN, [alias.as_str()], |r| r.get(0)).map_err(|e| store_failed(&e))
+}
+
+/// A new alias that is not taken (D43-A).
+fn fresh_alias(conn: &Connection) -> Result<Alias, Error> {
+    for _ in 0..ALIAS_DRAWS {
+        let alias = Alias::new();
+        if !alias_taken(conn, &alias)? {
+            return Ok(alias);
+        }
+    }
+    Err(Error::StoreFailed { cause: Cause::None })
+}
+
+/// The stored text of a time.
+fn stamp(t: OffsetDateTime) -> Result<String, Error> {
+    to_rfc3339(t).map_err(|_| Error::StoreFailed { cause: Cause::None })
+}
+
+/// Exactly `N` bytes, or `None`.
+fn fixed<const N: usize>(bytes: Option<Vec<u8>>) -> Option<[u8; N]> {
+    bytes?.try_into().ok()
+}
+
+fn poisoned() -> Error {
+    Error::StoreFailed { cause: Cause::None }
 }

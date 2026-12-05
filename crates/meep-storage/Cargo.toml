@@ -36,6 +36,10 @@ rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl
 [target.'cfg(not(windows))'.dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
 
+[dev-dependencies]
+# The saved-envelope property test (T055), as in meep-core.
+proptest = "1.12.0"
+
 [features]
 # Test-only features: never default, never in a release build or artifact (FOUND-07).
 plaintext-test-store = []
