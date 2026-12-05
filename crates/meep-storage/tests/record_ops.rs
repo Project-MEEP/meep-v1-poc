@@ -2,7 +2,7 @@
 //! FR-006, FR-008, FR-014, FR-015, FR-028, FOUND-08, FOUND-13, D47 to D52): save, read, list with
 //! an address prefix, update with `expected_updated_at`, `NotFound`, `StoreReadOnly`, the feature's
 //! events after the foundation's own entry, and nothing changed when anything is refused. The
-//! batch (`apply`) is wave 4d2 and delete is Phase 5; until then both are refused (D48-A).
+//! batch (`apply`) is wave 4d2 and is refused until then (D48-A); delete is tested in `delete.rs`.
 //! Synthetic values only; every key is drawn at random (PL-57).
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
@@ -352,9 +352,8 @@ fn a_read_only_store_refuses_every_write_and_still_reads() {
 }
 
 #[test]
-fn delete_and_the_batch_are_refused_until_their_waves() {
-    // D48-A: no record is removed until delete destroys its key (Phase 5, T069); the batch is
-    // wave 4d2. Both are refused and change nothing.
+fn the_batch_is_refused_until_its_wave() {
+    // D48-A: the batch is wave 4d2; until then it is refused and changes nothing.
     let dir = tempfile::tempdir().unwrap();
     let clock = clock();
     let (records, _) = records_in(dir.path(), &clock);
@@ -362,7 +361,6 @@ fn delete_and_the_batch_are_refused_until_their_waves() {
         .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
         .unwrap();
     let refused = Error::StoreFailed { cause: Cause::None };
-    assert_eq!(records.delete(saved.id, vec![]), Err(refused.clone()));
     assert_eq!(
         records.apply(vec![Change::Save {
             address: NOTES.to_string(),

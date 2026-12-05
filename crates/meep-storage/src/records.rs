@@ -9,15 +9,20 @@
 //! another address (D44, D45). Each seal draws a fresh random 24-byte nonce. Anything that does
 //! not open is `Unreadable { id }`.
 //!
-//! `Records` is the record store (T062): save, update, read and list, each write one transaction
-//! holding the record row, its `record_keys` row and its log entries (FR-015, PLAN-18). An update
-//! keeps the record's key, so purpose values stay stable for the record (FR-012, T066), and seals
-//! the new content with a fresh nonce. Delete and the batch (`apply`) come later (D48-A, wave 4d2).
-//! Nothing here logs; the change log carries the record's alias, never its id or content (FR-048).
+//! `Records` is the record store (T062): save, update, read, list and delete, each write one
+//! transaction holding the record row, its `record_keys` row and its log entries (FR-015,
+//! PLAN-18). An update keeps the record's key, so purpose values stay stable for the record
+//! (FR-012, T066), and seals the new content with a fresh nonce. Delete destroys the key and the
+//! record in `shred.rs` (T069) and logs only the date. `Records` is also the key custody (T068):
+//! purpose values and destroying a record's key. After a full delete nothing is kept about the
+//! record, so every call for its id is `NotFound`; `RecordKeyDestroyed` is only for a record whose
+//! key alone was destroyed (D55-A). The batch (`apply`) comes later (wave 4d2). Nothing here logs;
+//! the change log carries the record's alias, never its id or content (FR-048).
 
-use crate::keys::Subkey;
+use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
+use crate::shred;
 use crate::sql;
 use crate::store::Store;
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -31,14 +36,15 @@ use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{
-    Actor, ApplyError, Change, Envelope, Event, EventKind, Outcome, Provenance, Record, RecordStore,
+    Actor, ApplyError, Change, Envelope, Event, EventKind, KeyCustody, Outcome, Provenance, Record,
+    RecordStore,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use subtle::ConstantTimeEq;
-use time::{Duration, OffsetDateTime, UtcOffset};
+use time::{Duration, OffsetDateTime, Time, UtcOffset};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// The start of a wrapped record key's associated data; the 16 raw bytes of the record id follow
@@ -71,6 +77,11 @@ impl RecordKey {
     /// Constant-time comparison, so tests can compare keys without exposing their bytes.
     pub fn ct_eq(&self, other: &RecordKey) -> bool {
         self.0.as_slice().ct_eq(other.0.as_slice()).into()
+    }
+
+    /// The raw bytes, for the crate's own derivation only (purpose values, T068).
+    pub(crate) fn expose(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
@@ -270,6 +281,11 @@ const SELECT_ENVELOPES: &str =
 const UPDATE_CONTENT: &str =
     "UPDATE records SET content_ct = ?2, content_nonce = ?3, updated_at = ?4 WHERE id = ?1";
 
+const SELECT_ALIAS: &str = "SELECT alias FROM records WHERE id = ?1";
+
+const SELECT_KEY: &str = "SELECT k.wrapped_key, k.wrap_nonce
+    FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
+
 /// How many aliases are drawn before a save gives up (D43-A). With 25^8 aliases a second draw is
 /// already rare; reaching the cap means something is wrong, and the save fails rather than reuse.
 const ALIAS_DRAWS: usize = 16;
@@ -298,6 +314,8 @@ pub struct Records {
     registry: Mutex<Registry>,
     access: Access,
     left_out: AtomicU64,
+    checkpoint_owed: AtomicBool,
+    checkpoints_failed: AtomicU64,
     _lock: Option<StoreLock>,
 }
 
@@ -329,6 +347,10 @@ impl Records {
             registry: Mutex::new(Registry::new()),
             access,
             left_out: AtomicU64::new(0),
+            // A store opened again may hold a log whose delete was never folded in (a crash after
+            // the commit), so a writable store owes a checkpoint before its first write (D56-A).
+            checkpoint_owed: AtomicBool::new(access == Access::ReadWrite),
+            checkpoints_failed: AtomicU64::new(0),
             _lock: lock,
         })
     }
@@ -353,6 +375,36 @@ impl Records {
 
     fn count_left_out(&self) {
         self.left_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many checkpoints after a delete or a destroyed key could not finish since this record
+    /// store was made, retries included (D56-A). A count only. The Diagnostic log reports it once
+    /// it exists (T133).
+    pub fn checkpoints_failed(&self) -> u64 {
+        self.checkpoints_failed.load(Ordering::Relaxed)
+    }
+
+    /// Fold and truncate the write-ahead log after a delete. One that cannot finish is owed and
+    /// counted, never a failure of the committed change (D56-A). The crash tests stop or fail
+    /// here, after the commit (T067).
+    fn checkpoint(&self, conn: &Connection) {
+        let done = shred::failpoint("delete.checkpoint").is_ok() && shred::checkpoint(conn).is_ok();
+        self.owe_checkpoint(!done);
+    }
+
+    /// Before each write, retry a checkpoint that is owed (D56-A). When the store closes, SQLite's
+    /// own checkpoint folds the log in.
+    fn settle(&self, conn: &Connection) {
+        if self.checkpoint_owed.load(Ordering::Relaxed) {
+            self.owe_checkpoint(shred::checkpoint(conn).is_err());
+        }
+    }
+
+    fn owe_checkpoint(&self, owed: bool) {
+        self.checkpoint_owed.store(owed, Ordering::Relaxed);
+        if owed {
+            self.checkpoints_failed.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn registry(&self) -> Result<MutexGuard<'_, Registry>, Error> {
@@ -386,6 +438,38 @@ impl Records {
             provenance: Provenance::from_stored(&row.provenance)?,
             created_at: parse_rfc3339(&row.created_at).ok()?,
             updated_at: parse_rfc3339(&row.updated_at).ok()?,
+        })
+    }
+
+    /// Record `id`'s alias: `NotFound` when there is no record, `Unreadable { id }` when the stored
+    /// alias is not one.
+    fn alias(&self, conn: &Connection, id: RecordId) -> Result<Alias, Error> {
+        let stored: String = sql::query_row(conn, SELECT_ALIAS, [id.to_string()], |r| r.get(0))
+            .optional()
+            .map_err(|e| store_failed(&e))?
+            .ok_or(Error::NotFound)?;
+        Alias::from_stored(&stored).ok_or(Error::Unreadable { id })
+    }
+
+    /// Record `id`'s wrapped key: `NotFound` when there is no record, `RecordKeyDestroyed` when the
+    /// record is there without its key (D55-A).
+    fn wrapped_key(&self, conn: &Connection, id: RecordId) -> Result<WrappedRecordKey, Error> {
+        let (key, nonce) = sql::query_row(conn, SELECT_KEY, [id.to_string()], |r| {
+            Ok((
+                r.get::<_, Option<Vec<u8>>>(0)?,
+                r.get::<_, Option<Vec<u8>>>(1)?,
+            ))
+        })
+        .optional()
+        .map_err(|e| store_failed(&e))?
+        .ok_or(Error::NotFound)?;
+        if key.is_none() && nonce.is_none() {
+            return Err(Error::RecordKeyDestroyed);
+        }
+        let unreadable = || Error::Unreadable { id };
+        Ok(WrappedRecordKey {
+            wrapped_key: fixed(key).ok_or_else(unreadable)?,
+            wrap_nonce: fixed(nonce).ok_or_else(unreadable)?,
         })
     }
 
@@ -453,6 +537,7 @@ impl RecordStore for Records {
         let sealed = seal_content(&key, &id, &address, &content)?;
         let stamp = stamp(now)?;
         let mut store = self.store()?;
+        self.settle(store.conn_mut());
         let tx = store
             .conn_mut()
             .transaction()
@@ -506,6 +591,7 @@ impl RecordStore for Records {
     ) -> Result<Envelope, Error> {
         self.writable()?;
         let mut store = self.store()?;
+        self.settle(store.conn_mut());
         let tx = store
             .conn_mut()
             .transaction()
@@ -596,11 +682,28 @@ impl RecordStore for Records {
         envelopes
     }
 
-    /// Not yet: delete with crypto-shredding is Phase 5 (T069). Until then it is refused, so no
-    /// record is ever removed without its key being destroyed (D48-A, FR-010).
-    fn delete(&self, _id: RecordId, _events: Vec<Event>) -> Result<(), Error> {
+    /// One transaction: the record's key is zeroed and deleted, the record is deleted, and
+    /// `record_deleted` and the feature's events are appended with the date only (T069; FR-010,
+    /// FR-011, R8). The stored address is not checked: FOUND-13 item 4 names save and update, and
+    /// a record must stay deletable whatever is registered. Then the log is checkpointed (D56-A).
+    fn delete(&self, id: RecordId, events: Vec<Event>) -> Result<(), Error> {
         self.writable()?;
-        Err(Error::StoreFailed { cause: Cause::None })
+        let mut store = self.store()?;
+        self.settle(store.conn_mut());
+        let tx = store
+            .conn_mut()
+            .transaction()
+            .map_err(|e| store_failed(&e))?;
+        let alias = self.alias(&tx, id)?;
+        self.registry()?.check_events(&events)?;
+        shred::shred(&tx, &id)?;
+        // Only the date is kept for a deletion (FR-011, R8).
+        let date = self.now().replace_time(Time::MIDNIGHT);
+        append_entries(&tx, date, &alias, "record_deleted", Vec::new(), events)?;
+        shred::failpoint("delete.after_log")?;
+        tx.commit().map_err(|e| store_failed(&e))?;
+        self.checkpoint(store.conn_mut());
+        Ok(())
     }
 
     /// Not yet: the batch is wave 4d2 (T062, FOUND-09). Until then it is refused as a whole.
@@ -610,6 +713,39 @@ impl RecordStore for Records {
             Err(e) => e,
         };
         Err(ApplyError { index: None, error })
+    }
+}
+
+impl KeyCustody for Records {
+    /// HMAC-SHA-256 under the record key's purpose subkey (`keys::purpose_value`, T068).
+    /// `RecordKeyDestroyed` once the key alone was destroyed; `NotFound` after a delete (D55-A).
+    fn purpose_value(
+        &self,
+        record: RecordId,
+        purpose: &str,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let mut store = self.store()?;
+        let wrapped = self.wrapped_key(store.conn_mut(), record)?;
+        let key = unwrap_key(&self.wrap_subkey, &record, &wrapped)?;
+        keys::purpose_value(&key, purpose, input)
+    }
+
+    /// Zero and delete the record's key, leaving its row, in one transaction (the restore path,
+    /// FR-010). A key already destroyed is not an error. No log entry: the caller logs.
+    fn destroy_record_key(&self, record: RecordId) -> Result<(), Error> {
+        self.writable()?;
+        let mut store = self.store()?;
+        self.settle(store.conn_mut());
+        let tx = store
+            .conn_mut()
+            .transaction()
+            .map_err(|e| store_failed(&e))?;
+        self.alias(&tx, record)?;
+        shred::destroy_key(&tx, &record)?;
+        tx.commit().map_err(|e| store_failed(&e))?;
+        self.checkpoint(store.conn_mut());
+        Ok(())
     }
 }
 

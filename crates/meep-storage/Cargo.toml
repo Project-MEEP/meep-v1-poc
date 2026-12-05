@@ -17,6 +17,8 @@ keyring-core = "1.1.0"
 # `zeroize`: the cipher wipes its copy of a slot's wrapping key when dropped (T149, FOUND-12).
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 hkdf = "0.13.0"
+# A purpose value is HMAC-SHA-256 under a purpose subkey of the record key (T068, FR-012, PLAN-15).
+hmac = "0.13.0"
 sha2 = "0.11.1"
 zeroize = "1"
 rand = "0.10.4"

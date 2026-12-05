@@ -24,8 +24,8 @@ const STORE_SHM_FILE: &str = "store.db-shm";
 
 /// D9: the layout version a new store starts at, and the newest one this Meep opens (T051).
 pub const FORMAT_VERSION: u32 = 1;
-/// D9 item d: how long a busy database is waited for.
-const BUSY_TIMEOUT_MS: u64 = 5000;
+/// D9 item d: how long a busy database is waited for. A checkpoint never waits (T069, FR-041).
+pub(crate) const BUSY_TIMEOUT_MS: u64 = 5000;
 /// One SQLCipher page (PLAN-14): the smallest file that can be a store.
 const MIN_STORE_FILE_BYTES: u64 = 4096;
 
