@@ -17,6 +17,15 @@ pub mod ports;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+/// Test-only markers the release check looks for (FOUND-07, ERR-01 item 9). Each is present only
+/// with its feature.
+#[cfg(feature = "testing")]
+#[used]
+static TESTING_MARKER: &str = "MEEP_TEST_FEATURE_TESTING";
+#[cfg(feature = "failpoints")]
+#[used]
+static FAILPOINTS_MARKER: &str = "MEEP_TEST_FEATURE_FAILPOINTS";
+
 /// The test-only cargo features of meep-core that are compiled in, as `crate/feature`, for the
 /// start-up guard in meep-storage (FOUND-07 item 3, D13c). Empty in a product build.
 pub fn compiled_test_features() -> Vec<&'static str> {
