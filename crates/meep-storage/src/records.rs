@@ -514,7 +514,13 @@ impl RecordStore for Records {
         if stored.envelope.updated_at != expected_updated_at {
             return Err(Error::Stale);
         }
-        self.registry()?.check_events(&events)?;
+        {
+            // The stored address is checked on every update, not only at save, so a store opened
+            // again before its feature registered the address writes nothing (FOUND-13 items 4, 6).
+            let registry = self.registry()?;
+            registry.check_address(&stored.envelope.address)?;
+            registry.check_events(&events)?;
+        }
         let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
         let now = self.now();
         // Strictly later than before, so a clock that went back never puts it before

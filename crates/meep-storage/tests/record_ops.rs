@@ -278,6 +278,46 @@ fn a_refused_save_or_update_changes_nothing() {
 }
 
 #[test]
+fn an_update_at_an_address_not_registered_since_reopening_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let (records, data_key) = records_in(dir.path(), &clock);
+    let saved = records
+        .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    drop(records);
+    // Opened again with nothing registered: the stored address is checked too (FOUND-13).
+    let store = Store::open(dir.path(), &data_key.db_key().unwrap()).unwrap();
+    let bare = Records::new(
+        store,
+        data_key.record_wrap_subkey().unwrap(),
+        clock.clone(),
+        Access::ReadWrite,
+    )
+    .unwrap();
+    assert_eq!(
+        bare.update(saved.id, saved.updated_at, b"changed".to_vec(), vec![]),
+        Err(Error::AddressInvalid {
+            reason: AddressReason::Unregistered
+        })
+    );
+    drop(bare);
+    let store = Store::open(dir.path(), &data_key.db_key().unwrap()).unwrap();
+    let records = over(store, &data_key, &clock, Access::ReadWrite);
+    let read = records.read(saved.id).unwrap();
+    assert_eq!(
+        (read.envelope, read.content),
+        (saved.clone(), CONTENT.to_vec())
+    );
+    // The refused update wrote nothing, so the original timestamp still matches.
+    assert!(
+        records
+            .update(saved.id, saved.updated_at, b"changed".to_vec(), vec![])
+            .is_ok()
+    );
+}
+
+#[test]
 fn a_read_only_store_refuses_every_write_and_still_reads() {
     let dir = tempfile::tempdir().unwrap();
     let clock = clock();
