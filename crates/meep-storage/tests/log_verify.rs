@@ -276,6 +276,67 @@ fn a_missing_head_is_named_at_the_end_of_the_chain() {
     assert_eq!(log_store::verify(&conn), broken(4));
 }
 
+/// Append one `record_created` entry in its own transaction, committing only when it lands.
+fn append_one(conn: &mut Connection) -> Result<(), Error> {
+    let tx = conn.transaction().unwrap();
+    log_store::append(
+        &tx,
+        entry("record_created", Some("alias-0002"), vec![address()]),
+    )?;
+    tx.commit().unwrap();
+    Ok(())
+}
+
+fn entries(conn: &Connection) -> i64 {
+    conn.query_row("SELECT count(*) FROM change_log", [], |r| r.get(0))
+        .unwrap()
+}
+
+// D66-A, FR-015 (Codex P1 on #104): after the last entry is cut outside Meep, an append is
+// refused, writes nothing, and the cut stays named by verify.
+#[test]
+fn appending_after_a_cut_last_entry_is_refused_and_writes_nothing() {
+    let mut conn = four();
+    drop_triggers(&conn);
+    conn.execute("DELETE FROM change_log WHERE seq = 3", [])
+        .unwrap();
+    assert_eq!(
+        append_one(&mut conn),
+        Err(Error::ChainBroken { first_seq: 3 })
+    );
+    assert_eq!(entries(&conn), 3);
+    assert_eq!(log_store::verify(&conn), broken(3));
+}
+
+// D66-A, D67-A: an append is refused wherever the head does not name the last entry, named as
+// verify names it.
+#[test]
+fn appending_when_the_head_does_not_name_the_last_entry_is_refused() {
+    let edits = [
+        ("DELETE FROM change_log_head", 4),
+        (
+            "UPDATE change_log_head SET seq = 2, hash = (SELECT hash FROM change_log WHERE seq = 2)",
+            3,
+        ),
+        (
+            "UPDATE change_log_head SET hash = (SELECT hash FROM change_log WHERE seq = 2)",
+            3,
+        ),
+        ("UPDATE change_log_head SET seq = 9", 4),
+    ];
+    for (edit, first_seq) in edits {
+        let mut conn = four();
+        conn.execute(edit, []).unwrap();
+        assert_eq!(
+            append_one(&mut conn),
+            Err(Error::ChainBroken { first_seq }),
+            "{edit}"
+        );
+        assert_eq!(entries(&conn), 4, "{edit}");
+        assert_eq!(log_store::verify(&conn), broken(first_seq), "{edit}");
+    }
+}
+
 // SC-003, D67-A: two swapped entries are named by the first of them.
 #[test]
 fn two_swapped_entries_are_named_by_the_first() {

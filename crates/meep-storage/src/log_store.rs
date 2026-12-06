@@ -102,25 +102,12 @@ pub fn create(tx: &Transaction<'_>) -> Result<(), Error> {
 }
 
 /// Append `new` as the next entry inside `tx`: the previous entry's `seq` and hash are read in
-/// `tx`, the entry is sealed, its row is inserted and the head moves to it (D66-A). Nothing is kept
-/// unless the caller commits.
+/// `tx`, the entry is sealed, its row is inserted and the head moves to it (D66-A). When the head
+/// does not name the last entry, nothing is written and the append fails with `ChainBroken` where
+/// `verify` would (D67-A). Nothing is kept unless the caller commits.
 pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error> {
-    let last: Option<(i64, String)> =
-        sql::query_row(tx, SELECT_LAST, [], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(|e| store_failed(&e))?;
+    let (seq, prev_hash) = chain_end(tx)?;
     let unreadable = Error::StoreFailed { cause: Cause::None };
-    let (seq, prev_hash) = match last {
-        None => (0, ChainHash::GENESIS),
-        Some((last_seq, last_hash)) => {
-            let next = u64::try_from(last_seq)
-                .ok()
-                .and_then(|s| s.checked_add(1))
-                .ok_or_else(|| unreadable.clone())?;
-            let prev = ChainHash::from_hex(&last_hash).ok_or_else(|| unreadable.clone())?;
-            (next, prev)
-        }
-    };
     let sealed = ChainedEntry::seal(
         LogEntryView {
             seq,
@@ -158,6 +145,34 @@ pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error
     Ok(sealed)
 }
 
+/// The next `seq` and the last entry's hash, read inside `tx`, when the head names the last
+/// entry (or the log is empty and has no head). Otherwise the log was cut or changed outside Meep,
+/// and writing would hide that: `ChainBroken` at the position `verify` names (D66-A, D67-A). Every
+/// write checks it first: `append` before it inserts, and destroying a record key, which logs
+/// nothing, before it destroys (contracts/ports.md).
+pub fn chain_end(tx: &Transaction<'_>) -> Result<(u64, ChainHash), Error> {
+    let last: Option<(i64, String)> =
+        sql::query_row(tx, SELECT_LAST, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|e| store_failed(&e))?;
+    let unreadable = Error::StoreFailed { cause: Cause::None };
+    let (next, last_hash) = match last {
+        None => (0, ChainHash::GENESIS),
+        Some((last_seq, last_hash)) => {
+            let next = u64::try_from(last_seq)
+                .ok()
+                .and_then(|s| s.checked_add(1))
+                .ok_or_else(|| unreadable.clone())?;
+            let hash = ChainHash::from_hex(&last_hash).ok_or(unreadable)?;
+            (next, hash)
+        }
+    };
+    match head_break(read_head(tx)?, next, last_hash) {
+        None => Ok((next, last_hash)),
+        Some(first_seq) => Err(Error::ChainBroken { first_seq }),
+    }
+}
+
 /// Recompute the chain from its genesis entry (contracts/ports.md `verify`; T077, FR-013, PLAN-17):
 /// the number of entries checked, or `ChainBroken { first_seq }` naming the first position where
 /// the chain deviates (D67-A). Each entry must be the next `seq`, hold readable members, link to
@@ -177,7 +192,18 @@ pub fn verify(conn: &Connection) -> Result<u64, Error> {
             .ok_or(Error::ChainBroken { first_seq: next })?;
         next += 1;
     }
-    let head = sql::query_row(conn, SELECT_HEAD, [], |r| {
+    match head_break(read_head(conn)?, next, prev) {
+        None => Ok(next),
+        Some(first_seq) => Err(Error::ChainBroken { first_seq }),
+    }
+}
+
+/// The one `change_log_head` row: its `seq` and `hash`, each `None` when it does not read; `None`
+/// when there is no row.
+type Head = Option<(Option<u64>, Option<ChainHash>)>;
+
+fn read_head(conn: &Connection) -> Result<Head, Error> {
+    sql::query_row(conn, SELECT_HEAD, [], |r| {
         Ok((
             r.get_ref(0)?
                 .as_i64()
@@ -187,18 +213,22 @@ pub fn verify(conn: &Connection) -> Result<u64, Error> {
         ))
     })
     .optional()
-    .map_err(|e| store_failed(&e))?;
+    .map_err(|e| store_failed(&e))
+}
+
+/// Where a log of `next` entries, the last with hash `last`, and its head disagree (D66-A,
+/// D67-A): `None` when the head names exactly the last entry, or there are no entries and no head.
+/// A head on the last entry with another hash names that entry; a head behind it names the entry
+/// after the head; a missing or unreadable head, or one beyond the end, names the position after
+/// the last entry. `verify` and `append` both use it, so they judge the end of the chain alike.
+fn head_break(head: Head, next: u64, last: ChainHash) -> Option<u64> {
     match head {
-        None if next == 0 => Ok(0),
+        None if next == 0 => None,
         Some((Some(seq), Some(hash))) if seq.checked_add(1) == Some(next) => {
-            if hash == prev {
-                Ok(next)
-            } else {
-                Err(Error::ChainBroken { first_seq: seq })
-            }
+            (hash != last).then_some(seq)
         }
-        Some((Some(seq), _)) if seq < next => Err(Error::ChainBroken { first_seq: seq + 1 }),
-        _ => Err(Error::ChainBroken { first_seq: next }),
+        Some((Some(seq), _)) if seq < next => Some(seq + 1),
+        _ => Some(next),
     }
 }
 

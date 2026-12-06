@@ -1058,6 +1058,63 @@ mod stored {
         assert_eq!(records.left_out(), 1);
     }
 
+    // D66-A, FR-015 (Codex P1 on #104): once the log's last entry is cut outside Meep, every
+    // write is refused with the cut named, nothing lands, and verify still names it.
+    #[test]
+    fn every_write_is_refused_after_the_logs_last_entry_was_cut() {
+        use meep_core::ports::KeyCustody;
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        let a = records
+            .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        records
+            .save(NOTES, b"second".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        conn.execute_batch(
+            "DROP TRIGGER change_log_no_delete;
+             DELETE FROM change_log WHERE seq = (SELECT max(seq) FROM change_log);",
+        )
+        .unwrap();
+        let before = log(&conn);
+        let listed = records.list(None);
+        let cut = Error::ChainBroken { first_seq: 2 };
+        assert_eq!(
+            records.save(NOTES, b"third".to_vec(), Provenance::Entered, vec![]),
+            Err(cut.clone())
+        );
+        assert_eq!(
+            records.update(a.id, a.updated_at, b"changed".to_vec(), vec![]),
+            Err(cut.clone())
+        );
+        assert_eq!(records.delete(a.id, vec![]), Err(cut.clone()));
+        assert_eq!(
+            records.apply(vec![Change::Delete {
+                id: a.id,
+                events: vec![]
+            }]),
+            Err(ApplyError {
+                index: None,
+                error: cut.clone()
+            })
+        );
+        assert_eq!(records.destroy_record_key(a.id), Err(cut.clone()));
+        let key_rows: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM record_keys WHERE record_id = ?1",
+                params![a.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key_rows, 1);
+        assert_eq!(log(&conn), before);
+        assert_eq!(records.list(None), listed);
+        assert_eq!(records.read(a.id).unwrap().content, CONTENT);
+        assert_eq!(records.verify(), Err(cut));
+    }
+
     #[test]
     fn moved_content_or_a_missing_key_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();

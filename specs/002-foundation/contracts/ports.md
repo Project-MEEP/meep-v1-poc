@@ -17,7 +17,7 @@ The three capabilities from FOUND-01 and FR-025, described as behavior with the 
 
 **Multi-record changes (FOUND-09).** A feature operation that must change more than one record at once (for example names' "Make this my legal name", which retires the old Legal name and promotes another so that exactly one Legal name exists, R12) MUST use `apply`, never two separate calls. A single-record operation keeps using `save`, `update` or `delete`. A batch of one change behaves like the matching single call. The earlier "one record per call" limit of FOUND-08 is superseded.
 
-Rules: addresses go through the shared checker on every save and update (FR-008); a failure leaves nothing changed (FR-015); a read-only store refuses every write operation with `StoreReadOnly` (FR-028).
+Rules: addresses go through the shared checker on every save and update (FR-008); a failure leaves nothing changed (FR-015); a read-only store refuses every write operation with `StoreReadOnly` (FR-028); a store whose change-log head does not name its last entry refuses every write operation with `ChainBroken{first_seq}`, a data-integrity block (principle 26; FR-028, FR-029, FOUND-03), which in `apply` carries no position (D66-A, D67-A).
 
 ## ChangeLog
 

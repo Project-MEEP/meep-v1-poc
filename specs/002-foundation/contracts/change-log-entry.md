@@ -52,7 +52,7 @@ Features add their own kinds through `register_kind` and append entries by passi
 
 `verify()` reads entries in `seq` order and recomputes each hash from the canonical body and the previous hash. It returns the count checked, or `ChainBroken{first_seq}` naming the first entry whose stored hash or `prev_hash` does not match, or whose `seq` leaves a gap. The owner-facing message for a break is in contracts/owner-messages.md (FR-033).
 
-The chain must also end where the one-row `change_log_head` says (D66-A): every append moves it in the same transaction. A head one past the last entry whose hash differs names the head's `seq`; a head behind the last entry names the entry after it; a missing or unreadable head, or one beyond the end, names the position after the last entry. An empty log with no head verifies as 0. Kinds, detail keys and values are hashed as stored and never decoded, so an entry from a newer Meep verifies (T077, T080).
+The chain must also end where the one-row `change_log_head` says (D66-A): every append moves it in the same transaction. A head one past the last entry whose hash differs names the head's `seq`; a head behind the last entry names the entry after it; a missing or unreadable head, or one beyond the end, names the position after the last entry. An empty log with no head verifies as 0. Kinds, detail keys and values are hashed as stored and never decoded, so an entry from a newer Meep verifies (T077, T080). An append whose head does not name the last entry is refused with `ChainBroken{first_seq}`, named the same way, and writes nothing, so appending cannot hide a chain cut short (D66-A, FR-015).
 
 ## Append-only enforcement
 

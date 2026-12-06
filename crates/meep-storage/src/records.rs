@@ -838,9 +838,9 @@ impl RecordStore for Records {
 
     /// One transaction for the whole batch (T062; FOUND-09, FR-058). Each change runs the same
     /// code as its single call, in order, at one time for the batch; the first failure rolls
-    /// everything back (D61-A). A change's own refusal carries its position; a read-only store
-    /// and a store failure (`StoreFailed`, a failed commit included) concern the whole batch and
-    /// carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
+    /// everything back (D61-A). A change's own refusal carries its position; a read-only store,
+    /// a store failure (`StoreFailed`, a failed commit included) and a log whose head does not
+    /// name its last entry (`ChainBroken`, D66-A) concern the whole batch and carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
     fn apply(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
         self.writable()
             .map_err(|error| ApplyError { index: None, error })?;
@@ -861,7 +861,7 @@ impl RecordStore for Records {
         })
         .map_err(|error| ApplyError {
             index: match error {
-                Error::StoreFailed { .. } => None,
+                Error::StoreFailed { .. } | Error::ChainBroken { .. } => None,
                 _ => failed,
             },
             error,
@@ -895,6 +895,9 @@ impl KeyCustody for Records {
             .transaction()
             .map_err(|e| store_failed(&e))?;
         self.alias(&tx, record)?;
+        // It logs nothing, so it checks the log's end itself: a broken store refuses every write
+        // (contracts/ports.md, D66-A).
+        log_store::chain_end(&tx)?;
         shred::destroy_key(&tx, &record)?;
         tx.commit().map_err(|e| store_failed(&e))?;
         self.checkpoint(store.conn_mut());
