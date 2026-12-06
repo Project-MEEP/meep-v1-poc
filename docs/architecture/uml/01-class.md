@@ -54,7 +54,7 @@ classDiagram
         -lock : StoreLock
         -health : Health
         +warnings() Vec~OwnerMessage~
-        +into_records(clock) Records
+        +into_records(clock) Result~Records~
     }
     class Health {
         <<enumeration>>
@@ -144,7 +144,7 @@ classDiagram
 
 ## Notes
 
-- **Fact:** on `main` 318d371, `Records` realizes `ChangeLog` (`verify`, `read_log`; since wave 6a, PR #104). Only the test double `FakeStore` realizes `FoundationLog`. The stored log is written through module functions in `meep-storage/src/log_store.rs` (`create`, `append`, `chain_end`), called inside the `Records` transactions. `Records` offers `register_address` and `register_kind` as its own methods too.
+- **Fact:** on `main` 318d371, `Records` realizes `ChangeLog`, all four of its methods (`register_address`, `register_kind`, `verify`, `read_log`; since wave 6a, PR #104). Only the test double `FakeStore` realizes `FoundationLog`. The stored log is written through module functions in `meep-storage/src/log_store.rs` (`create`, `append`, `chain_end`), called inside the `Records` transactions. Each port method calls the `Records` method of the same name.
 - **Fact:** `verify` walks the chain with `meep_core::change_log::verify_chain` over `ChainRow` values and a `ChainHead`, which `log_store` reads from the database (D79-A, PR #110). They are plain data, so they are not drawn.
 - `Health` is private to `startup.rs`. `HistoryBroken` carries `first_seq`. A store that is not `Sound` becomes a read-only `Records` (`Access::ReadOnly`, D72-A), and `warnings()` names why (T080, D75-A).
 - `Change` is drawn as an enumeration; each variant carries data (`Save { address, content, provenance, events }` and so on). UML would model that as three subclasses of an abstract `Change`. The enumeration form keeps the diagram readable.

@@ -173,16 +173,17 @@ Deleting a record zeroes and deletes its wrapped key. That destroys the content 
 ```mermaid
 stateDiagram-v2
     [*] --> Creating: first run
-    Creating --> Closed: data key, recovery key, header, genesis entry
+    Creating --> Open: data key, recovery key, header, genesis entry; returned open (Started Created)
     Creating --> Creating: leftover store.creating found, cleaned and made again (D26)
     Closed --> Checking: lock taken, key unwrapped (keychain slot, silent, or recovery key)
-    Closed --> Refused: lock held, too-new format, wrong key, unreadable
+    Closed --> Refused: lock held, or no key opens the slot file
+    Checking --> Refused: too-new format, or not this slot file's store
     state checked <<choice>>
     Checking --> checked: cipher_integrity_check, quick_check, then the chain to its head
     checked --> Open: [Sound] opened again read-write, owed checkpoint retried (D71-A)
     checked --> ReadOnlyDamaged: [HistoryBroken or Unreadable] kept on the read-only connection
     Open --> Closed: close (SQLite folds the log in)
-    ReadOnlyDamaged --> Closed: close (nothing written)
+    ReadOnlyDamaged --> Closed: close (store, log and key files unchanged; store.db-shm may change, D77-A)
     ReadOnlyDamaged --> [*]: rescue backup (User Story 5, not built)
 ```
 

@@ -85,7 +85,7 @@ classDiagram
 ## Notes
 
 - `slots` is read from `store.keys` at start-up (`slots::read`); it is not held by `OpenStore`, so it has no link to the store objects. The header and the slot file share `store_id`, and the header and the record share `account_id`: shared values, not references, so they are not drawn as links.
-- `health = Sound`: the start-up check passed (`cipher_integrity_check`, `quick_check`, then the chain), so this store was opened again read-write (T079).
+- `health = Sound`: a first run has nothing to check, so its `OpenStore` starts `Sound`. On a later run, `Sound` means the start-up check passed (`cipher_integrity_check`, `quick_check`, then the chain) and the store was opened again read-write (T079).
 - `head` is the one `change_log_head` row (D66-A). Every append moves it, in the same transaction, to the entry just written; the chain check fails if it names any other entry (D67-A).
 - Seq 0 is the genesis entry (data-model.md change_log). Seq 1 is the foundation's `record_created`; a feature's own events (for example `name_added`) would follow in the same transaction (FOUND-08).
 - The log refers to the record by alias only (FR-048). The alias uses the 25-symbol alphabet in `XXXX-XXXX` form (D41-A, D42-A).

@@ -20,8 +20,9 @@ gantt
 
     section PR
     Draft with CI running     :active, p1, 2026-01-01 20:00, 2h
-    In review                 :p2, after p1, 2h
-    Awaiting owner go         :p3, after p2, 15m
+    In review                 :p2, after p1, 105m
+    Audited by the TPM        :p2b, after p2, 15m
+    Awaiting owner go         :p3, after p2b, 15m
     Held by window            :crit, p4, 2026-01-02 00:15, 2026-01-02 06:30
     Merged                    :milestone, p5, 2026-01-02 06:30, 0h
 
@@ -33,7 +34,7 @@ gantt
 
     section TPM
     A5 pre-send check         :t0, 2026-01-01 19:00, 45m
-    Part B audit              :t1, 2026-01-02 00:00, 15m
+    Part B audit              :t1, 2026-01-01 23:45, 15m
 
     section ORC
     Drafts directive          :r0, 2026-01-01 17:30, 30m
@@ -47,7 +48,7 @@ gantt
 ## Notes
 
 - Work on branches and draft PRs goes on inside the window (ENG-04 item 1); only `main` is closed.
-- The merge is pinned to the head SHA (`gh pr merge --match-head-commit`). If a push lands while the PR is held, the head moves and the pinned merge is refused, so the change cannot slip in under an earlier go. One exception (ENG-05 item 4, D114-A): GitHub merging `main` into the branch with no conflict keeps the go when the PR's patch-id is unchanged, every check is green and the AI review gate shows a review that ran.
+- The merge is pinned to the head SHA (`gh pr merge --match-head-commit`). If a push lands while the PR is held, the head moves and the pinned merge is refused, so the change cannot slip in under an earlier go. One exception (ENG-05 item 4 as amended 2026-12-06, D114-A): GitHub merging `main` into the branch with no conflict keeps the go when the PR's patch-id is unchanged, every check passes with no open code-scanning alert, the AI review gate shows a review that ran or a stated skip, and it is outside the window.
 - The TPM's A5 check runs between the ORC's prototype and the owner's "start X"; its audit runs after the review is clean and before the go.
 
 ## What Mermaid loses

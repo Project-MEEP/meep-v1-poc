@@ -28,7 +28,7 @@ sequenceDiagram
     ORC->>ORC: Re-check the prototype (PL-46)
     ORC->>TPM: A5 pre-send check request with the dry-run tree
     TPM->>TPM: Replay the patches, run both sides and the accept block on the real base
-    TPM-->>ORC: Clear, or findings by line (ORC fixes and re-cuts, TPM re-checks the delta)
+    TPM-->>ORC: Clear, or findings by line, back to the ORC as drafter (A5)
     Owner->>ORC: "start X", for example D62-A, one PR, start 4d2
     ORC->>Builder: Directive file
     Builder->>GH: Push branch, open draft PR
@@ -48,7 +48,7 @@ sequenceDiagram
     ORC->>Owner: Merge request with head SHA, CI result and the audit result
     Owner-->>ORC: Per-PR merge go
     opt main moved: GitHub merges main into the branch, no conflict
-        ORC->>GH: The go holds only with the same patch-id, every check green and a review in the gate line (ENG-05 item 4)
+        ORC->>GH: The go holds only with no conflict, the same patch-id, every check green, no open alert, and a review or stated skip in the gate line (ENG-05 item 4, D114-A)
     end
     critical outside 00:00 to 06:00 CT (ENG-04, D35)
         ORC->>GH: Squash-merge pinned to head SHA, no trailers
@@ -107,20 +107,27 @@ Source for diagram 2: `crates/meep-storage/src/records.rs` (`impl RecordStore fo
 ```mermaid
 sequenceDiagram
     autonumber
-    participant W as meep-web start-up
+    participant W as Caller (tests today, the shell in US6)
     participant S as startup::start
     participant K as lock, slots, keychain
     participant St as Store
     participant L as log_store and change_log
     participant R as Records
 
-    W->>S: start(dir, key store, recovery)
+    W->>S: start(dir, key store, recovery, clock)
     S->>K: take the lock (FR-024)
     alt lock held, or Meep cannot tell
         S-->>W: Refusal AlreadyOpen
     else lock taken, store and slots exist
         S->>K: unwrap the data key (keychain slot, else the recovery key)
+        alt no key given, both keys lost, or the wrong key
+            S-->>W: Refusal NeedsRecoveryKey, LostBothKeys or WrongKey
+        end
         S->>St: open_read_only: prove the key, no read-write connection
+        alt too new a format, or not the store this slot file belongs to
+            St-->>S: Error
+            S-->>W: Refusal Failed
+        end
         S->>St: cipher_integrity_check, then quick_check
         opt every page reads
             S->>L: verify: walk the chain to the head in one snapshot (verify_chain)
@@ -139,7 +146,7 @@ sequenceDiagram
 
 **What to notice:** nothing can write before the check passes. A store that fails it never gets a read-write connection, so its files stay as they were (FR-029, D76-B), apart from SQLite's index file `store.db-shm` (D77-A). SQLite's own checks come first, so unreadable data is never reported as a broken history (FR-033).
 
-Source for diagram 3: `crates/meep-storage/src/startup.rs` (`start`, `open`, `checked_open`, `health`, `OpenStore::warnings`, `OpenStore::into_records`), `store.rs` (`open_read_only`), `records.rs` (`with_lock`). **Fact:** read at `main` 318d371 (wave 6c, PR #111). The first-run path (`create`) has nothing to check and is not drawn. On the recovery-key path, a store that fails the check returns `Recovered` with `keychain_key_stored: false`, and the owner sees `store-recovered-key-not-stored` as well (D78-A, D89-A).
+Source for diagram 3: `crates/meep-storage/src/startup.rs` (`start`, `open`, `checked_open`, `health`, `OpenStore::warnings`, `OpenStore::into_records`), `store.rs` (`open_read_only`), `records.rs` (`with_lock`). **Fact:** read at `main` 318d371 (wave 6c, PR #111). Today the callers of `start`, `into_records` and `warnings` are the tests (`tests/crash/unexpected_stop.rs`, `startup_check.rs`, the acceptance harness); `meep-web/src/main.rs` is still empty, so the shell calling them is the US6 target design. The first-run path (`create`) has nothing to check and is not drawn. On the recovery-key path, a store that fails the check returns `Recovered` with `keychain_key_stored: false`, and the owner sees `store-recovered-key-not-stored` as well (D78-A, D89-A).
 
 ## What Mermaid loses
 

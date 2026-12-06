@@ -55,7 +55,7 @@ Prototype ..> : include AuthProto
 Build ..> : include AuthBuild
 Build ..> : include Checks
 Merge ..> : include GoMerge
-Build ..> : include PreCheck
+AuthBuild ..> : include PreCheck
 Merge ..> : include Audit
 Addendum ..> : extend Review
 ```
@@ -67,7 +67,7 @@ Notes:
 - `Draft directive` includes `Answer owner questions` because a directive is not sent until every owner-facing choice is answered (STD-02 A5 item 8).
 - `Apply addendum` extends `Review PR` at the extension point "finding raised"; it runs only when Codex raises a finding (CLAUDE.md rule 11).
 - `Merge` includes the merge go: the ORC merges only with the owner's go for that PR, and never between 00:00 and 06:00 CT (ENG-04, D35).
-- `Build` includes the TPM's `Pre-send check` and `Merge` includes its `Conformance audit` (STD-02 section 2, A5 and Part B). The TPM never checks a directive it drafted; then the ORC checks it.
+- `Authorize build start` includes the TPM's `Pre-send check` (A5 runs before "start X"), and `Merge` includes its `Conformance audit` (STD-02 section 2, A5 and Part B). The TPM never checks a directive it drafted; then the ORC checks it.
 
 ## 2. The foundation's owner goals (spec 002)
 

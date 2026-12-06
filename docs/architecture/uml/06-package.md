@@ -68,7 +68,7 @@ flowchart TB
 ## Notes
 
 - **Fact:** inside `meep-storage`, `records` and `store` use each other (`store.rs` calls `records::create` and `log_store` while creating the schema). The cycle stays inside one crate; it is a candidate for problem management, not a defect in this diagram.
-- **Fact:** since wave 6c (PR #111), `startup` uses `log_store` to run the chain check before the store opens read-write. It is the only module dependency added since 9945540.
+- **Fact:** since wave 6c (PR #111), `startup` uses `log_store` to run the chain check before the store opens read-write. It is the only drawn module dependency added since 9945540; `startup` also gained `use crate::sql`, which is not drawn.
 - `meep-backup` depends on `meep-core` in `Cargo.toml` but has no modules on `main` 318d371, so its arrow starts at a placeholder.
 - Not drawn but present: `meep-storage` also has `recovery`, `lock`, `shred`, `sql` and `test_features`; `meep-core` also has `alias`, `clock`, `detail`, `fragment`, `ids`, `failpoint`, `panic_hook` and `testing`; `meep-web` also has `store_dir` and `main`. The class-level detail for the core is in `01-class.md`.
 - All of these are plain `use` statements, which are private to the module that writes them. In UML terms that is an «access» (private import), not an «import»; the arrows are left unlabelled because Mermaid draws both the same way.
