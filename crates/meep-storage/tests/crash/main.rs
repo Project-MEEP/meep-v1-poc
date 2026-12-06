@@ -11,6 +11,7 @@ mod support;
 mod apply;
 mod delete;
 mod save;
+mod unexpected_stop;
 
 use meep_storage::store::Store;
 use support::{HeldStore, child_exit, key, run_child, temp_store};
