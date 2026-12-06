@@ -83,7 +83,7 @@ None for this wave. The directive went through two A5 rounds before dispatch. Th
 
 Merge note, outside this audit's scope: a rotation of the CI Claude token was announced on 2026-12-06. The ORC holds merges that depend on `ai-security-review` until the rotation is confirmed.
 
-## Addendum, 2026-12-06 12:35 CT: fix round 1 and the AI review evidence
+## Addendum, 2026-12-06 12:10 CT: fix round 1 and the AI review evidence
 
 Two facts arrived after this audit was drafted.
 
