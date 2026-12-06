@@ -298,10 +298,10 @@ mustnot 'when Meep next starts and saves a change (D56-A)' specs/002-foundation/
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-run 315 --workspace
-run 164 -p meep-storage --features plaintext-test-store
-run 179 -p meep-storage --features in-memory-key-store
-run 150 -p meep-storage --features failpoints
+run 317 --workspace
+run 167 -p meep-storage --features plaintext-test-store
+run 181 -p meep-storage --features in-memory-key-store
+run 152 -p meep-storage --features failpoints
 scenarios 19
 bash .github/scripts/guard.sh
 bash .github/scripts/check-sec05.sh
@@ -309,7 +309,7 @@ bash .github/scripts/check-logging.sh
 echo ACCEPT-OK
 ```
 
-The four test runs must print `passed=315`, `passed=164`, `passed=179` and `passed=150`, each with `failed=0`. On the base they are 315, 162, 179 and 150: the two new scan tests are in the plaintext run only, and the crash test is extended, not added. The acceptance crate prints `19 scenarios (19 passed)`. Clippy may print the existing `unused dependency` manifest warnings; they are not errors. `check-release-features.sh` and `check-forbid-unsafe.sh` need `jq`; run them too where it is installed (CI has it).
+The four test runs must print `passed=317`, `passed=167`, `passed=181` and `passed=152`, each with `failed=0`. On the base (`main` with #104, including its fix round, directive `Meep-Directive-ORC_2026-12-05_2357-CT`) they are 317, 165, 181 and 152 (amended 2026-12-06: the first text used the base before that fix round, which added 2 tests to each run): the two new scan tests are in the plaintext run only, and the crash test is extended, not added. The acceptance crate prints `19 scenarios (19 passed)`. Clippy may print the existing `unused dependency` manifest warnings; they are not errors. `check-release-features.sh` and `check-forbid-unsafe.sh` need `jq`; run them too where it is installed (CI has it).
 
 ## S5. Finish
 
