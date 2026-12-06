@@ -55,7 +55,7 @@ Method:
 | S3.2 | One commit, exact subject | Conforms | `Docs: registry and ordering tasks (002:T073, T074, T078)` |
 | S4 | Accept block prints `ACCEPT-OK` with 325, 167, 183 and 154 | Conforms | Re-run on `c0ba29a`: see the results below |
 | S5.1 | PR body: both sides, accept output, decisions, tasks, the `verify` defect fix stated | Conforms | All present |
-| S5.2 | `all-green` and CodeQL | Conforms | On `c0ba29a`: `all-green` passed, every job passed (`ai-security-review` included), both `codeql (rust)` jobs and the separate `CodeQL` check passed; 0 open alerts |
+| S5.2 | `all-green` and CodeQL | Conforms | On `c0ba29a`: `all-green` passed, both `codeql (rust)` jobs and the separate `CodeQL` check passed; 0 open alerts. **Corrected 2026-12-06:** this row first said `ai-security-review` passed. Its job was green, but the review did not run (see the addendum) |
 | S5.3 | Report to the ORC with thread counts | Conforms | 0 threads, 0 unresolved |
 | S5.4 | Never mark ready, merge or dismiss | Conforms | The PR is a draft; no dismissals |
 
@@ -82,3 +82,29 @@ The fmt, both clippy runs, the file-list check, the manifest check and the snaps
 None for this wave. The directive went through two A5 rounds before dispatch. The A5 dry runs also caught that the base this wave was planned on must include the 2357-CT addendum, and the expected counts were re-baselined before sending. Both fixes cost no build round.
 
 Merge note, outside this audit's scope: a rotation of the CI Claude token was announced on 2026-12-06. The ORC holds merges that depend on `ai-security-review` until the rotation is confirmed.
+
+## Addendum, 2026-12-06 12:35 CT: fix round 1 and the AI review evidence
+
+Two facts arrived after this audit was drafted.
+
+**1. The AI security review did not run on `c0ba29a`.** The `ai-security-review` job was green, but its log shows the Claude step failed (`"is_error": true`, cost 0, "--json-schema was provided but Claude did not return structured_output"). The gate printed `WARNING (report-only, VZ-02): the review action did not complete (failure).` and passed, because `AI_REVIEW_ENFORCE` is unset, so the gate is report-only (VZ-02). The S5.2 row cited the job as evidence; it was not. From this addendum on, the TPM's audits cite the gate summary line, never the job conclusion. The defect itself, and retroactive reviews, are the owner's decision D113.
+
+**2. Fix round 1 (`Meep-Directive-ORC_2026-12-06_1156-CT`).** After this audit, the Codex review raised one P2 thread at `crates/meep-storage/tests/log_order.rs:106`: the reader-and-writer test could fail on a valid chain if the scheduler delayed the reader. The ORC wrote a test-only fix round, which the TPM cleared on A5. The builder applied it as `d2e35e5`.
+
+| ID | Instruction (summary) | Status | Evidence |
+|---|---|---|---|
+| 1156 Header | Expected head `c0ba29a`; fix round 1 of 2 | Conforms | `d2e35e5`'s parent is `c0ba29a` |
+| 1156 SR | Only the named files; no manifest change; thread left to the ORC | Conforms | Two files: `log_order.rs` and the addendum directive |
+| 1156 S0.1 | Directive added unchanged | Conforms | Byte-identical to the A5-cleared copy |
+| 1156 S1.1 | Apply the patch | Conforms | Replayed tree equals `d2e35e5` (`3785708`) |
+| 1156 S1.2 | `log_order` passes three times | Conforms | TPM A5 run: 2/0 three times out of three |
+| 1156 S2 | Accept block prints `ACCEPT-OK` | Conforms | TPM A5 run on the replayed commit: 325/167/183/154, 0 failed, 19 scenarios, ACCEPT-OK |
+| 1156 S3 | One commit, exact subject, no trailers; CI; report | Conforms | Subject exact; body cites the directive; 0 trailer lines. On `d2e35e5`: 33 checks pass, 0 open alerts, and the gate shows a real review: `AI security review: 0 finding(s), 0 at high or critical.` (`is_error: false`) |
+
+TPM checks of the fix at A5:
+- With a 200 ms reader delay, the merged test fails with "the reader checked only 0 times while the writer ran", and the fixed test passes.
+- With `verify`'s snapshot removed, the fixed test fails in 5 of 5 runs, so it still catches the 6b defect.
+
+**Review thread (CLAUDE.md rule 11):** the Codex thread is answered (the reply cites `d2e35e5` and the reproduction) and resolved: 1 thread, 0 unresolved.
+
+Updated count: 34 Conforms (27, plus 7 fix-round rows), 0 Partial, 0 Deviated, 0 Not done.
