@@ -34,7 +34,7 @@ architecture-beta
 Notes:
 - The keychain is the Windows Credential Manager, the macOS login keychain or the Linux Secret Service, through `keyring` 4.2.0 (PLAN-15). On Windows the entry has `Local` persistence, so it never roams (D21-A).
 - The folder holds `store.db` (with its WAL), `store.keys` (D25) and `store.lock`, plus `store.creating` during first run only (D26). Backups (US5) are not built yet.
-- **Fact:** the loopback shell is not built on `main` 9945540 (`meep-web/src/main.rs` is empty). The browser path is the target design, not current code.
+- **Fact:** the loopback shell is not built on `main` 318d371 (re-checked 2026-12-06; first written at 9945540) (`meep-web/src/main.rs` is empty). The browser path is the target design, not current code.
 
 ## 2. The delivery workflow
 

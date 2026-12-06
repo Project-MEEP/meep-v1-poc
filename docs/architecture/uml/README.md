@@ -2,7 +2,7 @@
 
 All 14 diagram types of UML 2.5.1 (OMG formal/17-12-05), drawn in Mermaid so that GitHub renders them. They cover two subjects:
 
-- **The MEEP system:** the Rust workspace of spec 002 (`meep-core`, `meep-storage`, `meep-backup`, `meep-web`, `tests/acceptance`), read from the code at `main` 9945540 and from `specs/002-foundation/`.
+- **The MEEP system:** the Rust workspace of spec 002 (`meep-core`, `meep-storage`, `meep-backup`, `meep-web`, `tests/acceptance`), read from the code at `main` 318d371 and from `specs/002-foundation/`. First drawn at 9945540; refreshed 2026-12-06 for waves 6a to 6d1 and the TPM's role in the delivery workflow.
 - **The delivery workflow:** how a directive becomes a merged PR (STD-02, `docs/standards/SOP-DIRECTIVES.md`; CLAUDE.md rules 5 and 11; ENG-03; ENG-04).
 
 These build on [`../v1-poc-diagrams.md`](../v1-poc-diagrams.md), which already holds the functional view, the store tables, the key hierarchy and the store lifecycle. Those are not repeated here.
@@ -67,4 +67,4 @@ Forms considered and not used: `C4` diagrams (a different notation, not UML), `z
 - Each file states its UML type, Mermaid form, disposition, subject, the question it answers, its sources, one "what to notice" line under each diagram, and a "What Mermaid loses" table.
 - Spec and decision IDs are cited where a rule comes from (CLAUDE.md rule 8).
 - All values in the object diagram are synthetic (CLAUDE.md rule 4).
-- When the code changes, re-read the sources named in each file. Diagrams record `main` 9945540.
+- When the code changes, re-read the sources named in each file. Diagrams record `main` 318d371 (the profile diagram was re-read and needed no change; the deployment diagram's pin was updated).

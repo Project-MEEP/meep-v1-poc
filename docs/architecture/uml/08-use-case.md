@@ -14,6 +14,7 @@ actor Owner
 actor ORC("ORC orchestrator")
 actor Builder("Builder session")
 actor Codex("Codex reviewer")
+actor TPM("TPM reviewer")
 actor CI("GitHub CI")
 systemBoundary delivery["Delivery workflow"]
   Answer("Answer owner questions")
@@ -29,6 +30,8 @@ systemBoundary delivery["Delivery workflow"]
   GoMerge("Give per-PR merge go")
   Merge("Squash-merge at head SHA")
   Lesson("Record lesson in process log")
+  PreCheck("Pre-send check of the directive (A5)")
+  Audit("Conformance audit of the PR (Part B)")
 end
 Owner --> Draft
 Owner --> Answer
@@ -44,11 +47,16 @@ Builder --> Build
 Builder --> Addendum
 CI --> Checks
 Codex --> Review
+TPM --> PreCheck
+TPM --> Audit
+TPM --> Lesson
 Draft ..> : include Answer
 Prototype ..> : include AuthProto
 Build ..> : include AuthBuild
 Build ..> : include Checks
 Merge ..> : include GoMerge
+AuthBuild ..> : include PreCheck
+Merge ..> : include Audit
 Addendum ..> : extend Review
 ```
 
@@ -59,6 +67,7 @@ Notes:
 - `Draft directive` includes `Answer owner questions` because a directive is not sent until every owner-facing choice is answered (STD-02 A5 item 8).
 - `Apply addendum` extends `Review PR` at the extension point "finding raised"; it runs only when Codex raises a finding (CLAUDE.md rule 11).
 - `Merge` includes the merge go: the ORC merges only with the owner's go for that PR, and never between 00:00 and 06:00 CT (ENG-04, D35).
+- `Authorize build start` includes the TPM's `Pre-send check` (A5 runs before "start X"), and `Merge` includes its `Conformance audit` (STD-02 section 2, A5 and Part B). The TPM never checks a directive it drafted; then the ORC checks it.
 
 ## 2. The foundation's owner goals (spec 002)
 

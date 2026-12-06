@@ -173,24 +173,33 @@ Deleting a record zeroes and deletes its wrapped key. That destroys the content 
 ```mermaid
 stateDiagram-v2
     [*] --> Creating: first run
-    Creating --> Closed: data key, recovery key, header, genesis entry
+    Creating --> Open: data key, recovery key, header, genesis entry, returned open (Started Created)
     Creating --> Creating: leftover store.creating found, cleaned and made again (D26)
-    Closed --> Open: keychain slot (silent) or recovery key
-    Closed --> Refused: lock held, too-new format, unreadable
-    Open --> Closed: close
-    Open --> ReadOnlyDamaged: damaged or chain check fails on start (later wave)
-    ReadOnlyDamaged --> [*]: rescue backup (later wave)
+    Closed --> Checking: lock taken, key unwrapped (keychain slot, silent, or recovery key)
+    Closed --> Refused: lock held, or no key opens the slot file
+    Checking --> Refused: too-new format, or not this slot file's store
+    state checked <<choice>>
+    Checking --> checked: cipher_integrity_check, quick_check, then the chain to its head
+    checked --> Open: [Sound] opened again read-write, owed checkpoint retried (D71-A)
+    checked --> ReadOnlyDamaged: [HistoryBroken or Unreadable] kept on the read-only connection
+    Open --> Closed: close (SQLite folds the log in)
+    ReadOnlyDamaged --> Closed: close (store, log and key files unchanged, store.db-shm may change, D77-A)
+    ReadOnlyDamaged --> [*]: rescue backup (User Story 5, not built)
 ```
+
+Updated 2026-12-06 at `main` 318d371 (wave 6c, PR #111): the start-up check runs on a read-only connection before anything can write, so a store that fails it is never modified (FR-029, D76-B). Only SQLite's `store.db-shm` index may change, at the same length (D77-A). Its warnings: `history-does-not-verify` with the first broken entry and `store-read-only`, or `store-damaged-readonly-interim` (T080, D75-A). The sequence is `uml/09-sequence.md` diagram 3.
 
 ## 3. Status legend for the PoC
 
+Counts are the `[USn]` tasks in `specs/002-foundation/tasks.md` at `main` 318d371 (updated 2026-12-06; first written at `52ebe8c`).
+
 | Area | Spec | State on `main` |
 |---|---|---|
-| Store create and open, key slots, recovery key, lock, refusals | 002 US1 | Done (14 of 17 tasks; the screens for T161/T162 and acceptance T053 remain) |
-| Envelope, address checker, alias | 002 US2 | Done (4a, 4b) |
-| Per-record keys and content encryption | 002 US2 | 4c, being prototyped |
-| RecordStore save, update, read and list | 002 US2 | 4d, next; **unblocks the names feature** |
-| Events and failure points | 002 US2 | 4e |
-| Change-log chain, delete, backup, loopback access | 002 US3-US6 | After the PoC |
-| Shared UI elements | 010 | No task list yet |
-| Names screens: add, keep several, mark in use | 001 US1-US2 | Waits for 4d and 010 |
+| Store create and open, key slots, recovery key, lock, refusals | 002 US1 | Done except the shell screens and acceptance (17 of 21 tasks; T053, T152, T161, T162 remain) |
+| Envelope, address checker, alias, per-record keys, record store, events | 002 US2 | Done (10 of 10) |
+| Delete and destruction of a record's key | 002 US3 | Done (7 of 7), including the owed checkpoint at open (D71-A) |
+| Change-log chain, its head, verification and the start-up check | 002 US4 | Done except the acceptance run (10 of 11; T081 remains, wave 6d2) |
+| Owner backup, restore, damaged store and rescue backup | 002 US5 | Not started (0 of 27; waves 7a to 7f drafted or planned) |
+| Loopback access, tokens and the launch exchange | 002 US6 | Not started (1 of 11) |
+| Shared UI elements | 010 | Spec only, no task list yet |
+| Names screens: add, keep several, mark in use | 001 US1-US2 | Waits for the shell (002 US6) and 010 |

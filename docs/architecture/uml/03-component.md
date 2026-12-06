@@ -3,7 +3,7 @@
 - **UML 2.5.1 type:** component diagram (structural), chapter "Structured Classifiers", section "Components".
 - **Mermaid form:** `flowchart`, with «component» stereotypes in the labels, provided interfaces as circles (lollipop) and required interfaces as dashed «use» arrows. Disposition: **Adapt**. Mermaid has no component notation.
 - **Subject:** the MEEP system. The Rust workspace (PLAN-13, FOUND-01): `meep-core`, `meep-storage`, `meep-backup`, `meep-web`, and the `tests/acceptance` harness. Features reach the store only through the three ports (FR-025).
-- **Source:** the crates' `Cargo.toml` dependencies and `src/lib.rs`; `specs/002-foundation/plan.md`; `contracts/ports.md`. Read at `main` 9945540.
+- **Source:** the crates' `Cargo.toml` dependencies and `src/lib.rs`; `specs/002-foundation/plan.md`; `contracts/ports.md`. Read at `main` 318d371 (first drawn at 9945540).
 
 ```mermaid
 flowchart LR
@@ -37,6 +37,7 @@ flowchart LR
     iKS(("KeyStore"))
 
     stRecords --- iRS
+    stRecords --- iCL
     stRecords --- iKC
     fake --- iRS
     fake --- iCL
@@ -48,6 +49,7 @@ flowchart LR
     webI18n -. "«use»" .-> corePorts
     stStartup --> stKeys
     stStartup --> stRecords
+    stStartup -- "start-up check" --> stLog
     stRecords --> stLog
     backup -. "«use» (Cargo dependency, no calls yet)" .-> corePorts
     accept -. "«use»" .-> stStartup
@@ -67,9 +69,10 @@ flowchart LR
 ## Notes
 
 - **Fact:** the dependency direction points inward (the Clean Architecture dependency rule): `meep-storage`, `meep-backup` and `meep-web` depend on `meep-core`; `meep-core` depends on no workspace crate. `meep-web` depends on `meep-storage` directly for start-up.
-- **Fact:** `meep-web/src/main.rs` is an empty `main` on `main` 9945540; the web crate so far holds start-up refusal reporting, the store folder and the Fluent catalog (spec 002 T039 to T041 area). The loopback shell (US6) is not built.
-- **Fact:** `meep-backup` is a scaffold on `main` 9945540 (`src/lib.rs` has no items). It is drawn because the crate exists; its behaviour is spec 002 US5.
-- **Fact:** `meep-core` declares the port traits but provides none in production. `Records` provides `RecordStore` and `KeyCustody`. `ChangeLog` and `FoundationLog` are provided only by the test double `FakeStore`; the stored log is reached through `log_store` functions inside `Records`. `BackupFragment` (`fragment.rs`) has no implementation yet and is not drawn.
+- **Fact:** `meep-web/src/main.rs` is an empty `main` on `main` 318d371; the web crate so far holds start-up refusal reporting, the store folder and the Fluent catalog (spec 002 T039 to T041 area). The loopback shell (US6) is not built.
+- **Fact:** `meep-backup` is a scaffold on `main` 318d371 (`src/lib.rs` has no items). It is drawn because the crate exists; its behaviour is spec 002 US5.
+- **Fact:** `meep-core` declares the port traits but provides none in production. `Records` provides `RecordStore`, `ChangeLog` and `KeyCustody`. `FoundationLog` is provided only by the test double `FakeStore`; the stored log is written through `log_store` functions inside `Records`.
+- **Fact:** `startup` uses `log_store` directly: before any read-write connection exists, the start-up check runs `log_store::verify` on a read-only connection (T079, D76-B). The chain walk itself is `meep_core::change_log::verify_chain`, pure code in the core (D79-A). `BackupFragment` (`fragment.rs`) has no implementation yet and is not drawn.
 - `KeyStore` is internal to `meep-storage`: `OsKeyStore` wraps the OS keychain (`keyring` 4.2.0, PLAN-15, D21-A); `InMemoryKeyStore` exists only with the `in-memory-key-store` test feature (FOUND-07).
 - The names feature (spec 001) and the shared UI (spec 010) are not built yet. They will use the ports, never `meep-storage` internals (FOUND-01).
 

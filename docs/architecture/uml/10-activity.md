@@ -31,6 +31,10 @@ swimlane-beta TB
     proto[Prototype EXACT directive text]
     dry[Two-sided dry run, fail-closed accept block, PL-61 PL-63 PL-64 walks]
   end
+  subgraph tpm [TPM reviewer]
+    a5{A5 pre-send check clear?}
+    audit[Part B audit: replay commits, re-run accept, read the AI review gate line]
+  end
   subgraph builder [Builder session]
     build[Apply directive in own worktree, open draft PR]
     fix[Apply addendum directive]
@@ -42,7 +46,9 @@ swimlane-beta TB
 
   start --> draft --> answer --> gateProto --> proto --> dry --> recheck
   recheck -->|no| proto
-  recheck -->|yes| gateStart --> build --> ci
+  recheck -->|yes| a5
+  a5 -->|no, findings by line| proto
+  a5 -->|yes| gateStart --> build --> ci
   ci -->|no| fix
   ci -->|yes| tree
   tree -->|no| investigate
@@ -51,12 +57,14 @@ swimlane-beta TB
   tree -->|yes| ready --> review
   review -->|yes, addendum prototyped and dry-run| fix
   fix --> ci
-  review -->|no| resolve --> go --> window
+  review -->|no| resolve --> audit --> go --> window
   window -->|no| wait --> merge
   window -->|yes| merge --> log --> done
 ```
 
-**What to notice:** every loop back goes through the builder and then through CI again, so no change reaches the merge without a fresh `all-green`; and the owner's lane gates each stage: draft, prototype, build start and merge.
+**What to notice:** every loop back goes through the builder and then through CI again, so no change reaches the merge without a fresh `all-green`; and the owner's lane gates each stage: draft, prototype, build start and merge. The TPM's lane sits at the two gates the ORC does not judge alone: the order before the build starts (A5) and the build before the go (Part B audit, STD-02).
+
+An update-only re-merge after the go (ENG-05 item 4) is left out; `11-state-machine.md` draws it.
 
 ## Notes
 

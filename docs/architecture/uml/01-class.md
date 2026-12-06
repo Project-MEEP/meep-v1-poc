@@ -2,8 +2,8 @@
 
 - **UML 2.5.1 type:** class diagram (structural), chapters "Structured Classifiers" and "Classification".
 - **Mermaid form:** `classDiagram`. Disposition: **Adopt**.
-- **Subject:** the MEEP system. The three feature-facing ports of spec 002 (FOUND-01, FR-025, `contracts/ports.md`), the foundation-only `FoundationLog` (FOUND-08), the record envelope (spec 002 US2) and the batch types (FOUND-09, FR-058, D61-A).
-- **Source:** `crates/meep-core/src/ports.rs`, `envelope.rs`, `change_log.rs`; `crates/meep-storage/src/records.rs`; `crates/meep-core/src/testing.rs`. Read at `main` 9945540.
+- **Subject:** the MEEP system. The three feature-facing ports of spec 002 (FOUND-01, FR-025, `contracts/ports.md`), the foundation-only `FoundationLog` (FOUND-08), the record envelope (spec 002 US2), the batch types (FOUND-09, FR-058, D61-A), and the open store that hands a checked store to `Records` (T079, T080).
+- **Source:** `crates/meep-core/src/ports.rs`, `envelope.rs`, `change_log.rs`; `crates/meep-storage/src/records.rs`, `startup.rs`; `crates/meep-core/src/testing.rs`. Read at `main` 318d371 (first drawn at 9945540).
 
 Rust has no classes. The mapping used here: a `trait` is an «interface», a `struct` is a class, an `enum` is an «enumeration» (or a class with variants when the variants carry data), and `impl Trait for Type` is interface realization.
 
@@ -47,6 +47,20 @@ classDiagram
         +register_kind(kind, allowed)
         +left_out() u64
         +checkpoints_failed() u64
+    }
+    class OpenStore {
+        -store : Store
+        -record_wrap : Subkey
+        -lock : StoreLock
+        -health : Health
+        +warnings() Vec~OwnerMessage~
+        +into_records(clock) Result~Records~
+    }
+    class Health {
+        <<enumeration>>
+        Sound
+        HistoryBroken
+        Unreadable
     }
     class FakeStore {
         <<testing feature only>>
@@ -106,7 +120,10 @@ classDiagram
     }
 
     Records ..|> RecordStore
+    Records ..|> ChangeLog
     Records ..|> KeyCustody
+    OpenStore *-- "1" Health
+    OpenStore ..> Records : into_records
     FakeStore ..|> RecordStore
     FakeStore ..|> ChangeLog
     FakeStore ..|> FoundationLog
@@ -123,11 +140,13 @@ classDiagram
     ChangeLog ..> LogEntryView : returns
 ```
 
-**What to notice:** features see only the four «interface» boxes; `Records` is the one production type behind `RecordStore` and `KeyCustody`, and nothing on a port returns key material.
+**What to notice:** features see only the four «interface» boxes; `Records` is the one production type behind `RecordStore`, `ChangeLog` and `KeyCustody`, and nothing on a port returns key material. Whether that `Records` can write is decided once, at start-up, by the `OpenStore`'s health.
 
 ## Notes
 
-- **Fact:** on `main` 9945540 only the test double `FakeStore` realizes `ChangeLog` and `FoundationLog`. The stored log is reached through module functions in `meep-storage/src/log_store.rs` (`create`, `append`, `genesis`), called inside the `Records` transactions. `Records` offers `register_address` and `register_kind` as its own methods, not through `ChangeLog`.
+- **Fact:** on `main` 318d371, `Records` realizes `ChangeLog`, all four of its methods (`register_address`, `register_kind`, `verify`, `read_log`; since wave 6a, PR #104). Only the test double `FakeStore` realizes `FoundationLog`. The stored log is written through module functions in `meep-storage/src/log_store.rs` (`create`, `append`, `chain_end`), called inside the `Records` transactions. Each port method calls the `Records` method of the same name.
+- **Fact:** `verify` walks the chain with `meep_core::change_log::verify_chain` over `ChainRow` values and a `ChainHead`, which `log_store` reads from the database (D79-A, PR #110). They are plain data, so they are not drawn.
+- `Health` is private to `startup.rs`. `HistoryBroken` carries `first_seq`. A store that is not `Sound` becomes a read-only `Records` (`Access::ReadOnly`, D72-A), and `warnings()` names why (T080, D75-A).
 - `Change` is drawn as an enumeration; each variant carries data (`Save { address, content, provenance, events }` and so on). UML would model that as three subclasses of an abstract `Change`. The enumeration form keeps the diagram readable.
 - `authority()` always returns `"none"` (spec 002 US2).
 
