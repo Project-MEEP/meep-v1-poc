@@ -16,8 +16,10 @@
 //! record in `shred.rs` (T069) and logs only the date. `Records` is also the key custody (T068):
 //! purpose values and destroying a record's key. After a full delete nothing is kept about the
 //! record, so every call for its id is `NotFound`; `RecordKeyDestroyed` is only for a record whose
-//! key alone was destroyed (D55-A). The batch (`apply`) comes later (wave 4d2). Nothing here logs;
-//! the change log carries the record's alias, never its id or content (FR-048).
+//! key alone was destroyed (D55-A). The batch (`apply`, wave 4d2) runs the same `save_in`,
+//! `update_in` and `delete_in` as the single calls, in order, inside one transaction; the first
+//! failure rolls everything back and is reported with its position (FOUND-09, FR-058, D61-A).
+//! Nothing here logs; the change log carries the record's alias, never its id or content (FR-048).
 
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
@@ -283,6 +285,8 @@ const UPDATE_CONTENT: &str =
 
 const SELECT_ALIAS: &str = "SELECT alias FROM records WHERE id = ?1";
 
+const SELECT_DELETING: &str = "SELECT alias, address, provenance, authority, created_at, updated_at FROM records WHERE id = ?1";
+
 const SELECT_KEY: &str = "SELECT k.wrapped_key, k.wrap_nonce
     FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
 
@@ -407,6 +411,210 @@ impl Records {
         }
     }
 
+    /// One write transaction (FR-015): an owed checkpoint is retried first (D56-A), `body` runs
+    /// inside the transaction, and it commits only when `body` succeeded; any error rolls all of
+    /// it back. When `shreds`, the log is checkpointed after the commit (D56-A).
+    fn transact<T>(
+        &self,
+        shreds: bool,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut store = self.store()?;
+        self.settle(store.conn_mut());
+        let tx = store
+            .conn_mut()
+            .transaction()
+            .map_err(|e| store_failed(&e))?;
+        let done = body(&tx)?;
+        tx.commit().map_err(|e| store_failed(&e))?;
+        if shreds {
+            self.checkpoint(store.conn_mut());
+        }
+        Ok(done)
+    }
+
+    /// One change of a batch, by the same code as its single call (T062, D61-A). A deleted
+    /// record is reported by its last envelope; one whose stored envelope does not read is
+    /// `Unreadable { id }` in a batch (D62).
+    fn change_in(
+        &self,
+        tx: &Transaction<'_>,
+        now: OffsetDateTime,
+        change: Change,
+    ) -> Result<Envelope, Error> {
+        match change {
+            Change::Save {
+                address,
+                content,
+                provenance,
+                events,
+            } => self.save_in(tx, now, &address, content, provenance, events),
+            Change::Update {
+                id,
+                expected_updated_at,
+                content,
+                events,
+            } => self.update_in(tx, now, id, expected_updated_at, content, events),
+            Change::Delete { id, events } => self
+                .delete_in(tx, date_only(now), id, events)?
+                .ok_or(Error::Unreadable { id }),
+        }
+    }
+
+    /// Save a new record inside `tx` at `now`: the address and every event are checked first,
+    /// then the record row, its key row, `record_created` and the feature's events are written
+    /// (FR-006, FR-008, FR-014, FOUND-08, FOUND-13). The `save.*` failpoints are for the crash
+    /// tests (T058).
+    fn save_in(
+        &self,
+        tx: &Transaction<'_>,
+        now: OffsetDateTime,
+        address: &str,
+        content: Vec<u8>,
+        provenance: Provenance,
+        events: Vec<Event>,
+    ) -> Result<Envelope, Error> {
+        let address = Address::parse(address)?;
+        {
+            let registry = self.registry()?;
+            registry.check_address(&address)?;
+            registry.check_events(&events)?;
+        }
+        let id = RecordId::new();
+        let key = RecordKey::generate();
+        let wrapped = wrap_key(&self.wrap_subkey, &id, &key)?;
+        let sealed = seal_content(&key, &id, &address, &content)?;
+        let stamp = stamp(now)?;
+        let alias = fresh_alias(tx)?;
+        sql::execute(
+            tx,
+            INSERT_RECORD,
+            params![
+                id.to_string(),
+                alias.as_str(),
+                address.as_str(),
+                provenance.as_str(),
+                AUTHORITY,
+                stamp,
+                stamp,
+                sealed.content_ct,
+                sealed.content_nonce.as_slice(),
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        shred::failpoint("save.after_record")?;
+        sql::execute(
+            tx,
+            INSERT_KEY,
+            params![
+                id.to_string(),
+                wrapped.wrapped_key.as_slice(),
+                wrapped.wrap_nonce.as_slice(),
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        shred::failpoint("save.after_key")?;
+        let created = vec![DetailValue::Address(address.clone())];
+        append_entries(tx, now, &alias, "record_created", created, events)?;
+        shred::failpoint("save.after_log")?;
+        Ok(Envelope {
+            id,
+            account_id: self.account_id,
+            address,
+            provenance,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    /// Update record `id` inside `tx` at `now`: `NotFound`, then `Stale`, then the stored address
+    /// and every event are checked (NAMES-05, FOUND-13 items 4 and 6), then the content and
+    /// `record_updated` and the feature's events are written. The `update.*` failpoints are for
+    /// the crash tests (T057).
+    fn update_in(
+        &self,
+        tx: &Transaction<'_>,
+        now: OffsetDateTime,
+        id: RecordId,
+        expected_updated_at: OffsetDateTime,
+        content: Vec<u8>,
+        events: Vec<Event>,
+    ) -> Result<Envelope, Error> {
+        let stored = self.stored(tx, id)?;
+        if stored.envelope.updated_at != expected_updated_at {
+            return Err(Error::Stale);
+        }
+        {
+            // The stored address is checked on every update, not only at save, so a store opened
+            // again before its feature registered the address writes nothing (FOUND-13 items 4, 6).
+            let registry = self.registry()?;
+            registry.check_address(&stored.envelope.address)?;
+            registry.check_events(&events)?;
+        }
+        let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
+        // Strictly later than before, so a clock that went back never puts it before
+        // `created_at`, and two updates in one instant still conflict (D50-A).
+        let updated_at = now.max(stored.envelope.updated_at + Duration::nanoseconds(1));
+        let address = stored.envelope.address.clone();
+        let sealed = seal_content(&key, &id, &address, &content)?;
+        sql::execute(
+            tx,
+            UPDATE_CONTENT,
+            params![
+                id.to_string(),
+                sealed.content_ct,
+                sealed.content_nonce.as_slice(),
+                stamp(updated_at)?,
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        shred::failpoint("update.after_row")?;
+        // The foundation's entry carries the address only (D52-A).
+        let updated = vec![DetailValue::Address(address)];
+        append_entries(tx, now, &stored.alias, "record_updated", updated, events)?;
+        shred::failpoint("update.after_log")?;
+        Ok(Envelope {
+            updated_at,
+            ..stored.envelope
+        })
+    }
+
+    /// Delete record `id` inside `tx`, logging `date` (T069): `NotFound`, then every event is
+    /// checked, then the key and the record are shredded and `record_deleted` and the feature's
+    /// events are appended. The stored address is not checked: FOUND-13 item 4 names save and
+    /// update, and a record must stay deletable whatever is registered. Returns the record's last
+    /// envelope, or `None` when its stored envelope does not read; a single delete still deletes
+    /// it (D51-C).
+    fn delete_in(
+        &self,
+        tx: &Transaction<'_>,
+        date: OffsetDateTime,
+        id: RecordId,
+        events: Vec<Event>,
+    ) -> Result<Option<Envelope>, Error> {
+        let (alias, row) = sql::query_row(tx, SELECT_DELETING, [id.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                EnvelopeRow {
+                    address: r.get(1)?,
+                    provenance: r.get(2)?,
+                    authority: r.get(3)?,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                },
+            ))
+        })
+        .optional()
+        .map_err(|e| store_failed(&e))?
+        .ok_or(Error::NotFound)?;
+        let alias = Alias::from_stored(&alias).ok_or(Error::Unreadable { id })?;
+        self.registry()?.check_events(&events)?;
+        shred::shred(tx, &id)?;
+        append_entries(tx, date, &alias, "record_deleted", Vec::new(), events)?;
+        shred::failpoint("delete.after_log")?;
+        Ok(self.envelope(id, &row))
+    }
+
     fn registry(&self) -> Result<MutexGuard<'_, Registry>, Error> {
         self.registry.lock().map_err(|_| poisoned())
     }
@@ -524,61 +732,9 @@ impl RecordStore for Records {
         events: Vec<Event>,
     ) -> Result<Envelope, Error> {
         self.writable()?;
-        let address = Address::parse(address)?;
-        {
-            let registry = self.registry()?;
-            registry.check_address(&address)?;
-            registry.check_events(&events)?;
-        }
         let now = self.now();
-        let id = RecordId::new();
-        let key = RecordKey::generate();
-        let wrapped = wrap_key(&self.wrap_subkey, &id, &key)?;
-        let sealed = seal_content(&key, &id, &address, &content)?;
-        let stamp = stamp(now)?;
-        let mut store = self.store()?;
-        self.settle(store.conn_mut());
-        let tx = store
-            .conn_mut()
-            .transaction()
-            .map_err(|e| store_failed(&e))?;
-        let alias = fresh_alias(&tx)?;
-        sql::execute(
-            &tx,
-            INSERT_RECORD,
-            params![
-                id.to_string(),
-                alias.as_str(),
-                address.as_str(),
-                provenance.as_str(),
-                AUTHORITY,
-                stamp,
-                stamp,
-                sealed.content_ct,
-                sealed.content_nonce.as_slice(),
-            ],
-        )
-        .map_err(|e| store_failed(&e))?;
-        sql::execute(
-            &tx,
-            INSERT_KEY,
-            params![
-                id.to_string(),
-                wrapped.wrapped_key.as_slice(),
-                wrapped.wrap_nonce.as_slice(),
-            ],
-        )
-        .map_err(|e| store_failed(&e))?;
-        let created = vec![DetailValue::Address(address.clone())];
-        append_entries(&tx, now, &alias, "record_created", created, events)?;
-        tx.commit().map_err(|e| store_failed(&e))?;
-        Ok(Envelope {
-            id,
-            account_id: self.account_id,
-            address,
-            provenance,
-            created_at: now,
-            updated_at: now,
+        self.transact(false, |tx| {
+            self.save_in(tx, now, address, content, provenance, events)
         })
     }
 
@@ -590,48 +746,9 @@ impl RecordStore for Records {
         events: Vec<Event>,
     ) -> Result<Envelope, Error> {
         self.writable()?;
-        let mut store = self.store()?;
-        self.settle(store.conn_mut());
-        let tx = store
-            .conn_mut()
-            .transaction()
-            .map_err(|e| store_failed(&e))?;
-        let stored = self.stored(&tx, id)?;
-        if stored.envelope.updated_at != expected_updated_at {
-            return Err(Error::Stale);
-        }
-        {
-            // The stored address is checked on every update, not only at save, so a store opened
-            // again before its feature registered the address writes nothing (FOUND-13 items 4, 6).
-            let registry = self.registry()?;
-            registry.check_address(&stored.envelope.address)?;
-            registry.check_events(&events)?;
-        }
-        let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
         let now = self.now();
-        // Strictly later than before, so a clock that went back never puts it before
-        // `created_at`, and two updates in one instant still conflict (D50-A).
-        let updated_at = now.max(stored.envelope.updated_at + Duration::nanoseconds(1));
-        let address = stored.envelope.address.clone();
-        let sealed = seal_content(&key, &id, &address, &content)?;
-        sql::execute(
-            &tx,
-            UPDATE_CONTENT,
-            params![
-                id.to_string(),
-                sealed.content_ct,
-                sealed.content_nonce.as_slice(),
-                stamp(updated_at)?,
-            ],
-        )
-        .map_err(|e| store_failed(&e))?;
-        // The foundation's entry carries the address only (D52-A).
-        let updated = vec![DetailValue::Address(address)];
-        append_entries(&tx, now, &stored.alias, "record_updated", updated, events)?;
-        tx.commit().map_err(|e| store_failed(&e))?;
-        Ok(Envelope {
-            updated_at,
-            ..stored.envelope
+        self.transact(false, |tx| {
+            self.update_in(tx, now, id, expected_updated_at, content, events)
         })
     }
 
@@ -684,35 +801,44 @@ impl RecordStore for Records {
 
     /// One transaction: the record's key is zeroed and deleted, the record is deleted, and
     /// `record_deleted` and the feature's events are appended with the date only (T069; FR-010,
-    /// FR-011, R8). The stored address is not checked: FOUND-13 item 4 names save and update, and
-    /// a record must stay deletable whatever is registered. Then the log is checkpointed (D56-A).
+    /// FR-011, R8). Then the log is checkpointed (D56-A).
     fn delete(&self, id: RecordId, events: Vec<Event>) -> Result<(), Error> {
         self.writable()?;
-        let mut store = self.store()?;
-        self.settle(store.conn_mut());
-        let tx = store
-            .conn_mut()
-            .transaction()
-            .map_err(|e| store_failed(&e))?;
-        let alias = self.alias(&tx, id)?;
-        self.registry()?.check_events(&events)?;
-        shred::shred(&tx, &id)?;
-        // Only the date is kept for a deletion (FR-011, R8).
-        let date = self.now().replace_time(Time::MIDNIGHT);
-        append_entries(&tx, date, &alias, "record_deleted", Vec::new(), events)?;
-        shred::failpoint("delete.after_log")?;
-        tx.commit().map_err(|e| store_failed(&e))?;
-        self.checkpoint(store.conn_mut());
-        Ok(())
+        let date = date_only(self.now());
+        self.transact(true, |tx| self.delete_in(tx, date, id, events))
+            .map(|_| ())
     }
 
-    /// Not yet: the batch is wave 4d2 (T062, FOUND-09). Until then it is refused as a whole.
-    fn apply(&self, _changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
-        let error = match self.writable() {
-            Ok(()) => Error::StoreFailed { cause: Cause::None },
-            Err(e) => e,
-        };
-        Err(ApplyError { index: None, error })
+    /// One transaction for the whole batch (T062; FOUND-09, FR-058). Each change runs the same
+    /// code as its single call, in order, at one time for the batch; the first failure rolls
+    /// everything back (D61-A). A change's own refusal carries its position; a read-only store
+    /// and a store failure (`StoreFailed`, a failed commit included) concern the whole batch and
+    /// carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
+    fn apply(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
+        self.writable()
+            .map_err(|error| ApplyError { index: None, error })?;
+        let now = self.now();
+        let shreds = changes
+            .iter()
+            .any(|change| matches!(change, Change::Delete { .. }));
+        let mut failed = None;
+        self.transact(shreds, |tx| {
+            let mut done = Vec::with_capacity(changes.len());
+            for (index, change) in changes.into_iter().enumerate() {
+                failed = Some(index);
+                done.push(self.change_in(tx, now, change)?);
+            }
+            failed = None;
+            shred::failpoint("apply.before_commit")?;
+            Ok(done)
+        })
+        .map_err(|error| ApplyError {
+            index: match error {
+                Error::StoreFailed { .. } => None,
+                _ => failed,
+            },
+            error,
+        })
     }
 }
 
@@ -816,6 +942,11 @@ fn fresh_alias(conn: &Connection) -> Result<Alias, Error> {
         }
     }
     Err(Error::StoreFailed { cause: Cause::None })
+}
+
+/// Only the date of `t`: a deletion keeps nothing finer (FR-011, R8).
+fn date_only(t: OffsetDateTime) -> OffsetDateTime {
+    t.replace_time(Time::MIDNIGHT)
 }
 
 /// The stored text of a time.
