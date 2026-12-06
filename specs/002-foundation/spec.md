@@ -39,6 +39,12 @@
 
 - Q: FR-010 and SC-002 say no copy of a deleted record remains, but D56-A and FR-041 let the post-delete checkpoint wait behind a reader and retry it. Which governs? → A: D56-A. No copy remains once the post-delete checkpoint completes; until then the old pages hold the record's sealed content and wrapped key, and the owner's page says so (`docs/deletion.md`). FR-010 and SC-002 are worded to match (owner, D69-A).
 
+### Session 2026-12-06
+
+- Q: FR-029 says a damaged store is not modified in any way. A read-only connection leaves the store file and its pending write-ahead file unchanged, but SQLite rewrites its index of that file, `store.db-shm`, in place. Does "not modified" cover that index? → A: No. `store.db-shm` holds no data and SQLite rebuilds it from the log; it may change but keeps its length. The store file, its write-ahead file and the key files stay byte-identical (owner, D77-A).
+- Q: When the recovery key opens a store that fails the start-up check, does Meep still store a fresh normal key in the key slots (FR-004)? → A: No. FR-029 takes precedence: the key slots in `store.keys` stay as they were, no fresh key is stored, and the owner is asked for the recovery key again next time (owner, D78-A).
+- Q: What does the owner see when the recovery key opens a store that fails the start-up check and no fresh key is stored (D78-A)? → A: The approved `store-recovered-key-not-stored` text, unchanged, together with the damaged-store warning; no new message ID (owner, D89-A).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - My information is kept in an encrypted store only I can open (Priority: P1)
