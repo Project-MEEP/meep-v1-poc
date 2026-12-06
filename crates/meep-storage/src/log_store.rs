@@ -9,7 +9,9 @@
 //! recomputes the chain from its genesis entry and checks it against that head (T077, D67-A).
 
 use crate::sql;
-use meep_core::change_log::{ChainHash, ChainedEntry, StoredBody, stored_body_hash};
+use meep_core::change_log::{
+    ChainHash, ChainHead, ChainRow, ChainedEntry, head_break, verify_chain,
+};
 use meep_core::clock::{parse_rfc3339, to_rfc3339};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::errors::{Cause, Error};
@@ -191,116 +193,50 @@ pub fn verify(conn: &Connection) -> Result<u64, Error> {
     checked
 }
 
-/// The chain check itself, for `verify`, which runs it inside one read snapshot.
+/// The chain check itself, for `verify`, which runs it inside one read snapshot: the store reads
+/// the rows and the head, and `change_log::verify_chain` judges them (D79-A).
 fn check_chain(conn: &Connection) -> Result<u64, Error> {
-    let rows =
-        sql::query_rows(conn, SELECT_CHAIN, [], ChainRow::read).map_err(|e| store_failed(&e))?;
-    let mut next: u64 = 0;
-    let mut prev = ChainHash::GENESIS;
-    for row in rows {
-        prev = row
-            .check(next, prev)
-            .ok_or(Error::ChainBroken { first_seq: next })?;
-        next += 1;
-    }
-    match head_break(read_head(conn)?, next, prev) {
-        None => Ok(next),
-        Some(first_seq) => Err(Error::ChainBroken { first_seq }),
-    }
+    let rows = sql::query_rows(conn, SELECT_CHAIN, [], chain_row).map_err(|e| store_failed(&e))?;
+    verify_chain(&rows, read_head(conn)?)
 }
 
-/// The one `change_log_head` row: its `seq` and `hash`, each `None` when it does not read; `None`
-/// when there is no row.
-type Head = Option<(Option<u64>, Option<ChainHash>)>;
-
-fn read_head(conn: &Connection) -> Result<Head, Error> {
+/// The one `change_log_head` row, `None` when there is no row.
+fn read_head(conn: &Connection) -> Result<Option<ChainHead>, Error> {
     sql::query_row(conn, SELECT_HEAD, [], |r| {
-        Ok((
-            r.get_ref(0)?
+        Ok(ChainHead {
+            seq: r
+                .get_ref(0)?
                 .as_i64()
                 .ok()
                 .and_then(|s| u64::try_from(s).ok()),
-            r.get_ref(1)?.as_str().ok().and_then(ChainHash::from_hex),
-        ))
+            hash: r.get_ref(1)?.as_str().ok().and_then(ChainHash::from_hex),
+        })
     })
     .optional()
     .map_err(|e| store_failed(&e))
 }
 
-/// Where a log of `next` entries, the last with hash `last`, and its head disagree (D66-A,
-/// D67-A): `None` when the head names exactly the last entry, or there are no entries and no head.
-/// A head on the last entry with another hash names that entry; a head behind it names the entry
-/// after the head; a missing or unreadable head, or one beyond the end, names the position after
-/// the last entry. `verify` and `append` both use it, so they judge the end of the chain alike.
-fn head_break(head: Head, next: u64, last: ChainHash) -> Option<u64> {
-    match head {
-        None if next == 0 => None,
-        Some((Some(seq), Some(hash))) if seq.checked_add(1) == Some(next) => {
-            (hash != last).then_some(seq)
-        }
-        Some((Some(seq), _)) if seq < next => Some(seq + 1),
-        _ => Some(next),
-    }
-}
-
-/// One `change_log` row as stored, for `verify`. A member that is not text (or, for `seq`, not an
-/// integer) reads as `None`; `record_alias` is `Some(None)` when it is SQL NULL.
-struct ChainRow {
-    seq: Option<i64>,
-    ts: Option<String>,
-    record_alias: Option<Option<String>>,
-    actor: Option<String>,
-    outcome: Option<String>,
-    kind: Option<String>,
-    details: Option<String>,
-    prev_hash: Option<String>,
-    hash: Option<String>,
-}
-
-impl ChainRow {
-    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChainRow> {
-        let text = |i| -> rusqlite::Result<Option<String>> {
-            Ok(r.get_ref(i)?.as_str().ok().map(str::to_owned))
-        };
-        let record_alias = match r.get_ref(2)? {
-            ValueRef::Null => Some(None),
-            value => value.as_str().ok().map(|alias| Some(alias.to_owned())),
-        };
-        Ok(ChainRow {
-            seq: r.get_ref(0)?.as_i64().ok(),
-            ts: text(1)?,
-            record_alias,
-            actor: text(3)?,
-            outcome: text(4)?,
-            kind: text(5)?,
-            details: text(6)?,
-            prev_hash: text(7)?,
-            hash: text(8)?,
-        })
-    }
-
-    /// This row's own hash, when it is entry `expected`, links to `prev` and hashes to its stored
-    /// `hash`; otherwise `None`, and the chain breaks here (D67-A).
-    fn check(&self, expected: u64, prev: ChainHash) -> Option<ChainHash> {
-        if u64::try_from(self.seq?).ok()? != expected {
-            return None;
-        }
-        if ChainHash::from_hex(self.prev_hash.as_deref()?)? != prev {
-            return None;
-        }
-        let details: Map<String, Value> = serde_json::from_str(self.details.as_deref()?).ok()?;
-        let body = StoredBody {
-            seq: expected,
-            ts: self.ts.as_deref()?,
-            record_alias: self.record_alias.as_ref()?.as_deref(),
-            actor: self.actor.as_deref()?,
-            outcome: self.outcome.as_deref()?,
-            kind: self.kind.as_deref()?,
-            details: &details,
-        };
-        let stored = ChainHash::from_hex(self.hash.as_deref()?)?;
-        (stored_body_hash(&body, prev).ok()? == stored).then_some(stored)
-    }
+/// One `change_log` row as stored. A member that is not text (or, for `seq`, not an integer)
+/// reads as `None`; `record_alias` is `Some(None)` when it is SQL NULL.
+fn chain_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChainRow> {
+    let text = |i| -> rusqlite::Result<Option<String>> {
+        Ok(r.get_ref(i)?.as_str().ok().map(str::to_owned))
+    };
+    let record_alias = match r.get_ref(2)? {
+        ValueRef::Null => Some(None),
+        value => value.as_str().ok().map(|alias| Some(alias.to_owned())),
+    };
+    Ok(ChainRow {
+        seq: r.get_ref(0)?.as_i64().ok(),
+        ts: text(1)?,
+        record_alias,
+        actor: text(3)?,
+        outcome: text(4)?,
+        kind: text(5)?,
+        details: text(6)?,
+        prev_hash: text(7)?,
+        hash: text(8)?,
+    })
 }
 
 /// The entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md `read`; T077's
