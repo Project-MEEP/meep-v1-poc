@@ -14,12 +14,11 @@ Method:
 
 | Status | Count |
 |---|---|
-| Conforms | 26 |
+| Conforms | 27 |
 | Partial | 0 |
 | Deviated, reported | 0 |
 | Deviated, silent | 0 |
 | Not done | 0 |
-| Not yet observable | 1 (S5.2: `all-green` and one CodeQL job were still running at drafting) |
 
 **Headline:** the PR is the directive, byte for byte, at every commit.
 - The accept block passes.
@@ -56,7 +55,7 @@ Method:
 | S3.2 | One commit, exact subject | Conforms | `Docs: registry and ordering tasks (002:T073, T074, T078)` |
 | S4 | Accept block prints `ACCEPT-OK` with 325, 167, 183 and 154 | Conforms | Re-run on `c0ba29a`: see the results below |
 | S5.1 | PR body: both sides, accept output, decisions, tasks, the `verify` defect fix stated | Conforms | All present |
-| S5.2 | `all-green` and CodeQL | Not yet observable | At drafting, every finished check had passed, `ai-security-review` included, and the separate `CodeQL` check had passed; `all-green` and one `codeql (rust)` job were still running |
+| S5.2 | `all-green` and CodeQL | Conforms | On `c0ba29a`: `all-green` passed, every job passed (`ai-security-review` included), both `codeql (rust)` jobs and the separate `CodeQL` check passed; 0 open alerts |
 | S5.3 | Report to the ORC with thread counts | Conforms | 0 threads, 0 unresolved |
 | S5.4 | Never mark ready, merge or dismiss | Conforms | The PR is a draft; no dismissals |
 
