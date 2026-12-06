@@ -11,9 +11,10 @@ What deleting a record in Meep does, what it cannot do, and what the change log 
   files (the write-ahead log) and its freed space (FR-010, SC-002). Meep does this straight after
   the deletion. If a backup or another reader is using the store at that moment, Meep does not
   wait for it (FR-041). Then, or if the erasure fails, it is tried again before each later change
-  is saved until it succeeds, and also when Meep next starts and saves a change (D56-A). Until it
-  has succeeded, the old bytes are still in the store file, so someone who held both that file and
-  the store's key could recover the record. Once it has succeeded, not even they can.
+  is saved, when Meep closes the store once no backup is reading it, and when Meep next starts,
+  until it succeeds (D56-A, D71-A). Until it has succeeded, the old bytes are still in the store
+  file, so someone who held both that file and the store's key could recover the record. Once it
+  has succeeded, not even they can.
 - Values a feature made from the record's key for a purpose (for example a fingerprint of an
   earlier value) become meaningless, because the key they came from is gone (FR-012, NAMES-02).
 - The change log gains one entry: that a record was deleted, and the date (FR-011).
