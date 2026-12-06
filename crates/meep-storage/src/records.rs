@@ -344,7 +344,7 @@ impl Records {
         lock: Option<StoreLock>,
     ) -> Result<Records, Error> {
         let account_id = store.header()?.account_id;
-        Ok(Records {
+        let records = Records {
             store: Mutex::new(store),
             wrap_subkey,
             account_id,
@@ -353,11 +353,14 @@ impl Records {
             access,
             left_out: AtomicU64::new(0),
             // A store opened again may hold a log whose delete was never folded in (a crash after
-            // the commit), so a writable store owes a checkpoint before its first write (D56-A).
+            // the commit, or a close while another connection held the log), so a writable store
+            // owes a checkpoint (D56-A) and tries it as it opens, without waiting (D71-A, FR-041).
             checkpoint_owed: AtomicBool::new(access == Access::ReadWrite),
             checkpoints_failed: AtomicU64::new(0),
             _lock: lock,
-        })
+        };
+        records.settle(records.store()?.conn_mut());
+        Ok(records)
     }
 
     /// Declare an address a feature owns (FOUND-13).

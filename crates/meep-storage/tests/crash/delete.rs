@@ -142,13 +142,24 @@ fn a_delete_terminated_before_its_commit_leaves_the_whole_record() {
 }
 
 /// FR-015: terminated after the commit and before the checkpoint, the record is gone and the log
-/// has its one deletion entry.
+/// has its one deletion entry. D71-A: the log the delete left is folded in when a writable record
+/// store opens again, before any write.
 #[test]
 fn a_delete_terminated_after_its_commit_leaves_nothing() {
     let (dir, fill, id) = saved_store();
     let code = run_delete(dir.path(), fill, id, &format!("{AFTER_COMMIT}=terminate"));
     assert_eq!(code, child_exit::TERMINATED);
+    assert!(wal_len(dir.path()) > 0);
+    let reopened = open(dir.path(), fill, false);
+    assert_eq!(wal_len(dir.path()), 0);
+    assert_eq!(reopened.checkpoints_failed(), 0);
+    drop(reopened);
     assert_eq!(held(dir.path(), fill, id), gone());
+}
+
+/// The length of the store's write-ahead log, 0 when there is none.
+fn wal_len(dir: &Path) -> u64 {
+    std::fs::metadata(dir.join(support::WAL_FILE)).map_or(0, |m| m.len())
 }
 
 /// FR-015, SC-005: a disk-full or permission-denied error inside the transaction fails the delete
