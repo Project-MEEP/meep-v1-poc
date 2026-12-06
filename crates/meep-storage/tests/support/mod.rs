@@ -91,6 +91,7 @@ pub mod child_exit {
     pub const USAGE: i32 = 2;
     pub const INJECTED: i32 = 3;
     pub const STORE_ERROR: i32 = 4;
+    pub const REFUSED: i32 = 5;
     /// A `terminate` failpoint (meep-core `FAILPOINT_EXIT_CODE`).
     pub const TERMINATED: i32 = meep_core::failpoint::FAILPOINT_EXIT_CODE;
 }

@@ -3,6 +3,7 @@
 //! record's random content, its sealed content, its wrapped key nor its own key is in the store
 //! file, its write-ahead log or its free pages, and the log is truncated. On the encrypted store,
 //! there is no key row left. A checkpoint blocked by a reader is retried before the next write.
+//! A delete inside a batch (`apply`, FOUND-09) leaves nothing either.
 //! Synthetic values only; every key is drawn at random (PL-57).
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
@@ -63,6 +64,7 @@ fn key_rows(conn: &rusqlite::Connection, id: RecordId) -> i64 {
 #[cfg(feature = "plaintext-test-store")]
 mod plaintext {
     use super::*;
+    use meep_core::ports::Change;
     use meep_storage::keys::Subkey;
     use rusqlite::Connection;
     use std::path::Path;
@@ -213,5 +215,42 @@ mod plaintext {
             let found = scan(dir.path(), needle);
             assert!(!found.anywhere(), "{found:?}");
         }
+    }
+
+    /// FOUND-09, SC-002, D56-A: a delete inside a batch leaves no bytes either; the batch is
+    /// checkpointed after its commit, and the log is truncated.
+    #[test]
+    fn a_delete_in_a_batch_leaves_no_bytes_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let (records, wrap) = plaintext(dir.path());
+        let content = content();
+        let saved = records
+            .save(NOTES, content.clone(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = Connection::open(dir.path().join(support::STORE_FILE)).unwrap();
+        let mut needles = needles(&conn, &wrap, saved.id);
+        needles.push(content);
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        records
+            .apply(vec![
+                Change::Delete {
+                    id: saved.id,
+                    events: vec![],
+                },
+                Change::Save {
+                    address: NOTES.to_string(),
+                    content: b"kept".to_vec(),
+                    provenance: Provenance::Entered,
+                    events: vec![],
+                },
+            ])
+            .unwrap();
+        for needle in &needles {
+            let found = scan(dir.path(), needle);
+            assert!(!found.anywhere(), "{found:?}");
+        }
+        assert_eq!(wal_len(dir.path()), 0);
+        assert_eq!(records.checkpoints_failed(), 0);
     }
 }

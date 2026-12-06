@@ -425,6 +425,50 @@ fn a_bad_event_in_a_batch_names_its_position_and_changes_nothing() {
     assert_eq!(s.log_text(), before);
 }
 
+/// D61-A: each change sees the ones before it, as on the real store: a second update of one
+/// record is `Stale`, and a record deleted earlier in the batch is `NotFound` later in it.
+#[test]
+fn a_change_sees_the_changes_before_it_in_the_batch() {
+    let (s, _) = store();
+    let a = save(&s, b"a");
+    let update = |content: &[u8]| Change::Update {
+        id: a.id,
+        expected_updated_at: a.updated_at,
+        content: content.to_vec(),
+        events: vec![],
+    };
+    let err = s
+        .apply(vec![update(b"first"), update(b"second")])
+        .unwrap_err();
+    assert_eq!((err.index, err.error), (Some(1), Error::Stale));
+    let delete = Change::Delete {
+        id: a.id,
+        events: vec![],
+    };
+    let err = s.apply(vec![delete.clone(), update(b"x")]).unwrap_err();
+    assert_eq!((err.index, err.error), (Some(1), Error::NotFound));
+    assert_eq!(s.read(a.id).unwrap().content, b"a");
+}
+
+/// The ports contract: a deleted record is reported by its last envelope; an empty batch changes
+/// nothing.
+#[test]
+fn a_batch_reports_a_deleted_record_by_its_last_envelope() {
+    let (s, _) = store();
+    let a = save(&s, b"a");
+    let before = s.log_text();
+    assert_eq!(s.apply(vec![]).unwrap(), Vec::<Envelope>::new());
+    assert_eq!(s.log_text(), before);
+    let done = s
+        .apply(vec![Change::Delete {
+            id: a.id,
+            events: vec![],
+        }])
+        .unwrap();
+    assert_eq!(done, std::slice::from_ref(&a));
+    assert_eq!(s.read(a.id), Err(Error::NotFound));
+}
+
 #[test]
 fn a_batch_of_one_behaves_like_the_single_call() {
     let (s, _) = store();

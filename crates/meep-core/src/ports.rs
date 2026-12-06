@@ -133,9 +133,11 @@ pub trait RecordStore {
     /// and the feature's `events` (FR-010, FR-011).
     fn delete(&self, id: RecordId, events: Vec<Event>) -> Result<(), Error>;
 
-    /// Apply an ordered list of changes in one transaction: all are validated first, then all
-    /// land or none do. The log gets, per change in the order given, the foundation's entry and
-    /// then that change's events. A deleted record is reported by its last envelope.
+    /// Apply an ordered list of changes in one transaction: all land or none do. Each change is
+    /// validated and then written, in order, so it sees the changes before it; the first failure
+    /// rolls everything back and is reported with its position (D61-A). The log gets, per change
+    /// in the order given, the foundation's entry and then that change's events. A deleted record
+    /// is reported by its last envelope.
     fn apply(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError>;
 }
 

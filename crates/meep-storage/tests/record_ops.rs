@@ -1,9 +1,11 @@
-//! The record store's single operations (spec 002 T057, the parts that need no batch; T062;
-//! FR-006, FR-008, FR-014, FR-015, FR-028, FOUND-08, FOUND-13, D47 to D52): save, read, list with
-//! an address prefix, update with `expected_updated_at`, `NotFound`, `StoreReadOnly`, the feature's
-//! events after the foundation's own entry, and nothing changed when anything is refused. The
-//! batch (`apply`) is wave 4d2 and is refused until then (D48-A); delete is tested in `delete.rs`.
-//! Synthetic values only; every key is drawn at random (PL-57).
+//! The record store's operations (spec 002 T057; T062; FR-006, FR-008, FR-014, FR-015, FR-028,
+//! FR-058, FOUND-08, FOUND-09, FOUND-13, D47 to D52, D61-A): save, read, list with an address
+//! prefix, update with `expected_updated_at`, `NotFound`, `StoreReadOnly`, the feature's events
+//! after the foundation's own entry, and nothing changed when anything is refused; and the batch
+//! (`apply`): changes land together with the log in the order given, and a refusal anywhere leaves
+//! every record and the log unchanged and names its position. Delete is tested in `delete.rs`, and
+//! crashes inside a batch in `crash/apply.rs`. Synthetic values only; every key is drawn at random
+//! (PL-57).
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -13,9 +15,9 @@ mod support;
 use meep_core::address::Address;
 use meep_core::clock::{Clock, FixedClock};
 use meep_core::detail::{DetailKey, DetailValue, PartRole};
-use meep_core::errors::{AddressReason, Cause, Error};
+use meep_core::errors::{AddressReason, Error};
 use meep_core::ids::RecordId;
-use meep_core::ports::{ApplyError, Change, Event, EventKind, Provenance, RecordStore};
+use meep_core::ports::{ApplyError, Change, Envelope, Event, EventKind, Provenance, RecordStore};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
@@ -351,30 +353,259 @@ fn a_read_only_store_refuses_every_write_and_still_reads() {
     assert_eq!(records.list(None), [saved]);
 }
 
+fn batch_save(address: &str, content: &[u8], events: Vec<Event>) -> Change {
+    Change::Save {
+        address: address.to_string(),
+        content: content.to_vec(),
+        provenance: Provenance::Entered,
+        events,
+    }
+}
+
+fn batch_update(saved: &Envelope, content: &[u8], events: Vec<Event>) -> Change {
+    Change::Update {
+        id: saved.id,
+        expected_updated_at: saved.updated_at,
+        content: content.to_vec(),
+        events,
+    }
+}
+
+/// FOUND-09, FR-058: two updates and one save land together, each reported in order.
 #[test]
-fn the_batch_is_refused_until_its_wave() {
-    // D48-A: the batch is wave 4d2; until then it is refused and changes nothing.
+fn two_updates_and_a_save_land_together() {
     let dir = tempfile::tempdir().unwrap();
     let clock = clock();
     let (records, _) = records_in(dir.path(), &clock);
-    let saved = records
-        .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+    let a = records
+        .save(NOTES, b"a".to_vec(), Provenance::Entered, vec![])
         .unwrap();
-    let refused = Error::StoreFailed { cause: Cause::None };
+    let b = records
+        .save(NAMES, b"b".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let done = records
+        .apply(vec![
+            batch_update(&a, b"a2", vec![name_added()]),
+            batch_update(&b, b"b2", vec![]),
+            batch_save(NOTES, b"c", vec![name_added()]),
+        ])
+        .unwrap();
+    assert_eq!(done.len(), 3);
+    assert_eq!((done[0].id, done[1].id), (a.id, b.id));
+    assert!(done[0].updated_at > a.updated_at && done[1].updated_at > b.updated_at);
+    for (envelope, content) in done.iter().zip([&b"a2"[..], b"b2", b"c"]) {
+        let read = records.read(envelope.id).unwrap();
+        assert_eq!(
+            (&read.envelope, read.content.as_slice()),
+            (envelope, content)
+        );
+    }
+    assert_eq!(records.list(None).len(), 3);
+}
+
+/// FOUND-09, D61-A: a refusal in any change leaves every record unchanged and names the change's
+/// position; the records before it in the batch do not land either.
+#[test]
+fn a_refusal_anywhere_in_a_batch_changes_nothing_and_names_its_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let (records, _) = records_in(dir.path(), &clock);
+    let a = records
+        .save(NOTES, b"a".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let stale = Change::Update {
+        id: a.id,
+        expected_updated_at: a.updated_at - Duration::seconds(1),
+        content: Vec::new(),
+        events: vec![],
+    };
+    let refused_detail = Event {
+        kind: EventKind::new("name_added"),
+        details: vec![DetailValue::Address(Address::parse(NOTES).unwrap())],
+    };
+    let cases = [
+        (
+            vec![batch_save(NOTES, b"x", vec![]), stale],
+            1,
+            Error::Stale,
+        ),
+        (
+            vec![
+                batch_update(&a, b"x", vec![]),
+                batch_save(NOTES, b"y", vec![unknown_event()]),
+            ],
+            1,
+            Error::UnknownKind,
+        ),
+        (
+            vec![batch_save(NOTES, b"x", vec![refused_detail])],
+            0,
+            Error::DetailRefused {
+                key: DetailKey::Address,
+            },
+        ),
+        (
+            vec![
+                batch_save(NOTES, b"x", vec![]),
+                batch_save(NOTES, b"y", vec![]),
+                Change::Delete {
+                    id: RecordId::new(),
+                    events: vec![],
+                },
+            ],
+            2,
+            Error::NotFound,
+        ),
+        (
+            vec![
+                batch_update(&a, b"x", vec![]),
+                batch_save("Alpha.Meep.Personal.Never.Registered", b"y", vec![]),
+            ],
+            1,
+            Error::AddressInvalid {
+                reason: AddressReason::Unregistered,
+            },
+        ),
+    ];
+    for (changes, index, error) in cases {
+        assert_eq!(
+            records.apply(changes),
+            Err(ApplyError {
+                index: Some(index),
+                error
+            })
+        );
+        assert_eq!(records.list(None), std::slice::from_ref(&a));
+        assert_eq!(records.read(a.id).unwrap().content, b"a");
+    }
+}
+
+/// D61-A, NAMES-05: each change sees the ones before it, so changing one record twice in a batch
+/// is `Stale` at the second, and a record deleted earlier in the batch is `NotFound` later in it.
+#[test]
+fn a_change_sees_the_changes_before_it_in_the_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let (records, _) = records_in(dir.path(), &clock);
+    let a = records
+        .save(NOTES, b"a".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
     assert_eq!(
-        records.apply(vec![Change::Save {
-            address: NOTES.to_string(),
-            content: Vec::new(),
-            provenance: Provenance::Entered,
-            events: vec![],
-        }]),
+        records.apply(vec![
+            batch_update(&a, b"first", vec![]),
+            batch_update(&a, b"second", vec![]),
+        ]),
         Err(ApplyError {
-            index: None,
-            error: refused
+            index: Some(1),
+            error: Error::Stale
         })
     );
-    assert_eq!(records.list(None), std::slice::from_ref(&saved));
-    assert_eq!(records.read(saved.id).unwrap().content, CONTENT);
+    let delete = Change::Delete {
+        id: a.id,
+        events: vec![],
+    };
+    assert_eq!(
+        records.apply(vec![delete.clone(), batch_update(&a, b"x", vec![])]),
+        Err(ApplyError {
+            index: Some(1),
+            error: Error::NotFound
+        })
+    );
+    assert_eq!(
+        records.apply(vec![delete.clone(), delete]),
+        Err(ApplyError {
+            index: Some(1),
+            error: Error::NotFound
+        })
+    );
+    assert_eq!(records.read(a.id).unwrap().content, b"a");
+}
+
+/// The ports contract: a deleted record is reported by its last envelope, and is gone (D55-A).
+#[test]
+fn a_batch_reports_a_deleted_record_by_its_last_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let (records, _) = records_in(dir.path(), &clock);
+    let a = records
+        .save(NOTES, b"a".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let done = records
+        .apply(vec![
+            Change::Delete {
+                id: a.id,
+                events: vec![name_added()],
+            },
+            batch_save(NOTES, b"b", vec![]),
+        ])
+        .unwrap();
+    assert_eq!(done[0], a);
+    assert_eq!(records.read(a.id), Err(Error::NotFound));
+    assert_eq!(records.list(None), [done[1].clone()]);
+}
+
+/// The ports contract: a batch of one behaves like the matching single call; an empty batch
+/// changes nothing; a read-only store refuses any batch as a whole.
+#[test]
+fn a_batch_of_one_behaves_like_the_single_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let (records, data_key) = records_in(dir.path(), &clock);
+    let single = records
+        .save(NOTES, b"a".to_vec(), Provenance::Imported, vec![])
+        .unwrap();
+    let batch = records
+        .apply(vec![Change::Save {
+            address: NOTES.to_string(),
+            content: b"a".to_vec(),
+            provenance: Provenance::Imported,
+            events: vec![],
+        }])
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (
+            &batch.address,
+            batch.provenance,
+            batch.created_at,
+            batch.updated_at
+        ),
+        (
+            &single.address,
+            single.provenance,
+            single.created_at,
+            single.updated_at
+        )
+    );
+    let updated = records
+        .apply(vec![batch_update(&batch, b"b", vec![])])
+        .unwrap()
+        .remove(0);
+    assert_eq!(records.read(batch.id).unwrap().envelope, updated);
+    assert_eq!(
+        records.apply(vec![batch_update(&batch, b"c", vec![])]),
+        Err(ApplyError {
+            index: Some(0),
+            error: records
+                .update(batch.id, batch.updated_at, b"c".to_vec(), vec![])
+                .unwrap_err()
+        })
+    );
+    assert_eq!(records.apply(vec![]), Ok(vec![]));
+    // Both were made in the same instant, so the list orders them by id (D49-A).
+    let mut expected = vec![single, updated];
+    expected.sort_by_key(|e| (e.created_at, e.id));
+    assert_eq!(records.list(None), expected);
+    drop(records);
+    let store = Store::open(dir.path(), &data_key.db_key().unwrap()).unwrap();
+    let read_only = over(store, &data_key, &clock, Access::ReadOnly);
+    assert_eq!(
+        read_only.apply(vec![]),
+        Err(ApplyError {
+            index: None,
+            error: Error::StoreReadOnly
+        })
+    );
 }
 
 #[test]
@@ -593,6 +824,171 @@ mod stored {
             .unwrap();
         assert!(records.list(None).is_empty());
         assert_eq!(records.left_out(), 3);
+    }
+
+    /// FOUND-08, FOUND-09: per change in the order given, the foundation's entry and then that
+    /// change's events, each under its own record's alias; one time for the batch, the date only
+    /// for the deletion's entries (R8).
+    #[test]
+    fn a_batch_logs_each_change_then_its_events_in_the_order_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        let a = records
+            .save(NOTES, b"a".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let b = records
+            .save(NOTES, b"b".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        let (alias_a, alias_b) = (stored_alias(&conn, a.id), stored_alias(&conn, b.id));
+        let before = log(&conn).len();
+        let done = records
+            .apply(vec![
+                batch_update(&a, b"a2", vec![name_added()]),
+                batch_save(NAMES, b"c", vec![name_added()]),
+                Change::Delete {
+                    id: b.id,
+                    events: vec![name_added()],
+                },
+            ])
+            .unwrap();
+        let alias_c = stored_alias(&conn, done[1].id);
+        let entries: Vec<(String, Option<String>)> = log(&conn)[before..]
+            .iter()
+            .map(|e| (e.0.clone(), e.1.clone()))
+            .collect();
+        let expected: Vec<(String, Option<String>)> = [
+            ("record_updated", &alias_a),
+            ("name_added", &alias_a),
+            ("record_created", &alias_c),
+            ("name_added", &alias_c),
+            ("record_deleted", &alias_b),
+            ("name_added", &alias_b),
+        ]
+        .iter()
+        .map(|(kind, alias)| (kind.to_string(), Some(alias.to_string())))
+        .collect();
+        assert_eq!(entries, expected);
+        let mut statement = conn
+            .prepare("SELECT ts FROM change_log ORDER BY seq")
+            .unwrap();
+        let times: Vec<String> = statement
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let now = support::CREATED_AT;
+        let date = "2026-11-29T00:00:00Z";
+        assert_eq!(times[before..], [now, now, now, now, date, date]);
+    }
+
+    /// FOUND-09, FR-015: a batch refused at its last change leaves no row and no entry of the
+    /// changes before it.
+    #[test]
+    fn a_refused_batch_leaves_no_row_and_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        let a = records
+            .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        let before = log(&conn);
+        let refused = records.apply(vec![
+            batch_save(NOTES, b"x", vec![name_added()]),
+            batch_update(&a, b"y", vec![]),
+            Change::Delete {
+                id: a.id,
+                events: vec![unknown_event()],
+            },
+        ]);
+        assert_eq!(
+            refused,
+            Err(ApplyError {
+                index: Some(2),
+                error: Error::UnknownKind
+            })
+        );
+        assert_eq!(log(&conn), before);
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            (
+                count("SELECT count(*) FROM records"),
+                count("SELECT count(*) FROM record_keys")
+            ),
+            (1, 1)
+        );
+        assert_eq!(records.read(a.id).unwrap().content, CONTENT);
+    }
+
+    /// D62: a record whose stored envelope does not read is `Unreadable` in a batch, which must
+    /// report a deleted record by its envelope; the single delete still deletes it (D51-C).
+    #[test]
+    fn a_damaged_record_is_unreadable_in_a_batch_and_still_deletes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        let a = records
+            .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        conn.execute(
+            "UPDATE records SET authority = 'full' WHERE id = ?1",
+            params![a.id.to_string()],
+        )
+        .unwrap();
+        let before = log(&conn);
+        assert_eq!(
+            records.apply(vec![Change::Delete {
+                id: a.id,
+                events: vec![]
+            }]),
+            Err(ApplyError {
+                index: Some(0),
+                error: Error::Unreadable { id: a.id }
+            })
+        );
+        assert_eq!(log(&conn), before);
+        assert_eq!(records.delete(a.id, vec![]), Ok(()));
+        assert_eq!(records.read(a.id), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn an_envelope_that_is_not_text_is_unreadable_and_still_deletes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        let a = records
+            .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let b = records
+            .save(NOTES, b"second".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        conn.execute(
+            "UPDATE records SET address = CAST(x'80' AS TEXT) WHERE id = ?1",
+            params![a.id.to_string()],
+        )
+        .unwrap();
+        let before = log(&conn);
+        assert_eq!(records.read(a.id), Err(Error::Unreadable { id: a.id }));
+        assert_eq!(records.list(None), std::slice::from_ref(&b));
+        assert_eq!(records.left_out(), 1);
+        assert_eq!(
+            records.apply(vec![Change::Delete {
+                id: a.id,
+                events: vec![]
+            }]),
+            Err(ApplyError {
+                index: Some(0),
+                error: Error::Unreadable { id: a.id }
+            })
+        );
+        assert_eq!(log(&conn), before);
+        assert_eq!(records.delete(a.id, vec![]), Ok(()));
+        assert_eq!(records.read(a.id), Err(Error::NotFound));
+        assert_eq!(records.list(None), [b]);
     }
 
     #[test]
