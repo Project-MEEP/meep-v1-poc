@@ -23,8 +23,11 @@ stateDiagram-v2
         Rechecking --> Reviewing: all-green again
         Reviewing --> Clean: every thread answered or resolved
     }
-    InReview --> AwaitingGo: Clean
+    InReview --> Audited: Clean / TPM Part B audit
+    Audited --> AwaitingGo: audit clear or deviations reported
     AwaitingGo --> Held: owner go received
+    Held --> Held: GitHub merges main in [same patch-id and checks green and gate line shows a review]
+    Held --> AwaitingGo: head moves any other way / a new go is needed
     state window <<choice>>
     Held --> window
     window --> Merged: [outside 00:00 to 06:00 CT]
@@ -37,7 +40,7 @@ stateDiagram-v2
     end note
 ```
 
-**What to notice:** an addendum never skips a state: a pushed fix always returns to checking, and the merge needs both the owner's go and the time window (ENG-04, D35).
+**What to notice:** an addendum never skips a state: a pushed fix always returns to checking, and the merge needs the TPM's audit, the owner's go and the time window (ENG-04, D35). A go survives only an update that changes no line of the PR's own diff (same patch-id, ENG-05 item 4, D114-A); any other head move needs a new go.
 
 ## Notes
 

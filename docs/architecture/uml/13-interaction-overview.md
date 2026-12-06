@@ -11,10 +11,12 @@ flowchart TB
     refDirective["ref: draft X, directive, answers and prototype X<br/>(09-sequence.md steps 1-3)"]
     refPrototype["ref: Prototype and dry run<br/>(09-sequence.md steps 4-8)"]
     d1{"re-check passes?"}
-    refBuild["ref: start X, build and CI<br/>(09-sequence.md steps 9-12)"]
+    refA5["ref: TPM A5 pre-send check<br/>(09-sequence.md steps 9-11)"]
+    dA5{"A5 clear?"}
+    refBuild["ref: start X, build and CI<br/>(09-sequence.md steps 12-15)"]
     dCI{"all-green and<br/>CodeQL pass?"}
     dTree{"PR tree matches<br/>dry-run tree?"}
-    refReview["ref: Codex review<br/>(09-sequence.md steps 13-14)"]
+    refReview["ref: ready and Codex review<br/>(09-sequence.md steps 16-22)"]
     d3{"finding?"}
     inv{"ORC investigates:<br/>a defect?"}
 
@@ -23,12 +25,15 @@ flowchart TB
         a1["ORC (or a fork): prototype addendum,<br/>dry run both sides"] --> a2["Builder: push fix"] --> a3["ORC: answer and<br/>resolve thread"]
     end
 
-    refMerge["ref: Merge go and merge<br/>(09-sequence.md steps 20-22)"]
+    refAudit["ref: TPM Part B audit<br/>(09-sequence.md steps 23-25)"]
+    refMerge["ref: Merge go and merge<br/>(09-sequence.md steps 26-29)"]
     fin(["end of cycle"])
 
     init --> refDirective --> refPrototype --> d1
     d1 -- no --> refPrototype
-    d1 -- yes --> refBuild --> dCI
+    d1 -- yes --> refA5 --> dA5
+    dA5 -- "no, findings" --> refPrototype
+    dA5 -- yes --> refBuild --> dCI
     dCI -- no --> addendum
     dCI -- yes --> dTree
     dTree -- no --> inv
@@ -37,10 +42,10 @@ flowchart TB
     dTree -- yes --> refReview --> d3
     d3 -- yes --> addendum
     addendum -- "fix pushed, CI runs again" --> dCI
-    d3 -- no --> refMerge --> fin
+    d3 -- no --> refAudit --> refMerge --> fin
 ```
 
-**What to notice:** only one interaction, the addendum, can run more than once, and it always re-enters at the CI check, never at "Merge". The tree check runs only after a green CI, so neither outcome of the ORC's investigation can skip `all-green` (ENG-03). The owner gates three entries by name: "draft X", "prototype X" and "start X".
+**What to notice:** the TPM's two checks bracket the build: the A5 check before "start X", the audit before the merge go. Only one interaction, the addendum, can run more than once, and it always re-enters at the CI check, never at "Merge". The tree check runs only after a green CI, so neither outcome of the ORC's investigation can skip `all-green` (ENG-03). The owner gates three entries by name: "draft X", "prototype X" and "start X".
 
 ## Notes
 

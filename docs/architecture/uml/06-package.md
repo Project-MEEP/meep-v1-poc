@@ -4,7 +4,7 @@
 - **Mermaid form:** `flowchart`. Subgraphs are packages (crates), nodes are nested packages (Rust modules), dashed arrows are dependencies. Disposition: **Adapt**. Mermaid has no package (folder-tab) notation; `classDiagram` has `namespace` blocks but cannot draw dependencies between them.
 - **Subject:** the MEEP system. The Rust workspace (PLAN-13) as namespaces. 15 modules are drawn, plus one placeholder: the ones on the record path and the start-up path. Test-only modules (`testing`, `test_features`, `failpoint`) and small helpers are left out.
 - **Question answered:** which module depends on which, and does any dependency point outward from `meep-core`?
-- **Source:** the `use crate::…`, `use meep_core::…` and `use meep_storage::…` lines in each module, and each crate's `Cargo.toml`. Read at `main` 9945540.
+- **Source:** the `use crate::…`, `use meep_core::…` and `use meep_storage::…` lines in each module, and each crate's `Cargo.toml`. Read at `main` 318d371 (first drawn at 9945540).
 
 ```mermaid
 flowchart TB
@@ -45,6 +45,7 @@ flowchart TB
     store -.-> records
     startup -.-> records
     startup -.-> store
+    startup -.-> log_store
     slots -.-> keys
     records -.-> keys
     records -.-> log_store
@@ -67,7 +68,8 @@ flowchart TB
 ## Notes
 
 - **Fact:** inside `meep-storage`, `records` and `store` use each other (`store.rs` calls `records::create` and `log_store` while creating the schema). The cycle stays inside one crate; it is a candidate for problem management, not a defect in this diagram.
-- `meep-backup` depends on `meep-core` in `Cargo.toml` but has no modules on `main` 9945540, so its arrow starts at a placeholder.
+- **Fact:** since wave 6c (PR #111), `startup` uses `log_store` to run the chain check before the store opens read-write. It is the only module dependency added since 9945540.
+- `meep-backup` depends on `meep-core` in `Cargo.toml` but has no modules on `main` 318d371, so its arrow starts at a placeholder.
 - Not drawn but present: `meep-storage` also has `recovery`, `lock`, `shred`, `sql` and `test_features`; `meep-core` also has `alias`, `clock`, `detail`, `fragment`, `ids`, `failpoint`, `panic_hook` and `testing`; `meep-web` also has `store_dir` and `main`. The class-level detail for the core is in `01-class.md`.
 - All of these are plain `use` statements, which are private to the module that writes them. In UML terms that is an «access» (private import), not an «import»; the arrows are left unlabelled because Mermaid draws both the same way.
 

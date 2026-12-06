@@ -13,6 +13,7 @@ flowchart LR
     Builder["Builder session"]
     GH["GitHub PR and CI"]
     Codex["Codex reviewer"]
+    TPM["TPM reviewer"]
     PL[("Process log")]
 
     ORC -- "2: directive with questions<br/>12: merge request with head SHA" --> Owner
@@ -26,9 +27,12 @@ flowchart LR
     GH -- "10.2: review request (VZ-02)" --> Codex
     Codex -- "11*: finding" --> GH
     ORC -- "15: PL-NN lesson" --> PL
+    ORC -- "6.1: A5 request<br/>11.5: audit request" --> TPM
+    TPM -- "6.2: clear or findings<br/>11.6: audit result (docs PR)" --> ORC
+    TPM -- "11.7: lessons (L-NN)" --> PL
 ```
 
-**What to notice:** the ORC has a link to every other participant and the builder has links only to the ORC and GitHub; the owner's four messages (1, 3, 7, 13) all go to the ORC, and a finding (11*) reaches the builder only through the ORC.
+**What to notice:** the ORC has a link to every other participant and the builder has links only to the ORC and GitHub; the owner's four messages (1, 3, 7, 13) all go to the ORC, and a finding (11*) reaches the builder only through the ORC. The TPM talks only to the ORC and the process records: it checks, it never builds or merges (STD-02 section 2).
 
 ## Notes
 
@@ -38,6 +42,7 @@ flowchart LR
 - Message 10.1 carries the guard `[all-green]`: the tree check and the ready mark happen only after a green CI (ENG-03).
 - Message 7 ("start X") is the build gate: no builder starts without it.
 - Message 14 happens only outside 00:00 to 06:00 CT (ENG-04, D35).
+- Messages 6.1 and 6.2 are the A5 pre-send check, after the ORC's own re-check and before "start X". Messages 11.5 and 11.6 are the Part B audit, after the last review thread and before the merge request (STD-02).
 
 ## What Mermaid loses
 
