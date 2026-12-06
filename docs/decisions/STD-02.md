@@ -9,3 +9,11 @@ Status: Confirmed (owner, 2026-11-22)
 ## Decision
 
 Adopt [docs/standards/SOP-DIRECTIVES.md](../standards/SOP-DIRECTIVES.md): how directives to the orchestrator are written (Part A) and how what was built is audited against what was asked (Part B).
+
+## Amendment, 2026-12-05: roles
+
+The owner, 2026-12-05: "update STD-02 roles". Asked who runs the pre-send check on the ORC's directives, the owner chose the TPM ("TPM pre-checks"), as the shared AI TPM role SOP sets out (Tal-Kiraifayi/Claude, `standards/ai_role_TPM.md`, section 3, merged in PR 8).
+
+- The roles table in section 2 of the SOP now matches ENG-05: the orchestrator drafts and prototypes directives; a separate TPM session runs the A5 pre-send check and the Part B audits; builders execute and stop at `all-green`; Codex is the second reviewer.
+- The independence rule now also covers drafting: the role that drafted a directive never pre-checks or audits it.
+- This retires process-log item PL-09.
