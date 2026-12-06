@@ -1,6 +1,6 @@
 # SOP: directives and conformance audits
 
-Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check).
+Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check). Amended 2026-12-06 with that day's lessons: A3, A4, A5 items 10 and 11, B2 step 2 (STD-02 amendment of that date).
 Home: `docs/standards/SOP-DIRECTIVES.md`
 
 ## 1. Purpose
@@ -62,7 +62,7 @@ This SOP covers both: how to **write** directives an agent will execute reliably
 | "keep it simple", "as appropriate" | A concrete limit or rule | Vague modifiers get ignored |
 | "and also…" inside a step | A separate numbered item | Compound items get done halfway |
 | Notes indented under file content | Notes outside the EXACT block | Indented lines become content (Fluent continuation case) |
-| "open the PR ready for review" | "Open as a draft; mark ready only after all-green (CLAUDE.md rule 11)" | A directive must not contradict the repo's standing rules |
+| "open the PR ready for review" | "Open as a draft and stop when `all-green` passes. Don't mark it ready; the orchestrator does (ENG-05 item 2, CLAUDE.md rule 11)" | A directive must not contradict the repo's standing rules, or itself (2323-CT said both) |
 | "report review findings, don't fix" | "Fix a review finding only if it is under 20 lines and has a test; otherwise answer the thread and stop (CLAUDE.md rule 11)" | Rule 11 requires every review thread fixed or answered before merge |
 
 ### A4. Acceptance checks
@@ -72,7 +72,9 @@ Write checks the auditor can run without judgment:
 - A file contains text: `grep -q 'E-ADDRESS-UNREGISTERED' specs/002-foundation/contracts/diagnostic-codes.md`
 - A test exists and passes: `cargo test -p meep-core save_refuses_unregistered_address`
 - A record's status: `grep -q '^Status: Confirmed' docs/decisions/FOUND-11.md`
-- Something is absent: `! grep -rq 'PoisonError::into_inner' crates/meep-storage`
+- Something is absent: `if grep -rq 'PoisonError::into_inner' crates/meep-storage; then exit 1; fi`
+
+Never assert absence with `!` (`! grep ...`). Under `set -e`, bash ignores the failure of a negated command, so that line can never stop the script (PL-65).
 
 Put the checks in the directive under **Accept when**. The orchestrator copies them into the PR body with their results.
 
@@ -89,6 +91,8 @@ The TPM runs all of these on every directive the ORC drafts, after the ORC's pro
 7. **Supersession:** say which earlier directives or pastes this one replaces.
 8. **Decisions are closed:** every owner-facing choice was presented as options, consequences and a recommendation, and has been answered.
 9. **Standing rules:** read CLAUDE.md and AGENTS.md at the current head. No step may contradict them; if one must, surface it to the owner as a decision first.
+10. **Moved base:** record the base SHA each A5 dry run used. When a prerequisite's head moves after A5 (a fix round, an addendum or a merge), re-run the accept block of every queued directive that depends on it, on the new base, before its "start" (D71 case, PL-71).
+11. **Owner-facing text:** check every EXACT block an owner will read (messages, read-me text, owner pages) against every Confirmed decision on the same behaviour, not only against the FR it cites (PR #96 case).
 
 ### A6. Report template (orchestrator to owner)
 
@@ -116,7 +120,7 @@ Owner questions: as decisions (options + recommendation)
 ### B2. Procedure
 
 1. **Build the intent ledger.** One row per instruction ID from the directive files in `docs/directives/`. Also include any owner answers given only in chat that changed scope; flag those rows "chat-only", since they're a process defect in themselves.
-2. **Gather evidence.** For each row, run its acceptance check against `main`, or against the PR head if it's pre-merge. Record the file:line, test name or command output.
+2. **Gather evidence.** For each row, run its acceptance check against `main`, or against the PR head if it's pre-merge. Record the file:line, test name or command output. A control's evidence is its own output, never a job's conclusion: for the AI security review, cite the gate's summary line (`AI security review: N finding(s)` or a stated skip) from the run on the head. While `AI_REVIEW_ENFORCE` is unset, the gate is report-only and a green job does not show that a review ran (VZ-02).
 3. **Classify each row:**
 
    | Status | Meaning |
@@ -168,3 +172,8 @@ File: `docs/reviews/Meep-Review-Conformance-<scope>_<date>_<HHMM>-CT.md`, contai
 | Directive said "ready for review"; CLAUDE.md rule 11 says draft first (#47) | Directive | A5.9 standing-rules check; A3 row |
 | Directive said "don't fix" review findings; rule 11 requires fix or answer (#44) | Directive | A5.9; A3 row |
 | "Don't re-derive" read by Codex as telling reviewers to skip checks (#44) | Directive | A2.4 scoped to the executor |
+| D71's expected counts predated #104's fix round; the builder stopped at its accept block (2026-12-06, #108) | Directive | A5.10 moved base |
+| Owner-facing page promised immediate erasure against D56-A (#96) | Directive | A5.11 owner-facing text |
+| An audit cited a green `ai-security-review` job; the review had not run (2026-12-06, #106) | Context | B2 step 2 evidence rule |
+| `! grep` absence checks could never fail under `set -e` (addendum 2114-CT) | Directive | A4 `if grep …; then exit 1; fi` |
+| A directive both told the builder to mark the PR ready and not to (2323-CT) | Directive | A3 row, ENG-05 item 2 wording |
