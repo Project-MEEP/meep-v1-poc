@@ -71,6 +71,11 @@ impl OpenStore {
         })
     }
 
+    /// The owner's warnings from the start-up check (T080). Not yet: wave 6c's S2 adds the check.
+    pub fn warnings(&self) -> Vec<OwnerMessage> {
+        Vec::new()
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }

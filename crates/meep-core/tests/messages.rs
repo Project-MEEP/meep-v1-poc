@@ -47,7 +47,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         );
         assert!(seen.insert(id), "duplicate {id}");
     }
-    assert_eq!(MessageId::ALL.len(), 37);
+    assert_eq!(MessageId::ALL.len(), 38);
 }
 
 #[test]
@@ -67,6 +67,24 @@ fn the_two_owner_specified_texts_are_exact() {
 fn history_and_damage_are_different_messages() {
     let c = catalog();
     assert_ne!(c["history-does-not-verify"], c["store-damaged-readonly"]);
+    assert_ne!(
+        c["history-does-not-verify"],
+        c["store-damaged-readonly-interim"]
+    );
+}
+
+/// D75-A: until the rescue backup exists (User Story 5), the damaged-store message is the approved
+/// text (D29) without its last sentence, which offers that backup.
+#[test]
+fn the_interim_damage_message_is_the_approved_text_without_the_rescue_offer() {
+    let c = catalog();
+    let offer = " You can make a rescue backup of what can be read.";
+    let full = &c["store-damaged-readonly"];
+    assert!(full.ends_with(offer), "{full}");
+    assert_eq!(
+        c["store-damaged-readonly-interim"],
+        full[..full.len() - offer.len()]
+    );
 }
 
 #[test]
