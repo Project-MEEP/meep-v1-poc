@@ -1,11 +1,11 @@
 # SOP: directives and conformance audits
 
-Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27.
+Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check).
 Home: `docs/standards/SOP-DIRECTIVES.md`
 
 ## 1. Purpose
 
-Owner decisions are made in conversation and handed to an orchestrator agent, often running on a low-effort model, which turns them into code and specs. Two things can go wrong:
+Owner decisions are made in conversation and handed to an orchestrator session, which drafts directives and has builder sessions, often on a cheaper model, turn them into code and specs (ENG-05). Two things can go wrong:
 
 1. **The directive was underspecified,** so the agent filled gaps with its own guesses.
 2. **The directive was clear, but the result drifted** silently, partly or through stale context.
@@ -16,12 +16,13 @@ This SOP covers both: how to **write** directives an agent will execute reliably
 
 | Role | Who | Owns |
 |---|---|---|
-| Owner | The repository owner | Decisions. Confirms or rejects. Gives merge go-ahead. |
-| Reviewer | The assistant in the owner's planning chat | Drafts directives, runs pre-send checks, runs audits. Independent of the executor. |
-| Orchestrator | The Claude Code session | Executes directives, reports with evidence, never self-certifies an audit. |
-| Second reviewer | Codex on PRs | Adversarial code review. Not a conformance auditor. |
+| Owner | The repository owner | Decisions. Confirms or rejects. Gates each stage by name ("draft X", "prototype X", "start X") and gives the per-PR merge go (ENG-05 item 4). |
+| Orchestrator (ORC) | A Claude Code session on the most capable model (ENG-05 items 1 and 3) | Drafts directives and addenda, prototypes them (two-sided dry run), starts builders, marks pull requests ready, merges on the owner's go, reports with evidence. Never pre-checks or audits a directive it drafted. |
+| Reviewer (TPM) | A separate Claude Code session, the technical program manager | Runs the A5 pre-send check on every directive the ORC drafts, runs Part B audits, keeps the process records. Independent of the drafter and the executor. |
+| Builder | A Claude Code session in its own worktree, usually on a cheaper model (ENG-05 item 3) | Executes one directive, opens a draft pull request and stops when `all-green` passes (ENG-05 item 2). Fixes or answers review threads when told. |
+| Second reviewer | Codex on pull requests, after the first AI review in CI (VZ-02) | Adversarial code review. Not a conformance auditor. |
 
-**Independence rule:** the agent that built something never audits its own conformance. It supplies evidence; the reviewer judges.
+**Independence rule:** the role that drafted a directive never pre-checks or audits it, and the agent that built something never audits its own conformance. Each supplies evidence; another role judges. When the TPM drafts a directive or builds a deliverable itself, the ORC checks it.
 
 ---
 
@@ -39,7 +40,7 @@ This SOP covers both: how to **write** directives an agent will execute reliably
 1. **Header:** target branch or PR, **expected head SHA** (the orchestrator stops if it differs), and which earlier directives this one supersedes.
 2. **Owner confirmation line:** which items sending this confirms.
 3. **Standing rules:** a reference to the standing-rules block, or a copy of it.
-4. **Verified facts:** what the reviewer checked, with sources. This tells the *executing agent* not to re-derive them; if the work shows a fact is false, it stops and reports. It does not limit reviewers or CI, which always verify independently.
+4. **Verified facts:** what the drafter checked, with sources. This tells the *executing agent* not to re-derive them; if the work shows a fact is false, it stops and reports. It does not limit reviewers or CI, which always verify independently.
 5. **Steps:** numbered, in order, one action per item. Each step has:
    - **Do:** the action, with exact file paths and IDs.
    - **EXACT** blocks for any text that must land verbatim: Fluent strings, record text, task text. Everything outside an EXACT block is instruction, not content.
@@ -75,9 +76,9 @@ Write checks the auditor can run without judgment:
 
 Put the checks in the directive under **Accept when**. The orchestrator copies them into the PR body with their results.
 
-### A5. Reviewer pre-send checklist
+### A5. Pre-send checklist (the TPM)
 
-Run all of these before the owner sends a directive.
+The TPM runs all of these on every directive the ORC drafts, after the ORC's prototype run and before the builder is started (the owner's "start X"). When the TPM drafts, the ORC runs them. Findings go back to the drafter, not to the builder.
 
 1. **Fresh state:** read the repo through the API or `gh`, not a cached raw copy. Record the head SHA in the header.
 2. **Existence:** every referenced ID, file, type, function and task exists, or the step creates it.
@@ -133,7 +134,7 @@ Owner questions: as decisions (options + recommendation)
    - **Execution defect:** the agent ignored a clear step.
    - **Context defect:** stale or cached state, or a truncated paste.
    - **Upstream defect:** a spec or record contradiction.
-5. **Disposition** of each row, decided by the owner from the reviewer's recommendation:
+5. **Disposition** of each row, decided by the owner from the TPM's recommendation:
    - fix in a follow-up PR
    - accept the deviation and record it in a decision record
    - re-issue the step in a new directive
