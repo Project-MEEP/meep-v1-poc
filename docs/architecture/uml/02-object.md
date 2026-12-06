@@ -1,0 +1,84 @@
+# UML object diagram: an open store holding one name record
+
+- **UML 2.5.1 type:** object diagram (structural). In UML 2.5.1 this is a class diagram whose elements are InstanceSpecifications (chapter "Classification", Instances).
+- **Mermaid form:** `classDiagram`, with each box named `instance : Classifier` and attributes given values. Disposition: **Adapt**.
+- **Subject:** the MEEP system, as a snapshot. A store right after first run, the owner has saved one name (spec 001 US1) through `RecordStore::save`. All values are **synthetic** (CLAUDE.md rule 4); identifiers are placeholders, not real UUIDs or keys.
+- **Source:** the class model in `01-class.md`; `specs/002-foundation/data-model.md` (store_header, records, record_keys, change_log); `specs/001-identity-names/data-model.md` (address R6).
+
+```mermaid
+classDiagram
+    direction LR
+
+    class `openStore : OpenStore` {
+        record_wrap = [redacted Subkey]
+        lock = held
+    }
+    class `header : StoreHeader` {
+        store_id = "store-0001 (synthetic)"
+        account_id = "acct-0001 (synthetic)"
+        format_version = 1
+        created_at = "2026-01-01T09:00:00Z"
+        last_successful_backup_at = null
+    }
+    class `keychainSlot : Slot` {
+        slot_id = 1
+        method = keychain
+        key_id = null
+    }
+    class `recoverySlot : Slot` {
+        slot_id = 2
+        method = recovery
+        key_id = "00000000 (synthetic)"
+    }
+    class `nameRecord : Envelope` {
+        id = "rec-0001 (synthetic)"
+        account_id = "acct-0001 (synthetic)"
+        address = "Alpha.Meep.Personal.Identity.Names"
+        provenance = Entered
+        created_at = "2026-01-01T09:05:00Z"
+        updated_at = "2026-01-01T09:05:00Z"
+        authority() = "none"
+    }
+    class `nameKey : WrappedRecordKey` {
+        record_id = "rec-0001 (synthetic)"
+        wrapped_key = [ciphertext]
+    }
+    class `genesis : LogEntryView` {
+        seq = 0
+        kind = store_created
+        actor = System
+        outcome = Ok
+        record_alias = null
+    }
+    class `created : LogEntryView` {
+        seq = 1
+        kind = record_created
+        actor = Owner
+        outcome = Ok
+        record_alias = "BCDF-2567 (synthetic)"
+    }
+
+    `openStore : OpenStore` --> `header : StoreHeader` : store
+    `header : StoreHeader` --> `keychainSlot : Slot` : store.keys
+    `header : StoreHeader` --> `recoverySlot : Slot` : store.keys
+    `header : StoreHeader` --> `nameRecord : Envelope` : account_id
+    `nameRecord : Envelope` --> `nameKey : WrappedRecordKey` : one key per record
+    `genesis : LogEntryView` --> `created : LogEntryView` : prev_hash chain
+    `created : LogEntryView` ..> `nameRecord : Envelope` : by alias, never by id
+```
+
+**What to notice:** one saved name already produces three linked things (envelope, wrapped key, log entry), and the log reaches the record only by alias.
+
+## Notes
+
+- Seq 0 is the genesis entry (data-model.md change_log). Seq 1 is the foundation's `record_created`; a feature's own events (for example `name_added`) would follow in the same transaction (FOUND-08).
+- The log refers to the record by alias only (FR-048). The alias uses the 25-symbol alphabet in `XXXX-XXXX` form (D41-A, D42-A).
+- Key material never appears as a value. `[redacted Subkey]` mirrors the `Debug` output of the key types (principle 15).
+
+## What Mermaid loses
+
+| UML element | Here | Lost |
+|---|---|---|
+| Instance name underlined (`openStore : OpenStore`) | Plain text in backticks | The underline that tells an instance from a class |
+| Links (instances of associations) | Class-diagram associations | No visual difference from an association |
+| Slot values typed against the classifier's attributes | Free text | Mermaid does not check the value against the type |
