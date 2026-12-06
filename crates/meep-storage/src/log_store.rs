@@ -3,15 +3,16 @@
 //! change_log.kind, change_log.prev_hash) plus its hash (change_log.hash). Triggers refuse any
 //! update or delete of a row and any insert that is not the next `seq`. An append runs inside the
 //! caller's transaction and reads the previous hash in that same transaction, so the entry lands
-//! with the change it records or not at all. Kind registration, allowed-detail checks and
-//! `verify()` come with the ports (T077 and on).
+//! with the change it records or not at all. `read` gives entries back by `seq` (T077's read half,
+//! D63-A); `verify()` comes with T077.
 
 use crate::sql;
 use meep_core::change_log::{ChainHash, ChainedEntry};
-use meep_core::clock::to_rfc3339;
-use meep_core::detail::DetailValue;
+use meep_core::clock::{parse_rfc3339, to_rfc3339};
+use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::errors::{Cause, Error};
 use meep_core::ports::{Actor, EventKind, LogEntryView, Outcome};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
 use std::ops::Range;
@@ -47,6 +48,9 @@ BEGIN
 END;";
 
 const SELECT_LAST: &str = "SELECT seq, hash FROM change_log ORDER BY seq DESC LIMIT 1";
+
+const SELECT_RANGE: &str = "SELECT seq, ts, record_alias, actor, outcome, kind, details
+    FROM change_log WHERE seq >= ?1 AND seq < ?2 ORDER BY seq";
 
 const INSERT_ENTRY: &str = "INSERT INTO change_log
     (seq, ts, record_alias, actor, outcome, kind, details, prev_hash, hash)
@@ -134,9 +138,85 @@ pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error
     Ok(sealed)
 }
 
-/// The entries whose `seq` lies in `range` (T077's read half, D63-A). Not yet: wave 5a, S2.
-pub fn read(_conn: &Connection, _range: Range<u64>) -> Result<Vec<Option<LogEntryView>>, Error> {
-    Ok(Vec::new())
+/// The entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md `read`; T077's
+/// read half, D63-A). An entry whose row is not what `append` writes is `None` in its place, so the
+/// caller can leave it out and count it (D51-C, D54-A); only an error from the query itself fails.
+/// The hash columns are not read: checking the chain is `verify` (T077).
+pub fn read(conn: &Connection, range: Range<u64>) -> Result<Vec<Option<LogEntryView>>, Error> {
+    let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    sql::query_rows(
+        conn,
+        SELECT_RANGE,
+        params![bound(range.start), bound(range.end)],
+        StoredEntry::read,
+    )
+    .map(|rows| rows.into_iter().map(StoredEntry::view).collect())
+    .map_err(|e| store_failed(&e))
+}
+
+/// One `change_log` row's body columns as stored. A column that is not what `append` writes is
+/// `None`; `record_alias` is `Some(None)` when it is SQL NULL (a store-level entry).
+struct StoredEntry {
+    seq: Option<i64>,
+    ts: Option<String>,
+    record_alias: Option<Option<String>>,
+    actor: Option<String>,
+    outcome: Option<String>,
+    kind: Option<String>,
+    details: Option<String>,
+}
+
+impl StoredEntry {
+    /// Columns 0 to 6 of `r`. Text that is not valid UTF-8, or a value of another type, reads as
+    /// `None`, so the entry is left out instead of failing the read (PL-64).
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEntry> {
+        let text = |i| -> rusqlite::Result<Option<String>> {
+            Ok(r.get_ref(i)?.as_str().ok().map(str::to_owned))
+        };
+        let record_alias = match r.get_ref(2)? {
+            ValueRef::Null => Some(None),
+            value => value.as_str().ok().map(|alias| Some(alias.to_owned())),
+        };
+        Ok(StoredEntry {
+            seq: r.get_ref(0)?.as_i64().ok(),
+            ts: text(1)?,
+            record_alias,
+            actor: text(3)?,
+            outcome: text(4)?,
+            kind: text(5)?,
+            details: text(6)?,
+        })
+    }
+
+    /// The entry, or `None` when any column is not what `append` writes.
+    fn view(self) -> Option<LogEntryView> {
+        let ts_text = self.ts?;
+        let ts = parse_rfc3339(&ts_text).ok()?;
+        if to_rfc3339(ts).ok()? != ts_text {
+            return None;
+        }
+        Some(LogEntryView {
+            seq: u64::try_from(self.seq?).ok()?,
+            ts,
+            record_alias: self.record_alias?,
+            actor: actor_from(&self.actor?)?,
+            outcome: outcome_from(&self.outcome?)?,
+            kind: EventKind::new(self.kind?),
+            details: details_from(&self.details?)?,
+        })
+    }
+}
+
+/// The details of a stored `details` member, in key order, or `None` when it is not a JSON object
+/// of known keys, each holding the canonical text of a value of its key's type.
+fn details_from(text: &str) -> Option<Vec<DetailValue>> {
+    let map: Map<String, Value> = serde_json::from_str(text).ok()?;
+    map.iter()
+        .map(|(key, value)| {
+            let key = DetailKey::from_code(key).ok()?;
+            DetailValue::from_stored(key, value.as_str()?).ok()
+        })
+        .collect()
 }
 
 /// The `details` member as stored: the canonical JSON object of each key's stored text, the same
@@ -156,6 +236,23 @@ fn actor_text(actor: Actor) -> &'static str {
     match actor {
         Actor::Owner => "owner",
         Actor::System => "system",
+    }
+}
+
+fn actor_from(text: &str) -> Option<Actor> {
+    match text {
+        "owner" => Some(Actor::Owner),
+        "system" => Some(Actor::System),
+        _ => None,
+    }
+}
+
+fn outcome_from(text: &str) -> Option<Outcome> {
+    match text {
+        "ok" => Some(Outcome::Ok),
+        "refused" => Some(Outcome::Refused),
+        "failed" => Some(Outcome::Failed),
+        _ => None,
     }
 }
 
