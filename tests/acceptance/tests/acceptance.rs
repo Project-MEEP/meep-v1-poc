@@ -1,4 +1,4 @@
-//! Given/When/Then acceptance tests (spec 002 T053, T070 and later; ENG-02). Each feature file in
+//! Given/When/Then acceptance tests (spec 002 T053, T063, T070 and later; ENG-02). Each feature file in
 //! `features/` runs against synthetic stores in temporary folders, with an in-memory key store
 //! standing in for the keychain. Scenarios tagged `@needs-first-run-page` wait on the shell's
 //! first-run page (T161) and are not run yet.
@@ -11,8 +11,9 @@ use cucumber::{World, given, then, when};
 use meep_core::address::Address;
 use meep_core::clock::{FixedClock, parse_rfc3339};
 use meep_core::detail::DetailValue;
+use meep_core::envelope::{AUTHORITY, Envelope};
 use meep_core::errors::Error;
-use meep_core::ids::{RecordId, StoreId};
+use meep_core::ids::{AccountId, RecordId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Actor, KeyCustody, Outcome as EntryOutcome, Provenance, RecordStore};
 use meep_storage::keychain::{InMemoryKeyStore, KeyStore};
@@ -42,6 +43,13 @@ const PURPOSE_INPUT: &[u8] = b"synthetic purpose input";
 const DELETION_DATE: &str = "2026-11-30T00:00:00Z";
 /// The owner's page on deleting a record (T070, FR-010).
 const DELETION_PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/deletion.md");
+/// The shared synthetic address fixtures (T063, R16), read by the unit tests too.
+const ADDRESS_FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/addresses.json"
+);
+/// Synthetic content for the records a step saves after the first.
+const OTHER_CONTENT: &[u8] = b"synthetic second record content";
 
 /// What a start gave.
 enum Outcome {
@@ -73,6 +81,12 @@ struct Computer {
     saved: Option<(RecordId, String)>,
     /// The purpose a feature asked for, and the value it was given.
     purpose_value: Option<(String, Vec<u8>)>,
+    /// The account ID in the store's header, as the last start with a record store read it.
+    account_id: Option<AccountId>,
+    /// Every envelope a save gave, in the order of the saves.
+    envelopes: Vec<Envelope>,
+    /// The shared address fixtures (tests/fixtures/addresses.json).
+    fixtures: Option<serde_json::Value>,
 }
 
 impl fmt::Debug for Computer {
@@ -95,6 +109,9 @@ impl Computer {
             records: None,
             saved: None,
             purpose_value: None,
+            account_id: None,
+            envelopes: Vec::new(),
+            fixtures: None,
         }
     }
 
@@ -129,6 +146,7 @@ impl Computer {
         self.start(Recovery::NotGiven);
         assert!(matches!(self.outcome, Some(Outcome::Opened)));
         let open = self.running.take().expect("an open store");
+        self.account_id = Some(open.store().header().unwrap().account_id);
         let records = open.into_records(Arc::new(clock())).unwrap();
         records
             .register_address(Address::parse(NOTES).unwrap())
@@ -399,6 +417,8 @@ fn a_saved_record(computer: &mut Computer) {
             vec![],
         )
         .unwrap();
+    computer.envelopes.push(envelope.clone());
+    let records = computer.records();
     let created = records
         .read_log(0..u64::MAX)
         .pop()
@@ -588,6 +608,204 @@ fn deletion_page_states_the_limits(_computer: &mut Computer) {
             "docs/deletion.md lacks: {statement}"
         );
     }
+}
+
+// Envelope (Story 2, T063)
+
+impl Computer {
+    fn fixtures(&self) -> &serde_json::Value {
+        self.fixtures.as_ref().expect("the address fixtures")
+    }
+
+    /// The fixture's list `key`, each entry as a string (or, for objects, the given field).
+    fn fixture_list(&self, key: &str) -> Vec<serde_json::Value> {
+        self.fixtures()[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("fixture list {key}"))
+            .clone()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.account_id.expect("the store's account ID")
+    }
+
+    /// The saved envelopes in the order a list gives them: by `created_at`, then by id (D49-A).
+    fn envelopes_in_list_order(&self) -> Vec<Envelope> {
+        let mut envelopes = self.envelopes.clone();
+        envelopes.sort_by_key(|e| (e.created_at, e.id));
+        envelopes
+    }
+
+    /// Everything a refused save must leave as it was: the listed records and the log.
+    fn store_state(&self) -> (Vec<Envelope>, usize) {
+        let records = self.records();
+        (records.list(None), records.read_log(0..u64::MAX).len())
+    }
+}
+
+/// The owner message key of a refusal.
+fn message_key(error: &Error) -> &'static str {
+    error.message().expect("a message").id.as_str()
+}
+
+#[given("the shared address fixtures")]
+fn the_address_fixtures(computer: &mut Computer) {
+    let text = std::fs::read_to_string(ADDRESS_FIXTURES).expect("tests/fixtures/addresses.json");
+    computer.fixtures = Some(serde_json::from_str(&text).expect("the fixtures are JSON"));
+}
+
+#[when(expr = "a record is saved at {string}")]
+fn a_record_is_saved_at(computer: &mut Computer, address: String) {
+    let envelope = computer
+        .records()
+        .save(
+            &address,
+            OTHER_CONTENT.to_vec(),
+            Provenance::Imported,
+            vec![],
+        )
+        .unwrap();
+    computer.envelopes.push(envelope);
+}
+
+#[then(
+    expr = "the record has an id, the store's account ID, its address as written, the provenance {string} and no authority claimed"
+)]
+fn the_whole_envelope(computer: &mut Computer, provenance: String) {
+    let (id, _) = computer.saved();
+    let envelope = &computer.envelopes[0];
+    assert_eq!(envelope.id, id);
+    assert_eq!(envelope.account_id, computer.account_id());
+    assert_eq!(envelope.address.as_str(), NOTES);
+    assert_eq!(envelope.provenance.as_str(), provenance);
+    assert_eq!(envelope.authority(), AUTHORITY);
+    assert_eq!(AUTHORITY, "none");
+}
+
+#[then("the record was created and last changed at the time of the save")]
+fn created_and_changed_at_the_save(computer: &mut Computer) {
+    let envelope = &computer.envelopes[0];
+    let saved_at = parse_rfc3339("2026-11-30T09:00:00Z").unwrap();
+    assert_eq!(envelope.created_at, saved_at);
+    assert_eq!(envelope.updated_at, saved_at);
+}
+
+#[then("reading the record gives the envelope that was saved and the sentinel content")]
+fn reads_back_as_written(computer: &mut Computer) {
+    let (id, _) = computer.saved();
+    let record = computer.records().read(id).unwrap();
+    assert_eq!(record.envelope, computer.envelopes[0]);
+    assert_eq!(record.content, SENTINEL.as_bytes());
+}
+
+#[then(expr = "the address {string} is accepted")]
+fn address_accepted(_computer: &mut Computer, address: String) {
+    assert_eq!(Address::parse(&address).unwrap().as_str(), address);
+}
+
+#[then("every valid address in the fixtures is accepted")]
+fn every_valid_accepted(computer: &mut Computer) {
+    let valid = computer.fixture_list("valid");
+    assert!(!valid.is_empty());
+    for address in valid {
+        let address = address.as_str().expect("a valid address");
+        assert_eq!(Address::parse(address).unwrap().as_str(), address);
+    }
+}
+
+#[then("every invalid address in the fixtures is refused with its reason")]
+fn every_invalid_refused(computer: &mut Computer) {
+    let invalid = computer.fixture_list("invalid");
+    assert!(!invalid.is_empty());
+    for case in invalid {
+        let address = case["address"].as_str().expect("an invalid address");
+        let reason = case["reason"].as_str().expect("a reason");
+        let error = Address::parse(address).unwrap_err();
+        assert_eq!(message_key(&error), reason, "{address}");
+    }
+}
+
+#[then("saving a record at each invalid address is refused with its reason and writes nothing")]
+fn every_invalid_save_refused(computer: &mut Computer) {
+    let before = computer.store_state();
+    for case in computer.fixture_list("invalid") {
+        let address = case["address"].as_str().expect("an invalid address");
+        let reason = case["reason"].as_str().expect("a reason");
+        let error = computer
+            .records()
+            .save(address, OTHER_CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap_err();
+        assert_eq!(message_key(&error), reason, "{address}");
+    }
+    assert_eq!(computer.store_state(), before);
+}
+
+#[then("the fixture's addresses that differ only in case are the same address")]
+fn case_pairs_equal(computer: &mut Computer) {
+    let pairs = computer.fixture_list("case_insensitive_pairs");
+    assert!(!pairs.is_empty());
+    for pair in pairs {
+        let one = Address::parse(pair[0].as_str().expect("an address")).unwrap();
+        let two = Address::parse(pair[1].as_str().expect("an address")).unwrap();
+        assert_ne!(one.as_str(), two.as_str());
+        assert_eq!(one, two);
+    }
+}
+
+#[then("each record keeps its address as it was written")]
+fn addresses_kept_as_written(computer: &mut Computer) {
+    assert_eq!(computer.envelopes.len(), 2);
+    for envelope in &computer.envelopes {
+        let record = computer.records().read(envelope.id).unwrap();
+        assert_eq!(record.envelope.address.as_str(), envelope.address.as_str());
+    }
+    assert_eq!(computer.envelopes[0].address.as_str(), NOTES);
+    assert_eq!(
+        computer.envelopes[1].address.as_str(),
+        "ALPHA.MEEP.PERSONAL.NOTES.SAMPLE"
+    );
+}
+
+#[then(expr = "listing under {string} or {string} gives both records")]
+fn listing_ignores_case(computer: &mut Computer, one: String, two: String) {
+    for prefix in [one, two] {
+        assert_eq!(
+            computer.records().list(Some(&prefix)),
+            computer.envelopes_in_list_order()
+        );
+    }
+}
+
+#[then("every record carries the store's account ID")]
+fn every_record_same_account(computer: &mut Computer) {
+    let account_id = computer.account_id();
+    assert_eq!(computer.envelopes.len(), 3);
+    let listed = computer.records().list(None);
+    assert_eq!(listed, computer.envelopes_in_list_order());
+    assert!(listed.iter().all(|e| e.account_id == account_id));
+}
+
+#[then(expr = "the account ID is a random identifier, not the label {string}")]
+fn account_id_is_random(computer: &mut Computer, _label: String) {
+    // R9: v4 (random) and different per store; a UUID's text cannot contain the label.
+    assert_eq!(computer.account_id().as_uuid().get_version_num(), 4);
+}
+
+#[then("a store made on another computer has a different account ID")]
+fn another_store_differs(computer: &mut Computer) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let keys = InMemoryKeyStore::new();
+    let dir = folder.path().join("store");
+    let (outcome, _, open, _) =
+        take_apart(startup::start(&dir, &keys, Recovery::NotGiven, &clock()));
+    assert!(matches!(outcome, Outcome::Created));
+    let other = open
+        .expect("an open store")
+        .store()
+        .header()
+        .unwrap()
+        .account_id;
+    assert_ne!(other, computer.account_id());
 }
 
 /// Runs a future to completion on this thread. Every step is synchronous, so no async runtime is
