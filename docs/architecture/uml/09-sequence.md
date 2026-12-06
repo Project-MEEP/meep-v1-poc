@@ -63,7 +63,7 @@ sequenceDiagram
     R->>DB: begin transaction
     R->>R: Address::parse(address)
     R->>Reg: check_address, check_events (FOUND-13)
-    alt address or event not registered
+    alt address malformed, or address or event not registered
         Reg-->>R: Error
         R-->>F: Err (transaction dropped, nothing written)
     else registered
@@ -80,7 +80,7 @@ sequenceDiagram
 
 **What to notice:** the record, its key and its log entries land in one transaction, so a crash leaves either all of them or none (FR-006, FOUND-08).
 
-Source for diagram 2: `crates/meep-storage/src/records.rs` (`impl RecordStore for Records`, `transact`, `save_in`), `log_store.rs` (`append`). **Fact:** the steps follow `save_in` in that order on `main` 9945540. A refusal returns before commit, and the dropped transaction rolls back. The failpoints `save.after_record` and `save.after_key` (PLAN-18) sit between the two inserts and after the second.
+Source for diagram 2: `crates/meep-storage/src/records.rs` (`impl RecordStore for Records`, `transact`, `save_in`), `log_store.rs` (`append`). **Fact:** the steps follow `save_in` in that order on `main` 9945540. A refusal returns before commit, and the dropped transaction rolls back. The failpoints `save.after_record`, `save.after_key` and `save.after_log` (PLAN-18) sit after each insert step.
 
 ## What Mermaid loses
 

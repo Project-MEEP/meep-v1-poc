@@ -34,6 +34,7 @@ flowchart LR
     pKC --> store
     store --> db
     pRS -.-> counters
+    pKC -.-> counters
 ```
 
 **What to notice:** both ports funnel through the same `store` part (one mutex), and both depend on `wrap_subkey`: a record key is only ever unwrapped inside this boundary.
@@ -44,7 +45,8 @@ flowchart LR
 - `lock` is `Some` for a store opened by `startup::start` (it holds `store.lock`, one running copy) and `None` for a store built in tests.
 - `registry` holds the registered addresses and event kinds (FOUND-13, D47-A, D52-A). Writes check it before anything is stored.
 - `counters`: `left_out` counts rows that `list` skipped (D51-C, D54-A); `checkpoint_owed` and `checkpoints_failed` track the WAL checkpoint after a delete (D56-A).
-- `access` (read-write or read-only) is a plain attribute, not drawn.
+- `access` (read-write or read-only) and `account_id` (stamped on every new envelope) are plain attributes, not drawn.
+- `KeyCustody::destroy_record_key` also checkpoints the WAL, so it touches the counters too.
 
 ## What Mermaid loses
 

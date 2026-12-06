@@ -13,12 +13,19 @@ classDiagram
         record_wrap = [redacted Subkey]
         lock = held
     }
+    class `store : Store` {
+        connection = SQLCipher, open
+    }
     class `header : StoreHeader` {
         store_id = "store-0001 (synthetic)"
         account_id = "acct-0001 (synthetic)"
         format_version = 1
         created_at = "2026-01-01T09:00:00Z"
         last_successful_backup_at = null
+    }
+    class `slots : Slots` {
+        format_version = 1
+        store_id = "store-0001 (synthetic)"
     }
     class `keychainSlot : Slot` {
         slot_id = 1
@@ -40,8 +47,8 @@ classDiagram
         authority() = "none"
     }
     class `nameKey : WrappedRecordKey` {
-        record_id = "rec-0001 (synthetic)"
         wrapped_key = [ciphertext]
+        wrap_nonce = [nonce]
     }
     class `genesis : LogEntryView` {
         seq = 0
@@ -58,19 +65,20 @@ classDiagram
         record_alias = "BCDF-2567 (synthetic)"
     }
 
-    `openStore : OpenStore` --> `header : StoreHeader` : store
-    `header : StoreHeader` --> `keychainSlot : Slot` : store.keys
-    `header : StoreHeader` --> `recoverySlot : Slot` : store.keys
-    `header : StoreHeader` --> `nameRecord : Envelope` : account_id
-    `nameRecord : Envelope` --> `nameKey : WrappedRecordKey` : one key per record
+    `openStore : OpenStore` *-- `store : Store` : store
+    `store : Store` ..> `header : StoreHeader` : header()
+    `slots : Slots` *-- `keychainSlot : Slot` : slots
+    `slots : Slots` *-- `recoverySlot : Slot` : slots
+    `nameRecord : Envelope` ..> `nameKey : WrappedRecordKey` : record_keys row keyed by record id
     `genesis : LogEntryView` --> `created : LogEntryView` : prev_hash chain
     `created : LogEntryView` ..> `nameRecord : Envelope` : by alias, never by id
 ```
 
-**What to notice:** one saved name already produces three linked things (envelope, wrapped key, log entry), and the log reaches the record only by alias.
+**What to notice:** one saved name already produces an envelope, a wrapped key row and a log entry, and none of them holds a reference to another: they are tied by the record id (key row) and the alias (log).
 
 ## Notes
 
+- `slots` is read from `store.keys` at start-up (`slots::read`); it is not held by `OpenStore`, so it has no link to the store objects. The header and the slot file share `store_id`, and the header and the record share `account_id`: shared values, not references, so they are not drawn as links.
 - Seq 0 is the genesis entry (data-model.md change_log). Seq 1 is the foundation's `record_created`; a feature's own events (for example `name_added`) would follow in the same transaction (FOUND-08).
 - The log refers to the record by alias only (FR-048). The alias uses the 25-symbol alphabet in `XXXX-XXXX` form (D41-A, D42-A).
 - Key material never appears as a value. `[redacted Subkey]` mirrors the `Debug` output of the key types (principle 15).

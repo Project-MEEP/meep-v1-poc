@@ -115,8 +115,8 @@ classDiagram
     Record *-- "1" Envelope
     Envelope --> "1" Address
     Envelope --> "1" Provenance
-    Change o-- "0..*" Event
-    ApplyError ..> Change : reports position in
+    Change *-- "0..*" Event
+    RecordStore ..> ApplyError : apply returns
     RecordStore ..> Change : applies
     RecordStore ..> Record : returns
     Records *-- "1" Registry
