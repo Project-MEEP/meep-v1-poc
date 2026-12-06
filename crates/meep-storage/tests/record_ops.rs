@@ -636,6 +636,52 @@ fn a_feature_kind_or_address_is_registered_once() {
 }
 
 /// The stored log and rows, read through a second connection to the plaintext test store.
+/// T077's read half (D63-A): the record store reads its log back by `seq`, with the alias and the
+/// details each change logged; a deletion logs the date only (R8, FR-011).
+#[test]
+fn the_record_store_reads_its_log_back_by_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let (records, _) = records_in(dir.path(), &clock);
+    let saved = records
+        .save(
+            NOTES,
+            CONTENT.to_vec(),
+            Provenance::Entered,
+            vec![name_added()],
+        )
+        .unwrap();
+    records.delete(saved.id, vec![]).unwrap();
+    let log = records.read_log(0..u64::MAX);
+    let kinds: Vec<&str> = log.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "store_created",
+            "record_created",
+            "name_added",
+            "record_deleted"
+        ]
+    );
+    assert_eq!(log.iter().map(|e| e.seq).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    let alias = log[1].record_alias.clone().unwrap();
+    assert!(
+        log[1..]
+            .iter()
+            .all(|e| e.record_alias.as_ref() == Some(&alias))
+    );
+    assert_eq!(log[0].record_alias, None);
+    assert_eq!(
+        log[1].details,
+        [DetailValue::Address(Address::parse(NOTES).unwrap())]
+    );
+    assert_eq!(log[2].details, name_added().details);
+    assert!(log[3].details.is_empty());
+    assert_eq!(log[3].ts, clock.now().replace_time(time::Time::MIDNIGHT));
+    assert_eq!(records.read_log(2..3), log[2..3]);
+    assert_eq!(records.left_out(), 0);
+}
+
 #[cfg(feature = "plaintext-test-store")]
 mod stored {
     use super::*;
@@ -989,6 +1035,27 @@ mod stored {
         assert_eq!(records.delete(a.id, vec![]), Ok(()));
         assert_eq!(records.read(a.id), Err(Error::NotFound));
         assert_eq!(records.list(None), [b]);
+    }
+
+    /// PL-64, D51-C, D54-A: a log entry the store did not write is left out of a log read and
+    /// counted; the other entries still read.
+    #[test]
+    fn a_log_entry_that_does_not_read_is_left_out_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        records
+            .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        conn.execute_batch(
+            "DROP TRIGGER change_log_no_update;
+             UPDATE change_log SET ts = 'not a time' WHERE seq = 1;",
+        )
+        .unwrap();
+        let log = records.read_log(0..u64::MAX);
+        assert_eq!(log.iter().map(|e| e.seq).collect::<Vec<_>>(), [0]);
+        assert_eq!(records.left_out(), 1);
     }
 
     #[test]
