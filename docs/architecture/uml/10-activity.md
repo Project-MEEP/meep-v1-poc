@@ -19,6 +19,7 @@ swimlane-beta TB
     ready[Mark PR ready]
     resolve[Answer and resolve thread]
     window{Outside 00:00 to 06:00 CT?}
+    wait[Wait until 06:00 CT]
     merge[Squash-merge at head SHA, no trailers]
     log[Record lessons as PL-NN]
     done([Merged])
@@ -46,7 +47,7 @@ swimlane-beta TB
   review -->|yes, addendum prototyped and dry-run| fix
   fix --> ci
   review -->|no| resolve --> go --> window
-  window -->|no, wait| window
+  window -->|no| wait --> merge
   window -->|yes| merge --> log --> done
 ```
 
@@ -56,7 +57,7 @@ swimlane-beta TB
 
 - **Simplification:** a Codex finding is shown going straight to the builder. In practice the ORC first prototypes and dry-runs the addendum on both sides (the label on that edge), then hands it over; see `09-sequence.md`.
 - `Answer and resolve thread` runs for every thread, before the merge go (CLAUDE.md rule 11).
-- The window loop stands for "wait until 06:00 CT"; ENG-04's incident exception (D5-A) is not drawn.
+- `Wait until 06:00 CT` stands for a UML accept time event action. It is drawn as a plain action because `swimlane-beta` in Mermaid 12.3.0 fails to render a self-loop edge (checked 2026-12-05). ENG-04's incident exception (D5-A) is not drawn.
 
 ## What Mermaid loses
 
@@ -64,5 +65,5 @@ swimlane-beta TB
 |---|---|---|
 | Fork and join bars (parallel flows) | Not drawn | The workflow is drawn as sequential |
 | Object nodes (the directive file, the PR) | Named in action labels | Object flow edges |
-| Accept time event action (wait until 06:00) | Self-loop on a decision | The hourglass time event symbol |
+| Accept time event action (wait until 06:00) | Plain action `Wait until 06:00 CT` | The hourglass time event symbol |
 | Separate decision and merge nodes | Decision diamonds only | Merges are implied where arrows meet |
