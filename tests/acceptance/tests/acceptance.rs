@@ -1,4 +1,4 @@
-//! Given/When/Then acceptance tests (spec 002 T053 and later; ENG-02). Each feature file in
+//! Given/When/Then acceptance tests (spec 002 T053, T070 and later; ENG-02). Each feature file in
 //! `features/` runs against synthetic stores in temporary folders, with an in-memory key store
 //! standing in for the keychain. Scenarios tagged `@needs-first-run-page` wait on the shell's
 //! first-run page (T161) and are not run yet.
@@ -8,11 +8,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use cucumber::{World, given, then, when};
+use meep_core::address::Address;
 use meep_core::clock::{FixedClock, parse_rfc3339};
-use meep_core::ids::StoreId;
+use meep_core::detail::DetailValue;
+use meep_core::errors::Error;
+use meep_core::ids::{RecordId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
+use meep_core::ports::{Actor, KeyCustody, Outcome as EntryOutcome, Provenance, RecordStore};
 use meep_storage::keychain::{InMemoryKeyStore, KeyStore};
 use meep_storage::lock::LOCK_FILE;
+use meep_storage::records::Records;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::startup::{self, OpenStore, Recovery, Refusal, Started};
 use std::fmt;
@@ -27,6 +32,16 @@ use tempfile::TempDir;
 const NEEDS_FIRST_RUN_PAGE: &str = "needs-first-run-page";
 /// The first 16 bytes of every unencrypted SQLite file.
 const PLAIN_SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+/// The address the deletion scenarios save at (a fixture address).
+const NOTES: &str = "Alpha.Meep.Personal.Notes.Sample";
+/// Synthetic content that must not survive a deletion anywhere a step can look.
+const SENTINEL: &str = "SENTINEL-T070-synthetic-record-content";
+/// The input a feature keys for a purpose value.
+const PURPOSE_INPUT: &[u8] = b"synthetic purpose input";
+/// The date a deletion logs: the clock's day, with no time of day (R8).
+const DELETION_DATE: &str = "2026-11-30T00:00:00Z";
+/// The owner's page on deleting a record (T070, FR-010).
+const DELETION_PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/deletion.md");
 
 /// What a start gave.
 enum Outcome {
@@ -52,6 +67,12 @@ struct Computer {
     message: Option<OwnerMessage>,
     /// The other computer a copy of the store was taken to.
     other: Option<(TempDir, InMemoryKeyStore)>,
+    /// The running program's record store, once a step asked for it. It holds the store's lock.
+    records: Option<Records>,
+    /// The record a step saved, and the alias the change log names it by.
+    saved: Option<(RecordId, String)>,
+    /// The purpose a feature asked for, and the value it was given.
+    purpose_value: Option<(String, Vec<u8>)>,
 }
 
 impl fmt::Debug for Computer {
@@ -71,6 +92,9 @@ impl Computer {
             outcome: None,
             message: None,
             other: None,
+            records: None,
+            saved: None,
+            purpose_value: None,
         }
     }
 
@@ -80,6 +104,7 @@ impl Computer {
 
     /// A new run of Meep: the program before it, if any, has ended.
     fn start(&mut self, recovery: Recovery<'_>) {
+        self.records = None;
         self.running = None;
         self.start_beside_the_running_one(recovery);
     }
@@ -96,6 +121,27 @@ impl Computer {
         }
         self.outcome = Some(outcome);
         self.message = message;
+    }
+
+    /// A new run of Meep that opens the store and hands it to its record store, with the sample
+    /// address registered (registration is per run, D47-A).
+    fn start_with_records(&mut self) {
+        self.start(Recovery::NotGiven);
+        assert!(matches!(self.outcome, Some(Outcome::Opened)));
+        let open = self.running.take().expect("an open store");
+        let records = open.into_records(Arc::new(clock())).unwrap();
+        records
+            .register_address(Address::parse(NOTES).unwrap())
+            .unwrap();
+        self.records = Some(records);
+    }
+
+    fn records(&self) -> &Records {
+        self.records.as_ref().expect("a running record store")
+    }
+
+    fn saved(&self) -> (RecordId, String) {
+        self.saved.clone().expect("a saved record")
     }
 
     fn snapshot(&mut self) {
@@ -337,6 +383,211 @@ fn other_computer_refuses(computer: &mut Computer, id: String) {
     computer.message = message;
     computer.other = Some((other, keys));
     refused_with(computer, id);
+}
+
+// Deletion (Story 3, T070)
+
+#[given("a record saved with sentinel content")]
+fn a_saved_record(computer: &mut Computer) {
+    computer.start_with_records();
+    let records = computer.records();
+    let envelope = records
+        .save(
+            NOTES,
+            SENTINEL.as_bytes().to_vec(),
+            Provenance::Entered,
+            vec![],
+        )
+        .unwrap();
+    let created = records
+        .read_log(0..u64::MAX)
+        .pop()
+        .expect("the record's entry");
+    assert_eq!(created.kind.as_str(), "record_created");
+    let alias = created.record_alias.expect("the record's alias");
+    computer.saved = Some((envelope.id, alias));
+}
+
+#[when("the owner deletes the record")]
+fn owner_deletes(computer: &mut Computer) {
+    let (id, _) = computer.saved();
+    computer.records().delete(id, vec![]).unwrap();
+}
+
+#[when("Meep starts again with its record store")]
+fn starts_again_with_records(computer: &mut Computer) {
+    computer.start_with_records();
+}
+
+#[when("Meep stops")]
+fn meep_stops(computer: &mut Computer) {
+    computer.records = None;
+    computer.running = None;
+}
+
+#[when(expr = "a feature asks for the record's purpose value for {string}")]
+fn asks_for_purpose_value(computer: &mut Computer, purpose: String) {
+    let (id, _) = computer.saved();
+    let value = computer
+        .records()
+        .purpose_value(id, &purpose, PURPOSE_INPUT)
+        .unwrap();
+    computer.purpose_value = Some((purpose, value));
+}
+
+#[then("nothing can read, list, delete or key the record again")]
+fn record_is_gone(computer: &mut Computer) {
+    let (id, _) = computer.saved();
+    let records = computer.records();
+    assert!(matches!(records.read(id), Err(Error::NotFound)));
+    assert!(records.list(None).iter().all(|envelope| envelope.id != id));
+    assert_eq!(records.delete(id, vec![]), Err(Error::NotFound));
+    assert_eq!(
+        records.purpose_value(id, "edit_fingerprint", PURPOSE_INPUT),
+        Err(Error::NotFound)
+    );
+    assert_eq!(records.left_out(), 0);
+}
+
+#[then("the store folder holds only the store, its key slots and its lock")]
+fn only_the_store_files(computer: &mut Computer) {
+    let mut names: Vec<String> = std::fs::read_dir(computer.dir())
+        .expect("store folder")
+        .map(|entry| {
+            entry
+                .expect("folder entry")
+                .file_name()
+                .into_string()
+                .unwrap()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["store.db", "store.keys", LOCK_FILE]);
+}
+
+#[then("no file in the store folder holds the sentinel content")]
+fn no_file_holds_the_sentinel(computer: &mut Computer) {
+    let sentinel = SENTINEL.as_bytes();
+    for (path, bytes) in files_but_the_lock(&computer.dir()) {
+        assert!(
+            bytes.windows(sentinel.len()).all(|w| w != sentinel),
+            "{} holds the sentinel",
+            path.display()
+        );
+    }
+}
+
+#[then(
+    expr = "the last log entry is {string} by the owner for the record's alias, with no details and the date only"
+)]
+fn last_entry_is(computer: &mut Computer, kind: String) {
+    let (_, alias) = computer.saved();
+    let log = computer.records().read_log(0..u64::MAX);
+    let last = log.last().expect("a log entry");
+    assert_eq!(last.kind.as_str(), kind);
+    assert_eq!(last.actor, Actor::Owner);
+    assert_eq!(last.outcome, EntryOutcome::Ok);
+    assert_eq!(last.record_alias.as_deref(), Some(alias.as_str()));
+    assert!(last.details.is_empty());
+    assert_eq!(last.ts, parse_rfc3339(DELETION_DATE).unwrap());
+}
+
+#[then("the earlier entries for the record keep its alias, its address and their kinds")]
+fn earlier_entries_kept(computer: &mut Computer) {
+    let (_, alias) = computer.saved();
+    let log = computer.records().read_log(0..u64::MAX);
+    let entries: Vec<_> = log
+        .iter()
+        .filter(|entry| entry.record_alias.as_deref() == Some(alias.as_str()))
+        .collect();
+    let kinds: Vec<&str> = entries.iter().map(|entry| entry.kind.as_str()).collect();
+    assert_eq!(kinds, ["record_created", "record_deleted"]);
+    assert_eq!(
+        entries[0].details,
+        [DetailValue::Address(Address::parse(NOTES).unwrap())]
+    );
+}
+
+#[then("no log entry holds the sentinel content")]
+fn no_entry_holds_the_sentinel(computer: &mut Computer) {
+    let log = computer.records().read_log(0..u64::MAX);
+    assert!(!format!("{log:?}").contains(SENTINEL));
+}
+
+#[then("every log entry was read")]
+fn every_entry_read(computer: &mut Computer) {
+    let records = computer.records();
+    let seqs: Vec<u64> = records
+        .read_log(0..u64::MAX)
+        .iter()
+        .map(|entry| entry.seq)
+        .collect();
+    assert_eq!(seqs, (0..seqs.len() as u64).collect::<Vec<_>>());
+    assert_eq!(records.left_out(), 0);
+}
+
+#[then("asking again gives the same value")]
+fn same_value_again(computer: &mut Computer) {
+    let (id, _) = computer.saved();
+    let (purpose, value) = computer.purpose_value.clone().expect("a purpose value");
+    assert_eq!(
+        computer
+            .records()
+            .purpose_value(id, &purpose, PURPOSE_INPUT)
+            .unwrap(),
+        value
+    );
+}
+
+#[then("another purpose gives a different value")]
+fn other_purpose_differs(computer: &mut Computer) {
+    let (id, _) = computer.saved();
+    let (_, value) = computer.purpose_value.clone().expect("a purpose value");
+    let other = computer
+        .records()
+        .purpose_value(id, "another_purpose", PURPOSE_INPUT)
+        .unwrap();
+    assert_ne!(other, value);
+}
+
+#[then(expr = "the purpose value for {string} is refused as not found")]
+fn purpose_value_refused(computer: &mut Computer, purpose: String) {
+    let (id, _) = computer.saved();
+    assert_eq!(
+        computer
+            .records()
+            .purpose_value(id, &purpose, PURPOSE_INPUT),
+        Err(Error::NotFound)
+    );
+}
+
+#[then(expr = "the message {string} reads {string}")]
+fn message_reads(_computer: &mut Computer, id: String, text: String) {
+    let message = OwnerMessage {
+        id: message_id(&id),
+        args: Vec::new(),
+    };
+    assert_eq!(
+        meep_web::i18n::render(&message).as_deref(),
+        Some(text.as_str())
+    );
+}
+
+#[then(
+    "the deletion page in docs says that earlier backups and copies outside Meep cannot be recalled"
+)]
+fn deletion_page_states_the_limits(_computer: &mut Computer) {
+    let page = std::fs::read_to_string(DELETION_PAGE).expect("docs/deletion.md");
+    for statement in [
+        "**Backups and exports made before the deletion still contain the record and its key**",
+        "**Copies outside Meep cannot be recalled.**",
+        "Backups you made before this deletion still contain this item until you delete those backups.",
+    ] {
+        assert!(
+            page.contains(statement),
+            "docs/deletion.md lacks: {statement}"
+        );
+    }
 }
 
 /// Runs a future to completion on this thread. Every step is synchronous, so no async runtime is
