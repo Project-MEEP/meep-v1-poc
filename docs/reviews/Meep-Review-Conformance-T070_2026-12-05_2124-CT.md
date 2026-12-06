@@ -79,6 +79,16 @@ Method:
 
 1. **D69** (sent by the ORC with 2114-CT): amend FR-010 and SC-002 to match D56-A (recommended, option A), or make deletion wait for the checkpoint (option B, which reopens FR-041).
 
-## Not covered
+## Addendum 2114-CT (checked after it landed)
 
-- **The addendum commit:** 2114-CT was cleared on A5 but had not landed when this was written. Before merge, the TPM checks that the new head's diff against `3df81af` is exactly the 2114-CT patch plus its directive file.
+PR #96's head moved to `57f0d11` (parent `3df81af`). The TPM checked it before the merge:
+
+| ID | Instruction (summary) | Status | Evidence |
+|---|---|---|---|
+| 2114 S0.1 | Directive file added unchanged | Conforms | Byte-identical to the copy the TPM cleared on A5 |
+| 2114 S1.1 | Apply the page patch | Conforms | `docs/deletion.md` at `57f0d11` equals `3df81af` plus the 2114-CT patch |
+| 2114 S2 | Accept block | Conforms | File list is exactly `docs/deletion.md` and the directive; both new sentences are present; the old claim is absent; guard clean. The acceptance scenarios were not re-run by the TPM (docs-only change); CI passed |
+| 2114 S3 | One commit, exact subject, no trailers; CI | Conforms | `Docs: deletion page states when the bytes are erased (002:T070; FR-010, FR-041, D56-A)`; 0 trailers; 0 failing checks on `57f0d11` |
+| D1 | Disposition of the directive defect | Fixed in round 1 of 2 | The Codex thread is resolved; the re-review found nothing (as reported by the ORC) |
+
+Totals with the addendum: Conforms 30, Partial 1, Deviated (reported) 1, Deviated (silent) 0. D69 stays with the owner.
