@@ -14,14 +14,23 @@
 //! owner saw the recovery key, so it removes what that run made, keychain entry included, and
 //! starts again (owner decision D26). Nothing here logs, prints or formats text; owner messages
 //! are message IDs (PLAN-26).
+//!
+//! Every later run checks the store before handing it over (T079, FR-034, FOUND-04): SQLite's page
+//! and structure checks, then the history chain (`verify`, FR-013). A store that passes both opens
+//! read-write. One whose history does not verify, or whose data cannot be read, opens read-only
+//! with the matching warning (T080, FR-033, owner decision D72-A); the rescue backup of User
+//! Story 5 is offered there later. Nothing is left to clear after a hard stop: the lock is the
+//! operating system's and goes with the process (FR-034).
 
 use crate::keychain::{KeyStore, KeychainKey};
 use crate::keys::{DataKey, Subkey};
 use crate::lock::{self, LockOutcome, StoreLock};
+use crate::log_store;
 use crate::records::{Access, Records};
 use crate::recovery::RecoveryKey;
 use crate::slots::{self, Method};
-use crate::store::{self, Store};
+use crate::sql;
+use crate::store::{self, DbKey, Store};
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
@@ -60,6 +69,18 @@ pub struct OpenStore {
     store: Store,
     record_wrap: Subkey,
     lock: StoreLock,
+    health: Health,
+}
+
+/// What the start-up check found (T079, T080).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Health {
+    /// Every page reads and the history verifies: the store opens read-write.
+    Sound,
+    /// The history does not verify from entry `first_seq` (FR-033, D67-A).
+    HistoryBroken { first_seq: u64 },
+    /// Some data cannot be read (FR-028, FR-033).
+    Unreadable,
 }
 
 impl OpenStore {
@@ -68,27 +89,45 @@ impl OpenStore {
             store,
             record_wrap: data_key.record_wrap_subkey()?,
             lock,
+            health: Health::Sound,
         })
     }
 
-    /// The owner's warnings from the start-up check (T080). Not yet: wave 6c's S2 adds the check.
+    /// The owner's warnings from the start-up check, empty for a sound store (T080, FR-033). A
+    /// history that does not verify names its first broken entry and says the store is read-only;
+    /// unreadable data has its own message, which says so itself (D72-A, PLAN-26).
     pub fn warnings(&self) -> Vec<OwnerMessage> {
-        Vec::new()
+        let message = |id| OwnerMessage {
+            id,
+            args: Vec::new(),
+        };
+        match self.health {
+            Health::Sound => Vec::new(),
+            Health::HistoryBroken { first_seq } => vec![
+                OwnerMessage {
+                    id: MessageId::HistoryDoesNotVerify,
+                    args: vec![("seq", first_seq.to_string())],
+                },
+                message(MessageId::StoreReadOnly),
+            ],
+            // D75-A: the rescue backup is not there yet, so the message does not offer it.
+            Health::Unreadable => vec![message(MessageId::StoreDamagedReadonlyInterim)],
+        }
     }
 
     pub fn store(&self) -> &Store {
         &self.store
     }
 
-    /// The record store over this store (T062). It keeps the lock for as long as it lives.
+    /// The record store over this store (T062). It keeps the lock for as long as it lives. A store
+    /// that did not pass the start-up check is read-only: every change is refused with
+    /// `StoreReadOnly` (D72-A).
     pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
-        Records::with_lock(
-            self.store,
-            self.record_wrap,
-            clock,
-            Access::ReadWrite,
-            Some(self.lock),
-        )
+        let access = match self.health {
+            Health::Sound => Access::ReadWrite,
+            Health::HistoryBroken { .. } | Health::Unreadable => Access::ReadOnly,
+        };
+        Records::with_lock(self.store, self.record_wrap, clock, access, Some(self.lock))
     }
 }
 
@@ -328,8 +367,7 @@ fn open(
         }
     };
     if let Some(data_key) = from_keychain {
-        let store = open_checked(dir, &data_key, &store_id)?;
-        let open = OpenStore::new(store, &data_key, lock).map_err(Refusal::Failed)?;
+        let open = checked_open(dir, &data_key, &store_id, lock)?;
         return Ok(Started::Opened(open));
     }
     let recovery_key = match recovery {
@@ -342,8 +380,15 @@ fn open(
         Err(Error::StoreKeyRejected) => return Err(Refusal::WrongKey),
         Err(e) => return Err(Refusal::Failed(e)),
     };
-    let store = open_checked(dir, &data_key, &store_id)?;
-    let open = OpenStore::new(store, &data_key, lock).map_err(Refusal::Failed)?;
+    let open = checked_open(dir, &data_key, &store_id, lock)?;
+    // D78-A: a store that failed the check is left as it was, key slots included (FR-029 takes
+    // precedence over FR-004), so no fresh key is stored and the owner is asked again next time.
+    if open.health != Health::Sound {
+        return Ok(Started::Recovered {
+            open,
+            keychain_key_stored: false,
+        });
+    }
     // FR-004: a fresh key on this computer, so the next start needs no typing. The store is
     // already open; if this fails the owner keeps working and is asked again next time. The key
     // is stored first and the slot rewrapped only after that, so a keychain that cannot take the
@@ -368,11 +413,37 @@ fn open(
     })
 }
 
-/// Open the database with the key the slot gave, then check it is the store the slot file belongs
-/// to and that this Meep can read its format.
-fn open_checked(dir: &Path, data_key: &DataKey, store_id: &StoreId) -> Result<Store, Refusal> {
+/// The start-up check runs on a read-only connection before anything can write to the store (T079,
+/// FR-029, owner decision D76-B). A store that passes is opened again read-write, and only then may
+/// a checkpoint run (D71-A); one that does not stays on the read-only connection, so its files are
+/// left as they were.
+fn checked_open(
+    dir: &Path,
+    data_key: &DataKey,
+    store_id: &StoreId,
+    lock: StoreLock,
+) -> Result<OpenStore, Refusal> {
+    let mut store = open_checked(dir, data_key, store_id, Store::open_read_only)?;
+    let health = health(&mut store);
+    if health == Health::Sound {
+        drop(store);
+        store = open_checked(dir, data_key, store_id, Store::open)?;
+    }
+    let mut open = OpenStore::new(store, data_key, lock).map_err(Refusal::Failed)?;
+    open.health = health;
+    Ok(open)
+}
+
+/// Open the database with the key the slot gave, through `opener`, then check it is the store the
+/// slot file belongs to and that this Meep can read its format.
+fn open_checked(
+    dir: &Path,
+    data_key: &DataKey,
+    store_id: &StoreId,
+    opener: fn(&Path, &DbKey) -> Result<Store, Error>,
+) -> Result<Store, Refusal> {
     let db_key = data_key.db_key().map_err(Refusal::Failed)?;
-    let store = Store::open(dir, &db_key).map_err(|e| match e {
+    let store = opener(dir, &db_key).map_err(|e| match e {
         // The slot opened, so the key is right for the slot file: this database is not its store.
         Error::StoreKeyRejected => Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None }),
         other => Refusal::Failed(other),
@@ -387,6 +458,29 @@ fn open_checked(dir: &Path, data_key: &DataKey, store_id: &StoreId) -> Result<St
         }));
     }
     Ok(store)
+}
+
+/// SQLite's checks first, so unreadable data is never reported as a broken history (FR-033), then
+/// the history chain (FR-013). Any query that fails counts as unreadable data.
+fn health(store: &mut Store) -> Health {
+    let conn = store.conn_mut();
+    if !pages_read(conn) {
+        return Health::Unreadable;
+    }
+    match log_store::verify(conn) {
+        Ok(_) => Health::Sound,
+        Err(Error::ChainBroken { first_seq }) => Health::HistoryBroken { first_seq },
+        Err(_) => Health::Unreadable,
+    }
+}
+
+/// `cipher_integrity_check` names every page whose authentication fails and is silent on a sound
+/// store (research.md, T028); `quick_check` reports `ok` when the structure holds.
+fn pages_read(conn: &rusqlite::Connection) -> bool {
+    let text = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
+    let cipher = sql::query_rows(conn, "PRAGMA cipher_integrity_check", [], text);
+    let quick = sql::query_rows(conn, "PRAGMA quick_check", [], text);
+    matches!(cipher, Ok(rows) if rows.is_empty()) && matches!(quick, Ok(rows) if rows == ["ok"])
 }
 
 fn make_dir(dir: &Path) -> Result<(), Error> {

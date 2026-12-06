@@ -13,7 +13,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, StoreId};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -86,9 +86,23 @@ pub struct StoreSettings {
     pub cipher_log_level: String,
 }
 
-/// An open store: the SQLCipher connection.
+/// An open store: the SQLCipher connection, and the side files a read-only open made, which go
+/// once the connection has closed (fields drop in order).
 pub struct Store {
     conn: Connection,
+    _made: SideFiles,
+}
+
+/// Log or shared-memory files a read-only connection created, removed when the store closes so the
+/// store folder is left as it was found (FR-029, D76-B).
+struct SideFiles(Vec<PathBuf>);
+
+impl Drop for SideFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl Store {
@@ -191,7 +205,10 @@ impl Store {
         }
         // This call made the file, so on failure it removes what it made and nothing else (1155 S6.2).
         match initialize(&path, key, clock) {
-            Ok(conn) => Ok(Store { conn }),
+            Ok(conn) => Ok(Store {
+                conn,
+                _made: SideFiles(Vec::new()),
+            }),
             Err(e) => {
                 for name in [STORE_FILE, STORE_WAL_FILE, STORE_SHM_FILE] {
                     let _ = std::fs::remove_file(dir.join(name));
@@ -256,12 +273,42 @@ impl Store {
         if !has_store_header(&conn).map_err(|e| open_failed(&e))? {
             return Err(Error::StoreKeyRejected);
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            _made: SideFiles(Vec::new()),
+        })
+    }
+
+    /// Open the existing encrypted store in `dir` on a read-only connection only (FR-029, owner
+    /// decision D76-B). The key is proven as `open` proves it, but no read-write connection is
+    /// made: the store file and an existing log stay as they were, and nothing is folded in when
+    /// the store closes. A side file this connection makes is removed when the store closes.
+    pub fn open_read_only(dir: &Path, key: &DbKey) -> Result<Store, Error> {
+        crate::test_features::check(&crate::test_features::BuildProfile::current())?;
+        require_absolute(dir)?;
+        let path = dir.join(STORE_FILE);
+        if !exists(&path)? {
+            return Err(Error::StoreMissing);
+        }
+        let mut made = Vec::new();
+        for side in [dir.join(STORE_WAL_FILE), dir.join(STORE_SHM_FILE)] {
+            if !exists(&side)? {
+                made.push(side);
+            }
+        }
+        let made = SideFiles(made);
+        let conn = read_only_connection(&path, Some(key))?;
+        Ok(Store { conn, _made: made })
     }
 }
 
 /// Prove the key on a read-only connection, which closes before this returns.
 fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
+    read_only_connection(path, key).map(drop)
+}
+
+/// A read-only connection with the key proven, the header present and the format readable.
+fn read_only_connection(path: &Path, key: Option<&DbKey>) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(|e| open_failed(&e))?;
     prove(&conn, key).map_err(|e| match e {
@@ -283,7 +330,7 @@ fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
     if version > i64::from(FORMAT_VERSION) {
         return Err(Error::StoreTooNew);
     }
-    Ok(())
+    Ok(conn)
 }
 
 /// Whether the opened database has the `store_header` table.
