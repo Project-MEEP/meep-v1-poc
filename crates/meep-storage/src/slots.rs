@@ -459,4 +459,44 @@ mod tests {
         ));
         assert!(!dir.path().join("store.keys.new").exists());
     }
+
+    /// FR-003: a rewrapped `store.keys` is owner-only, as the one `create` writes. Unix only: on
+    /// Windows there are no mode bits to check, and the file takes the store folder's protection.
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrapped_slot_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes(rand::random());
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let keychain = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(
+            dir.path(),
+            &store_id,
+            &data_key,
+            &keychain,
+            &recovery,
+            &clock(),
+        )
+        .unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.path().join(SLOTS_FILE)), 0o600, "create");
+
+        let fresh: [u8; 32] = rand::random();
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &fresh,
+            None,
+            &clock(),
+        )
+        .unwrap();
+
+        assert_eq!(mode(&dir.path().join(SLOTS_FILE)), 0o600, "replace");
+    }
 }
