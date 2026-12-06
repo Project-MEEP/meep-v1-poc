@@ -252,7 +252,7 @@ impl Registry {
 
     /// Every registered kind with the detail keys it may carry, in name order.
     pub fn kinds(&self) -> impl Iterator<Item = (&str, &BTreeSet<DetailKey>)> {
-        std::iter::empty()
+        self.kinds.iter().map(|(name, keys)| (name.as_str(), keys))
     }
 
     /// `Ok` when a feature registered `address`, compared ignoring ASCII case (FOUND-13).
@@ -269,16 +269,19 @@ impl Registry {
         }
     }
 
-    /// `Ok` when `kind` is registered and every detail is allowed for it, at a registered address
-    /// where it is one, and survives its own stored round trip.
+    /// `Ok` when `kind` is registered and every detail is allowed for it, appears once, is at a
+    /// registered address where it is one, and survives its own stored round trip.
     pub fn check_details(&self, kind: &EventKind, details: &[DetailValue]) -> Result<(), Error> {
         let allowed = self.kinds.get(kind.as_str()).ok_or(Error::UnknownKind)?;
+        let mut seen = BTreeSet::new();
         for value in details {
             if let DetailValue::Address(address) = value {
                 self.check_address(address)?;
             }
             let key = value.key();
-            if !allowed.contains(&key) {
+            // One value per key: the details are a JSON object, so a repeated key is refused here,
+            // before anything is written, as the chain itself would refuse it (T073, FOUND-08).
+            if !allowed.contains(&key) || !seen.insert(key) {
                 return Err(Error::DetailRefused { key });
             }
             // A value that would not survive its own stored round trip is refused (for example an

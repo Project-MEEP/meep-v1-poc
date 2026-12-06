@@ -182,6 +182,17 @@ pub fn chain_end(tx: &Transaction<'_>) -> Result<(u64, ChainHash), Error> {
 /// written by a newer Meep still verifies (T077, T080, LOG-02 item B). Only an error from a query
 /// itself is `StoreFailed`.
 pub fn verify(conn: &Connection) -> Result<u64, Error> {
+    // The rows and the head are read in one snapshot, so a save committed by another connection
+    // between the two reads cannot make a whole chain look broken (T074, FR-041). A savepoint
+    // works whether or not the caller is already inside a transaction.
+    sql::execute_batch(conn, "SAVEPOINT verify_chain").map_err(|e| store_failed(&e))?;
+    let checked = check_chain(conn);
+    sql::execute_batch(conn, "RELEASE verify_chain").map_err(|e| store_failed(&e))?;
+    checked
+}
+
+/// The chain check itself, for `verify`, which runs it inside one read snapshot.
+fn check_chain(conn: &Connection) -> Result<u64, Error> {
     let rows =
         sql::query_rows(conn, SELECT_CHAIN, [], ChainRow::read).map_err(|e| store_failed(&e))?;
     let mut next: u64 = 0;
