@@ -79,6 +79,17 @@ The account ID is carried by every record through the header, not repeated as un
 
 Triggers inside the store refuse any update or delete of a row (FR-013, FR-014).
 
+### `change_log_head` (one row)
+
+Where the chain ends, so verification can tell a chain cut short from a whole one (D66-A, SC-003). Every append moves it in the same transaction as the new entry. A chain whose last entry is not the one named here does not verify (T077).
+
+| Field | Meaning | Rule |
+|---|---|---|
+| `seq` | The last entry's number | Equals the highest `change_log.seq` |
+| `hash` | The last entry's hash | Equals that entry's `change_log.hash` |
+
+**Layout (D66-A):** `STRICT`, exactly one row (`id INTEGER PRIMARY KEY CHECK (id = 1)`), `seq INTEGER NOT NULL CHECK (seq >= 0)`, `hash TEXT NOT NULL CHECK (length(hash) = 64)`. It sits in the same database file as the log: it catches a lost or cut tail from a software fault, a partial copy or a hand edit, and is not meant to stop someone who edits both (FR-013, FR-033).
+
 ### `unverified_log_archive`
 
 Holds the old change log carried inside a rescue backup. It is read-only (triggers refuse updates and deletes), never part of the live chain, and any place that shows it says it is unverified (FR-031, FOUND-03). Absent unless a rescue restore happened.
