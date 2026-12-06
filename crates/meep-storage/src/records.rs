@@ -593,16 +593,7 @@ impl Records {
         events: Vec<Event>,
     ) -> Result<Option<Envelope>, Error> {
         let (alias, row) = sql::query_row(tx, SELECT_DELETING, [id.to_string()], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                EnvelopeRow {
-                    address: r.get(1)?,
-                    provenance: r.get(2)?,
-                    authority: r.get(3)?,
-                    created_at: r.get(4)?,
-                    updated_at: r.get(5)?,
-                },
-            ))
+            Ok((r.get::<_, String>(0)?, EnvelopeRow::read(r)?))
         })
         .optional()
         .map_err(|e| store_failed(&e))?
@@ -687,13 +678,7 @@ impl Records {
         let row = sql::query_row(conn, SELECT_RECORD, [id.to_string()], |r| {
             Ok(StoredRow {
                 alias: r.get(0)?,
-                envelope: EnvelopeRow {
-                    address: r.get(1)?,
-                    provenance: r.get(2)?,
-                    authority: r.get(3)?,
-                    created_at: r.get(4)?,
-                    updated_at: r.get(5)?,
-                },
+                envelope: EnvelopeRow::read(r)?,
                 content_ct: r.get(6)?,
                 content_nonce: r.get(7)?,
                 wrapped_key: r.get(8)?,
@@ -772,16 +757,7 @@ impl RecordStore for Records {
             return Vec::new();
         };
         let rows = sql::query_rows(store.conn_mut(), SELECT_ENVELOPES, [], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                EnvelopeRow {
-                    address: r.get(1)?,
-                    provenance: r.get(2)?,
-                    authority: r.get(3)?,
-                    created_at: r.get(4)?,
-                    updated_at: r.get(5)?,
-                },
-            ))
+            Ok((r.get::<_, String>(0)?, EnvelopeRow::read(r)?))
         });
         let Ok(rows) = rows else {
             self.count_left_out();
@@ -882,6 +858,26 @@ struct EnvelopeRow {
     authority: String,
     created_at: String,
     updated_at: String,
+}
+
+impl EnvelopeRow {
+    /// Columns 1 to 5 of `r`. A column that is not valid text reads as empty, so the row is
+    /// `Unreadable` and stays deletable instead of failing the store (D51-C); an error from the
+    /// query itself still fails.
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let text = |i| -> rusqlite::Result<String> {
+            Ok(r.get_ref(i)?
+                .as_str()
+                .map_or_else(|_| String::new(), str::to_owned))
+        };
+        Ok(Self {
+            address: text(1)?,
+            provenance: text(2)?,
+            authority: text(3)?,
+            created_at: text(4)?,
+            updated_at: text(5)?,
+        })
+    }
 }
 
 /// A record's row and its key row as stored; the key columns are `None` when the key row is

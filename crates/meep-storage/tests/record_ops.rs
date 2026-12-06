@@ -955,6 +955,43 @@ mod stored {
     }
 
     #[test]
+    fn an_envelope_that_is_not_text_is_unreadable_and_still_deletes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = clock();
+        let records = plaintext_records(dir.path(), &clock);
+        let a = records
+            .save(NOTES, CONTENT.to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let b = records
+            .save(NOTES, b"second".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let conn = raw(dir.path());
+        conn.execute(
+            "UPDATE records SET address = CAST(x'80' AS TEXT) WHERE id = ?1",
+            params![a.id.to_string()],
+        )
+        .unwrap();
+        let before = log(&conn);
+        assert_eq!(records.read(a.id), Err(Error::Unreadable { id: a.id }));
+        assert_eq!(records.list(None), std::slice::from_ref(&b));
+        assert_eq!(records.left_out(), 1);
+        assert_eq!(
+            records.apply(vec![Change::Delete {
+                id: a.id,
+                events: vec![]
+            }]),
+            Err(ApplyError {
+                index: Some(0),
+                error: Error::Unreadable { id: a.id }
+            })
+        );
+        assert_eq!(log(&conn), before);
+        assert_eq!(records.delete(a.id, vec![]), Ok(()));
+        assert_eq!(records.read(a.id), Err(Error::NotFound));
+        assert_eq!(records.list(None), [b]);
+    }
+
+    #[test]
     fn moved_content_or_a_missing_key_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let clock = clock();
