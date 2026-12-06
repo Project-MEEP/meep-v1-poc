@@ -4,8 +4,10 @@
 //! and registered detail values, never record content.
 //!
 //! Each `details` value is a JSON string of the detail's canonical stored text (D17-A), so
-//! `format_version` 1 is `"1"`, not `1`. The stored table is T034 and `verify()` is T077. The
-//! kind and address registry (`Registry`) is the part of T078 the record store needs (D47-A).
+//! `format_version` 1 is `"1"`, not `1`. The stored table is T034 and `verify()` is T077; the
+//! walk it runs over the stored rows, `verify_chain`, is here, so the store and the property tests
+//! run the same rules (T072, D79-A). The kind and address registry (`Registry`) is the part of
+//! T078 the record store needs (D47-A).
 
 use crate::address::Address;
 use crate::clock::to_rfc3339;
@@ -181,9 +183,69 @@ pub struct ChainHead {
     pub hash: Option<ChainHash>,
 }
 
-/// Stub until S2 moves the walk here (D79-A): it counts the rows and checks nothing.
-pub fn verify_chain(rows: &[ChainRow], _head: Option<ChainHead>) -> Result<u64, Error> {
-    Ok(u64::try_from(rows.len()).unwrap_or(u64::MAX))
+/// Recompute the chain from its genesis entry (T077, D79-A; FR-013, PLAN-17): the number of
+/// entries checked, or `ChainBroken { first_seq }` naming the first position where the chain
+/// deviates (D67-A). `rows` are in `seq` order as stored. Each must be the next `seq`, hold
+/// readable members, link to the hash before it and hash to its own stored `hash`; the last must be
+/// the one `head` names, so a chain cut short is caught too (D66-A, SC-003). Integrity only: the
+/// kind, detail keys and values are hashed as stored and never checked against this version's
+/// registry, so an entry written by a newer Meep still verifies (T077, T080, LOG-02 item B).
+pub fn verify_chain(rows: &[ChainRow], head: Option<ChainHead>) -> Result<u64, Error> {
+    let mut next: u64 = 0;
+    let mut prev = ChainHash::GENESIS;
+    for row in rows {
+        prev = row
+            .check(next, prev)
+            .ok_or(Error::ChainBroken { first_seq: next })?;
+        next += 1;
+    }
+    match head_break(head, next, prev) {
+        None => Ok(next),
+        Some(first_seq) => Err(Error::ChainBroken { first_seq }),
+    }
+}
+
+/// Where a log of `next` entries, the last with hash `last`, and its head disagree (D66-A,
+/// D67-A): `None` when the head names exactly the last entry, or there are no entries and no head.
+/// A head on the last entry with another hash names that entry; a head behind it names the entry
+/// after the head; a missing or unreadable head, or one beyond the end, names the position after
+/// the last entry. `verify_chain` and the store's `append` both use it, so they judge the end of
+/// the chain alike.
+pub fn head_break(head: Option<ChainHead>, next: u64, last: ChainHash) -> Option<u64> {
+    match head {
+        None if next == 0 => None,
+        Some(ChainHead {
+            seq: Some(seq),
+            hash: Some(hash),
+        }) if seq.checked_add(1) == Some(next) => (hash != last).then_some(seq),
+        Some(ChainHead { seq: Some(seq), .. }) if seq < next => Some(seq + 1),
+        _ => Some(next),
+    }
+}
+
+impl ChainRow {
+    /// This row's own hash, when it is entry `expected`, links to `prev` and hashes to its stored
+    /// `hash`; otherwise `None`, and the chain breaks here (D67-A).
+    fn check(&self, expected: u64, prev: ChainHash) -> Option<ChainHash> {
+        if u64::try_from(self.seq?).ok()? != expected {
+            return None;
+        }
+        if ChainHash::from_hex(self.prev_hash.as_deref()?)? != prev {
+            return None;
+        }
+        let details: Map<String, Value> = serde_json::from_str(self.details.as_deref()?).ok()?;
+        let body = StoredBody {
+            seq: expected,
+            ts: self.ts.as_deref()?,
+            record_alias: self.record_alias.as_ref()?.as_deref(),
+            actor: self.actor.as_deref()?,
+            outcome: self.outcome.as_deref()?,
+            kind: self.kind.as_deref()?,
+            details: &details,
+        };
+        let stored = ChainHash::from_hex(self.hash.as_deref()?)?;
+        (stored_body_hash(&body, prev).ok()? == stored).then_some(stored)
+    }
 }
 
 /// The RFC 8785 canonical bytes of the entry's body, with `prev_hash` inside it: the entry in its
