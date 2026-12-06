@@ -107,15 +107,59 @@ fn store_failed() -> Error {
     Error::StoreFailed { cause: Cause::None }
 }
 
-/// The RFC 8785 canonical bytes of the entry's body, with `prev_hash` inside it.
-pub fn canonical_body(entry: &LogEntryView, prev_hash: ChainHash) -> Result<Vec<u8>, Error> {
+/// An entry's hashed members in the form they are stored in (D17-A): the one form both sealing
+/// and verification hash, so the two cannot drift apart (T077). `details` is the JSON object of
+/// each key's stored text; nothing here is checked against the registry, so an entry written by a
+/// newer Meep still hashes (T077, T080: integrity only).
+#[derive(Debug, Clone, Copy)]
+pub struct StoredBody<'a> {
+    pub seq: u64,
+    pub ts: &'a str,
+    pub record_alias: Option<&'a str>,
+    pub actor: &'a str,
+    pub outcome: &'a str,
+    pub kind: &'a str,
+    pub details: &'a Map<String, Value>,
+}
+
+/// The RFC 8785 canonical bytes of a stored body, with `prev_hash` inside it. Only `seq` 0 links
+/// to `ChainHash::GENESIS`; any other pairing is `ChainBroken` at that `seq`.
+pub fn stored_body_bytes(body: &StoredBody<'_>, prev_hash: ChainHash) -> Result<Vec<u8>, Error> {
     let is_genesis_link = prev_hash == ChainHash::GENESIS;
-    if (entry.seq == 0) != is_genesis_link {
+    if (body.seq == 0) != is_genesis_link {
         return Err(Error::ChainBroken {
-            first_seq: entry.seq,
+            first_seq: body.seq,
         });
     }
+    let alias = match body.record_alias {
+        Some(alias) => Value::String(alias.to_string()),
+        None => Value::Null,
+    };
+    let mut map = Map::new();
+    map.insert("seq".to_string(), Value::from(body.seq));
+    map.insert("ts".to_string(), Value::String(body.ts.to_string()));
+    map.insert("record_alias".to_string(), alias);
+    map.insert("actor".to_string(), Value::String(body.actor.to_string()));
+    map.insert(
+        "outcome".to_string(),
+        Value::String(body.outcome.to_string()),
+    );
+    map.insert("kind".to_string(), Value::String(body.kind.to_string()));
+    map.insert("details".to_string(), Value::Object(body.details.clone()));
+    map.insert("prev_hash".to_string(), Value::String(prev_hash.to_hex()));
+    serde_json_canonicalizer::to_vec(&Value::Object(map)).map_err(|_| store_failed())
+}
 
+/// The chain hash of a stored body: SHA-256 of `stored_body_bytes`.
+pub fn stored_body_hash(body: &StoredBody<'_>, prev_hash: ChainHash) -> Result<ChainHash, Error> {
+    Ok(ChainHash(
+        Sha256::digest(stored_body_bytes(body, prev_hash)?).into(),
+    ))
+}
+
+/// The RFC 8785 canonical bytes of the entry's body, with `prev_hash` inside it: the entry in its
+/// stored form, hashed by `stored_body_bytes`.
+pub fn canonical_body(entry: &LogEntryView, prev_hash: ChainHash) -> Result<Vec<u8>, Error> {
     let mut details = Map::new();
     let mut seen: Vec<DetailKey> = Vec::new();
     for value in &entry.details {
@@ -126,33 +170,19 @@ pub fn canonical_body(entry: &LogEntryView, prev_hash: ChainHash) -> Result<Vec<
         seen.push(key);
         details.insert(key.as_str().to_string(), Value::String(value.to_stored()));
     }
-
     let ts = to_rfc3339(entry.ts).map_err(|_| store_failed())?;
-    let alias = match &entry.record_alias {
-        Some(alias) => Value::String(alias.clone()),
-        None => Value::Null,
-    };
-
-    let mut body = Map::new();
-    body.insert("seq".to_string(), Value::from(entry.seq));
-    body.insert("ts".to_string(), Value::String(ts));
-    body.insert("record_alias".to_string(), alias);
-    body.insert(
-        "actor".to_string(),
-        Value::String(actor_text(&entry.actor).to_string()),
-    );
-    body.insert(
-        "outcome".to_string(),
-        Value::String(outcome_text(&entry.outcome).to_string()),
-    );
-    body.insert(
-        "kind".to_string(),
-        Value::String(entry.kind.as_str().to_string()),
-    );
-    body.insert("details".to_string(), Value::Object(details));
-    body.insert("prev_hash".to_string(), Value::String(prev_hash.to_hex()));
-
-    serde_json_canonicalizer::to_vec(&Value::Object(body)).map_err(|_| store_failed())
+    stored_body_bytes(
+        &StoredBody {
+            seq: entry.seq,
+            ts: &ts,
+            record_alias: entry.record_alias.as_deref(),
+            actor: actor_text(&entry.actor),
+            outcome: outcome_text(&entry.outcome),
+            kind: entry.kind.as_str(),
+            details: &details,
+        },
+        prev_hash,
+    )
 }
 
 /// The foundation's own kinds and the detail keys each may carry (contracts/change-log-entry.md).

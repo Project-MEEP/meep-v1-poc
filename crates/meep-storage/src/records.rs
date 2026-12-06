@@ -38,8 +38,8 @@ use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{
-    Actor, ApplyError, Change, Envelope, Event, EventKind, KeyCustody, LogEntryView, Outcome,
-    Provenance, Record, RecordStore,
+    Actor, ApplyError, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody, LogEntryView,
+    Outcome, Provenance, Record, RecordStore,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
@@ -379,9 +379,9 @@ impl Records {
     }
 
     /// The change log's entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md
-    /// `read`; T077's read half, D63-A). An entry that cannot be read is left out, and a log that
-    /// cannot be queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). `verify`
-    /// and the `ChangeLog` port come with T077.
+    /// `read`; T077, D63-A). An entry that cannot be read is left out, and a log that cannot be
+    /// queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). An entry left out
+    /// here is still checked by `verify`.
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         let rows = match self.store() {
             Ok(mut store) => log_store::read(store.conn_mut(), range),
@@ -399,6 +399,13 @@ impl Records {
                 entry
             })
             .collect()
+    }
+
+    /// Recompute the change log's chain from its genesis entry (contracts/ports.md `verify`; T077,
+    /// FR-013): the number of entries checked, or `ChainBroken { first_seq }` at the first
+    /// position where it deviates (D66-A, D67-A). Integrity only (T080).
+    pub fn verify(&self) -> Result<u64, Error> {
+        log_store::verify(self.store()?.conn_mut())
     }
 
     fn count_left_out(&self) {
@@ -732,6 +739,26 @@ impl Records {
     }
 }
 
+/// The change-log port over the same store (contracts/ports.md `ChangeLog`; T077): each call is
+/// the record store's own method of that name.
+impl ChangeLog for Records {
+    fn register_address(&self, address: Address) -> Result<(), Error> {
+        Records::register_address(self, address)
+    }
+
+    fn register_kind(&self, kind: EventKind, allowed_details: &[DetailKey]) -> Result<(), Error> {
+        Records::register_kind(self, kind, allowed_details)
+    }
+
+    fn verify(&self) -> Result<u64, Error> {
+        Records::verify(self)
+    }
+
+    fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
+        Records::read_log(self, range)
+    }
+}
+
 impl RecordStore for Records {
     fn save(
         &self,
@@ -811,9 +838,9 @@ impl RecordStore for Records {
 
     /// One transaction for the whole batch (T062; FOUND-09, FR-058). Each change runs the same
     /// code as its single call, in order, at one time for the batch; the first failure rolls
-    /// everything back (D61-A). A change's own refusal carries its position; a read-only store
-    /// and a store failure (`StoreFailed`, a failed commit included) concern the whole batch and
-    /// carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
+    /// everything back (D61-A). A change's own refusal carries its position; a read-only store,
+    /// a store failure (`StoreFailed`, a failed commit included) and a log whose head does not
+    /// name its last entry (`ChainBroken`, D66-A) concern the whole batch and carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
     fn apply(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
         self.writable()
             .map_err(|error| ApplyError { index: None, error })?;
@@ -834,7 +861,7 @@ impl RecordStore for Records {
         })
         .map_err(|error| ApplyError {
             index: match error {
-                Error::StoreFailed { .. } => None,
+                Error::StoreFailed { .. } | Error::ChainBroken { .. } => None,
                 _ => failed,
             },
             error,
@@ -868,6 +895,9 @@ impl KeyCustody for Records {
             .transaction()
             .map_err(|e| store_failed(&e))?;
         self.alias(&tx, record)?;
+        // It logs nothing, so it checks the log's end itself: a broken store refuses every write
+        // (contracts/ports.md, D66-A).
+        log_store::chain_end(&tx)?;
         shred::destroy_key(&tx, &record)?;
         tx.commit().map_err(|e| store_failed(&e))?;
         self.checkpoint(store.conn_mut());
