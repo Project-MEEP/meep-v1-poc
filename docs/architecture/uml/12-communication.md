@@ -15,25 +15,27 @@ flowchart LR
     Codex["Codex reviewer"]
     PL[("Process log")]
 
-    ORC -- "1: directive with questions<br/>12: merge request with head SHA" --> Owner
-    Owner -- "2: answers, for example D63-A<br/>13: per-PR merge go" --> ORC
-    ORC -- "3: prototype EXACT text<br/>9.1*: prototype addendum" --> Fork
-    Fork -- "4: dry-run tree and evidence" --> ORC
-    ORC -- "5: re-check (PL-46)<br/>6: directive file<br/>9.2*: addendum directive" --> Builder
-    Builder -- "7: draft PR<br/>9.3*: fix pushed" --> GH
-    GH -- "8: all-green and CodeQL result" --> ORC
-    ORC -- "8.1: tree check, mark ready<br/>9.4*: answer and resolve thread<br/>14: squash-merge at head SHA" --> GH
-    GH -- "8.2: review request (VZ-02)" --> Codex
-    Codex -- "9*: finding" --> GH
+    ORC -- "2: directive with questions<br/>12: merge request with head SHA" --> Owner
+    Owner -- "1: draft X<br/>3: answers and prototype X<br/>7: start X<br/>13: per-PR merge go" --> ORC
+    ORC -- "4: prototype EXACT text<br/>11.1*: prototype addendum, when a fork is used" --> Fork
+    Fork -- "5: dry-run tree and evidence" --> ORC
+    ORC -- "6: re-check (PL-46)<br/>8: directive file<br/>11.2*: addendum directive" --> Builder
+    Builder -- "9: draft PR<br/>11.3*: fix pushed" --> GH
+    GH -- "10: all-green and CodeQL result" --> ORC
+    ORC -- "10.1: tree check, mark ready<br/>11.4*: answer and resolve thread<br/>14: squash-merge at head SHA" --> GH
+    GH -- "10.2: review request (VZ-02)" --> Codex
+    Codex -- "11*: finding" --> GH
     ORC -- "15: PL-NN lesson" --> PL
 ```
 
-**What to notice:** the ORC has a link to every other participant and the builder has links only to the ORC and GitHub; a finding (9*) reaches the builder only through the ORC.
+**What to notice:** the ORC has a link to every other participant and the builder has links only to the ORC and GitHub; the owner's four messages (1, 3, 7, 13) all go to the ORC, and a finding (11*) reaches the builder only through the ORC.
 
 ## Notes
 
 - `*` marks messages that repeat once per Codex finding (UML recurrence).
-- Message 5 is the ORC re-checking the prototype itself; it is drawn on the ORC-to-builder link only because the builder cannot start until it passes. In UML it would be a self-message on the ORC.
+- Message 11.1* goes to a fork only when one is used; the ORC often prototypes an addendum itself, which would be a self-message.
+- Message 6 is the ORC re-checking the prototype itself; it is drawn on the ORC-to-builder link only because the builder cannot start until it passes. In UML it would be a self-message on the ORC.
+- Message 7 ("start X") is the build gate: no builder starts without it.
 - Message 14 happens only outside 00:00 to 06:00 CT (ENG-04, D35).
 
 ## What Mermaid loses

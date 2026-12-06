@@ -17,6 +17,8 @@ actor Codex("Codex reviewer")
 actor CI("GitHub CI")
 systemBoundary delivery["Delivery workflow"]
   Answer("Answer owner questions")
+  AuthProto("Authorize prototype")
+  AuthBuild("Authorize build start")
   Draft("Draft directive")
   Prototype("Prototype directive in a fork")
   Recheck("Re-check prototype")
@@ -28,7 +30,10 @@ systemBoundary delivery["Delivery workflow"]
   Merge("Squash-merge at head SHA")
   Lesson("Record lesson in process log")
 end
+Owner --> Draft
 Owner --> Answer
+Owner --> AuthProto
+Owner --> AuthBuild
 Owner --> GoMerge
 ORC --> Draft
 ORC --> Prototype
@@ -40,14 +45,17 @@ Builder --> Addendum
 CI --> Checks
 Codex --> Review
 Draft ..> : include Answer
+Prototype ..> : include AuthProto
+Build ..> : include AuthBuild
 Build ..> : include Checks
 Merge ..> : include GoMerge
 Addendum ..> : extend Review
 ```
 
-**What to notice:** the owner touches only two use cases, answering questions and giving the merge go; everything else is the ORC's, a builder's or a check's.
+**What to notice:** the owner gates every stage by name: "draft X" starts the directive, "prototype X" the fork, "start X" the builder, and the merge go the merge. No builder starts without "start X". The work inside each stage is the ORC's, a builder's or a check's.
 
 Notes:
+- The owner initiates `Draft directive` ("draft X"), and answers and gates often arrive in one message, for example "D63-A D64-A D65-A, prototype T070" or "D62-A, one PR, start 4d2".
 - `Draft directive` includes `Answer owner questions` because a directive is not sent until every owner-facing choice is answered (STD-02 A5 item 8).
 - `Apply addendum` extends `Review PR` at the extension point "finding raised"; it runs only when Codex raises a finding (CLAUDE.md rule 11).
 - `Merge` includes the merge go: the ORC merges only with the owner's go for that PR, and never between 00:00 and 06:00 CT (ENG-04, D35).

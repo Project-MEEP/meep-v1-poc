@@ -14,28 +14,31 @@ gantt
     tickInterval 2hour
 
     section Main branch
-    Open for merges           :done, m1, 2026-01-01 18:00, 6h
+    Open for merges           :done, m1, 2026-01-01 17:00, 7h
     No-merge window ENG-04 D35 :crit, m2, 2026-01-02 00:00, 6h
     Open for merges           :done, m3, 2026-01-02 06:00, 4h
 
     section PR
-    Draft with CI running     :active, p1, 2026-01-01 19:00, 2h
-    In review                 :p2, after p1, 3h
+    Draft with CI running     :active, p1, 2026-01-01 20:00, 2h
+    In review                 :p2, after p1, 2h
     Awaiting owner go         :p3, after p2, 15m
     Held by window            :crit, p4, 2026-01-02 00:15, 2026-01-02 06:30
     Merged                    :milestone, p5, 2026-01-02 06:30, 0h
 
     section Owner
-    Answers questions         :o1, 2026-01-01 18:00, 1h
+    Says draft X              :milestone, o0, 2026-01-01 17:30, 0h
+    Answers and prototype X   :milestone, o1, 2026-01-01 18:00, 0h
+    Says start X              :milestone, o3, 2026-01-01 20:00, 0h
     Gives merge go            :milestone, o2, 2026-01-02 00:15, 0h
 
     section ORC
-    Prototype and re-check    :r1, 2026-01-01 18:00, 1h
-    Watches CI and review     :r2, 2026-01-01 19:00, 2026-01-02 00:15
+    Drafts directive          :r0, 2026-01-01 17:30, 30m
+    Prototype and re-check    :r1, 2026-01-01 19:00, 1h
+    Watches CI and review     :r2, 2026-01-01 20:00, 2026-01-02 00:15
     Merges at head SHA        :milestone, r3, 2026-01-02 06:30, 0h
 ```
 
-**What to notice:** the owner's go at 00:15 does not merge the PR; it waits, in the "Held" state, until the window ends, and the merge runs after 06:00 pinned to the same head SHA.
+**What to notice:** the PR exists only after the owner's "start X" at 20:00, and the owner's go at 00:15 does not merge the PR; it waits, in the "Held" state, until the window ends, and the merge runs after 06:00 pinned to the same head SHA.
 
 ## Notes
 

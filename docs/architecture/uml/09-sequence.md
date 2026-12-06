@@ -17,13 +17,15 @@ sequenceDiagram
     participant GH as GitHub PR and CI
     participant Codex as Codex reviewer
 
+    Owner->>ORC: "draft X"
     ORC->>Owner: Directive draft with owner questions and recommendations
-    Owner-->>ORC: Answers by decision ID, for example D63-A
+    Owner-->>ORC: Answers by decision ID and "prototype X", for example D63-A, prototype T070
     ORC->>Fork: Prototype the EXACT directive text
     Fork->>Fork: Two-sided dry run: tests fail before, pass after
     Fork->>Fork: Fail-closed accept block, PL-61, PL-63, PL-64 walks
     Fork-->>ORC: Dry-run tree and evidence
     ORC->>ORC: Re-check the prototype (PL-46)
+    Owner->>ORC: "start X", for example D62-A, one PR, start 4d2
     ORC->>Builder: Directive file
     Builder->>GH: Push branch, open draft PR
     GH-->>ORC: all-green and CodeQL pass
@@ -31,7 +33,7 @@ sequenceDiagram
     GH->>Codex: Review request (VZ-02)
     loop each finding
         Codex-->>GH: Finding
-        ORC->>Fork: Prototype addendum directive, dry run both sides
+        ORC->>ORC: Prototype addendum (itself or in a fork), dry run both sides
         ORC->>Builder: Addendum directive
         Builder->>GH: Push fix
         ORC->>GH: Answer and resolve the thread
@@ -44,7 +46,9 @@ sequenceDiagram
     ORC->>ORC: Record lessons as PL-NN
 ```
 
-**What to notice:** the builder never talks to the owner or to Codex directly; the ORC sits on every hand-off, and the dry-run tree is the yardstick the PR is checked against (step 11).
+**What to notice:** the owner opens each stage by name (steps 1, 3, 9 and 20), the builder never talks to the owner or to Codex directly, and the dry-run tree is the yardstick the PR is checked against (step 13).
+
+Answers and a gate often come in one message (step 3). The ORC prototypes an addendum in its own scratch worktree or in a fork; addenda 1507-CT and 1950-CT were done by the ORC itself.
 
 ## 2. The MEEP system: saving one record
 
