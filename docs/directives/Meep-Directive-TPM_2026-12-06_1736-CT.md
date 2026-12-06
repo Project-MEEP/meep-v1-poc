@@ -3,7 +3,7 @@
 | Target | New branch `docs/coverage-002` from `origin/main` | Expected head | dac7b68 | Supersedes | none |
 |---|---|---|---|---|---|
 
-**Owner confirmation:** the owner, 2026-12-06, in the ORC session: "D121-A". D121 (G5) asked two things: make FR-026 an explicit check in the final analysis tasks, and publish the coverage table as a `docs/reviews` file with its script, refreshed at each wave. Sending this confirms S1 to S3 only.
+**Owner confirmation:** the owner, 2026-12-06, in the ORC session: "D121-A". D121 (G5) asked two things: make FR-026 an explicit check in the final analysis tasks, and publish the coverage table as a `docs/reviews` file with its script, refreshed at each wave. Sending this confirms S1 to S4 only.
 
 **Drafted and executed by:** the TPM session. Because the TPM drafted it, the ORC checks it (STD-02 section 2 independence rule).
 
@@ -22,6 +22,9 @@
   - Accept when: `python scripts/coverage-002.py HEAD | grep -q '^| FR-026 | Not started | - | T123 |'`
 - **S3.1** Do: add `docs/reviews/Meep-Review-Coverage-002_2026-12-06_1736-CT.md`: a short header, then the script's output at the branch head.
   - Accept when: `grep -q '^| \*\*Total\*\* | \*\*75\*\* |' docs/reviews/Meep-Review-Coverage-002_2026-12-06_1736-CT.md && if grep -q '| No task | [1-9]' docs/reviews/Meep-Review-Coverage-002_2026-12-06_1736-CT.md; then exit 1; fi`
+
+- **S4.1** (added after the ORC's check) Do: in `docs/decisions/VZ-02.md`, after the 2026-11-20 CodeQL update, add a dated line: the tooling Python now also includes `scripts/coverage-002.py` (D121-A), still not product and still not scanned. In the review file's header, say that inline unit tests count as source.
+  - Accept when: `grep -q 'scripts/coverage-002.py' docs/decisions/VZ-02.md && grep -q 'inline unit tests' docs/reviews/Meep-Review-Coverage-002_2026-12-06_1736-CT.md`
 
 ## Finish
 
