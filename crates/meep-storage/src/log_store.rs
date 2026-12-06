@@ -12,8 +12,9 @@ use meep_core::clock::to_rfc3339;
 use meep_core::detail::DetailValue;
 use meep_core::errors::{Cause, Error};
 use meep_core::ports::{Actor, EventKind, LogEntryView, Outcome};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
+use std::ops::Range;
 use time::OffsetDateTime;
 
 /// The kind of the genesis entry (contracts/change-log-entry.md).
@@ -131,6 +132,11 @@ pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error
     )
     .map_err(|e| store_failed(&e))?;
     Ok(sealed)
+}
+
+/// The entries whose `seq` lies in `range` (T077's read half, D63-A). Not yet: wave 5a, S2.
+pub fn read(_conn: &Connection, _range: Range<u64>) -> Result<Vec<Option<LogEntryView>>, Error> {
+    Ok(Vec::new())
 }
 
 /// The `details` member as stored: the canonical JSON object of each key's stored text, the same

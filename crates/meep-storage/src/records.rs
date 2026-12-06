@@ -38,11 +38,12 @@ use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{
-    Actor, ApplyError, Change, Envelope, Event, EventKind, KeyCustody, Outcome, Provenance, Record,
-    RecordStore,
+    Actor, ApplyError, Change, Envelope, Event, EventKind, KeyCustody, LogEntryView, Outcome,
+    Provenance, Record, RecordStore,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use subtle::ConstantTimeEq;
@@ -369,12 +370,35 @@ impl Records {
         self.registry()?.register_kind(&kind, allowed)
     }
 
-    /// How many times `list` has left something out since this record store was made: one for
-    /// each stored row it could not read as an envelope, and one for each list whose query failed
-    /// (D51-C, D54-A). A count only, with nothing about the rows. The Diagnostic log reports it
-    /// once it exists (T133).
+    /// How many times `list` or `read_log` has left something out since this record store was
+    /// made: one for each stored row it could not read as an envelope or a log entry, and one for
+    /// each list or log read whose query failed (D51-C, D54-A). A count only, with nothing about
+    /// the rows. The Diagnostic log reports it once it exists (T133).
     pub fn left_out(&self) -> u64 {
         self.left_out.load(Ordering::Relaxed)
+    }
+
+    /// The change log's entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md
+    /// `read`; T077's read half, D63-A). An entry that cannot be read is left out, and a log that
+    /// cannot be queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). `verify`
+    /// and the `ChangeLog` port come with T077.
+    pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
+        let rows = match self.store() {
+            Ok(mut store) => log_store::read(store.conn_mut(), range),
+            Err(e) => Err(e),
+        };
+        let Ok(rows) = rows else {
+            self.count_left_out();
+            return Vec::new();
+        };
+        rows.into_iter()
+            .filter_map(|entry| {
+                if entry.is_none() {
+                    self.count_left_out();
+                }
+                entry
+            })
+            .collect()
     }
 
     fn count_left_out(&self) {
