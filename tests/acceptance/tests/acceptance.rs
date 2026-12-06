@@ -1186,6 +1186,34 @@ fn clock_set_back(computer: &mut Computer) {
     assert_eq!(last.ts, parse_rfc3339(A_DAY_EARLIER).unwrap());
 }
 
+// The start-up check as the owner meets it (Story 1 scenarios 7, 9 and 10, T053)
+
+#[then("the start warns that changes cannot be made")]
+fn warns_no_changes(computer: &mut Computer) {
+    let texts: Vec<String> = computer
+        .warnings
+        .iter()
+        .map(|m| meep_web::i18n::render(m).unwrap())
+        .collect();
+    assert!(texts.iter().any(|t| t.contains("cannot")), "{texts:?}");
+}
+
+#[then("the store's files are unchanged apart from SQLite's index")]
+fn files_unchanged_but_the_index(computer: &mut Computer) {
+    // D77-A: SQLite's index of the write-ahead file holds no data and may be rewritten in place;
+    // it keeps its length. Every other file stays byte for byte as it was.
+    let split = |files: Vec<(PathBuf, Vec<u8>)>| {
+        let (index, data): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|(path, _)| path.ends_with("store.db-shm"));
+        let index_len: Vec<usize> = index.iter().map(|(_, bytes)| bytes.len()).collect();
+        (data, index_len)
+    };
+    let before = split(computer.files_before.clone());
+    let after = split(files_but_the_lock(&computer.dir()));
+    assert_eq!(after, before);
+}
+
 /// Runs a future to completion on this thread. Every step is synchronous, so no async runtime is
 /// needed and none is added (no new crate).
 fn block_on<F: Future>(future: F) -> F::Output {
