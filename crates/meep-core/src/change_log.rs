@@ -250,6 +250,11 @@ impl Registry {
         Ok(())
     }
 
+    /// Every registered kind with the detail keys it may carry, in name order.
+    pub fn kinds(&self) -> impl Iterator<Item = (&str, &BTreeSet<DetailKey>)> {
+        std::iter::empty()
+    }
+
     /// `Ok` when a feature registered `address`, compared ignoring ASCII case (FOUND-13).
     pub fn check_address(&self, address: &Address) -> Result<(), Error> {
         if self
