@@ -10,6 +10,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `store-lost-both-keys` | Neither key works (FR-004) | "Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store." |
 | `store-wrong-key` | Wrong key or no key (FR-003) | "That key does not open this store. Check it and try again." |
 | `store-damaged-readonly` | Partly damaged store opened read-only (FR-028, FOUND-03) | "Some of your data could not be read. Meep has opened what it can, and you cannot make changes. You can make a rescue backup of what can be read." |
+| `store-damaged-readonly-interim` | The same, until the rescue backup exists (User Story 5): owner decision D75-A. Its text is `store-damaged-readonly` without its last sentence; User Story 5 goes back to `store-damaged-readonly` and removes this ID | "Some of your data could not be read. Meep has opened what it can, and you cannot make changes." |
 | `store-unreadable` | Nothing can be read (FR-028) | "Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store." |
 | `store-version-too-new` | The store or its key-slot file was made by a newer version of Meep (T051, D24) | "This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed." |
 | `history-does-not-verify` | Chain check fails (FR-033) | "Your history does not verify. The first entry that does not match is number {seq}. The most likely causes are a software fault or the store being edited outside Meep." |
@@ -56,7 +57,7 @@ history-from-newer-version = Some history was written by a newer version of Meep
 
 - The two fixed owner-specified texts are `store-already-open` and `backup-changes-after` (with `{time}`); tests assert them exactly.
 - Messages never contain a key, a recovery key (except the one-time display messages, which show it in a separate element), record content, or an implication of an intruder (FR-033).
-- `history-does-not-verify` and `store-damaged-readonly` are different messages: one is about history, the other about unreadable data (FR-033).
+- `history-does-not-verify` and `store-damaged-readonly` are different messages: one is about history, the other about unreadable data (FR-033). The same holds for `store-damaged-readonly-interim` (D75-A).
 - A lint test fails the build if any foundation code path produces owner-visible text that is not one of these IDs (R10).
 
 Any new tray notice adds a NoticeId variant in the same PR; a notice without a variant cannot be dismissed (notice_dismissed logs the NoticeId).
