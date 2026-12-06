@@ -29,6 +29,7 @@ messages! {
     StoreLostBothKeys => "store-lost-both-keys",
     StoreWrongKey => "store-wrong-key",
     StoreDamagedReadonly => "store-damaged-readonly",
+    StoreDamagedReadonlyInterim => "store-damaged-readonly-interim",
     StoreUnreadable => "store-unreadable",
     StoreVersionTooNew => "store-version-too-new",
     HistoryDoesNotVerify => "history-does-not-verify",
