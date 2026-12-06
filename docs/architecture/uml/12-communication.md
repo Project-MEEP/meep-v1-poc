@@ -22,7 +22,7 @@ flowchart LR
     ORC -- "6: re-check (PL-46)<br/>8: directive file<br/>11.2*: addendum directive" --> Builder
     Builder -- "9: draft PR<br/>11.3*: fix pushed" --> GH
     GH -- "10: all-green and CodeQL result" --> ORC
-    ORC -- "10.1: tree check, mark ready<br/>11.4*: answer and resolve thread<br/>14: squash-merge at head SHA" --> GH
+    ORC -- "10.1 [all-green]: tree check, mark ready<br/>11.4*: answer and resolve thread<br/>14: squash-merge at head SHA" --> GH
     GH -- "10.2: review request (VZ-02)" --> Codex
     Codex -- "11*: finding" --> GH
     ORC -- "15: PL-NN lesson" --> PL
@@ -35,6 +35,7 @@ flowchart LR
 - `*` marks messages that repeat once per Codex finding (UML recurrence).
 - Message 11.1* goes to a fork only when one is used; the ORC often prototypes an addendum itself, which would be a self-message.
 - Message 6 is the ORC re-checking the prototype itself; it is drawn on the ORC-to-builder link only because the builder cannot start until it passes. In UML it would be a self-message on the ORC.
+- Message 10.1 carries the guard `[all-green]`: the tree check and the ready mark happen only after a green CI (ENG-03).
 - Message 7 ("start X") is the build gate: no builder starts without it.
 - Message 14 happens only outside 00:00 to 06:00 CT (ENG-04, D35).
 

@@ -14,8 +14,8 @@ stateDiagram-v2
         Red --> Checking: builder pushes a fix
         Checking --> Green: all-green and CodeQL pass
     }
-    Draft --> Draft: PR tree differs from dry-run tree / addendum
-    Draft --> InReview: ORC marks ready [Green and tree matches]
+    Draft --> Draft: [Green and tree difference is a defect] / addendum
+    Draft --> InReview: ORC marks ready [Green and (tree matches or difference expected)]
     state InReview {
         [*] --> Reviewing
         Reviewing --> FindingOpen: Codex finding

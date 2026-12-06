@@ -29,7 +29,7 @@ sequenceDiagram
     ORC->>Builder: Directive file
     Builder->>GH: Push branch, open draft PR
     GH-->>ORC: all-green and CodeQL pass
-    ORC->>GH: Check PR tree equals dry-run tree, mark ready
+    ORC->>GH: Only after green: check PR tree equals dry-run tree, mark ready
     GH->>Codex: Review request (VZ-02)
     loop each finding
         Codex-->>GH: Finding

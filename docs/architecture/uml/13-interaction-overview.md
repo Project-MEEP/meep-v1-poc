@@ -12,7 +12,8 @@ flowchart TB
     refPrototype["ref: Prototype and dry run<br/>(09-sequence.md steps 4-8)"]
     d1{"re-check passes?"}
     refBuild["ref: start X, build and CI<br/>(09-sequence.md steps 9-12)"]
-    d2{"tree matches dry run<br/>and all-green?"}
+    dCI{"all-green and<br/>CodeQL pass?"}
+    dTree{"PR tree matches<br/>dry-run tree?"}
     refReview["ref: Codex review<br/>(09-sequence.md steps 13-14)"]
     d3{"finding?"}
     inv{"ORC investigates:<br/>a defect?"}
@@ -27,17 +28,19 @@ flowchart TB
 
     init --> refDirective --> refPrototype --> d1
     d1 -- no --> refPrototype
-    d1 -- yes --> refBuild --> d2
-    d2 -- no --> inv
+    d1 -- yes --> refBuild --> dCI
+    dCI -- no --> addendum
+    dCI -- yes --> dTree
+    dTree -- no --> inv
     inv -- yes --> addendum
     inv -- "no, expected difference" --> refReview
-    d2 -- yes --> refReview --> d3
+    dTree -- yes --> refReview --> d3
     d3 -- yes --> addendum
-    addendum -- "fix pushed, CI runs again" --> d2
+    addendum -- "fix pushed, CI runs again" --> dCI
     d3 -- no --> refMerge --> fin
 ```
 
-**What to notice:** only one interaction, the addendum, can run more than once, and it always re-enters at the CI and tree check, never at "Merge". The owner gates three entries by name: "draft X", "prototype X" and "start X".
+**What to notice:** only one interaction, the addendum, can run more than once, and it always re-enters at the CI check, never at "Merge". The tree check runs only after a green CI, so neither outcome of the ORC's investigation can skip `all-green` (ENG-03). The owner gates three entries by name: "draft X", "prototype X" and "start X".
 
 ## Notes
 
