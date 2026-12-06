@@ -157,6 +157,35 @@ pub fn stored_body_hash(body: &StoredBody<'_>, prev_hash: ChainHash) -> Result<C
     ))
 }
 
+/// One `change_log` row as stored, for `verify_chain`: each member as the store holds it, `None`
+/// when it does not read as `append` writes it (a value of another type, or text that is not valid
+/// UTF-8); `record_alias` is `Some(None)` when it is SQL NULL. The store reads the rows; the rules
+/// that judge them live here, so the property tests run over Meep's own walk (T072, D79-A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainRow {
+    pub seq: Option<i64>,
+    pub ts: Option<String>,
+    pub record_alias: Option<Option<String>>,
+    pub actor: Option<String>,
+    pub outcome: Option<String>,
+    pub kind: Option<String>,
+    pub details: Option<String>,
+    pub prev_hash: Option<String>,
+    pub hash: Option<String>,
+}
+
+/// The one `change_log_head` row (D66-A): its `seq` and `hash`, each `None` when it does not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainHead {
+    pub seq: Option<u64>,
+    pub hash: Option<ChainHash>,
+}
+
+/// Stub until S2 moves the walk here (D79-A): it counts the rows and checks nothing.
+pub fn verify_chain(rows: &[ChainRow], _head: Option<ChainHead>) -> Result<u64, Error> {
+    Ok(u64::try_from(rows.len()).unwrap_or(u64::MAX))
+}
+
 /// The RFC 8785 canonical bytes of the entry's body, with `prev_hash` inside it: the entry in its
 /// stored form, hashed by `stored_body_bytes`.
 pub fn canonical_body(entry: &LogEntryView, prev_hash: ChainHash) -> Result<Vec<u8>, Error> {
