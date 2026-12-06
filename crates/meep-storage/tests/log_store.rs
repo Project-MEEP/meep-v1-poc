@@ -1,7 +1,8 @@
 //! The stored change log (spec 002 T033; FR-013, FR-014, FR-015, PLAN-17, PLAN-18): the rows of
 //! `change_log` hold exactly the entry body (data-model.md change_log.seq, change_log.prev_hash,
 //! change_log.hash), triggers refuse any update or delete of a row, and an append is part of the
-//! caller's transaction. Synthetic values only.
+//! caller's transaction; and `read` gives the entries back by `seq`, with `None` in place of a row
+//! that is not what `append` writes (T077's read half, D63-A). Synthetic values only.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -301,6 +302,67 @@ fn the_first_entry_gets_seq_zero_and_the_zero_link() {
     // and store creation is the one caller that writes it.
     assert_eq!(first.entry().seq, 0);
     assert_eq!(first.prev_hash(), ChainHash::GENESIS);
+}
+
+/// An in-memory log whose rows can be edited: the update trigger is dropped, as only a damaged or
+/// hand-edited store could be.
+fn editable(conn: &Connection) {
+    conn.execute_batch("DROP TRIGGER change_log_no_update")
+        .unwrap();
+}
+
+/// T077 (read half, D63-A): `read` gives back exactly what `append` wrote, in `seq` order.
+#[test]
+fn read_gives_back_the_appended_entries_in_seq_order() {
+    let (conn, sealed) = two_entries();
+    let expected: Vec<_> = sealed.iter().map(|s| Some(s.entry().clone())).collect();
+    assert_eq!(log_store::read(&conn, 0..u64::MAX).unwrap(), expected);
+}
+
+/// contracts/ports.md `read(range)`: only the entries whose `seq` lies in the range.
+#[test]
+fn read_gives_only_the_entries_in_the_range() {
+    let (conn, sealed) = two_entries();
+    assert_eq!(
+        log_store::read(&conn, 1..2).unwrap(),
+        [Some(sealed[1].entry().clone())]
+    );
+    assert_eq!(
+        log_store::read(&conn, 0..1).unwrap(),
+        [Some(sealed[0].entry().clone())]
+    );
+    assert!(log_store::read(&conn, 1..1).unwrap().is_empty());
+    assert!(log_store::read(&conn, 2..u64::MAX).unwrap().is_empty());
+}
+
+/// PL-64, D51-C, D54-A: a row that is not what `append` writes reads as `None` in its place, the
+/// other entries still read, and nothing fails. One damage per column the reader decodes.
+#[test]
+fn a_row_append_did_not_write_reads_as_none_in_its_place() {
+    let damages = [
+        "UPDATE change_log SET ts = 'not a time' WHERE seq = 1",
+        "UPDATE change_log SET ts = '2026-11-29T16:00:00+00:00' WHERE seq = 1",
+        "UPDATE change_log SET ts = CAST(x'80' AS TEXT) WHERE seq = 1",
+        "UPDATE change_log SET record_alias = CAST(x'80' AS TEXT) WHERE seq = 1",
+        "UPDATE change_log SET kind = CAST(x'80' AS TEXT) WHERE seq = 1",
+        "UPDATE change_log SET details = 'not json' WHERE seq = 1",
+        "UPDATE change_log SET details = '[]' WHERE seq = 1",
+        "UPDATE change_log SET details = '{\"address\":\"not an address\"}' WHERE seq = 1",
+        "UPDATE change_log SET details = '{\"address\":1}' WHERE seq = 1",
+        "UPDATE change_log SET details = '{\"never_a_key\":\"1\"}' WHERE seq = 1",
+        "UPDATE change_log SET details = '{\"notice_id\":\"newer-notice\"}' WHERE seq = 1",
+        "UPDATE change_log SET details = CAST(x'80' AS TEXT) WHERE seq = 1",
+    ];
+    for damage in damages {
+        let (conn, sealed) = two_entries();
+        editable(&conn);
+        assert_eq!(conn.execute(damage, []).unwrap(), 1, "{damage}");
+        assert_eq!(
+            log_store::read(&conn, 0..u64::MAX).unwrap(),
+            [Some(sealed[0].entry().clone()), None],
+            "{damage}"
+        );
+    }
 }
 
 /// data-model.md state transitions: creating a store writes the genesis entry in the same
