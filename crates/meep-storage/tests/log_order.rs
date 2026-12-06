@@ -21,6 +21,7 @@ use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 const NOTES: &str = "Alpha.Meep.Personal.Notes.Sample";
@@ -88,18 +89,40 @@ fn two_threads_saving_at_once_give_one_chain() {
 fn a_reader_checking_while_a_thread_saves_always_finds_a_whole_chain() {
     let dir = tempfile::tempdir().unwrap();
     let (records, key) = records_in(dir.path());
-    // The reader is open before the writer starts, so its first check overlaps the saves.
     let reader = support::keyed(dir.path(), &key);
-    let writer = save_many(&records, b"synthetic content");
+    // The writer stops halfway until the reader has checked twice, so at least two checks fall
+    // inside the run of saves whatever the scheduler does, and the rest of the saves follow them.
+    let checks = Arc::new(AtomicU64::new(0));
+    let writer = {
+        let records = Arc::clone(&records);
+        let checks = Arc::clone(&checks);
+        thread::spawn(move || {
+            for i in 0..SAVES {
+                if i == SAVES / 2 {
+                    while checks.load(Ordering::SeqCst) < 2 {
+                        thread::yield_now();
+                    }
+                }
+                records
+                    .save(
+                        NOTES,
+                        b"synthetic content".to_vec(),
+                        Provenance::Entered,
+                        vec![],
+                    )
+                    .unwrap();
+            }
+        })
+    };
     let mut last = 0;
-    let mut checks = 0;
     while !writer.is_finished() {
         let count = log_store::verify(&reader).unwrap();
         assert!(count >= last, "the log went from {last} to {count} entries");
         last = count;
-        checks += 1;
+        checks.fetch_add(1, Ordering::SeqCst);
     }
     writer.join().unwrap();
+    let checks = checks.load(Ordering::SeqCst);
     assert!(
         checks >= 2,
         "the reader checked only {checks} times while the writer ran"
