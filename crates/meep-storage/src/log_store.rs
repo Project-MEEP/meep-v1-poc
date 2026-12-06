@@ -138,6 +138,11 @@ pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error
     Ok(sealed)
 }
 
+/// Not yet: verifying the chain is the rest of T077, in this change's next commit.
+pub fn verify(_conn: &Connection) -> Result<u64, Error> {
+    Err(Error::StoreFailed { cause: Cause::None })
+}
+
 /// The entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md `read`; T077's
 /// read half, D63-A). An entry whose row is not what `append` writes is `None` in its place, so the
 /// caller can leave it out and count it (D51-C, D54-A); only an error from the query itself fails.

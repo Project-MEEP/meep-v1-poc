@@ -379,9 +379,9 @@ impl Records {
     }
 
     /// The change log's entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md
-    /// `read`; T077's read half, D63-A). An entry that cannot be read is left out, and a log that
-    /// cannot be queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). `verify`
-    /// and the `ChangeLog` port come with T077.
+    /// `read`; T077, D63-A). An entry that cannot be read is left out, and a log that cannot be
+    /// queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). An entry left out
+    /// here is still checked by `verify`.
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         let rows = match self.store() {
             Ok(mut store) => log_store::read(store.conn_mut(), range),
@@ -399,6 +399,13 @@ impl Records {
                 entry
             })
             .collect()
+    }
+
+    /// Recompute the change log's chain from its genesis entry (contracts/ports.md `verify`; T077,
+    /// FR-013): the number of entries checked, or `ChainBroken { first_seq }` at the first
+    /// position where it deviates (D66-A, D67-A). Integrity only (T080).
+    pub fn verify(&self) -> Result<u64, Error> {
+        log_store::verify(self.store()?.conn_mut())
     }
 
     fn count_left_out(&self) {
