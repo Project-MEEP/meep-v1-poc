@@ -135,15 +135,8 @@ pub fn create(
         ],
     };
     let bytes = encode(&slots)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
     let path = dir.join(SLOTS_FILE);
-    let mut file = match options.open(&path) {
+    let mut file = match owner_only_new_file().open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::StoreExists),
         Err(e) => return Err(io_failed(&e)),
@@ -249,7 +242,14 @@ pub(crate) fn replace(
     let bytes = encode(&slots)?;
     let path = dir.join(SLOTS_FILE);
     let staged = dir.join("store.keys.new");
-    let written = std::fs::File::create(&staged).and_then(|mut file| {
+    // A staged file left by a stopped rewrap is removed first, so the new one is made owner-only
+    // from its first byte, as `create` makes `store.keys`.
+    match std::fs::remove_file(&staged) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_failed(&e)),
+    }
+    let written = owner_only_new_file().open(&staged).and_then(|mut file| {
         file.write_all(&bytes)?;
         file.sync_all()
     });
@@ -258,6 +258,20 @@ pub(crate) fn replace(
         return Err(io_failed(&e));
     }
     std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))
+}
+
+/// Options for a new key-slot file: it must not exist yet, and on Unix it is made with mode 0600, so
+/// only the owner can read it from its first byte (FR-003). Windows has no mode bits; there the file
+/// takes the protection of the store folder, as `store.db` does.
+fn owner_only_new_file() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
