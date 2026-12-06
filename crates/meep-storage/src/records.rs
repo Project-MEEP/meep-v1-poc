@@ -38,8 +38,8 @@ use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{
-    Actor, ApplyError, Change, Envelope, Event, EventKind, KeyCustody, LogEntryView, Outcome,
-    Provenance, Record, RecordStore,
+    Actor, ApplyError, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody, LogEntryView,
+    Outcome, Provenance, Record, RecordStore,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
@@ -736,6 +736,26 @@ impl Records {
             wrapped,
             sealed,
         })
+    }
+}
+
+/// The change-log port over the same store (contracts/ports.md `ChangeLog`; T077): each call is
+/// the record store's own method of that name.
+impl ChangeLog for Records {
+    fn register_address(&self, address: Address) -> Result<(), Error> {
+        Records::register_address(self, address)
+    }
+
+    fn register_kind(&self, kind: EventKind, allowed_details: &[DetailKey]) -> Result<(), Error> {
+        Records::register_kind(self, kind, allowed_details)
+    }
+
+    fn verify(&self) -> Result<u64, Error> {
+        Records::verify(self)
+    }
+
+    fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
+        Records::read_log(self, range)
     }
 }
 
