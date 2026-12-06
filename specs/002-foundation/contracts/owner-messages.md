@@ -24,6 +24,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `restore-needs-replace-everything` | Restoring into a store that holds data (FR-017) | "This store already holds data. Restoring will replace everything in it. Choose \"Replace everything\" to continue." |
 | `restore-refused` | Any problem found in a backup (FR-017) | "This backup cannot be restored, and nothing was changed. These problems were found: {problems}" |
 | `restore-version-too-new` | Newer incompatible format version (FR-039) | "This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again." |
+| `restore-backup-damaged` | A backup file that is damaged or incomplete (owner decision D91-B) | "This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup." |
 | `restore-rescue-warning` | Importing a rescue backup (FR-030) | "This is a rescue backup from a damaged store. It does not include: {unreadable}. The old history is kept only as an unverified archive." |
 | `restore-new-recovery-key` | After a restore into a new store (FR-032) | "Your data was restored into a new store. The recovery key you had before does not open this new store. Your new recovery key is shown below, once. Keep it somewhere safe." |
 | `address-invalid-segments` | Address does not have five segments (FR-008) | "That address must have exactly five parts separated by dots." |

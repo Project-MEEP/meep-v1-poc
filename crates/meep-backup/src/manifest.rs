@@ -4,15 +4,22 @@
 //! not know are ignored (owner decision D127-A for fragments). A manifest that does not read is
 //! damaged (owner decision D91-B).
 
+use meep_core::change_log::ChainHash;
+use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion};
+use meep_core::ids::AccountId;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::io::{Cursor, Read};
 
 /// The archive format this version of Meep writes and reads.
 pub const FORMAT_VERSION: FormatVersion = FormatVersion::new(1, 0);
+
+/// The largest `manifest.json` read, so a hostile archive cannot exhaust memory (PL-64).
+const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// The archive's manifest. The structs do not deny unknown members, so a newer minor version
 /// reads (FR-039).
@@ -77,20 +84,80 @@ pub fn manifest_schema() -> Value {
         .to_value()
 }
 
-/// Stub until S2: parses the JSON only; no version or member checks.
+/// Read and check a manifest at the format level (FR-039). The version is read before anything
+/// else, because a manifest of a newer major need not parse as this one: `BackupTooNew` for a
+/// greater major format version, `BackupDamaged` for anything that does not read as this version
+/// writes it (owner decision D91-B). Fragment versions are `check_fragment_versions`'.
 pub fn read_manifest(bytes: &[u8]) -> Result<Manifest, Error> {
-    serde_json::from_slice(bytes).map_err(|_| Error::BackupDamaged)
+    let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::BackupDamaged)?;
+    let version = raw
+        .get("format_version")
+        .and_then(Value::as_str)
+        .and_then(FormatVersion::parse)
+        .ok_or(Error::BackupDamaged)?;
+    if !FORMAT_VERSION.can_read(version) {
+        return Err(Error::BackupTooNew);
+    }
+    let manifest: Manifest = serde_json::from_value(raw).map_err(|_| Error::BackupDamaged)?;
+    check_members(&manifest)?;
+    Ok(manifest)
 }
 
-/// Stub until S2: checks nothing.
+/// Check each listed fragment's version against the fragment this Meep registered under the same
+/// ID (CHK042, T144): a greater major is `BackupTooNew`, and an older version or a greater minor
+/// of the same major is read (owner decision D127-A: the format's own rule, FR-039). A fragment
+/// this Meep does not know is left for the restore to report by name (7c, T094).
 pub fn check_fragment_versions(
-    _manifest: &Manifest,
-    _fragments: &[&dyn BackupFragment],
+    manifest: &Manifest,
+    fragments: &[&dyn BackupFragment],
 ) -> Result<(), Error> {
+    for feature in &manifest.features {
+        let written =
+            FormatVersion::parse(&feature.fragment_version).ok_or(Error::BackupDamaged)?;
+        let too_new = fragments.iter().any(|f| {
+            f.fragment_id() == feature.fragment_id && !f.fragment_version().can_read(written)
+        });
+        if too_new {
+            return Err(Error::BackupTooNew);
+        }
+    }
     Ok(())
 }
 
-/// Stub until S2: reads nothing.
-pub fn read_archive_manifest(_archive: &[u8]) -> Result<Manifest, Error> {
-    Err(Error::BackupDamaged)
+/// The manifest of a whole archive, read with `read_manifest`. An archive that does not open as a
+/// zip, or has no `manifest.json`, is damaged. Checking every entry against its recorded size and
+/// SHA-256 is the writer's verification (7b, T084) and the restore's first step (7c, T097).
+pub fn read_archive_manifest(archive: &[u8]) -> Result<Manifest, Error> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|_| Error::BackupDamaged)?;
+    let entry = zip
+        .by_name("manifest.json")
+        .map_err(|_| Error::BackupDamaged)?;
+    let mut bytes = Vec::new();
+    entry
+        .take(MANIFEST_LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::BackupDamaged)?;
+    read_manifest(&bytes)
+}
+
+fn check_members(manifest: &Manifest) -> Result<(), Error> {
+    let hex = |text: &str| ChainHash::from_hex(text).is_some();
+    let head = match (&manifest.kind, &manifest.change_log_head) {
+        (_, Some(head)) => hex(&head.hash),
+        (Kind::OwnerBackup, None) => false,
+        (Kind::RescueBackup, None) => true,
+    };
+    let readable = parse_rfc3339(&manifest.as_of).is_ok()
+        && manifest.account_id.parse::<AccountId>().is_ok()
+        && head
+        && manifest.files.iter().all(|f| hex(&f.sha256))
+        && manifest
+            .features
+            .iter()
+            .all(|f| FormatVersion::parse(&f.fragment_version).is_some());
+    if readable {
+        Ok(())
+    } else {
+        Err(Error::BackupDamaged)
+    }
 }

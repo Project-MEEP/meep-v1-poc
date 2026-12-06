@@ -5,18 +5,9 @@
 //! reaches it through the `Snapshot` port, and each feature through `BackupFragment` (FOUND-01).
 #![forbid(unsafe_code)]
 
+mod archive;
+mod fragment;
 pub mod manifest;
 
+pub use archive::build_archive;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
-
-use meep_core::errors::Error;
-use meep_core::fragment::{BackupFragment, Snapshot};
-
-/// Stub until S2: builds nothing.
-pub fn build_archive(
-    _snapshot: &dyn Snapshot,
-    _fragments: &[&dyn BackupFragment],
-    _readme: &str,
-) -> Result<Vec<u8>, Error> {
-    Err(Error::BackupBuildRefused)
-}
