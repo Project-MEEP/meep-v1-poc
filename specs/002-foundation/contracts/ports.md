@@ -44,12 +44,16 @@ Features never receive a record key, the store key or the recovery key. There is
 
 | Member | Behavior |
 |---|---|
-| `fragment_id()` | Stable id, for example `names` |
+| `fragment_id()` | Stable id, for example `names`: lowercase letters, digits and hyphens, starting with a letter; `store` and `manifest` are reserved |
+| `fragment_version()` | The `major.minor` version of the fragment's data, kept in the manifest (CHK042; owner decision D90-A) |
+| `record_count(data)` | How many records `data` holds, counted the feature's way, so the count can be checked again from data read back or restored; none when `data` is not in the fragment's shape (owner decision D90-A) |
 | `export(snapshot)` | Returns the feature's data for the owner backup, read from one consistent snapshot (FR-041) |
 | `schema()` | Returns the machine-readable schema of that data (FR-036) |
 | `readme_section()` | Returns the feature's part of READ-ME-FIRST.txt, including how its fields map to standard formats where relevant (FR-037) |
 | `validate(data)` | Checks imported data against the feature's own rules and returns every problem found (FR-017) |
 | `apply(data)` | Writes validated data through `RecordStore` during a restore |
+
+The foundation's `Snapshot`, which `export` reads, is one consistent read of the store (FR-041): `as_of()`, `list(prefix)` and `read(id)`, plus `account_id()` and `log_head()` (the last change-log entry's `seq` and hash, FOUND-10), all from the same moment (owner decision D90-A).
 
 ## Test doubles
 
