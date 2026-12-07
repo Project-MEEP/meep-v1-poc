@@ -1,6 +1,6 @@
 # SOP: directives and conformance audits
 
-Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check). Amended 2026-12-06 with that day's lessons: A3, A4, A5 items 10 and 11, B2 step 2 (STD-02 amendment of that date).
+Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check). Amended 2026-12-06 with that day's lessons: A3, A4, A5 items 10 and 11, B2 step 2 (STD-02 amendment of that date). Amended 2026-12-06 again: the design-first sequence in section 2 and A5 item 12 (owner: "confirm TPM designs first").
 Home: `docs/standards/SOP-DIRECTIVES.md`
 
 ## 1. Purpose
@@ -17,10 +17,20 @@ This SOP covers both: how to **write** directives an agent will execute reliably
 | Role | Who | Owns |
 |---|---|---|
 | Owner | The repository owner | Decisions. Confirms or rejects. Gates each stage by name ("draft X", "prototype X", "start X") and gives the per-PR merge go (ENG-05 item 4). |
-| Orchestrator (ORC) | A Claude Code session on the most capable model (ENG-05 items 1 and 3) | Drafts directives and addenda, prototypes them (two-sided dry run), starts builders, marks pull requests ready, merges on the owner's go, reports with evidence. Never pre-checks or audits a directive it drafted. |
-| Reviewer (TPM) | A separate Claude Code session, the technical program manager | Runs the A5 pre-send check on every directive the ORC drafts, runs Part B audits, keeps the process records. Independent of the drafter and the executor. |
+| Orchestrator (ORC) | A Claude Code session on the most capable model (ENG-05 items 1 and 3) | Checks each wave design package for feasibility, then plans build and operations from it: drafts directives and addenda, prototypes them (two-sided dry run), starts builders, marks pull requests ready, merges on the owner's go, reports with evidence. Never pre-checks or audits a directive it drafted. |
+| Reviewer (TPM) | A separate Claude Code session, the technical program manager | Writes the wave design package for each wave before the ORC plans it, runs the A5 pre-send check on every directive the ORC drafts, runs Part B audits, keeps the process records and the owner-decision number register (D-numbers). Independent of the drafter and the executor. |
 | Builder | A Claude Code session in its own worktree, usually on a cheaper model (ENG-05 item 3) | Executes one directive, opens a draft pull request and stops when `all-green` passes (ENG-05 item 2). Fixes or answers review threads when told. |
 | Second reviewer | Codex on pull requests, after the first AI review in CI (VZ-02) | Adversarial code review. Not a conformance auditor. |
+
+**Design-first sequence** (owner, 2026-12-06: "confirm TPM designs first"):
+
+1. The TPM writes the wave design package: scope, a requirements trace (requirement, what it needs, where it is designed, what proves it), the design, the test strategy with its fail-side breaks, the owner questions and the risks.
+2. The ORC checks it for feasibility. At most two rounds; then the owner decides.
+3. The owner answers the package's questions, in the ORC session.
+4. The ORC drafts the directive from the package, so the builder follows exact instructions and makes no design choice.
+5. The TPM runs A5, including item 12, against the package.
+6. The builder builds; the ORC verifies and runs operations.
+7. The TPM's Part B audit checks the build against the directive and the package.
 
 **Independence rule:** the role that drafted a directive never pre-checks or audits it, and the agent that built something never audits its own conformance. Each supplies evidence; another role judges. When the TPM drafts a directive or builds a deliverable itself, the ORC checks it.
 
@@ -93,6 +103,7 @@ The TPM runs all of these on every directive the ORC drafts, after the ORC's pro
 9. **Standing rules:** read CLAUDE.md and AGENTS.md at the current head. No step may contradict them; if one must, surface it to the owner as a decision first.
 10. **Moved base:** record the base SHA each A5 dry run used. When a prerequisite's head moves after A5 (a fix round, an addendum or a merge), re-run the accept block of every queued directive that depends on it, on the new base, before its "start" (D71 case, PL-71).
 11. **Owner-facing text:** check every EXACT block an owner will read (messages, read-me text, owner pages) against every Confirmed decision on the same behaviour, not only against the FR it cites (PR #96 case).
+12. **Design match:** every requirement in the wave design package's trace has a step and an acceptance check in the directive, every answered owner decision is applied as answered, and nothing in the directive goes beyond the package without an owner answer. A gap goes back to the drafter, or to the TPM when the package itself is wrong.
 
 ### A6. Report template (orchestrator to owner)
 
