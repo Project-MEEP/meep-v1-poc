@@ -9,8 +9,12 @@
 # the commit's date (the pusher sets it), and not the commit's first check suite (a commit pushed to
 # another branch first would carry an older one). A push after the label needs it removed and added
 # again. Anything that cannot be read fails. `--filters` prints the two jq filters for the tests.
-# Limit: under `pull_request` the PR's own copy of the workflow runs, so a PR could remove this
+# Limits: under `pull_request` the PR's own copy of the workflow runs, so a PR could remove this
 # check. It is a tripwire that makes such a change visible and stops it by default, not a boundary.
+# Restoring an earlier head of this pull request's own branch after the label passes, because that
+# head's first run on this pull request predates the label; it needs write access (owner decision
+# "123 accept", 2026-12-07). A pull request whose runs list no pull request (a fork, an odd head
+# state) can never pass: the run read comes back empty, which fails closed.
 # Inputs (env): EVENT_NAME, BASE_SHA, HEAD_SHA, PR_NUMBER, REPO, GH_TOKEN.
 set -uo pipefail
 label="review-path-owner-approved"
