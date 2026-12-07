@@ -28,7 +28,7 @@ pub fn render_owner(
 }
 
 /// `render_owner` over any template, so the refusals can be tested on a planted template.
-pub fn render(
+pub(crate) fn render(
     template: &str,
     format_version: &str,
     as_of: &str,
@@ -60,4 +60,49 @@ fn fill_once(text: &str, placeholder: &str, value: &str) -> Result<String, Error
         return Err(Error::BackupBuildRefused);
     }
     Ok(text.replacen(placeholder, value, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{TEMPLATE, render, render_owner};
+    use meep_core::errors::Error;
+
+    const AS_OF: &str = "6 December 2026, 08:30 (UTC-06:00); 14:30 UTC";
+
+    fn sections() -> Vec<String> {
+        vec!["alpha: synthetic test records, one plain-text item each.".to_string()]
+    }
+
+    /// An unknown placeholder, a missing one, one used twice, a missing rescue block, or a
+    /// placeholder inside a feature's own section is a programmer error, never guessed.
+    #[test]
+    fn an_unknown_or_unfilled_placeholder_is_refused() {
+        let refused = Err(Error::BackupBuildRefused);
+        let unknown = TEMPLATE.replacen("Format version:", "{{owner_name}} Format version:", 1);
+        assert_eq!(render(&unknown, "1.0", AS_OF, &sections()), refused);
+        let missing = TEMPLATE.replacen("{{as_of}}", "", 1);
+        assert_eq!(render(&missing, "1.0", AS_OF, &sections()), refused);
+        let twice = TEMPLATE.replacen("{{as_of}}", "{{as_of}} {{as_of}}", 1);
+        assert_eq!(render(&twice, "1.0", AS_OF, &sections()), refused);
+        let no_rescue = TEMPLATE.replacen("{{#rescue}}", "", 1);
+        assert_eq!(render(&no_rescue, "1.0", AS_OF, &sections()), refused);
+        let planted = vec!["alpha: {{as_of}}".to_string()];
+        assert_eq!(render_owner("1.0", AS_OF, &planted), refused);
+    }
+
+    /// A filled value that itself carries a placeholder is refused, not passed into the text
+    /// (review N2).
+    #[test]
+    fn a_value_carrying_a_placeholder_is_refused() {
+        let refused = Err(Error::BackupBuildRefused);
+        assert_eq!(render_owner("{{as_of}}", AS_OF, &sections()), refused);
+        assert_eq!(render_owner("1.0", "{{x}}", &sections()), refused);
+        assert_eq!(
+            render_owner("{{feature_sections}}", AS_OF, &sections()),
+            refused
+        );
+    }
 }

@@ -6,9 +6,11 @@
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use meep_backup::readme::{TEMPLATE, render, render_owner};
-use meep_core::errors::Error;
+use meep_backup::readme::{TEMPLATE, render_owner};
+use meep_backup::time_text;
+use meep_core::clock::parse_rfc3339;
 use sha2::{Digest, Sha256};
+use time::UtcOffset;
 
 /// SHA-256 of the READ-ME text the owner approved as written (D104-A), as proposed in directive
 /// `Meep-Directive-ORC_2026-12-06_1150-CT`.
@@ -37,7 +39,13 @@ const JARGON: &[&str] = &[
     "ciphertext",
 ];
 
-const AS_OF: &str = "6 December 2026, 08:30 (UTC-06:00); 14:30 UTC";
+/// The as-of text as the writer makes it (D99-A, D144-A), from the code, not a literal (review N1).
+fn as_of() -> String {
+    time_text::read_me(
+        parse_rfc3339("2026-12-06T14:30:00Z").unwrap(),
+        UtcOffset::from_hms(-6, 0, 0).unwrap(),
+    )
+}
 
 fn sections() -> Vec<String> {
     vec![
@@ -47,7 +55,7 @@ fn sections() -> Vec<String> {
 }
 
 fn owner() -> String {
-    render_owner("1.0", AS_OF, &sections()).unwrap()
+    render_owner("1.0", &as_of(), &sections()).unwrap()
 }
 
 /// T089, FR-040: the compiled-in template is the published copy, byte for byte.
@@ -95,7 +103,10 @@ fn the_rendered_readme_covers_every_required_topic_in_order() {
 fn the_format_version_and_as_of_are_filled_in() {
     let text = owner();
     assert!(text.contains("\nFormat version: 1.0\n"));
-    assert!(text.contains(&format!("\nCovers changes up to: {AS_OF}\n")));
+    assert!(text.contains(&format!("\nCovers changes up to: {}\n", as_of())));
+    assert!(
+        text.contains("\nCovers changes up to: 6 December 2026, 08:30 (UTC-06:00); 14:30 UTC\n")
+    );
 }
 
 /// Each fragment's section appears once, in the order given (fragment-ID order), a blank line
@@ -119,22 +130,7 @@ fn no_placeholder_is_left_and_there_is_no_rescue_section() {
     assert!(text.ends_with("Changes you made after that moment are not in this backup.\n"));
 }
 
-/// An unknown placeholder, a missing one, a missing rescue block, or a placeholder inside a
-/// feature's own section is a programmer error, never guessed.
-#[test]
-fn an_unknown_or_unfilled_placeholder_is_refused() {
-    let refused = Err(Error::BackupBuildRefused);
-    let unknown = TEMPLATE.replacen("Format version:", "{{owner_name}} Format version:", 1);
-    assert_eq!(render(&unknown, "1.0", AS_OF, &sections()), refused);
-    let missing = TEMPLATE.replacen("{{as_of}}", "", 1);
-    assert_eq!(render(&missing, "1.0", AS_OF, &sections()), refused);
-    let twice = TEMPLATE.replacen("{{as_of}}", "{{as_of}} {{as_of}}", 1);
-    assert_eq!(render(&twice, "1.0", AS_OF, &sections()), refused);
-    let no_rescue = TEMPLATE.replacen("{{#rescue}}", "", 1);
-    assert_eq!(render(&no_rescue, "1.0", AS_OF, &sections()), refused);
-    let planted = vec!["alpha: {{as_of}}".to_string()];
-    assert_eq!(render_owner("1.0", AS_OF, &planted), refused);
-}
+// The placeholder refusals are unit tests in `src/readme.rs`, where `render` is visible.
 
 /// D100-A: the fixed text uses no word from the jargon list (whole words, any case).
 #[test]
