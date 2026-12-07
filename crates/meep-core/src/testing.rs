@@ -105,6 +105,7 @@ impl FakeStore {
         FakeSnapshot {
             as_of: self.clock.now(),
             state: guard.clone(),
+            left_out: 0,
         }
     }
 
@@ -456,6 +457,15 @@ impl KeyCustody for FakeStore {
 pub struct FakeSnapshot {
     as_of: OffsetDateTime,
     state: State,
+    left_out: u64,
+}
+
+impl FakeSnapshot {
+    /// Make the snapshot report `n` records it could not read, as a real store's snapshot does
+    /// for damaged rows (D51-C), so a writer's handling of a non-zero count can be tested (D145).
+    pub fn set_left_out(&mut self, n: u64) {
+        self.left_out = n;
+    }
 }
 
 impl Snapshot for FakeSnapshot {
@@ -499,6 +509,11 @@ impl Snapshot for FakeSnapshot {
             head = Some(LogHead { seq, hash: prev });
         }
         head
+    }
+
+    /// Zero unless a test set a count with `set_left_out`.
+    fn left_out(&self) -> u64 {
+        self.left_out
     }
 }
 

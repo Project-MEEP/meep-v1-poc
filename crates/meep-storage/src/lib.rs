@@ -12,6 +12,7 @@ pub mod records;
 pub mod recovery;
 mod shred;
 pub mod slots;
+pub mod snapshot;
 pub mod sql;
 pub mod startup;
 pub mod store;

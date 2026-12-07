@@ -142,6 +142,11 @@ impl Store {
         &mut self.conn
     }
 
+    /// The connection, for reads only (the snapshot, T092).
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     /// The store header row.
     pub fn header(&self) -> Result<StoreHeader, Error> {
         let (store_id, account_id, version, created_at, backup) = sql::query_row(
@@ -298,6 +303,8 @@ impl Store {
         }
         let made = SideFiles(made);
         let conn = read_only_connection(&path, Some(key))?;
+        #[cfg(test)]
+        open_hook::during_open();
         Ok(Store { conn, _made: made })
     }
 }
@@ -639,5 +646,30 @@ mod tests {
             drop(Store::open_plaintext(dir.path()).unwrap());
             assert_eq!(take_trace(), proven_then_opened(&plain), "open_plaintext");
         }
+    }
+}
+
+/// A pause point inside `Store::open_read_only`, after its connection is keyed and proved and
+/// before it returns, so a test can hold an open in progress (T092; Revision 1 item 1, review S1).
+/// Test builds only, set per thread.
+#[cfg(test)]
+pub(crate) mod open_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static DURING_OPEN: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    /// Run `f` on this thread inside the next read-only open.
+    pub(crate) fn set_during_open(f: impl FnMut() + 'static) {
+        DURING_OPEN.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn during_open() {
+        DURING_OPEN.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
     }
 }

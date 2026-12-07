@@ -1,0 +1,359 @@
+//! The store snapshot on a real store (spec 002 T092; FR-041, FOUND-10; WDP-7b, 7b2a addendum and
+//! revision 1). One moment for the head and `as_of`; never blocks a save, even while it opens;
+//! stays the same under concurrent saves and deletes; reads as the record store reads; counts
+//! what it cannot read once (D51-C, D54-A); folds in a delete it held up when it closes (D101-A).
+//! Test 6 (the snapshot's connection cannot write) is a unit test in `src/snapshot.rs`. Synthetic
+//! values only.
+
+// ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use meep_core::address::Address;
+use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
+use meep_core::errors::{Cause, Error};
+use meep_core::fragment::Snapshot;
+use meep_core::ports::{Envelope, Provenance, RecordStore};
+use meep_storage::keys::DataKey;
+use meep_storage::records::{Access, Records};
+use meep_storage::store::Store;
+use rusqlite::params;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+
+const NOTES: &str = "Alpha.Meep.Personal.Notes.Sample";
+const CONTENT: &[u8] = b"Synthetic record content, used only by these tests.";
+const LATER: &str = "2026-12-07T16:00:00Z";
+
+struct Fixture {
+    records: Records,
+    clock: Arc<FixedClock>,
+    data_key: [u8; 32],
+}
+
+fn fixture(dir: &Path) -> Fixture {
+    let clock = Arc::new(support::clock());
+    let bytes: [u8; 32] = rand::random();
+    let data_key = DataKey::from_bytes(bytes);
+    let store = Store::create(dir, &data_key.db_key().unwrap(), clock.as_ref()).unwrap();
+    let records = Records::new(
+        store,
+        data_key.record_wrap_subkey().unwrap(),
+        clock.clone() as Arc<dyn Clock>,
+        Access::ReadWrite,
+    )
+    .unwrap()
+    .with_snapshot_source(dir, data_key.db_key().unwrap());
+    records
+        .register_address(Address::parse(NOTES).unwrap())
+        .unwrap();
+    Fixture {
+        records,
+        clock,
+        data_key: bytes,
+    }
+}
+
+/// Save a record, then damage its authority so it is not what the store writes (D51-C).
+fn plant_unreadable(f: &Fixture, dir: &Path) -> Envelope {
+    let bad = save(&f.records, CONTENT);
+    support::keyed(dir, &f.data_key)
+        .execute(
+            "UPDATE records SET authority = 'full' WHERE id = ?1",
+            params![bad.id.to_string()],
+        )
+        .unwrap();
+    bad
+}
+
+fn wal_len(dir: &Path) -> u64 {
+    std::fs::metadata(dir.join(support::WAL_FILE)).map_or(0, |m| m.len())
+}
+
+fn save(records: &Records, content: &[u8]) -> Envelope {
+    records
+        .save(NOTES, content.to_vec(), Provenance::Entered, vec![])
+        .unwrap()
+}
+
+/// 7b2a test 1: `as_of` and the head are one moment. A save after the snapshot is not in its
+/// list, its head is still the head before that save, and its `as_of` is the clock's time when
+/// it was taken.
+#[test]
+fn as_of_and_the_head_are_fixed_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let before = save(&f.records, CONTENT);
+    let taken_at = f.clock.now();
+    let head_before = f.records.read_log(0..u64::MAX).last().unwrap().seq;
+
+    let snapshot = f.records.snapshot().unwrap();
+    f.clock.set(parse_rfc3339(LATER).unwrap());
+    let after = save(&f.records, b"Saved after the snapshot.");
+
+    assert_eq!(snapshot.as_of(), taken_at);
+    assert_eq!(snapshot.list(None), std::slice::from_ref(&before));
+    assert_eq!(snapshot.log_head().unwrap().seq, head_before);
+    assert_eq!(snapshot.read(after.id), Err(Error::NotFound));
+    drop(snapshot);
+
+    let next = f.records.snapshot().unwrap();
+    assert!(next.log_head().unwrap().seq > head_before);
+    assert_eq!(next.as_of(), parse_rfc3339(LATER).unwrap());
+    assert_eq!(next.list(None).len(), 2);
+}
+
+/// 7b2a test 1, the hash: the head's hash is the newest entry's stored hash at that moment.
+#[test]
+fn the_head_carries_the_newest_entry_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    save(&f.records, CONTENT);
+    let conn = support::keyed(dir.path(), &f.data_key);
+    let (seq, hash): (i64, String) = conn
+        .query_row(
+            "SELECT seq, hash FROM change_log ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let snapshot = f.records.snapshot().unwrap();
+    let head = snapshot.log_head().unwrap();
+    assert_eq!(head.seq, u64::try_from(seq).unwrap());
+    assert_eq!(head.hash.to_hex(), hash);
+}
+
+/// 7b2a test 2: a save while a snapshot is open commits at once (FR-041, never blocked), and
+/// the record store sees it.
+#[test]
+fn a_save_during_an_open_snapshot_is_not_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let snapshot = f.records.snapshot().unwrap();
+    let saved = save(&f.records, CONTENT);
+    assert_eq!(f.records.list(None), std::slice::from_ref(&saved));
+    assert_eq!(f.records.read(saved.id).unwrap().content, CONTENT);
+    assert!(snapshot.list(None).is_empty());
+}
+
+/// 7b2a test 3: the snapshot decrypts the same content the record store gives.
+#[test]
+fn read_gives_the_same_record_as_the_record_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let saved = save(&f.records, CONTENT);
+    let snapshot = f.records.snapshot().unwrap();
+    assert_eq!(snapshot.read(saved.id), f.records.read(saved.id));
+    assert_eq!(snapshot.read(saved.id).unwrap().content, CONTENT);
+}
+
+/// 7b2a test 4: the account ID is the store header's.
+#[test]
+fn account_id_is_the_header_account_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let saved = save(&f.records, CONTENT);
+    let snapshot = f.records.snapshot().unwrap();
+    assert_eq!(snapshot.account_id(), saved.account_id);
+    let conn = support::keyed(dir.path(), &f.data_key);
+    let header: String = conn
+        .query_row("SELECT account_id FROM store_header", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(snapshot.account_id().to_string(), header);
+}
+
+/// 7b2a test 5 (revision 1 item 6): a row the snapshot cannot read is left out of its list and
+/// counted once, when it is taken, so the count is the same on every call whatever the prefix;
+/// reading it is `Unreadable`.
+#[test]
+fn an_unreadable_row_is_left_out_and_counted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let good = save(&f.records, CONTENT);
+    let bad = plant_unreadable(&f, dir.path());
+    let snapshot = f.records.snapshot().unwrap();
+    assert_eq!(snapshot.left_out(), 1);
+    assert_eq!(snapshot.list(None), [good]);
+    assert_eq!(snapshot.list(Some("Alpha.Meep")).len(), 1);
+    assert!(snapshot.list(Some("Beta")).is_empty());
+    assert_eq!(snapshot.left_out(), 1);
+    assert_eq!(snapshot.read(bad.id), Err(Error::Unreadable { id: bad.id }));
+}
+
+/// Revision 1 item 7: the shared read functions are behaviour-neutral. The record store and the
+/// snapshot list, read and leave out the same on one store, a damaged row included.
+#[test]
+fn the_snapshot_reads_as_the_record_store_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let a = save(&f.records, CONTENT);
+    let b = save(&f.records, b"A second synthetic record.");
+    let bad = plant_unreadable(&f, dir.path());
+    let snapshot = f.records.snapshot().unwrap();
+    let before = f.records.left_out();
+    assert_eq!(snapshot.list(None), f.records.list(None));
+    assert_eq!(f.records.left_out() - before, snapshot.left_out());
+    for id in [a.id, b.id, bad.id] {
+        assert_eq!(snapshot.read(id), f.records.read(id));
+    }
+}
+
+/// Revision 1 item 1, load check: saves on another thread complete while snapshots are opened
+/// and closed. The discriminating proof is the unit test
+/// `a_save_completes_while_the_snapshot_open_is_in_progress` in `src/snapshot.rs`.
+#[test]
+fn saves_complete_while_snapshots_are_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..20 {
+                let snapshot = f.records.snapshot().unwrap();
+                assert_eq!(snapshot.left_out(), 0);
+            }
+        });
+        for _ in 0..20 {
+            save(&f.records, CONTENT);
+        }
+    });
+    assert_eq!(f.records.list(None).len(), 20);
+}
+
+/// Revision 1 items 2 and 8 (test 7; review S2): while another thread saves and deletes, the
+/// snapshot's ids, head and contents stay what they were when it was taken. The reader checks
+/// once before the writer starts (a barrier) and keeps checking until the writer is done, so it
+/// checks more than once. The writer marks itself done on drop, so a panicking writer fails the
+/// test instead of leaving the reader spinning.
+#[test]
+fn the_snapshot_holds_still_under_concurrent_saves_and_deletes() {
+    struct DoneOnDrop<'a>(&'a AtomicBool);
+    impl Drop for DoneOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let kept = save(&f.records, CONTENT);
+    let snapshot = f.records.snapshot().unwrap();
+    let ids: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
+    let head = snapshot.log_head();
+    let first = snapshot.read(kept.id).unwrap();
+    let start = Barrier::new(2);
+    let done = AtomicBool::new(false);
+    let check = || {
+        let now: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
+        assert_eq!(now, ids);
+        assert_eq!(snapshot.log_head(), head);
+        assert_eq!(snapshot.read(kept.id).unwrap(), first);
+    };
+    let mut checks = 0;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let _done = DoneOnDrop(&done);
+            start.wait();
+            for _ in 0..20 {
+                let extra = save(&f.records, b"Churn.");
+                f.records.delete(extra.id, vec![]).unwrap();
+            }
+            f.records.delete(kept.id, vec![]).unwrap();
+        });
+        check();
+        checks += 1;
+        start.wait();
+        loop {
+            let finished = done.load(Ordering::SeqCst);
+            check();
+            checks += 1;
+            if finished {
+                break;
+            }
+        }
+    });
+    assert!(checks > 1);
+    assert_eq!(f.records.read(kept.id), Err(Error::NotFound));
+    assert!(f.records.snapshot().unwrap().log_head().unwrap().seq > head.unwrap().seq);
+    assert_eq!(snapshot.read(kept.id).unwrap(), first);
+}
+
+/// Review N2: a log head that does not name the last row is refused as every write refuses it,
+/// with `ChainBroken` (D66-A).
+#[test]
+fn a_head_that_does_not_name_the_last_row_is_chain_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    save(&f.records, CONTENT);
+    support::keyed(dir.path(), &f.data_key)
+        .execute_batch("UPDATE change_log_head SET seq = seq - 1 WHERE id = 1")
+        .unwrap();
+    assert!(matches!(
+        f.records.snapshot(),
+        Err(Error::ChainBroken { .. })
+    ));
+}
+
+/// Revision 1 item 8 (test 8): a record deleted after the snapshot is still listed and still reads
+/// in it.
+#[test]
+fn a_record_deleted_after_the_snapshot_is_still_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let saved = save(&f.records, CONTENT);
+    let snapshot = f.records.snapshot().unwrap();
+    f.records.delete(saved.id, vec![]).unwrap();
+    assert_eq!(f.records.read(saved.id), Err(Error::NotFound));
+    assert_eq!(snapshot.list(None), std::slice::from_ref(&saved));
+    assert_eq!(snapshot.read(saved.id).unwrap().content, CONTENT);
+}
+
+/// Revision 1 item 3 (D101-A, FR-010): a delete while a snapshot holds the log open cannot fold
+/// the log in, so the checkpoint is owed; closing the snapshot retries it and the log is emptied.
+#[test]
+fn a_delete_during_a_snapshot_is_folded_in_when_the_snapshot_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let saved = save(&f.records, CONTENT);
+    let failed = f.records.checkpoints_failed();
+    let snapshot = f.records.snapshot().unwrap();
+    f.records.delete(saved.id, vec![]).unwrap();
+    assert_eq!(
+        f.records.checkpoints_failed(),
+        failed + 1,
+        "the open snapshot held it up"
+    );
+    assert!(wal_len(dir.path()) > 0);
+    drop(snapshot);
+    assert_eq!(
+        f.records.checkpoints_failed(),
+        failed + 1,
+        "the retry on close succeeded"
+    );
+    assert_eq!(
+        wal_len(dir.path()),
+        0,
+        "the log was folded in and truncated"
+    );
+}
+
+/// A record store made without a snapshot source refuses to take one.
+#[test]
+fn a_record_store_without_a_source_refuses_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(support::clock());
+    let data_key = DataKey::from_bytes(rand::random());
+    let store = Store::create(dir.path(), &data_key.db_key().unwrap(), clock.as_ref()).unwrap();
+    let records = Records::new(
+        store,
+        data_key.record_wrap_subkey().unwrap(),
+        clock as Arc<dyn Clock>,
+        Access::ReadWrite,
+    )
+    .unwrap();
+    assert!(matches!(
+        records.snapshot(),
+        Err(Error::StoreFailed { cause: Cause::None })
+    ));
+}
