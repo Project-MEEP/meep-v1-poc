@@ -40,7 +40,7 @@ Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data
 
 ## READ-ME-FIRST.txt
 
-Rendered from `crates/meep-backup/templates/READ-ME-FIRST.txt` with placeholders for the format version, the as-of time, the feature sections and (for rescue backups) the unread-items list and the unverified-history explanation. It must say, in plain language and with no jargon:
+Rendered from `crates/meep-backup/templates/READ-ME-FIRST.txt` with placeholders for the format version, the as-of time, the feature sections and (for rescue backups) the unread-items list; the explanation of the unverified history is fixed text (owner, D104-A). It must say, in plain language and with no jargon:
 
 1. What Meep is.
 2. What each part of the archive holds.

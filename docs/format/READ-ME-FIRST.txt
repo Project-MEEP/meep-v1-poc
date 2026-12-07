@@ -1,28 +1,74 @@
 READ ME FIRST: your Meep backup
 
-[Draft skeleton, spec 002 T010. The exact wording is for the owner to review before the first release; the writer renders it and the format-docs check compares it with this file (FR-037, FR-040).]
-
 1. What Meep is
-{{what_meep_is}}
+Meep is a free program that keeps your own records on your own computer. It
+is meant to take some of the paperwork of care off patients, families and
+caregivers. Meep is not a doctor, a pharmacy, a legal authority or an
+official medical record, and it does not vouch for anything you keep in it.
+
+This file is a backup of everything Meep held on one computer at one moment.
+You can read it without Meep, and you can put it back into Meep.
 
 2. What is in this file
-{{archive_contents}}
+This file is a zip file. Most computers can open it: double-click it, or use
+any program that opens zip files. Inside are these parts:
+
+- READ-ME-FIRST.txt: this explanation.
+- manifest.json: a list of every other part, with its size and a fingerprint
+  (a SHA-256 checksum) that changes if the part is changed. It also gives the
+  format version, the moment this backup covers, how many records each kind of
+  information holds, and a fingerprint of your history at that moment.
+- data/store.json: facts about your Meep data as a whole, such as its account
+  ID, a code that identifies your data.
+- data/: one more file for each kind of information Meep keeps, for example
+  data/names.json.
+- schema/: files that describe the layout of manifest.json and of each data
+  file, so that other programs can read your data correctly.
+
+The files in data/ are plain text in JSON, a common format that many programs
+can read. You can open them in any text editor.
 
 3. How your information maps to the standard formats
+Each kind of information has its own part below. It says what each field
+means and which standard format it follows, where there is one.
+
 {{feature_sections}}
 
 4. How to put this backup back into Meep
-{{restore_steps}}
+Install Meep, open it, choose to restore a backup, and pick this file. You do
+not need to unzip it first.
+
+If Meep already holds data, it warns you and asks you to choose "Replace
+everything" before it goes on. Restoring replaces everything Meep holds, and
+this cannot be undone, so Meep offers to make a backup of it first.
+
+Meep checks the whole backup before it changes anything. If the file is
+damaged, Meep says so. If the information in it breaks one of Meep's rules,
+Meep lists the problems, up to 100, with a count of any more. Either way,
+nothing is changed. If Meep says this backup was made by a newer version of
+Meep, update Meep and try again.
+
+After a restore, Meep gives you a new recovery key and shows it once. The
+recovery key you had before does not open the restored data. Keep the new one
+somewhere safe.
 
 5. This file is not encrypted
-Anyone who has this file can read everything in it. Keep it somewhere private.
+Anyone who has this file can read everything in it. Keep it somewhere safe.
 
 6. Which version and which moment this backup covers
 Format version: {{format_version}}
 Covers changes up to: {{as_of}}
 Changes you made after that moment are not in this backup.
 {{#rescue}}
+
 7. What could not be read
+This is a rescue backup, made from data that was damaged. It holds everything
+that could still be read. These could not be read and are not in it:
+
 {{unread_items}}
-Your old history is kept only as an unverified archive, because it could not be checked: {{unverified_history_explanation}}
+
+Your old history could not be confirmed, because the data was damaged, so it
+is kept only as an unverified archive, in the file
+unverified-history/change-log.json. You can look at it, but Meep cannot vouch
+for it. When you restore this backup, Meep starts a new history.
 {{/rescue}}

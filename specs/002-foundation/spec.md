@@ -48,6 +48,11 @@
 - Q: What does the owner see when a backup file is damaged or incomplete? → A: A new message, `restore-backup-damaged`: "This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup." (owner, D91-B).
 - Q: CHK042 refuses a fragment with a greater major version and reads an older one. What about a greater minor of the same major? → A: It is read, ignoring what this version does not know: the same rule as the format version (FR-039) (owner, D127-A).
 
+### Session 2026-12-07
+
+- Q: What is the exact text of READ-ME-FIRST.txt (T090, D88-A)? → A: The text proposed in directive `Meep-Directive-ORC_2026-12-06_1150-CT`, approved as written, its rescue section included. The template `crates/meep-backup/templates/READ-ME-FIRST.txt` and the published `docs/format/READ-ME-FIRST.txt` are that text byte for byte, and a test pins its SHA-256. The rescue section's explanation of the unverified history is fixed text, so its only placeholder is the unread-items list (owner, D104-A).
+- Q: T083 asks for "no jargon list violations", but the project has no jargon list. What is checked? → A: A fixed list, approved with the text, that the read-me's fixed text may not use: SQLCipher, SQLite, WAL, write-ahead, hash, chain, envelope, fragment, payload, serialize, UTF-8, RFC, API, endpoint, seq, byte, plaintext, ciphertext. Placeholders are exempt, because each feature owns its own section (owner, D100-A).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - My information is kept in an encrypted store only I can open (Priority: P1)
