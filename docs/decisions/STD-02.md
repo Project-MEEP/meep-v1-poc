@@ -26,5 +26,5 @@ The owner, 2026-12-06: "Yes", given to the TPM's proposal to fold that day's les
 - **A4:** the example absence check is `if grep …; then exit 1; fi`. `! grep` can never stop a `set -e` script (PL-65).
 - **A5 item 10, moved base:** each A5 records its base SHA. When a prerequisite's head moves after A5, every queued directive that depends on it is re-run on the new base before its start (D71 case, PL-71).
 - **A5 item 11, owner-facing text:** EXACT text an owner reads is checked against every Confirmed decision on that behaviour (PR #96 case).
-- **B2 step 2, evidence:** a control's evidence is its own output. For the AI security review, that means the gate's summary line, not the job conclusion. Report-only mode keeps the job green when no review ran (VZ-02).
+- **B2 step 2, evidence:** a control's evidence is its own output. For the AI security review, that means the gate's summary line, not the job conclusion. Report-only mode once kept the job green when no review ran (PL-79). Since M-S2b a review that did not run fails the job, and since 2026-12-07 enforcement is on (VZ-02), but the summary line is still the evidence.
 - **ENG-05 item 4** compares `git patch-id --stable` instead of bytes (D114-A), and names the gate line as the AI review evidence.
