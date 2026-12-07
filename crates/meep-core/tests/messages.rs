@@ -47,7 +47,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         );
         assert!(seen.insert(id), "duplicate {id}");
     }
-    assert_eq!(MessageId::ALL.len(), 38);
+    assert_eq!(MessageId::ALL.len(), 39);
 }
 
 #[test]
@@ -186,5 +186,20 @@ fn the_owner_approved_recovery_key_not_valid_text_is_exact() {
     assert_eq!(
         c["recovery-key-not-valid"],
         "That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again."
+    );
+}
+
+/// Owner-approved wording (D91-B, 2026-12-06; T087, T088) and the approved text it sits beside.
+/// Exact; do not reword.
+#[test]
+fn the_owner_approved_backup_damaged_text_is_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["restore-backup-damaged"],
+        "This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup."
+    );
+    assert_eq!(
+        c["restore-version-too-new"],
+        "This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again."
     );
 }

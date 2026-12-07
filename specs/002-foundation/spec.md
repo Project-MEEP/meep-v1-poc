@@ -44,6 +44,9 @@
 - Q: FR-029 says a damaged store is not modified in any way. A read-only connection leaves the store file and its pending write-ahead file unchanged, but SQLite rewrites its index of that file, `store.db-shm`, in place. Does "not modified" cover that index? → A: No. `store.db-shm` holds no data and SQLite rebuilds it from the log; it may change but keeps its length. The store file, its write-ahead file and the key files stay byte-identical (owner, D77-A).
 - Q: When the recovery key opens a store that fails the start-up check, does Meep still store a fresh normal key in the key slots (FR-004)? → A: No. FR-029 takes precedence: the key slots in `store.keys` stay as they were, no fresh key is stored, and the owner is asked for the recovery key again next time (owner, D78-A).
 - Q: What does the owner see when the recovery key opens a store that fails the start-up check and no fresh key is stored (D78-A)? → A: The approved `store-recovered-key-not-stored` text, unchanged, together with the damaged-store warning; no new message ID (owner, D89-A).
+- Q: The backup manifest lists each fragment's version and record count, the account ID and the change-log head (FR-039, FOUND-10). Where do they come from? → A: The ports supply them: `BackupFragment` has `fragment_version()` and `record_count(data)`, and `Snapshot` has `account_id()` and `log_head()`, read from the same snapshot as the data (owner, D90-A).
+- Q: What does the owner see when a backup file is damaged or incomplete? → A: A new message, `restore-backup-damaged`: "This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup." (owner, D91-B).
+- Q: CHK042 refuses a fragment with a greater major version and reads an older one. What about a greater minor of the same major? → A: It is read, ignoring what this version does not know: the same rule as the format version (FR-039) (owner, D127-A).
 
 ## User Scenarios & Testing *(mandatory)*
 

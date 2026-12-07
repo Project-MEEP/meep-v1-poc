@@ -43,6 +43,7 @@ messages! {
     RestoreNeedsReplaceEverything => "restore-needs-replace-everything",
     RestoreRefused => "restore-refused",
     RestoreVersionTooNew => "restore-version-too-new",
+    RestoreBackupDamaged => "restore-backup-damaged",
     RestoreRescueWarning => "restore-rescue-warning",
     RestoreNewRecoveryKey => "restore-new-recovery-key",
     AddressInvalidSegments => "address-invalid-segments",

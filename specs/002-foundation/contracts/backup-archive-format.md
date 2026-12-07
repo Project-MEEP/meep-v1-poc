@@ -15,6 +15,7 @@ meep-backup-20261119T223000Z.zip
 │   └── <fragment_id>.json       one file per feature (for example names.json)
 ├── schema/
 │   ├── manifest.schema.json     machine-readable schema of manifest.json
+│   ├── store.schema.json        machine-readable schema of data/store.json
 │   └── <fragment_id>.schema.json  machine-readable schema of that feature's data
 └── unverified-history/          rescue backups only
     └── change-log.json          the old change log, clearly unverified (FR-031)
@@ -24,13 +25,18 @@ meep-backup-20261119T223000Z.zip
 
 | Member | Meaning |
 |---|---|
-| `format_version` | `"1.0"`: major.minor. A reader refuses a **greater major** version with the plain message "version-too-new" and never guesses; a greater minor with the same major is read, ignoring members it does not know (FR-039) |
+| `format_version` | `"1.0"`: major.minor, two decimal numbers without leading zeros. A reader refuses a **greater major** version with the plain message "version-too-new" and never guesses; a greater minor with the same major is read, ignoring members it does not know (FR-039) |
 | `as_of` | UTC time the backup's snapshot was taken, RFC 3339 (FR-041) |
 | `kind` | `"owner-backup"` or `"rescue-backup"` |
 | `account_id` | The account ID a restore adopts (R9, FR-032) |
-| `features` | List of `{fragment_id, fragment_version, record_count}` |
-| `files` | For every other entry: its path, size and SHA-256 |
+| `change_log_head` | `{seq, hash}`: the last change-log entry at `as_of`, its number and full hash (FOUND-10); required in an owner backup; absent in a rescue backup (7e, D131) |
+| `features` | List of `{fragment_id, fragment_version, record_count}`, sorted by `fragment_id`. A fragment version follows the same rule as `format_version`: a reader refuses a greater major and reads an older version or a greater minor (CHK042, owner decision D127-A) |
+| `files` | For every entry except `manifest.json` itself, in archive order: its path, size in bytes and the SHA-256 of its content |
 | `rescue` | Only for a rescue backup: what could not be read, as a list of `{record_id?, address?, reason}`, and the warning text that must be shown on import (FR-030) |
+
+Every hash, here and in `change_log_head`, is 64 lowercase hexadecimal characters. A manifest that is missing, is not JSON, or has a member that does not read as this version writes it is damaged, and the owner sees `restore-backup-damaged` (owner decision D91-B).
+
+Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
 
 ## READ-ME-FIRST.txt
 

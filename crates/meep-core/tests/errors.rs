@@ -37,6 +37,9 @@ fn ordinal(e: &Error) -> usize {
         Error::StoreOpenFailed { .. } => 14,
         Error::TestBuildRefused => 15,
         Error::StoreTooNew => 16,
+        Error::BackupTooNew => 17,
+        Error::BackupDamaged => 18,
+        Error::BackupBuildRefused => 19,
     }
 }
 
@@ -88,6 +91,9 @@ fn expected_code(e: &Error) -> &'static str {
         Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
         Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
         Error::StoreTooNew => "E-STORE-TOO-NEW",
+        Error::BackupTooNew => "E-BACKUP-TOO-NEW",
+        Error::BackupDamaged => "E-BACKUP-DAMAGED",
+        Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
     }
 }
 
@@ -125,6 +131,9 @@ fn every_error() -> Vec<Error> {
         Error::StoreOpenFailed { cause: Cause::None },
         Error::TestBuildRefused,
         Error::StoreTooNew,
+        Error::BackupTooNew,
+        Error::BackupDamaged,
+        Error::BackupBuildRefused,
     ]
 }
 
@@ -176,6 +185,33 @@ fn store_open_failures_map_to_their_messages() {
         Some(MessageId::StoreVersionTooNew)
     );
     assert_eq!(Error::StoreTooNew.cause(), Cause::None);
+}
+
+/// FR-039 and owner decision D91-B (002:T087, T088): a backup that is too new and one that is
+/// damaged each have their own message; a backup Meep cannot assemble is a programmer error.
+#[test]
+fn backup_failures_map_to_their_messages() {
+    assert_eq!(
+        id_of(&Error::BackupTooNew),
+        Some(MessageId::RestoreVersionTooNew)
+    );
+    assert_eq!(
+        id_of(&Error::BackupDamaged),
+        Some(MessageId::RestoreBackupDamaged)
+    );
+    let refused = Error::BackupBuildRefused.message().unwrap();
+    assert_eq!(refused.id, MessageId::InternalError);
+    assert_eq!(
+        refused.args,
+        vec![("code", "E-BACKUP-BUILD-REFUSED".to_string())]
+    );
+    for e in [
+        Error::BackupTooNew,
+        Error::BackupDamaged,
+        Error::BackupBuildRefused,
+    ] {
+        assert_eq!(e.cause(), Cause::None);
+    }
 }
 
 #[test]
