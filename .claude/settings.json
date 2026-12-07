@@ -4,6 +4,19 @@
     "pr": "",
     "sessionUrl": false
   },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-secret-reads.sh\""
+          }
+        ]
+      }
+    ]
+  },
   "permissions": {
     "deny": [
       "Read(./data/**)",

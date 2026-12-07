@@ -1,0 +1,10 @@
+# SEC-07: paths no agent reads. One line per Read deny rule in .claude/settings.json:
+# the rule, a tab, then the extended regular expression the shell hook matches in a command,
+# ignoring case. Changing a line is a standard change; test-secret-hook.sh changes with it.
+Read(./data/**)	(^|[^A-Za-z0-9_.-])data[/\]
+Read(./.env)	(^|[^A-Za-z0-9_.-])\.env($|[^A-Za-z0-9_-])
+Read(./.env.*)	(^|[^A-Za-z0-9_.-])\.env\.[A-Za-z0-9_-]+
+Read(./secrets/**)	(^|[^A-Za-z0-9_.-])secrets[/\]
+Read(./**/*.pem)	\.pem($|[^A-Za-z0-9_])
+Read(./**/*.key)	\.key($|[^A-Za-z0-9_])
+Read(./**/*.p12)	\.p12($|[^A-Za-z0-9_])

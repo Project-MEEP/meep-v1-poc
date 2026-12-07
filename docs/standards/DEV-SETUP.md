@@ -8,6 +8,7 @@ Status: Reference. It records how to build and check Meep on a developer machine
 - **jq:** `.github/scripts/check-release-features.sh` (FOUND-07) and `check-forbid-unsafe.sh` read `cargo metadata` with `jq`. The release check stops with `FAIL: jq is required and was not found` when it is missing (PL-56). The CI runners have it. On a developer machine it must be installed separately.
 - **Test runs:** set `MEEP_ALLOW_TEST_FEATURES=1` for `cargo test --workspace`. The test-only features are compiled into test builds, and the start-up guard refuses them without this variable (FOUND-07 item 3, D13). CI sets it on the test steps only.
 - **Stores made before the record store:** a development store created before the `records` and `record_keys` tables existed (directive `Meep-Directive-ORC_2026-12-04_1924-CT`, T062) has none, and every record operation on it fails with `E-STORE-WRITE-FAILED`. Delete its folder and start again. There is no migration, and `format_version` stays 1, because no such store left a developer machine (owner decision D53-A).
+- **Pre-commit hook (SEC-07):** once per clone, run `git config core.hooksPath scripts/hooks`. Worktrees share it. The hook blocks a commit that adds an email address, a phone-shaped number or a key-shaped string, and names only the kind it found. CI's `guard` job is the check of record; the hook catches it earlier.
 - **Checks before a pull request:** `for s in .github/scripts/check-*.sh; do bash "$s" || exit 1; done && bash .github/scripts/guard.sh`.
 
 ## Windows
