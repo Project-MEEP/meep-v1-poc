@@ -1,7 +1,8 @@
 //! Given/When/Then acceptance tests (spec 002 T053, T063, T070 and later; ENG-02). Each feature file in
 //! `features/` runs against synthetic stores in temporary folders, with an in-memory key store
 //! standing in for the keychain. Scenarios tagged `@needs-first-run-page` wait on the shell's
-//! first-run page (T161) and are not run yet.
+//! first-run page (T161) and are not run yet. Story 4's edits outside Meep go through the test-only
+//! hook `meep_storage::outside_edit` (owner decisions D74-B, D80-A).
 #![forbid(unsafe_code)]
 // ERR-01: this is test code. With `harness = false` it is not built with `cfg(test)`, so the
 // test-code allowances of clippy.toml do not reach it on their own.
@@ -9,18 +10,21 @@
 
 use cucumber::{World, given, then, when};
 use meep_core::address::Address;
-use meep_core::clock::{FixedClock, parse_rfc3339};
-use meep_core::detail::DetailValue;
+use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
+use meep_core::detail::{DetailKey, DetailValue, PartRole};
 use meep_core::envelope::{AUTHORITY, Envelope};
 use meep_core::errors::Error;
 use meep_core::ids::{AccountId, RecordId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::ports::{Actor, KeyCustody, Outcome as EntryOutcome, Provenance, RecordStore};
+use meep_core::ports::{
+    Actor, Event, EventKind, KeyCustody, Outcome as EntryOutcome, Provenance, RecordStore,
+};
 use meep_storage::keychain::{InMemoryKeyStore, KeyStore};
 use meep_storage::lock::LOCK_FILE;
+use meep_storage::outside_edit::OutsideEdit;
 use meep_storage::records::Records;
 use meep_storage::recovery::RecoveryKey;
-use meep_storage::startup::{self, OpenStore, Recovery, Refusal, Started};
+use meep_storage::startup::{self, CREATING_FILE, OpenStore, Recovery, Refusal, Started};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -48,6 +52,16 @@ const ADDRESS_FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tests/fixtures/addresses.json"
 );
+/// The foundation's message catalogue, to compare a rendered warning with its approved text (D29).
+const FOUNDATION_CATALOG: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/meep-web/locales/en/foundation.ftl"
+);
+/// The clock a day before `clock()`, for the scenario with the clock set back (quickstart 28).
+const A_DAY_EARLIER: &str = "2026-11-29T09:00:00Z";
+/// The marks Fluent puts around a value it places in a message.
+const FSI: &str = "\u{2068}";
+const PDI: &str = "\u{2069}";
 /// Synthetic content for the records a step saves after the first.
 const OTHER_CONTENT: &[u8] = b"synthetic second record content";
 
@@ -87,6 +101,11 @@ struct Computer {
     envelopes: Vec<Envelope>,
     /// The shared address fixtures (tests/fixtures/addresses.json).
     fixtures: Option<serde_json::Value>,
+    /// The warnings the last start gave with its open store (T080).
+    warnings: Vec<OwnerMessage>,
+    /// The number of log entries before a step's attempt, and the attempt's refusal.
+    log_before: usize,
+    refusal: Option<Error>,
 }
 
 impl fmt::Debug for Computer {
@@ -112,6 +131,9 @@ impl Computer {
             account_id: None,
             envelopes: Vec::new(),
             fixtures: None,
+            warnings: Vec::new(),
+            log_before: 0,
+            refusal: None,
         }
     }
 
@@ -130,6 +152,7 @@ impl Computer {
     fn start_beside_the_running_one(&mut self, recovery: Recovery<'_>) {
         let result = startup::start(&self.dir(), &self.keys, recovery, &clock());
         let (outcome, message, open, key) = take_apart(result);
+        self.warnings = open.as_ref().map(OpenStore::warnings).unwrap_or_default();
         if open.is_some() {
             self.running = open;
         }
@@ -143,11 +166,16 @@ impl Computer {
     /// A new run of Meep that opens the store and hands it to its record store, with the sample
     /// address registered (registration is per run, D47-A).
     fn start_with_records(&mut self) {
+        self.start_with_records_at(clock());
+    }
+
+    /// As `start_with_records`, with the record store's clock at `now`.
+    fn start_with_records_at(&mut self, now: FixedClock) {
         self.start(Recovery::NotGiven);
         assert!(matches!(self.outcome, Some(Outcome::Opened)));
         let open = self.running.take().expect("an open store");
         self.account_id = Some(open.store().header().unwrap().account_id);
-        let records = open.into_records(Arc::new(clock())).unwrap();
+        let records = open.into_records(Arc::new(now)).unwrap();
         records
             .register_address(Address::parse(NOTES).unwrap())
             .unwrap();
@@ -806,6 +834,384 @@ fn another_store_differs(computer: &mut Computer) {
         .unwrap()
         .account_id;
     assert_ne!(other, computer.account_id());
+}
+
+// The change log (Story 4, T081)
+
+/// Synthetic content for a change-log scenario's records. It fills most of a page, so the store's
+/// last page holds record data that a damaged-page step can reach.
+fn change_log_content() -> Vec<u8> {
+    [b"synthetic change-log record ".as_slice(), &[b'x'; 900]].concat()
+}
+
+fn save_a_record(computer: &mut Computer) -> Result<Envelope, Error> {
+    computer
+        .records()
+        .save(NOTES, change_log_content(), Provenance::Entered, vec![])
+}
+
+fn log(computer: &Computer) -> Vec<meep_core::ports::LogEntryView> {
+    computer.records().read_log(0..u64::MAX)
+}
+
+/// The rendered text of the approved message `id`, with `args` placed as Fluent places them.
+fn approved_text(id: &str, args: &[(&str, &str)]) -> String {
+    let catalog = std::fs::read_to_string(FOUNDATION_CATALOG).expect("foundation.ftl");
+    let prefix = [id, " = "].concat();
+    let mut text = catalog
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no catalogue line for {id}"))
+        .to_string();
+    for (name, value) in args {
+        text = text.replace(&["{ $", name, " }"].concat(), &[FSI, value, PDI].concat());
+    }
+    text
+}
+
+fn history_message(seq: u64) -> OwnerMessage {
+    OwnerMessage {
+        id: MessageId::HistoryDoesNotVerify,
+        args: vec![("seq", seq.to_string())],
+    }
+}
+
+/// An edit made outside Meep: only after Meep has stopped, so no running program holds the store
+/// (FR-024). The folder is recorded as the edit left it.
+fn outside_meep(computer: &mut Computer, edit: impl FnOnce(OutsideEdit)) {
+    assert!(
+        computer.records.is_none() && computer.running.is_none(),
+        "Meep has stopped"
+    );
+    edit(OutsideEdit::open(&computer.dir(), &computer.keys).unwrap());
+    computer.snapshot();
+}
+
+#[given(expr = "{int} record(s) saved")]
+fn records_saved(computer: &mut Computer, count: usize) {
+    computer.start_with_records();
+    for _ in 0..count {
+        let envelope = save_a_record(computer).unwrap();
+        computer.envelopes.push(envelope);
+    }
+}
+
+#[when(expr = "entry {int} is {word} outside Meep")]
+fn entry_changed_outside_meep(computer: &mut Computer, seq: u64, edit: String) {
+    outside_meep(computer, |mut outside| {
+        match edit.as_str() {
+            "edited" => outside.edit_entry(seq),
+            "removed" => outside.remove_entry(seq),
+            "moved" => outside.move_entry(seq),
+            other => panic!("no edit {other}"),
+        }
+        .unwrap();
+    });
+}
+
+#[when("the last page of the store is damaged outside Meep")]
+fn last_page_damaged(computer: &mut Computer) {
+    outside_meep(computer, |outside| outside.damage_last_page().unwrap());
+}
+
+#[when("the power fails while Meep runs")]
+fn power_fails(computer: &mut Computer) {
+    // The disk as a power cut leaves it: every file as it stands while Meep runs, with the changes
+    // still in the write-ahead file (D81-A). The lock file stays; its operating-system lock goes
+    // with the process (FR-024).
+    let dir = computer.dir();
+    let on_disk = files_but_the_lock(&dir);
+    assert!(
+        on_disk
+            .iter()
+            .any(|(path, bytes)| path.ends_with("store.db-wal") && !bytes.is_empty()),
+        "Meep runs with a pending write-ahead file"
+    );
+    computer.records = None;
+    computer.running = None;
+    for (path, _) in files_but_the_lock(&dir) {
+        std::fs::remove_file(path).unwrap();
+    }
+    for (path, bytes) in on_disk {
+        std::fs::write(path, bytes).unwrap();
+    }
+    computer.snapshot();
+}
+
+#[when("a feature saves a record with its own kind and a detail it did not register for it")]
+fn feature_logs_unregistered_detail(computer: &mut Computer) {
+    let kind = EventKind::new("name_edited");
+    let records = computer.records();
+    records
+        .register_kind(kind.clone(), &[DetailKey::ChangedParts])
+        .unwrap();
+    let event = Event {
+        kind,
+        details: vec![DetailValue::Address(Address::parse(NOTES).unwrap())],
+    };
+    let before = records.read_log(0..u64::MAX).len();
+    let result = records.save(
+        NOTES,
+        OTHER_CONTENT.to_vec(),
+        Provenance::Entered,
+        vec![event],
+    );
+    computer.log_before = before;
+    computer.refusal = result.err();
+}
+
+#[when(
+    expr = "a feature saves a record with its own kind {string} and the changed part {string} at {int}"
+)]
+fn feature_logs_own_kind(computer: &mut Computer, kind: String, role: String, position: u16) {
+    let kind = EventKind::new(kind);
+    let records = computer.records();
+    records
+        .register_kind(kind.clone(), &[DetailKey::ChangedParts])
+        .unwrap();
+    let part = PartRole::from_code(&role).unwrap();
+    let event = Event {
+        kind,
+        details: vec![DetailValue::ChangedParts(vec![(part, position)])],
+    };
+    let envelope = records
+        .save(
+            NOTES,
+            OTHER_CONTENT.to_vec(),
+            Provenance::Entered,
+            vec![event],
+        )
+        .unwrap();
+    computer.envelopes.push(envelope);
+}
+
+#[when("Meep starts again with its record store and the clock set back a day")]
+fn starts_with_clock_back(computer: &mut Computer) {
+    computer.start_with_records_at(FixedClock::new(parse_rfc3339(A_DAY_EARLIER).unwrap()));
+}
+
+#[when("another record is saved")]
+fn another_record_saved(computer: &mut Computer) {
+    let envelope = save_a_record(computer).unwrap();
+    computer.envelopes.push(envelope);
+}
+
+#[then(
+    expr = "the last entry is {string} at the time of the save, names the record by its alias and holds only the address"
+)]
+fn last_entry_is_the_save(computer: &mut Computer, kind: String) {
+    let entry = log(computer).pop().expect("an entry");
+    let envelope = computer.envelopes.last().expect("a saved record");
+    assert_eq!(entry.kind.as_str(), kind);
+    assert_eq!(entry.ts, clock().now());
+    assert_eq!(entry.actor, Actor::Owner);
+    assert_eq!(entry.outcome, EntryOutcome::Ok);
+    // R8, FR-048: the entry names the record by its alias, never by its ID.
+    let alias = entry.record_alias.expect("the record's alias");
+    assert_ne!(alias, envelope.id.to_string());
+    assert_eq!(
+        entry.details,
+        vec![DetailValue::Address(Address::parse(NOTES).unwrap())]
+    );
+}
+
+#[then("the start shows no warning")]
+fn no_warning(computer: &mut Computer) {
+    assert!(computer.warnings.is_empty(), "{:?}", computer.warnings);
+}
+
+#[then(expr = "the start warns {string} naming entry {int}, then {string}")]
+fn warns_history_then(computer: &mut Computer, first: String, seq: u64, then: String) {
+    assert_eq!(message_id(&first), MessageId::HistoryDoesNotVerify);
+    let expected = vec![
+        history_message(seq),
+        OwnerMessage {
+            id: message_id(&then),
+            args: Vec::new(),
+        },
+    ];
+    assert_eq!(computer.warnings, expected);
+}
+
+#[then(expr = "the start warns only {string}")]
+fn warns_only(computer: &mut Computer, id: String) {
+    let expected = vec![OwnerMessage {
+        id: message_id(&id),
+        args: Vec::new(),
+    }];
+    assert_eq!(computer.warnings, expected);
+}
+
+#[then("saving a record is refused because the store is read-only")]
+fn save_refused_read_only(computer: &mut Computer) {
+    assert_eq!(
+        save_a_record(computer).map(|_| ()),
+        Err(Error::StoreReadOnly)
+    );
+}
+
+#[then("a record can be saved")]
+fn a_record_can_be_saved(computer: &mut Computer) {
+    assert!(save_a_record(computer).is_ok());
+}
+
+#[then(expr = "the history check fails at entry {int}")]
+fn check_fails_at(computer: &mut Computer, seq: u64) {
+    assert_eq!(
+        computer.records().verify(),
+        Err(Error::ChainBroken { first_seq: seq })
+    );
+}
+
+#[then(expr = "the history verifies with {int} entries")]
+fn history_verifies(computer: &mut Computer, count: u64) {
+    assert_eq!(computer.records().verify(), Ok(count));
+}
+
+#[then(expr = "an attempt to {word} entry {int} is refused")]
+fn attempt_refused(computer: &mut Computer, action: String, seq: u64) {
+    outside_meep(computer, |mut outside| {
+        let attempt = match action.as_str() {
+            "change" => outside.try_change_entry(seq),
+            "remove" => outside.try_remove_entry(seq),
+            other => panic!("no attempt {other}"),
+        };
+        assert!(attempt.is_err(), "the store's rules refuse it");
+    });
+}
+
+#[then("the save is refused for that detail and nothing is written")]
+fn detail_refused(computer: &mut Computer) {
+    assert_eq!(
+        computer.refusal,
+        Some(Error::DetailRefused {
+            key: DetailKey::Address
+        })
+    );
+    assert_eq!(log(computer).len(), computer.log_before);
+    assert_eq!(
+        computer.records().list(None).len(),
+        computer.envelopes.len()
+    );
+}
+
+#[then("no detail can hold key-shaped text or the record's content")]
+fn no_detail_holds_secrets(_computer: &mut Computer) {
+    let content = String::from_utf8(change_log_content()).unwrap();
+    let key_shaped = [
+        "a".repeat(64),
+        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0MTIz".to_string(),
+    ];
+    for key in DetailKey::ALL {
+        for text in key_shaped.iter().chain([&content]) {
+            assert!(!key.accepts(text), "{key} accepted {text:?}");
+        }
+    }
+}
+
+#[then(
+    expr = "the last two entries are {string} then {string}, for the same record at the same time"
+)]
+fn last_two_entries(computer: &mut Computer, first: String, second: String) {
+    let entries = log(computer);
+    let [.., before, last] = entries.as_slice() else {
+        panic!("two entries");
+    };
+    assert_eq!(before.kind.as_str(), first);
+    assert_eq!(last.kind.as_str(), second);
+    assert_eq!(last.seq, before.seq + 1);
+    assert_eq!(last.ts, before.ts);
+    assert_eq!(last.record_alias, before.record_alias);
+    assert_eq!((last.actor, last.outcome), (before.actor, before.outcome));
+    assert_eq!(
+        last.details
+            .iter()
+            .map(DetailValue::key)
+            .collect::<Vec<_>>(),
+        vec![DetailKey::ChangedParts]
+    );
+}
+
+#[then(expr = "the history message reads the approved text naming entry {int}")]
+fn history_message_reads(computer: &mut Computer, seq: u64) {
+    let message = computer.warnings.first().expect("a warning");
+    assert_eq!(*message, history_message(seq));
+    let seq = seq.to_string();
+    assert_eq!(
+        meep_web::i18n::render(message),
+        Some(approved_text("history-does-not-verify", &[("seq", &seq)]))
+    );
+}
+
+#[then("it names a software fault or editing outside Meep, and no intruder")]
+fn names_causes_not_intruder(computer: &mut Computer) {
+    let text = meep_web::i18n::render(computer.warnings.first().expect("a warning")).unwrap();
+    assert!(text.contains("a software fault"), "{text}");
+    assert!(text.contains("edited outside Meep"), "{text}");
+    let lower = text.to_lowercase();
+    for word in [
+        "intrud",
+        "attack",
+        "breach",
+        "hack",
+        "compromis",
+        "malicious",
+    ] {
+        assert!(!lower.contains(word), "{text}");
+    }
+}
+
+#[then("that message is not the history message")]
+fn not_the_history_message(computer: &mut Computer) {
+    let shown = meep_web::i18n::render(computer.warnings.first().expect("a warning")).unwrap();
+    assert_eq!(shown, approved_text("store-damaged-readonly-interim", &[]));
+    let history = meep_web::i18n::render(&history_message(1)).unwrap();
+    assert_ne!(shown, history);
+    assert!(!shown.to_lowercase().contains("history"), "{shown}");
+}
+
+#[then("no first-run marker is left in the store folder")]
+fn no_marker(computer: &mut Computer) {
+    assert!(!computer.dir().join(CREATING_FILE).exists());
+}
+
+#[then("the newest entry is dated a day before the one before it, and follows it in order")]
+fn clock_set_back(computer: &mut Computer) {
+    let entries = log(computer);
+    let [.., before, last] = entries.as_slice() else {
+        panic!("two entries");
+    };
+    assert_eq!(last.seq, before.seq + 1);
+    assert_eq!(before.ts, clock().now());
+    assert_eq!(last.ts, parse_rfc3339(A_DAY_EARLIER).unwrap());
+}
+
+// The start-up check as the owner meets it (Story 1 scenarios 7, 9 and 10, T053)
+
+#[then("the start warns that changes cannot be made")]
+fn warns_no_changes(computer: &mut Computer) {
+    let texts: Vec<String> = computer
+        .warnings
+        .iter()
+        .map(|m| meep_web::i18n::render(m).unwrap())
+        .collect();
+    assert!(texts.iter().any(|t| t.contains("cannot")), "{texts:?}");
+}
+
+#[then("the store's files are unchanged apart from SQLite's index")]
+fn files_unchanged_but_the_index(computer: &mut Computer) {
+    // D77-A: SQLite's index of the write-ahead file holds no data and may be rewritten in place;
+    // it keeps its length. Every other file stays byte for byte as it was.
+    let split = |files: Vec<(PathBuf, Vec<u8>)>| {
+        let (index, data): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|(path, _)| path.ends_with("store.db-shm"));
+        let index_len: Vec<usize> = index.iter().map(|(_, bytes)| bytes.len()).collect();
+        (data, index_len)
+    };
+    let before = split(computer.files_before.clone());
+    let after = split(files_but_the_lock(&computer.dir()));
+    assert_eq!(after, before);
 }
 
 /// Runs a future to completion on this thread. Every step is synchronous, so no async runtime is
