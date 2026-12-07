@@ -9,7 +9,8 @@ emit() { echo "run=$1" >> "$out"; echo "reason=$2" >> "$out"; echo "plan: run=$1
 base="${BASE_SHA:-}"; head="${HEAD_SHA:-}"
 [ -z "$base" ] || [ -z "$head" ] && { emit false "not a pull request"; exit 0; }
 
-relevant=$(git diff --name-only "$base" "$head" | grep -E '\.(rs|toml|lock|sh|ps1|yml|yaml|md)$|^deny\.toml$|^\.github/' || true)
+# Unquoted names and renames on both sides, so a non-ASCII or renamed path is never read as "nothing changed".
+relevant=$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$head" | grep -E '\.(rs|toml|lock|sh|ps1|yml|yaml|md)$|^deny\.toml$|^\.github/' || true)
 [ -z "$relevant" ] && { emit false "no source, build, workflow or rules files changed"; exit 0; }
 
 if ! git cat-file -e "$base:.github/ai-review/security-review-prompt.md" 2>/dev/null; then

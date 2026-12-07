@@ -33,5 +33,6 @@ This repository is PUBLIC.
     Every review conversation must be fixed or explicitly answered before merge.
 12. **Secrets (SEC-07).** Never read, print or relay a secret value. Agents are
     blocked from secret files and environment dumps (`.claude/settings.json` and
-    its hook); a blocked command is changed, never worked around.
+    its hook); a blocked command is changed, never worked around. Never add the
+    label `review-path-owner-approved`; only the owner does (D142-A).
 <!-- shared-rules:end -->

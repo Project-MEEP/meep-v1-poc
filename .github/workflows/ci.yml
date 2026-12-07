@@ -5,7 +5,8 @@ name: CI
 on:
   push:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    # labeled and unlabeled: the review-path check re-runs when the owner adds its label (SEC-07, D142-A).
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [main]
 
 permissions:
@@ -185,6 +186,12 @@ jobs:
   ai-security-review:
     name: ai-security-review
     runs-on: ubuntu-latest
+    # SEC-07, owner decision D140-A: the review token lives in this environment, which only this job
+    # names. No required reviewers (an Adapt, recorded in SEC-07): each use shows in the Deployments log.
+    environment: ai-review
+    # SEC-07 (B3): only a pull request runs this job, so a branch push never deploys to the
+    # environment that holds the token. all-green accepts it as skipped on other events.
+    if: github.event_name == 'pull_request'
     # VZ-02 (a): first reviewer, Claude Code Action. Enforcing once AI_REVIEW_ENFORCE=true; report-only before.
     # Uses the pull_request event (not pull_request_target), so fork pull requests get no secrets and no write access.
     # The prompt is read from the BASE commit so a pull request cannot rewrite its own reviewer.
@@ -222,13 +229,17 @@ jobs:
         id: claude
         if: steps.plan.outputs.run == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           allowed_bots: "dependabot[bot]"
           prompt: ${{ steps.prompt.outputs.text }}
+          # SEC-07 (N1): load no settings from the checkout. By default the action loads the
+          # project settings, so a pull request's own .claude/settings.json (hooks included) would run
+          # here with the token in its environment.
           claude_args: >-
+            --setting-sources user
             --max-turns 25
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             --json-schema '{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["critical","high","medium","low","info"]},"file":{"type":"string"},"summary":{"type":"string"}}}}}}'
@@ -240,6 +251,31 @@ jobs:
           ACTION_OUTCOME: ${{ steps.claude.outcome }}
           STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
           AI_REVIEW_ENFORCE: ${{ vars.AI_REVIEW_ENFORCE }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+
+  review-path:
+    name: review-path
+    runs-on: ubuntu-latest
+    # SEC-07, owner decision D142-A: a pull request that changes the AI review's own path fails here
+    # until the owner adds the label review-path-owner-approved. Sessions never add it (rule 12).
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash .github/scripts/test-review-path.sh
+      - run: bash .github/scripts/test-ai-review-gate.sh
+      - run: bash .github/scripts/check-review-path.sh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
 
   agent-rules:
     name: agent-rules
@@ -336,14 +372,16 @@ jobs:
   all-green:
     name: all-green
     if: always()
-    needs: [guard, lint, deps, unit, build-windows, build-macos, release-features, forbid-unsafe, ai-security-review, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web]
+    needs: [guard, lint, deps, unit, build-windows, build-macos, release-features, forbid-unsafe, ai-security-review, review-path, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to pass
+        # SEC-07: ai-security-review runs only on pull requests (it names the ai-review environment),
+        # so on any other event its "skipped" counts; every other job must succeed on every event.
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "Job results: $RESULTS"
-          for r in $RESULTS; do
-            if [ "$r" != "success" ]; then echo "A job did not succeed."; exit 1; fi
-          done
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key)=\(.value.result)"'
+          bad=$(echo "$NEEDS" | jq -r --arg ev "$EVENT" 'to_entries[] | select(.value.result != "success") | select(($ev != "pull_request" and .key == "ai-security-review" and .value.result == "skipped") | not) | .key')
+          if [ -n "$bad" ]; then echo "A job did not succeed: $bad"; exit 1; fi
