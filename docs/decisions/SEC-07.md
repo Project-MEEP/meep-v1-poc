@@ -43,6 +43,7 @@ It also blocks commands that only mention a protected name in text, such as a pu
 - `--setting-sources user` is honoured by the pinned action (verified in its source). Whether the command-line tool still reads a project `.mcp.json`, `CLAUDE.md`, skills or agents from the checkout is not verified; `.mcp.json` and `.claude/` are under the tripwire.
 - Restoring an earlier head of a pull request's own branch after the label passes the review-path check, because that head's first run on the pull request predates the label. It needs write access. The owner accepts it ("123 accept", 2026-12-07); the move to the base commit's workflow, once sessions have their own identity, closes it.
 - A pull request whose workflow runs list no pull request (a fork, an odd head state) can never pass the review-path check: the read comes back empty, which fails closed.
+- Any account with triage or write access can add the label; the check does not read who added it. Today every such account is the owner's, which sessions share, so an actor check could not tell the owner from a session. One is added when a second collaborator or a session identity exists (owner: "Answer M-S6 accept", 2026-12-07).
 - Each label change re-runs the whole CI, including the AI review. That cost is accepted: protected-path changes are rare.
 - **Recorded exception:** on #123, which introduces the label rule and so flags itself, the orchestrator added the label at the owner's instruction ("you do it", 2026-12-06). Every later label is the owner's.
 

@@ -14,7 +14,11 @@
 # Restoring an earlier head of this pull request's own branch after the label passes, because that
 # head's first run on this pull request predates the label; it needs write access (owner decision
 # "123 accept", 2026-12-07). A pull request whose runs list no pull request (a fork, an odd head
-# state) can never pass: the run read comes back empty, which fails closed.
+# state) can never pass: the run read comes back empty, which fails closed. Any account with triage
+# or write access can add the label; the check reads no actor, because today every such account is
+# the owner's, which sessions share, so an actor check could not tell the owner from a session. Add
+# one when a second collaborator or a session identity exists (owner: "Answer M-S6 accept",
+# 2026-12-07).
 # Inputs (env): EVENT_NAME, BASE_SHA, HEAD_SHA, PR_NUMBER, REPO, GH_TOKEN.
 set -uo pipefail
 label="review-path-owner-approved"
