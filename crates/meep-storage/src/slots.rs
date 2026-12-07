@@ -135,15 +135,8 @@ pub fn create(
         ],
     };
     let bytes = encode(&slots)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
     let path = dir.join(SLOTS_FILE);
-    let mut file = match options.open(&path) {
+    let mut file = match owner_only_new_file().open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::StoreExists),
         Err(e) => return Err(io_failed(&e)),
@@ -249,7 +242,14 @@ pub(crate) fn replace(
     let bytes = encode(&slots)?;
     let path = dir.join(SLOTS_FILE);
     let staged = dir.join("store.keys.new");
-    let written = std::fs::File::create(&staged).and_then(|mut file| {
+    // A staged file left by a stopped rewrap is removed first, so the new one is made owner-only
+    // from its first byte, as `create` makes `store.keys`.
+    match std::fs::remove_file(&staged) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_failed(&e)),
+    }
+    let written = owner_only_new_file().open(&staged).and_then(|mut file| {
         file.write_all(&bytes)?;
         file.sync_all()
     });
@@ -258,6 +258,20 @@ pub(crate) fn replace(
         return Err(io_failed(&e));
     }
     std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))
+}
+
+/// Options for a new key-slot file: it must not exist yet, and on Unix it is made with mode 0600, so
+/// only the owner can read it from its first byte (FR-003). Windows has no mode bits; there the file
+/// takes the protection of the store folder, as `store.db` does.
+fn owner_only_new_file() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
@@ -458,5 +472,45 @@ mod tests {
             Err(Error::StoreKeyRejected)
         ));
         assert!(!dir.path().join("store.keys.new").exists());
+    }
+
+    /// FR-003: a rewrapped `store.keys` is owner-only, as the one `create` writes. Unix only: on
+    /// Windows there are no mode bits to check, and the file takes the store folder's protection.
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrapped_slot_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes(rand::random());
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let keychain = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(
+            dir.path(),
+            &store_id,
+            &data_key,
+            &keychain,
+            &recovery,
+            &clock(),
+        )
+        .unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.path().join(SLOTS_FILE)), 0o600, "create");
+
+        let fresh: [u8; 32] = rand::random();
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &fresh,
+            None,
+            &clock(),
+        )
+        .unwrap();
+
+        assert_eq!(mode(&dir.path().join(SLOTS_FILE)), 0o600, "replace");
     }
 }
