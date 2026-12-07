@@ -189,6 +189,9 @@ jobs:
     # SEC-07, owner decision D140-A: the review token lives in this environment, which only this job
     # names. No required reviewers (an Adapt, recorded in SEC-07): each use shows in the Deployments log.
     environment: ai-review
+    # SEC-07 (B3): only a pull request runs this job, so a branch push never deploys to the
+    # environment that holds the token. all-green accepts it as skipped on other events.
+    if: github.event_name == 'pull_request'
     # VZ-02 (a): first reviewer, Claude Code Action. Enforcing once AI_REVIEW_ENFORCE=true; report-only before.
     # Uses the pull_request event (not pull_request_target), so fork pull requests get no secrets and no write access.
     # The prompt is read from the BASE commit so a pull request cannot rewrite its own reviewer.
@@ -371,10 +374,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to pass
+        # SEC-07: ai-security-review runs only on pull requests (it names the ai-review environment),
+        # so on any other event its "skipped" counts; every other job must succeed on every event.
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "Job results: $RESULTS"
-          for r in $RESULTS; do
-            if [ "$r" != "success" ]; then echo "A job did not succeed."; exit 1; fi
-          done
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key)=\(.value.result)"'
+          bad=$(echo "$NEEDS" | jq -r --arg ev "$EVENT" 'to_entries[] | select(.value.result != "success") | select(($ev != "pull_request" and .key == "ai-security-review" and .value.result == "skipped") | not) | .key')
+          if [ -n "$bad" ]; then echo "A job did not succeed: $bad"; exit 1; fi
