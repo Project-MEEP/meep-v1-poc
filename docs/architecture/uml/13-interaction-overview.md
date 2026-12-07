@@ -8,15 +8,18 @@
 ```mermaid
 flowchart TB
     init(["start"])
-    refDirective["ref: draft X, directive, answers and prototype X<br/>(09-sequence.md steps 1-3)"]
-    refPrototype["ref: Prototype and dry run<br/>(09-sequence.md steps 4-8)"]
+    refDesign["ref: TPM wave design package, ORC feasibility, owner answers<br/>(09-sequence.md steps 1-6)"]
+    dFeas{"feasible within<br/>two rounds?"}
+    ownerDecides["Owner decides"]
+    refDirective["ref: draft X, directive, answers and prototype X<br/>(09-sequence.md steps 7-9)"]
+    refPrototype["ref: Prototype and dry run<br/>(09-sequence.md steps 10-14)"]
     d1{"re-check passes?"}
-    refA5["ref: TPM A5 pre-send check<br/>(09-sequence.md steps 9-11)"]
+    refA5["ref: TPM A5 pre-send check<br/>(09-sequence.md steps 15-17)"]
     dA5{"A5 clear?"}
-    refBuild["ref: start X, build and CI<br/>(09-sequence.md steps 12-15)"]
+    refBuild["ref: start X, build and CI<br/>(09-sequence.md steps 18-21)"]
     dCI{"all-green and<br/>CodeQL pass?"}
     dTree{"PR tree matches<br/>dry-run tree?"}
-    refReview["ref: ready and Codex review<br/>(09-sequence.md steps 16-22)"]
+    refReview["ref: ready and Codex review<br/>(09-sequence.md steps 22-28)"]
     d3{"finding?"}
     inv{"ORC investigates:<br/>a defect?"}
 
@@ -25,11 +28,14 @@ flowchart TB
         a1["ORC (or a fork): prototype addendum,<br/>dry run both sides"] --> a2["Builder: push fix"] --> a3["ORC: answer and<br/>resolve thread"]
     end
 
-    refAudit["ref: TPM Part B audit<br/>(09-sequence.md steps 23-25)"]
-    refMerge["ref: Merge go and merge<br/>(09-sequence.md steps 26-29)"]
+    refAudit["ref: TPM Part B audit<br/>(09-sequence.md steps 29-31)"]
+    refMerge["ref: Merge go and merge<br/>(09-sequence.md steps 32-35)"]
     fin(["end of cycle"])
 
-    init --> refDirective --> refPrototype --> d1
+    init --> refDesign --> dFeas
+    dFeas -- yes --> refDirective
+    dFeas -- "no, after two rounds" --> ownerDecides --> refDirective
+    refDirective --> refPrototype --> d1
     d1 -- no --> refPrototype
     d1 -- yes --> refA5 --> dA5
     dA5 -- "no, findings" --> refPrototype
@@ -45,7 +51,7 @@ flowchart TB
     d3 -- no --> refAudit --> refMerge --> fin
 ```
 
-**What to notice:** the TPM's two checks bracket the build: the A5 check before "start X", the audit before the merge go. Only one interaction, the addendum, can run more than once, and it always re-enters at the CI check, never at "Merge". The tree check runs only after a green CI, so neither outcome of the ORC's investigation can skip `all-green` (ENG-03). The owner gates three entries by name: "draft X", "prototype X" and "start X".
+**What to notice:** the TPM's design package opens the cycle, before any directive, and the TPM's two checks bracket the build: the A5 check before "start X", the audit before the merge go. Only one interaction, the addendum, can run more than once, and it always re-enters at the CI check, never at "Merge". The tree check runs only after a green CI, so neither outcome of the ORC's investigation can skip `all-green` (ENG-03). The owner gates three entries by name: "draft X", "prototype X" and "start X".
 
 ## Notes
 
