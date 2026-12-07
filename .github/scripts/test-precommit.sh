@@ -25,6 +25,12 @@ git -C "$tmp" add plus.txt
 (cd "$tmp" && sh "$hook" > /dev/null 2>&1) && { echo "FAIL: a key-shaped string on a line starting with ++ was not blocked"; fail=1; }
 git -C "$tmp" rm -q --cached plus.txt
 
+# Fix round 2 (Codex on #121): a staged file with a NUL byte (git calls it binary) is still read.
+printf 'bin\000ary %s\n' "$dummy" > "$tmp/zero-byte.dat"
+git -C "$tmp" add zero-byte.dat
+(cd "$tmp" && sh "$hook" > /dev/null 2>&1) && { echo "FAIL: a key-shaped string in a file with a NUL byte was not blocked"; fail=1; }
+git -C "$tmp" rm -q --cached zero-byte.dat
+
 printf 'nothing to see\n' > "$tmp/clean.txt"
 git -C "$tmp" add clean.txt
 (cd "$tmp" && sh "$hook" > /dev/null 2>&1) || { echo "FAIL: a clean change was blocked"; fail=1; }

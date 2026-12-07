@@ -2,7 +2,7 @@
 # extended regular expression per line). The hook blocks a command that matches any line. This
 # supplements removal (no credentials in an agent's shell); it is not the control. Reading one
 # variable by name in a shell ($X, $env:X) is out of scope (SEC-07, stated limit).
-(^|[;&|(]|&&|\|\|)[[:space:]]*(/usr/bin/|/bin/)?env[[:space:]]*($|[;&|)])
+(^|[;&|(]|&&|\|\|)[[:space:]]*(/usr/bin/|/bin/)?env([[:space:]]+-[^[:space:];&|)>]*)*[[:space:]]*($|[;&|)>])
 (^|[^A-Za-z0-9_-])printenv([[:space:]]|$|[;&|)])
 (^|[;&|(]|&&|\|\|)[[:space:]]*(set|export[[:space:]]+-p|declare[[:space:]]+-x|typeset[[:space:]]+-x)[[:space:]]*($|[;&|)])
 /proc/[^[:space:]]*/environ

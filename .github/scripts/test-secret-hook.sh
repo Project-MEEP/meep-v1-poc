@@ -49,6 +49,12 @@ expect block R19 'Get-Content Env:X'
 expect block R20 '[Environment]::GetEnvironmentVariable(\"X\")'
 expect block R21 'gh auth token'
 expect block R22 '/usr/bin/env'
+# Fix round 2 (Codex on #121): env with options and no command still prints the environment.
+expect block R25 'env -0'
+expect block R26 '/usr/bin/env --null'
+expect block R27 'env --'
+expect block R28 'env > f.txt'
+expect allow A9 'env RUST_LOG=debug cargo test'
 expect allow A7 'grep -rn data crates'
 
 # A8: a long command (a heredoc pull request body, 40 000 characters) is read in time.
@@ -95,5 +101,5 @@ if grep -qF '"matcher": "Bash|PowerShell"' .claude/settings.json && grep -qF 'de
   echo "FAIL: settings.json does not register the hook on Bash and PowerShell"; fail=1
 fi
 
-[ "$fail" = 0 ] && echo "secret hook: 24 blocked, 8 allowed, tables in sync"
+[ "$fail" = 0 ] && echo "secret hook: 28 blocked, 9 allowed, tables in sync"
 exit "$fail"
