@@ -2,11 +2,67 @@
 //! FR-041, FOUND-05). The foundation collects fragments; the features supply their own data,
 //! schema and part of the read-me.
 
+use crate::change_log::ChainHash;
 use crate::errors::Error;
-use crate::ids::RecordId;
+use crate::ids::{AccountId, RecordId};
 use crate::ports::{Envelope, Record, RecordStore};
 use serde_json::Value;
+use std::fmt;
 use time::OffsetDateTime;
+
+/// A `major.minor` version, of the backup format or of one fragment (FR-039, CHK042). A reader
+/// refuses a greater major and reads a greater minor, ignoring what it does not know. Written as
+/// `"major.minor"`; there is no patch number, which would mean nothing for a data format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FormatVersion {
+    pub major: u16,
+    pub minor: u16,
+}
+
+impl FormatVersion {
+    pub const fn new(major: u16, minor: u16) -> FormatVersion {
+        FormatVersion { major, minor }
+    }
+
+    /// Exactly two dot-separated decimal numbers, each `0` or starting with `1` to `9`, each at most
+    /// `u16::MAX`. Anything else (`"1"`, `"1.0.0"`, `"01.0"`, `"-1.0"`, `"1.x"`) is `None`.
+    pub fn parse(text: &str) -> Option<FormatVersion> {
+        let (major, minor) = text.split_once('.')?;
+        Some(FormatVersion {
+            major: number(major)?,
+            minor: number(minor)?,
+        })
+    }
+
+    /// Whether a reader of `self` may read data written as `other`: the same major, or an older
+    /// one (FR-039, CHK042).
+    pub fn can_read(self, other: FormatVersion) -> bool {
+        other.major <= self.major
+    }
+}
+
+fn number(part: &str) -> Option<u16> {
+    let digits_only = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let no_leading_zero = part == "0" || !part.starts_with('0');
+    if digits_only && no_leading_zero {
+        part.parse().ok()
+    } else {
+        None
+    }
+}
+
+impl fmt::Display for FormatVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// The change-log head at the snapshot's moment: the last entry's `seq` and full hash (FOUND-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogHead {
+    pub seq: u64,
+    pub hash: ChainHash,
+}
 
 /// One consistent, read-only view of the store taken at a single moment (FR-041).
 pub trait Snapshot {
@@ -16,6 +72,13 @@ pub trait Snapshot {
     fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope>;
 
     fn read(&self, id: RecordId) -> Result<Record, Error>;
+
+    /// The account ID a restore adopts (R9, FR-032), read in the same snapshot.
+    fn account_id(&self) -> AccountId;
+
+    /// The change-log head in the same snapshot (FOUND-10); `None` only when the log is empty,
+    /// which a real store never is.
+    fn log_head(&self) -> Option<LogHead>;
 }
 
 /// A problem found in imported data. The restore refusal lists every problem (FR-017). A problem
@@ -32,6 +95,14 @@ pub struct Problem {
 pub trait BackupFragment {
     /// Stable id, for example `names`.
     fn fragment_id(&self) -> &str;
+
+    /// The version of this fragment's data, kept in the manifest (CHK042).
+    fn fragment_version(&self) -> FormatVersion;
+
+    /// How many records `data` holds, counted the feature's way, so the count can be checked
+    /// again from data read back (FR-043) or restored (FR-017); `None` when `data` is not in this
+    /// fragment's shape.
+    fn record_count(&self, data: &Value) -> Option<u64>;
 
     /// The feature's data, read from one snapshot.
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error>;
