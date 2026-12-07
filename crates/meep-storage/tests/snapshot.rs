@@ -20,7 +20,8 @@ use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
 use rusqlite::params;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 
 const NOTES: &str = "Alpha.Meep.Personal.Notes.Sample";
 const CONTENT: &[u8] = b"Synthetic record content, used only by these tests.";
@@ -199,8 +200,9 @@ fn the_snapshot_reads_as_the_record_store_reads() {
     }
 }
 
-/// Revision 1 item 1: saves on another thread complete while snapshots are being opened and
-/// closed; opening one never holds the write mutex over the key setup.
+/// Revision 1 item 1, load check: saves on another thread complete while snapshots are opened
+/// and closed. The discriminating proof is the unit test
+/// `a_save_completes_while_the_snapshot_open_step_is_held` in `src/snapshot.rs`.
 #[test]
 fn saves_complete_while_snapshots_are_opened() {
     let dir = tempfile::tempdir().unwrap();
@@ -219,8 +221,9 @@ fn saves_complete_while_snapshots_are_opened() {
     assert_eq!(f.records.list(None).len(), 20);
 }
 
-/// Revision 1 items 2 and 8 (test 7): while another thread saves and deletes, the snapshot's ids,
-/// head and contents stay what they were when it was taken.
+/// Revision 1 items 2 and 8 (test 7; review S2): while another thread saves and deletes, the
+/// snapshot's ids, head and contents stay what they were when it was taken. Both threads start
+/// together at a barrier, and the reader keeps checking until the writer is done.
 #[test]
 fn the_snapshot_holds_still_under_concurrent_saves_and_deletes() {
     let dir = tempfile::tempdir().unwrap();
@@ -230,23 +233,52 @@ fn the_snapshot_holds_still_under_concurrent_saves_and_deletes() {
     let ids: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
     let head = snapshot.log_head();
     let first = snapshot.read(kept.id).unwrap();
+    let start = Barrier::new(2);
+    let done = AtomicBool::new(false);
+    let mut checks = 0;
     std::thread::scope(|s| {
         s.spawn(|| {
+            start.wait();
             for _ in 0..20 {
                 let extra = save(&f.records, b"Churn.");
                 f.records.delete(extra.id, vec![]).unwrap();
             }
             f.records.delete(kept.id, vec![]).unwrap();
+            done.store(true, Ordering::SeqCst);
         });
-        for _ in 0..20 {
+        start.wait();
+        loop {
+            let finished = done.load(Ordering::SeqCst);
             let now: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
             assert_eq!(now, ids);
             assert_eq!(snapshot.log_head(), head);
             assert_eq!(snapshot.read(kept.id).unwrap(), first);
+            checks += 1;
+            if finished {
+                break;
+            }
         }
     });
+    assert!(checks >= 1);
     assert_eq!(f.records.read(kept.id), Err(Error::NotFound));
+    assert!(f.records.snapshot().unwrap().log_head().unwrap().seq > head.unwrap().seq);
     assert_eq!(snapshot.read(kept.id).unwrap(), first);
+}
+
+/// Review N2: a log head that does not name the last row is refused as every write refuses it,
+/// with `ChainBroken` (D66-A).
+#[test]
+fn a_head_that_does_not_name_the_last_row_is_chain_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    save(&f.records, CONTENT);
+    support::keyed(dir.path(), &f.data_key)
+        .execute_batch("UPDATE change_log_head SET seq = seq - 1 WHERE id = 1")
+        .unwrap();
+    assert!(matches!(
+        f.records.snapshot(),
+        Err(Error::ChainBroken { .. })
+    ));
 }
 
 /// Revision 1 item 8 (test 8): a record deleted after the snapshot is still listed and still reads

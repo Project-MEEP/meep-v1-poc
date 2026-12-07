@@ -120,11 +120,80 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use crate::keys::DataKey;
+    use crate::records::snapshot_hook;
     use crate::records::{Access, Records};
     use crate::sql;
     use crate::store::Store;
+    use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::ports::{Provenance, RecordStore};
     use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const NOTES: &str = "Alpha.Meep.Personal.Notes.Sample";
+
+    fn records_in(dir: &std::path::Path) -> Records {
+        let clock = Arc::new(FixedClock::new(
+            parse_rfc3339("2026-12-07T15:00:00Z").unwrap(),
+        ));
+        let data_key = DataKey::from_bytes(rand::random());
+        let store = Store::create(dir, &data_key.db_key().unwrap(), clock.as_ref()).unwrap();
+        let records = Records::new(
+            store,
+            data_key.record_wrap_subkey().unwrap(),
+            clock,
+            Access::ReadWrite,
+        )
+        .unwrap()
+        .with_snapshot_source(dir, data_key.db_key().unwrap());
+        records
+            .register_address(Address::parse(NOTES).unwrap())
+            .unwrap();
+        records
+    }
+
+    /// Revision 1 item 1 (review S1): the snapshot's open step holds no lock. The open is paused
+    /// after the connection is made and before the lock; a save on another thread must complete
+    /// inside that window. Were the open inside the write mutex, the save would wait for the
+    /// pause to end and the 5-second window would fail the test.
+    #[test]
+    fn a_save_completes_while_the_snapshot_open_step_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records_in(dir.path());
+        let records = &records;
+        let (opened_tx, opened_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let snapshot = s.spawn(move || {
+                snapshot_hook::set_after_open(move || {
+                    opened_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                });
+                records.snapshot().map(|_| ())
+            });
+            opened_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let (done_tx, done_rx) = mpsc::channel();
+            s.spawn(move || {
+                let saved = records.save(
+                    NOTES,
+                    b"Saved in the window.".to_vec(),
+                    Provenance::Entered,
+                    vec![],
+                );
+                // The receiver is gone only when the test already failed on its timeout.
+                let _ = done_tx.send(saved.is_ok());
+            });
+            let saved = done_rx.recv_timeout(Duration::from_secs(5));
+            go_tx.send(()).unwrap();
+            assert_eq!(
+                saved,
+                Ok(true),
+                "the save completed while the open step was held"
+            );
+            assert!(snapshot.join().unwrap().is_ok());
+        });
+    }
 
     /// The snapshot's own connection, opened by `Store::open_read_only`, refuses every write (T092;
     /// 7b2a test 6, revision 1 item 10). The public API has no write at all.

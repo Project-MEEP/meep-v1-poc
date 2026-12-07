@@ -399,6 +399,11 @@ impl Records {
             .as_ref()
             .ok_or(Error::StoreFailed { cause: Cause::None })?;
         let store = Store::open_read_only(&source.dir, &source.key)?;
+        #[cfg(test)]
+        snapshot_hook::after_open();
+        // If `BEGIN` or the head read fails, `store` is dropped here and its connection closes,
+        // ending any read transaction; `snapshot_closed` does not run. That is harmless: a
+        // checkpoint owed meanwhile is retried by the next write (D56-A). (Revision 1 review, N3.)
         let (head, as_of) = {
             let _writes = self.store()?;
             sql::execute_batch(store.conn(), "BEGIN").map_err(|e| store_failed(&e))?;
@@ -1191,4 +1196,28 @@ fn fixed<const N: usize>(bytes: Option<Vec<u8>>) -> Option<[u8; N]> {
 
 fn poisoned() -> Error {
     Error::StoreFailed { cause: Cause::None }
+}
+
+/// A pause point between the snapshot's open and its lock, for the unit test that proves the open
+/// holds no lock (Revision 1 item 1; review S1). Test builds only, set per thread.
+#[cfg(test)]
+pub(crate) mod snapshot_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_OPEN: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    /// Run `f` on this thread after the next snapshot's connection is open, before the lock.
+    pub(crate) fn set_after_open(f: impl FnMut() + 'static) {
+        AFTER_OPEN.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn after_open() {
+        AFTER_OPEN.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
 }
