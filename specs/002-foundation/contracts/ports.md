@@ -40,6 +40,18 @@ Features add entries only by passing `events` to `save`, `update` and `delete` (
 
 Features never receive a record key, the store key or the recovery key. There is no operation that returns key material (FR-025, principle 15). Unlock methods and their wrapped copies of the data key (FOUND-12) are foundation-internal; no port exposes them, and v1.0 offers no way to add or replace one.
 
+## BackupLedger (foundation-internal)
+
+The record of owner backups. `meep-backup` reaches the store only through it, so the backup crate never depends on storage. Features do not call it (FOUND-08).
+
+| Operation | Behavior | Fails with |
+|---|---|---|
+| `record_backup(as_of, record_count)` | In one transaction, sets the store's last successful backup time to `as_of` and appends `backup_made` with `AsOf` and `RecordCount` (owner decision D97-A). Returns the `seq` of that entry | `StoreReadOnly`; `StoreFailed` (both writes roll back) |
+| `changed_after(snapshot_seq, own)` | Whether the change log holds an entry after `snapshot_seq` other than `own`, the seq `record_backup` returned. With `own` none, because recording failed (D98-A), every later entry counts (FR-042, SC-016) | `StoreFailed` |
+| `last_successful_backup()` | The last successful backup time, or none before the first one (FR-044). Stored text that does not read is an error, never none | `StoreFailed` |
+
+"Changed after" is decided by `seq`, never by clock time, so a clock that steps back cannot hide a later change.
+
 ## BackupFragment (contributed by each feature)
 
 | Member | Behavior |

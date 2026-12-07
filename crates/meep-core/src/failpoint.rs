@@ -70,6 +70,33 @@ mod active {
             .remove(name);
     }
 
+    /// A failpoint armed for one in-process test, removed when this is dropped (WDP-7b revision
+    /// 3). It holds a process-wide lock, so in-process failpoint tests run one at a time. Take one
+    /// guard per test: the lock is not re-entrant, and a second `armed` call on the same thread
+    /// deadlocks. A test that arms a failpoint lives in its own test file, so no other test in
+    /// its binary can hit the armed name.
+    pub struct Armed {
+        name: String,
+        _serial: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            remove(&self.name);
+        }
+    }
+
+    pub fn armed(name: &str, action: Action) -> Armed {
+        static ARM_LOCK: Mutex<()> = Mutex::new(());
+        // ERR-01: poison is ignored here only because this holds plain test data; storage never does this.
+        let serial = ARM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        set(name, action);
+        Armed {
+            name: name.to_string(),
+            _serial: serial,
+        }
+    }
+
     /// Arm the failpoints named in `MEEP_FAILPOINTS` (used by crash-test child processes).
     pub fn configure_from_env() -> Result<(), String> {
         if let Ok(spec) = std::env::var(FAILPOINTS_ENV) {
@@ -99,7 +126,7 @@ mod active {
 }
 
 #[cfg(any(test, feature = "failpoints"))]
-pub use active::{configure_from_env, hit, remove, set};
+pub use active::{Armed, armed, configure_from_env, hit, remove, set};
 
 /// Without the `failpoints` feature a failpoint does nothing and the call is optimized away.
 #[cfg(not(any(test, feature = "failpoints")))]

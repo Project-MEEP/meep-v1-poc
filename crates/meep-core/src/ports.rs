@@ -186,3 +186,21 @@ pub trait KeyCustody {
     /// Destroy the record's key. Only `delete` and restore call it (FR-010).
     fn destroy_record_key(&self, record: RecordId) -> Result<(), Error>;
 }
+
+/// The record of owner backups (T091, FR-042, FR-044; owner decisions D97-A, D98-A). The
+/// foundation's own port: features do not call it. `meep-backup` reaches the store only through
+/// it, so the backup crate never depends on storage (clean code A1).
+pub trait BackupLedger {
+    /// In one transaction, set the store's last successful backup time to `as_of` and append
+    /// `backup_made` with `AsOf` and `RecordCount` (D97-A). Returns the `seq` of that entry, so
+    /// "changed after" can leave the ledger's own entry out (FR-042).
+    fn record_backup(&self, as_of: OffsetDateTime, record_count: u32) -> Result<u64, Error>;
+
+    /// Whether the change log holds an entry after `snapshot_seq` other than `own` (FR-042,
+    /// SC-016). `own` is the seq `record_backup` returned, or `None` when recording failed
+    /// (D98-A): then every later entry counts.
+    fn changed_after(&self, snapshot_seq: u64, own: Option<u64>) -> Result<bool, Error>;
+
+    /// The last successful backup time, or `None` before the first one (FR-044).
+    fn last_successful_backup(&self) -> Result<Option<OffsetDateTime>, Error>;
+}
