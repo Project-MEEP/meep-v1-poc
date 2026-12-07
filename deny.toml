@@ -36,6 +36,16 @@ deny = [
   { crate = "curl" },
   { crate = "surf" },
 ]
+# FR-027, T156: Meep's local web server needs no HTTP client, so the client side of hyper and
+# hyper-util is denied too, whichever crate turns it on. Syntax of cargo-deny 0.22.2, the version
+# cargo-deny-action v2.1.5 runs.
+[[bans.features]]
+crate = "hyper"
+deny = ["client"]
+
+[[bans.features]]
+crate = "hyper-util"
+deny = ["client", "client-legacy", "client-pool", "client-proxy", "client-proxy-system"]
 
 [sources]
 unknown-registry = "deny"

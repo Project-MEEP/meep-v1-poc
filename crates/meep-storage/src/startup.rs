@@ -392,7 +392,10 @@ fn open(
     // FR-004: a fresh key on this computer, so the next start needs no typing. The store is
     // already open; if this fails the owner keeps working and is asked again next time. The key
     // is stored first and the slot rewrapped only after that, so a keychain that cannot take the
-    // key leaves the slot as it was, and the key it already holds still opens the store (D27-A).
+    // key leaves the slot as it was, and a key it already holds still opens the store (D27-A).
+    // If the key is stored but the slot cannot be rewrapped, the stored key has replaced any
+    // earlier one and opens no slot, so the next start asks for the recovery key, which still
+    // opens the store; nothing is lost (`recovery_keeps_slot.rs`).
     let fresh = KeychainKey::from_bytes(rand::random());
     let keychain_key_stored = key_store
         .set(&store_id, &fresh)
