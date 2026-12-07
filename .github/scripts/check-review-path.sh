@@ -39,9 +39,12 @@ if [ "${EVENT_NAME:-pull_request}" != "pull_request" ]; then
 fi
 
 [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] || fail "no base or head commit"
-changed=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA") || fail "git diff failed"
-
-hits=$(printf '%s\n' "$changed" | grep -E "$pattern" || true)
+# NUL-delimited names (-z): Git does not quote them, so a name with non-ASCII characters or a line
+# break is matched as it is (Codex on #123: a quoted ".github/..." name escaped the pattern).
+names=$(mktemp) || fail "no temporary file"
+trap 'rm -f "$names"' EXIT
+git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" > "$names" || fail "git diff failed"
+hits=$(grep -zE "$pattern" "$names" | tr '\0' '\n' || true)
 if [ -z "$hits" ]; then
   summary "review path: unchanged."; exit 0
 fi

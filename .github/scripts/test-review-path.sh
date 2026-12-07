@@ -59,6 +59,8 @@ case_ fail F3 'echo "{}" > .mcp.json'
 case_ fail F4 'echo x >> .github/CODEOWNERS'
 case_ fail F5 'mkdir -p scripts && git mv .claude/hooks/h.sh scripts/h.sh'
 case_ fail F6 "$W" documentation
+# F13: a protected name Git would quote (non-ASCII) is still matched (Codex on #123).
+case_ fail F13 'printf "x\n" > .github/workflows/$(printf "\303\251").yml'
 case_ pass P1 "$W" "$L" 2026-12-07T10:00:00Z 2026-12-07T09:00:00Z
 # The label before the head commit reached this pull request, whatever date the commit carries.
 case_ fail F7 "$W" "$L" 2026-12-07T08:00:00Z 2026-12-07T09:00:00Z
