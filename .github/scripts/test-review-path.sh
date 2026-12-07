@@ -19,7 +19,7 @@ case "$*" in *"${STUB_FAIL:-no-read-fails}"*) exit 1 ;; esac
 case "$*" in
   */labels*) printf '%s\n' "${STUB_LABELS:-}" ;;
   */events*) [ -n "${STUB_LABELED_AT:-}" ] && printf '%s\n' "$STUB_LABELED_AT" ;;
-  */check-suites*) [ -n "${STUB_SEEN_AT:-}" ] && printf '%s\n' "$STUB_SEEN_AT" ;;
+  */actions/runs*) [ -n "${STUB_SEEN_AT:-}" ] && printf '%s\n' "$STUB_SEEN_AT" ;;
 esac
 exit 0
 STUB
@@ -60,17 +60,34 @@ case_ fail F4 'echo x >> .github/CODEOWNERS'
 case_ fail F5 'mkdir -p scripts && git mv .claude/hooks/h.sh scripts/h.sh'
 case_ fail F6 "$W" documentation
 case_ pass P1 "$W" "$L" 2026-12-07T10:00:00Z 2026-12-07T09:00:00Z
-# The label before GitHub saw the head commit, whatever date the commit itself carries.
+# The label before the head commit reached this pull request, whatever date the commit carries.
 case_ fail F7 "$W" "$L" 2026-12-07T08:00:00Z 2026-12-07T09:00:00Z
-# Fail-closed reads: no labeled event, no check suite, a read that errors.
+# Fail-closed reads: no labeled event, no workflow run of this pull request, a read that errors.
 # F9: an empty label time must fail, not read as midnight today (head seen long before today).
 case_ fail F9 "$W" "$L" "" 2020-01-01T00:00:00Z
 case_ fail F10 "$W" "$L" 2026-12-07T10:00:00Z ""
 case_ fail F11 "$W" "$L" 2026-12-07T10:00:00Z 2026-12-07T09:00:00Z /events
-case_ fail F12 "$W" "$L" 2026-12-07T10:00:00Z 2026-12-07T09:00:00Z /check-suites
+case_ fail F12 "$W" "$L" 2026-12-07T10:00:00Z 2026-12-07T09:00:00Z /actions/runs
 case_ pass P2 'echo x >> .github/workflows/ci.yml' "" "" "" "" push
 out=$(cd "$r" && PATH="$tmp/bin:$PATH" EVENT_NAME=pull_request BASE_SHA= HEAD_SHA= bash "$check" 2>&1); rc=$?
 if [ "$rc" = 1 ]; then failed=$((failed + 1)); else echo "FAIL: F8 a missing base commit did not fail (exit $rc)"; fail=1; fi
+
+# The two jq filters themselves, on saved samples of GitHub's responses (the stub above skips them).
+# jq is on CI's runners; a developer machine without it skips this part, and CI fails without it.
+samples=.github/scripts/review-path-samples
+filter() { bash "$check" --filters "$2" | awk -F'\t' -v k="$1" '$1 == k {print $2}'; }
+if command -v jq > /dev/null; then
+  got=$(jq -r "$(filter labeled 1)" "$samples/events.json" | sort | tail -1)
+  [ "$got" = "2026-12-07T10:00:00Z" ] || { echo "FAIL: J1 the labeled filter gave '$got', not the latest labeled event of the label"; fail=1; }
+  got=$(jq -r "$(filter runs 1)" "$samples/runs.json" | sort | head -1)
+  [ "$got" = "2026-12-07T09:00:00Z" ] || { echo "FAIL: J2 the runs filter gave '$got', not this pull request's first run (an earlier run on another branch must not count)"; fail=1; }
+  got=$(jq -r "$(filter runs 3)" "$samples/runs.json")
+  [ -z "$got" ] || { echo "FAIL: J3 the runs filter found runs for a pull request that has none"; fail=1; }
+elif [ -n "${CI:-}" ]; then
+  echo "FAIL: jq is required in CI for the filter tests"; fail=1
+else
+  echo "note: jq is not installed here; the filter tests J1 to J3 run in CI"
+fi
 
 grep -qE '^    environment: ai-review$' "$wf" || { echo "FAIL: the ai-security-review job does not name the ai-review environment"; fail=1; }
 [ "$(grep -cE '^    environment:' "$wf")" = 1 ] || { echo "FAIL: not exactly one job names an environment"; fail=1; }
