@@ -1,0 +1,96 @@
+//! The last-backup message and the as-of time text (spec 002 FR-044, T144's 7b half; owner
+//! decision D99-A; WDP-7b findings F7 and F14, revisions 1 to 3). Synthetic values only.
+
+// ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use meep_backup::last_backup_message;
+use meep_backup::time_text::{on_screen, read_me};
+use meep_core::clock::{FixedClock, parse_rfc3339};
+use meep_core::messages::{MessageId, OwnerMessage};
+use meep_core::ports::BackupLedger;
+use meep_core::testing::FakeStore;
+use std::sync::Arc;
+use time::{Month, OffsetDateTime, UtcOffset};
+
+fn at(s: &str) -> OffsetDateTime {
+    parse_rfc3339(s).unwrap()
+}
+
+fn hours(h: i8) -> UtcOffset {
+    UtcOffset::from_hms(h, 0, 0).unwrap()
+}
+
+/// -05:00 from April to October and -06:00 otherwise.
+fn two_seasons(t: OffsetDateTime) -> UtcOffset {
+    if matches!(
+        t.month(),
+        Month::April
+            | Month::May
+            | Month::June
+            | Month::July
+            | Month::August
+            | Month::September
+            | Month::October
+    ) {
+        hours(-5)
+    } else {
+        hours(-6)
+    }
+}
+
+#[test]
+fn on_screen_is_local_time_only() {
+    assert_eq!(
+        on_screen(at("2026-12-06T14:30:00Z"), hours(-6)),
+        "6 December 2026, 08:30"
+    );
+}
+
+#[test]
+fn the_read_me_adds_the_offset_and_the_utc_time() {
+    assert_eq!(
+        read_me(at("2026-12-06T14:30:00Z"), hours(-6)),
+        "6 December 2026, 08:30 (UTC-06:00); 14:30 UTC"
+    );
+}
+
+#[test]
+fn a_utc_fallback_is_written_plainly() {
+    assert_eq!(
+        read_me(at("2026-12-06T14:30:00Z"), UtcOffset::UTC),
+        "6 December 2026, 14:30 (UTC); 14:30 UTC"
+    );
+}
+
+#[test]
+fn before_the_first_backup_the_message_is_none() {
+    let clock = Arc::new(FixedClock::new(at("2026-12-07T14:00:00Z")));
+    let store = FakeStore::new(clock.clone());
+    assert_eq!(
+        last_backup_message(&store, clock.as_ref()).unwrap(),
+        OwnerMessage {
+            id: MessageId::LastSuccessfulBackupNone,
+            args: vec![]
+        }
+    );
+}
+
+/// A July backup shown while the clock reads December keeps July's offset (S4): the offset is
+/// taken at `as_of`, not now.
+#[test]
+fn after_a_backup_the_message_carries_its_local_time_at_that_instant() {
+    let clock = Arc::new(FixedClock::with_zone(
+        at("2026-12-07T15:00:00Z"),
+        two_seasons,
+    ));
+    let store = FakeStore::new(clock.clone());
+    store.record_backup(at("2026-07-06T14:30:00Z"), 0).unwrap();
+    assert_eq!(
+        last_backup_message(&store, clock.as_ref()).unwrap(),
+        OwnerMessage {
+            id: MessageId::LastSuccessfulBackup,
+            args: vec![("time", "6 July 2026, 09:30".to_string())]
+        }
+    );
+}
