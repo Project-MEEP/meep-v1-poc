@@ -38,8 +38,8 @@ use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{
-    Actor, ApplyError, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody, LogEntryView,
-    Outcome, Provenance, Record, RecordStore,
+    Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
+    LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
@@ -870,6 +870,74 @@ impl RecordStore for Records {
             error,
         })
     }
+}
+
+const SET_LAST_BACKUP: &str = "UPDATE store_header SET last_successful_backup_at = ?1 WHERE id = 1";
+/// An entry after the snapshot other than the ledger's own; with `?2` NULL every later entry
+/// counts, because `seq IS NOT NULL` is true for every row (D98-A).
+const CHANGED_AFTER: &str =
+    "SELECT EXISTS (SELECT 1 FROM change_log WHERE seq > ?1 AND seq IS NOT ?2)";
+
+impl BackupLedger for Records {
+    /// The header time and `backup_made` in one transaction (D97-A). The failpoint sits after
+    /// both writes and before the commit, so the crash and failure tests can prove that both
+    /// roll back together (D98-A, T086).
+    fn record_backup(&self, as_of: OffsetDateTime, record_count: u32) -> Result<u64, Error> {
+        self.writable()?;
+        let kind = EventKind::new("backup_made");
+        let details = vec![
+            DetailValue::AsOf(as_of),
+            DetailValue::RecordCount(record_count),
+        ];
+        self.registry()?.check_details(&kind, &details)?;
+        let now = self.now();
+        self.transact(false, |tx| {
+            sql::execute(
+                tx,
+                SET_LAST_BACKUP,
+                [stamp(as_of.to_offset(UtcOffset::UTC))?],
+            )
+            .map_err(|e| store_failed(&e))?;
+            let entry = log_store::append(
+                tx,
+                NewEntry {
+                    ts: now,
+                    record_alias: None,
+                    actor: Actor::Owner,
+                    outcome: Outcome::Ok,
+                    kind,
+                    details,
+                },
+            )?;
+            shred::failpoint("ledger.record_backup.before_commit")?;
+            Ok(entry.entry().seq)
+        })
+    }
+
+    fn changed_after(&self, snapshot_seq: u64, own: Option<u64>) -> Result<bool, Error> {
+        let after = seq_param(snapshot_seq)?;
+        let own = own.map(seq_param).transpose()?;
+        let mut store = self.store()?;
+        sql::query_row(store.conn_mut(), CHANGED_AFTER, params![after, own], |r| {
+            r.get(0)
+        })
+        .map_err(|e| store_failed(&e))
+    }
+
+    /// The header's stored time. Text that does not read as RFC 3339 is `StoreFailed`, never a
+    /// silent "no backup yet" (WDP-7b revision 2, S2).
+    fn last_successful_backup(&self) -> Result<Option<OffsetDateTime>, Error> {
+        let header = self.store()?.header()?;
+        header
+            .last_successful_backup_at
+            .map(|text| parse_rfc3339(&text).map_err(|_| Error::StoreFailed { cause: Cause::None }))
+            .transpose()
+    }
+}
+
+/// A log `seq` as SQLite's signed integer, never by `as` (WDP-7b revision 1, N6).
+fn seq_param(seq: u64) -> Result<i64, Error> {
+    i64::try_from(seq).map_err(|_| Error::StoreFailed { cause: Cause::None })
 }
 
 impl KeyCustody for Records {

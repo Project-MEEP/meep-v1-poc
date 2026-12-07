@@ -16,8 +16,8 @@ use crate::errors::Error;
 use crate::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Snapshot};
 use crate::ids::{AccountId, RecordId};
 use crate::ports::{
-    Actor, ApplyError, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog, KeyCustody,
-    LogEntryView, Outcome, Provenance, Record, RecordStore,
+    Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
+    KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -42,6 +42,7 @@ struct State {
     registry: Registry,
     log: Vec<LogEntryView>,
     read_only: bool,
+    last_backup: Option<OffsetDateTime>,
 }
 
 /// One in-memory store implementing `RecordStore`, `ChangeLog`, `FoundationLog` and
@@ -62,6 +63,7 @@ impl FakeStore {
                 registry: Registry::new(),
                 log: Vec::new(),
                 read_only: false,
+                last_backup: None,
             }),
         }
     }
@@ -147,7 +149,7 @@ impl State {
         alias: Option<&str>,
         kind: &str,
         details: Vec<DetailValue>,
-    ) {
+    ) -> u64 {
         let seq = self.log.len() as u64;
         self.log.push(LogEntryView {
             seq,
@@ -158,6 +160,7 @@ impl State {
             kind: EventKind::new(kind),
             details,
         });
+        seq
     }
 
     fn push_events(&mut self, now: OffsetDateTime, alias: &str, events: Vec<Event>) {
@@ -354,6 +357,39 @@ impl ChangeLog for FakeStore {
             .filter(|e| range.contains(&e.seq))
             .cloned()
             .collect()
+    }
+}
+
+/// The same seq rules as the store (WDP-7b revision 1, N6): `backup_made` is a real log entry
+/// with the next dense seq, and "changed after" leaves only the ledger's own entry out.
+impl BackupLedger for FakeStore {
+    fn record_backup(&self, as_of: OffsetDateTime, record_count: u32) -> Result<u64, Error> {
+        let mut state = self.lock();
+        if state.read_only {
+            return Err(Error::StoreReadOnly);
+        }
+        let kind = EventKind::new("backup_made");
+        let details = vec![
+            DetailValue::AsOf(as_of),
+            DetailValue::RecordCount(record_count),
+        ];
+        state.registry.check_details(&kind, &details)?;
+        let now = self.clock.now().to_offset(UtcOffset::UTC);
+        let seq = state.push(now, None, kind.as_str(), details);
+        state.last_backup = Some(as_of);
+        Ok(seq)
+    }
+
+    fn changed_after(&self, snapshot_seq: u64, own: Option<u64>) -> Result<bool, Error> {
+        Ok(self
+            .lock()
+            .log
+            .iter()
+            .any(|e| e.seq > snapshot_seq && Some(e.seq) != own))
+    }
+
+    fn last_successful_backup(&self) -> Result<Option<OffsetDateTime>, Error> {
+        Ok(self.lock().last_backup)
     }
 }
 

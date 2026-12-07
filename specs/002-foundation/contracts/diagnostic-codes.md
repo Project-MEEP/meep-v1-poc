@@ -35,4 +35,6 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-BACKUP-DAMAGED` | `BackupDamaged` | A backup file is damaged or incomplete: no readable manifest, or a manifest member that does not read as this version writes it (D91-B) | `restore-backup-damaged` |
 | `E-BACKUP-BUILD-REFUSED` | `BackupBuildRefused` | A backup could not be assembled: a duplicate, reserved or malformed fragment ID, data a fragment's own count cannot read, or a snapshot with no change log (programmer error) | `internal-error` |
 
+Not an `Error` variant: `E-CLOCK-NO-LOCAL-OFFSET` is reported once per process when the local offset cannot be determined and times are shown in UTC (D99-A; `meep_core::clock`). It is code only; until the diagnostic log exists, it is dropped.
+
 Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-01 item 1), followed by a repository path and line, or `<dep>` for a panic outside the repository.

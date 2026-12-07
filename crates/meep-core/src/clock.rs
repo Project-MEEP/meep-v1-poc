@@ -1,13 +1,52 @@
 //! Injectable clock (PLAN-24): UTC time, RFC 3339 text, and a fixed clock for tests.
 //! Used for store_header.created_at, records.created_at, records.updated_at and change_log.ts.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use time::error::IndeterminateOffset;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 /// A source of the current time. Production code takes a `&dyn Clock` so tests can control it.
 pub trait Clock: Send + Sync {
     fn now(&self) -> OffsetDateTime;
+
+    /// The local offset in force at `t` (owner decision D99-A; WDP-7b revisions 1 to 3). It is
+    /// taken at the instant shown, never today's, so a summer time shown in winter keeps its
+    /// summer offset. Required, so no clock can fall silently to UTC.
+    fn offset_at(&self, t: OffsetDateTime) -> UtcOffset;
+}
+
+/// The diagnostic code when the local offset cannot be determined (contracts/diagnostic-codes.md).
+pub const CLOCK_NO_LOCAL_OFFSET: &str = "E-CLOCK-NO-LOCAL-OFFSET";
+
+static OFFSET_ONCE: OnceLock<()> = OnceLock::new();
+static OFFSET_SINK: OnceLock<fn(&'static str)> = OnceLock::new();
+
+/// Where `SystemClock` reports a local offset it could not determine, once per process. Set at
+/// start-up; the first call wins. Until the diagnostic log exists (the LOG wave), no sink is set
+/// and the code is dropped silently; the UTC fallback applies either way (LOG-01: code only).
+pub fn set_diagnostic_sink(f: fn(&'static str)) {
+    // A second call is ignored by design: the first sink set stays.
+    let _ = OFFSET_SINK.set(f);
+}
+
+/// The offset to use: the platform's, or UTC when it cannot tell. The `time` crate refuses the
+/// local offset in a multi-threaded Unix process, so the fallback is normal there. The failure
+/// goes to `sink` only the first time `once` is set.
+pub(crate) fn resolve(
+    res: Result<UtcOffset, IndeterminateOffset>,
+    once: &OnceLock<()>,
+    sink: &mut dyn FnMut(&'static str),
+) -> UtcOffset {
+    match res {
+        Ok(offset) => offset,
+        Err(_) => {
+            if once.set(()).is_ok() {
+                sink(CLOCK_NO_LOCAL_OFFSET);
+            }
+            UtcOffset::UTC
+        }
+    }
 }
 
 /// RFC 3339 text in UTC with a `Z` suffix, whatever offset the value carries.
@@ -26,26 +65,51 @@ impl Clock for SystemClock {
     fn now(&self) -> OffsetDateTime {
         OffsetDateTime::now_utc()
     }
+
+    fn offset_at(&self, t: OffsetDateTime) -> UtcOffset {
+        resolve(UtcOffset::local_offset_at(t), &OFFSET_ONCE, &mut |code| {
+            if let Some(sink) = OFFSET_SINK.get() {
+                sink(code)
+            }
+        })
+    }
 }
 
-/// A clock that holds one time until told otherwise, including backwards (quickstart 28).
-pub struct FixedClock(Mutex<OffsetDateTime>);
+/// A clock that holds one time until told otherwise, including backwards (quickstart 28), with a
+/// zone rule that gives the offset in force at any instant (UTC unless set).
+pub struct FixedClock {
+    now: Mutex<OffsetDateTime>,
+    zone: fn(OffsetDateTime) -> UtcOffset,
+}
 
 impl FixedClock {
     pub fn new(t: OffsetDateTime) -> Self {
-        Self(Mutex::new(t))
+        Self::with_zone(t, |_| UtcOffset::UTC)
+    }
+
+    /// A fixed clock whose local offset at each instant comes from `zone`, for example a rule
+    /// with one offset in summer and another in winter (WDP-7b revision 2, S4).
+    pub fn with_zone(t: OffsetDateTime, zone: fn(OffsetDateTime) -> UtcOffset) -> Self {
+        Self {
+            now: Mutex::new(t),
+            zone,
+        }
     }
 
     pub fn set(&self, t: OffsetDateTime) {
         // ERR-01: poison is ignored here only because this holds plain test data; storage never does this.
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = t;
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = t;
     }
 }
 
 impl Clock for FixedClock {
     fn now(&self) -> OffsetDateTime {
         // ERR-01: poison is ignored here only because this holds plain test data; storage never does this.
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn offset_at(&self, t: OffsetDateTime) -> UtcOffset {
+        (self.zone)(t)
     }
 }
 
@@ -107,5 +171,62 @@ mod tests {
         let fixed = FixedClock::new(at("2026-11-21T04:07:03Z"));
         let dynamic: &dyn Clock = &fixed;
         assert_eq!(dynamic.now(), at("2026-11-21T04:07:03Z"));
+    }
+
+    /// -05:00 from April to October and -06:00 otherwise, a summer and a winter offset.
+    fn two_seasons(t: OffsetDateTime) -> UtcOffset {
+        use time::Month;
+        use time::macros::offset;
+        if matches!(
+            t.month(),
+            Month::April
+                | Month::May
+                | Month::June
+                | Month::July
+                | Month::August
+                | Month::September
+                | Month::October
+        ) {
+            offset!(-5)
+        } else {
+            offset!(-6)
+        }
+    }
+
+    #[test]
+    fn a_fixed_clock_is_utc_unless_given_a_zone() {
+        let clock = FixedClock::new(at("2026-07-01T12:00:00Z"));
+        assert_eq!(clock.offset_at(clock.now()), UtcOffset::UTC);
+    }
+
+    /// The offset is the one in force at the instant shown, not today's (WDP-7b revision 1, S4).
+    #[test]
+    fn a_summer_time_shown_in_winter_keeps_its_summer_offset() {
+        let clock = FixedClock::with_zone(at("2026-12-07T15:00:00Z"), two_seasons);
+        let july = at("2026-07-06T14:30:00Z");
+        assert_eq!(clock.offset_at(july), time::macros::offset!(-5));
+        assert_eq!(clock.offset_at(clock.now()), time::macros::offset!(-6));
+    }
+
+    #[test]
+    fn a_known_offset_is_used_and_nothing_is_reported() {
+        let once = OnceLock::new();
+        let mut calls = 0;
+        let offset = resolve(Ok(time::macros::offset!(-6)), &once, &mut |_| calls += 1);
+        assert_eq!(offset, time::macros::offset!(-6));
+        assert_eq!(calls, 0);
+    }
+
+    /// An unknown local offset falls back to UTC and is reported once per process, not on every
+    /// call (WDP-7b revision 2, item 2).
+    #[test]
+    fn an_unknown_offset_falls_back_to_utc_and_is_reported_once() {
+        let once = OnceLock::new();
+        let mut codes = Vec::new();
+        for _ in 0..2 {
+            let offset = resolve(Err(IndeterminateOffset), &once, &mut |c| codes.push(c));
+            assert_eq!(offset, UtcOffset::UTC);
+        }
+        assert_eq!(codes, vec![CLOCK_NO_LOCAL_OFFSET]);
     }
 }
