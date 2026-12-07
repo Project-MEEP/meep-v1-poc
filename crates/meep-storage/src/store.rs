@@ -18,7 +18,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// File names (data-model.md).
-const STORE_FILE: &str = "store.db";
+pub(crate) const STORE_FILE: &str = "store.db";
 const STORE_WAL_FILE: &str = "store.db-wal";
 const STORE_SHM_FILE: &str = "store.db-shm";
 
