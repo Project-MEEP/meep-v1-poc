@@ -29,11 +29,14 @@ if [ "${PLAN_RUN:-}" != "true" ]; then
 fi
 [ "${ACTION_OUTCOME:-}" = "success" ] || not_run "the review action did not complete (${ACTION_OUTCOME:-unknown})"
 command -v jq > /dev/null || { summary "FAIL: jq missing"; exit 1; }
-if ! printf '%s' "${STRUCTURED_OUTPUT:-}" | jq -e '.findings | type == "array"' > /dev/null 2>&1; then
+# Every finding must be an object with a known severity; anything else is not a review result.
+valid='(.findings | type == "array") and (.findings | all(.[]; type == "object" and (.severity | IN("critical","high","medium","low","info"))))'
+if ! printf '%s' "${STRUCTURED_OUTPUT:-}" | jq -e "$valid" > /dev/null 2>&1; then
   not_run "the review returned no valid structured result"
 fi
-blocking=$(printf '%s' "$STRUCTURED_OUTPUT" | jq -r '[.findings[] | select(.severity=="high" or .severity=="critical")] | length')
-total=$(printf '%s' "$STRUCTURED_OUTPUT" | jq -r '.findings | length')
+blocking=$(printf '%s' "$STRUCTURED_OUTPUT" | jq -r '[.findings[] | select(.severity=="high" or .severity=="critical")] | length' 2>/dev/null)
+total=$(printf '%s' "$STRUCTURED_OUTPUT" | jq -r '.findings | length' 2>/dev/null)
+case "$blocking:$total" in *[!0-9:]*|:*|*:) not_run "the review's finding counts could not be read" ;; esac
 summary "AI security review: $total finding(s), $blocking at high or critical."
 printf '%s' "$STRUCTURED_OUTPUT" | jq -r '.findings[] | "- [\(.severity)] \(.file): \(.summary)"' | while IFS= read -r l; do summary "$l"; done
 [ "$blocking" -gt 0 ] && findings_fail "$blocking finding(s) at high or critical."

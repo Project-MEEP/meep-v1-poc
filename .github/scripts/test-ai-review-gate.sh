@@ -29,6 +29,14 @@ case_ fail N3 true "review required" failure "" false false
 case_ fail N4 true "review required" success "" false false
 case_ fail N5 true "review required" success "not json" false false
 case_ fail N6 false "" skipped "" false false
+case_ fail N7 true "review required" cancelled "" false false
+case_ fail N8 true "review required" skipped "" false false
+case_ fail N9 true "review required" success '{}' false false
+case_ fail N10 true "review required" success '{"findings":null}' false false
+case_ fail N11 true "review required" success '{"findings":["x"]}' true false
+case_ fail N12 true "review required" success '{"findings":[{"severity":"urgent","file":"a","summary":"b"}]}' true false
+case_ fail N13 false "$tok" skipped "" false ""
+case_ fail N14 true "review required" failure "" true false
 # A review that ran: findings are report-only until enforced.
 case_ pass R1 true "review required" success "$clean" false false
 case_ pass R2 true "review required" success "$high" false false
