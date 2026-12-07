@@ -13,7 +13,7 @@
 mod support;
 
 use meep_core::clock::parse_rfc3339;
-use meep_core::errors::{Cause, Error};
+use meep_core::errors::Error;
 use meep_core::failpoint::{self, Action};
 use meep_core::ports::BackupLedger;
 use meep_storage::keys::DataKey;
@@ -42,10 +42,10 @@ fn a_failed_record_rolls_back_both_writes_and_leaves_no_gap() {
             "ledger.record_backup.before_commit",
             Action::Error(std::io::ErrorKind::Other),
         );
-        assert_eq!(
+        assert!(matches!(
             records.record_backup(as_of, 1),
-            Err(Error::StoreFailed { cause: Cause::None })
-        );
+            Err(Error::StoreFailed { .. })
+        ));
     }
 
     assert_eq!(records.last_successful_backup().unwrap(), None);

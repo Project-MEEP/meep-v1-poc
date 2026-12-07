@@ -7,6 +7,7 @@
 use meep_backup::last_backup_message;
 use meep_backup::time_text::{on_screen, read_me};
 use meep_core::clock::{FixedClock, parse_rfc3339};
+use meep_core::errors::{Cause, Error};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::BackupLedger;
 use meep_core::testing::FakeStore;
@@ -93,4 +94,55 @@ fn after_a_backup_the_message_carries_its_local_time_at_that_instant() {
             args: vec![("time", "6 July 2026, 09:30".to_string())]
         }
     );
+}
+
+/// A ledger whose store read fails, to prove the error reaches the caller (review F1).
+struct FailingLedger;
+
+impl BackupLedger for FailingLedger {
+    fn record_backup(&self, _: OffsetDateTime, _: u32) -> Result<u64, Error> {
+        Err(Error::StoreFailed { cause: Cause::None })
+    }
+    fn changed_after(&self, _: u64, _: Option<u64>) -> Result<bool, Error> {
+        Err(Error::StoreFailed { cause: Cause::None })
+    }
+    fn last_successful_backup(&self) -> Result<Option<OffsetDateTime>, Error> {
+        Err(Error::StoreFailed { cause: Cause::None })
+    }
+}
+
+/// A store that cannot say when the last backup was is an error, never a silent "none" (R2).
+#[test]
+fn a_failed_read_is_an_error_not_none() {
+    let clock = FixedClock::new(at("2026-12-07T14:00:00Z"));
+    assert_eq!(
+        last_backup_message(&FailingLedger, &clock),
+        Err(Error::StoreFailed { cause: Cause::None })
+    );
+}
+
+/// A half-hour offset (review F5).
+#[test]
+fn a_half_hour_offset_is_written_with_its_minutes() {
+    let half = UtcOffset::from_hms(-3, -30, 0).unwrap();
+    assert_eq!(
+        read_me(at("2026-12-06T14:30:00Z"), half),
+        "6 December 2026, 11:00 (UTC-03:30); 14:30 UTC"
+    );
+}
+
+/// The local date can be a day before the UTC date (review F5).
+#[test]
+fn the_local_date_is_used_when_it_differs_from_the_utc_date() {
+    assert_eq!(
+        on_screen(at("2026-12-07T02:00:00Z"), hours(-6)),
+        "6 December 2026, 20:00"
+    );
+}
+
+/// The code the clock reports is the one the contract lists (review F6).
+#[test]
+fn the_clock_code_is_registered() {
+    let codes = include_str!("../../../specs/002-foundation/contracts/diagnostic-codes.md");
+    assert!(codes.contains(&format!("`{}`", meep_core::clock::CLOCK_NO_LOCAL_OFFSET)));
 }

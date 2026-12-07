@@ -149,7 +149,7 @@ impl State {
         alias: Option<&str>,
         kind: &str,
         details: Vec<DetailValue>,
-    ) {
+    ) -> u64 {
         let seq = self.log.len() as u64;
         self.log.push(LogEntryView {
             seq,
@@ -160,6 +160,7 @@ impl State {
             kind: EventKind::new(kind),
             details,
         });
+        seq
     }
 
     fn push_events(&mut self, now: OffsetDateTime, alias: &str, events: Vec<Event>) {
@@ -374,9 +375,9 @@ impl BackupLedger for FakeStore {
         ];
         state.registry.check_details(&kind, &details)?;
         let now = self.clock.now().to_offset(UtcOffset::UTC);
-        state.push(now, None, kind.as_str(), details);
+        let seq = state.push(now, None, kind.as_str(), details);
         state.last_backup = Some(as_of);
-        Ok(state.log.len() as u64 - 1)
+        Ok(seq)
     }
 
     fn changed_after(&self, snapshot_seq: u64, own: Option<u64>) -> Result<bool, Error> {

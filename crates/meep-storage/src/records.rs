@@ -909,8 +909,7 @@ impl BackupLedger for Records {
                     details,
                 },
             )?;
-            meep_core::failpoint!("ledger.record_backup.before_commit")
-                .map_err(|_| Error::StoreFailed { cause: Cause::None })?;
+            shred::failpoint("ledger.record_backup.before_commit")?;
             Ok(entry.entry().seq)
         })
     }
