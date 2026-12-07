@@ -74,6 +74,7 @@ This SOP covers both: how to **write** directives an agent will execute reliably
 | Notes indented under file content | Notes outside the EXACT block | Indented lines become content (Fluent continuation case) |
 | "open the PR ready for review" | "Open as a draft and stop when `all-green` passes. Don't mark it ready; the orchestrator does (ENG-05 item 2, CLAUDE.md rule 11)" | A directive must not contradict the repo's standing rules, or itself (2323-CT said both) |
 | "report review findings, don't fix" | "Fix a review finding only if it is under 20 lines and has a test; otherwise answer the thread and stop (CLAUDE.md rule 11)" | Rule 11 requires every review thread fixed or answered before merge |
+| Lines for the PR body that state an outcome ("closes the findings", "the review is satisfied") | Lines that describe the change only; results come from the checks themselves | The AI reviewer reads the PR text, so a prescribed verdict can steer it (Codex P1 on #117) |
 
 ### A4. Acceptance checks
 
@@ -85,6 +86,8 @@ Write checks the auditor can run without judgment:
 - Something is absent: `if grep -rq 'PoisonError::into_inner' crates/meep-storage; then exit 1; fi`
 
 Never assert absence with `!` (`! grep ...`). Under `set -e`, bash ignores the failure of a negated command, so that line can never stop the script (PL-65).
+
+Under `set -o pipefail`, test a pipeline for a match with `grep … > /dev/null`, never `grep -q`: `-q` exits at the first match, the command feeding it fails with SIGPIPE, and the pipeline reads as failed.
 
 Put the checks in the directive under **Accept when**. The orchestrator copies them into the PR body with their results.
 
@@ -188,3 +191,5 @@ File: `docs/reviews/Meep-Review-Conformance-<scope>_<date>_<HHMM>-CT.md`, contai
 | An audit cited a green `ai-security-review` job; the review had not run (2026-12-06, #106) | Context | B2 step 2 evidence rule |
 | `! grep` absence checks could never fail under `set -e` (addendum 2114-CT) | Directive | A4 `if grep …; then exit 1; fi` |
 | A directive both told the builder to mark the PR ready and not to (2323-CT) | Directive | A3 row, ENG-05 item 2 wording |
+| A directive prescribed PR-body lines claiming review findings closed; the AI reviewer reads PR text (2026-12-07, #117) | Directive | A3 row, outcome claims |
+| `grep -q` in a pipeline under `set -o pipefail` read as no match: grep closed the pipe early and the producer failed with SIGPIPE, so a merge script waited for an hour (2026-12-07, #121) | Context | A4: under pipefail, match into `/dev/null` instead of `grep -q` |
