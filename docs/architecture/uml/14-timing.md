@@ -27,16 +27,19 @@ gantt
     Merged                    :milestone, p5, 2026-01-02 06:30, 0h
 
     section Owner
+    Answers package questions :milestone, ow, 2026-01-01 17:00, 0h
     Says draft X              :milestone, o0, 2026-01-01 17:30, 0h
     Answers and prototype X   :milestone, o1, 2026-01-01 18:00, 0h
     Says start X              :milestone, o3, 2026-01-01 20:00, 0h
     Gives merge go            :milestone, o2, 2026-01-02 00:15, 0h
 
     section TPM
+    Writes design package     :tw, 2026-01-01 15:00, 90m
     A5 pre-send check         :t0, 2026-01-01 19:00, 45m
     Part B audit              :t1, 2026-01-01 23:45, 15m
 
     section ORC
+    Feasibility check         :rf, 2026-01-01 16:30, 30m
     Drafts directive          :r0, 2026-01-01 17:30, 30m
     Prototype and re-check    :r1, 2026-01-01 18:00, 1h
     Watches CI and review     :r2, 2026-01-01 20:00, 2026-01-02 00:15
@@ -49,7 +52,8 @@ gantt
 
 - Work on branches and draft PRs goes on inside the window (ENG-04 item 1); only `main` is closed.
 - The merge is pinned to the head SHA (`gh pr merge --match-head-commit`). If a push lands while the PR is held, the head moves and the pinned merge is refused, so the change cannot slip in under an earlier go. One exception (ENG-05 item 4 as amended 2026-12-06, D114-A): GitHub merging `main` into the branch with no conflict keeps the go when the PR's patch-id is unchanged, every check passes with no open code-scanning alert, the AI review gate shows a review that ran or a stated skip, and it is outside the window.
-- The TPM's A5 check runs between the ORC's prototype and the owner's "start X"; its audit runs after the review is clean and before the go.
+- The TPM's wave design package comes first (15:00), the ORC checks its feasibility, and the owner answers its questions before "draft X" (STD-02 section 2).
+- The TPM's A5 check, including item 12 "Design match", runs between the ORC's prototype and the owner's "start X"; its audit runs after the review is clean and before the go.
 
 ## What Mermaid loses
 

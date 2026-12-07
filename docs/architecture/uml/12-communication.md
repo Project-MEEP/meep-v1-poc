@@ -16,8 +16,8 @@ flowchart LR
     TPM["TPM reviewer"]
     PL[("Process log")]
 
-    ORC -- "2: directive with questions<br/>15: merge request with head SHA and audit result" --> Owner
-    Owner -- "1: draft X<br/>3: answers and prototype X<br/>7: start X<br/>16: per-PR merge go" --> ORC
+    ORC -- "0.3: the package's D-questions<br/>2: directive with questions<br/>15: merge request with head SHA and audit result" --> Owner
+    Owner -- "0.4: answers, package confirmed<br/>1: draft X<br/>3: answers and prototype X<br/>7: start X<br/>16: per-PR merge go" --> ORC
     ORC -- "4: prototype EXACT text<br/>11.1*: prototype addendum, when a fork is used" --> Fork
     Fork -- "5: dry-run tree and evidence" --> ORC
     ORC -- "6: re-check (PL-46)<br/>8: directive file<br/>11.2*: addendum directive" --> Builder
@@ -27,9 +27,9 @@ flowchart LR
     GH -- "10.2: review request (VZ-02)" --> Codex
     Codex -- "11*: finding" --> GH
     ORC -- "18: PL-NN lesson" --> PL
-    ORC -- "6.1: A5 request<br/>12: audit request" --> TPM
+    ORC -- "0.2*: feasibility findings, at most two rounds<br/>6.1: A5 request<br/>12: audit request" --> TPM
     TPM -- "13: replay commits, read CI and the AI review gate line" --> GH
-    TPM -- "6.2: clear or findings<br/>14: audit result (docs PR)" --> ORC
+    TPM -- "0.1: wave design package<br/>6.2: clear or findings, design match included<br/>14: audit result (docs PR)" --> ORC
     TPM -- "18.1: lessons and retrospectives" --> PL
 ```
 
@@ -43,7 +43,8 @@ flowchart LR
 - Message 10.1 carries the guard `[all-green]`: the tree check and the ready mark happen only after a green CI (ENG-03).
 - Message 7 ("start X") is the build gate: no builder starts without it.
 - Message 17 happens only outside 00:00 to 06:00 CT (ENG-04, D35).
-- Messages 6.1 and 6.2 are the A5 pre-send check, after the ORC's own re-check and before "start X". Messages 12 to 14 are the Part B audit, after the last review thread and before the merge request (STD-02). The numbering follows `09-sequence.md` diagram 1 in order, not its step numbers.
+- Messages 0.1 to 0.4 are the design-first stage (STD-02 section 2): the TPM's wave design package, the ORC's feasibility findings (repeated at most twice, then the owner decides), and the owner's answers. They come before "draft X".
+- Messages 6.1 and 6.2 are the A5 pre-send check, including item 12, "Design match", run after the ORC's own re-check and before "start X". Messages 12 to 14 are the Part B audit, after the last review thread and before the merge request (STD-02). The numbering follows `09-sequence.md` diagram 1 in order, not its step numbers.
 
 ## What Mermaid loses
 

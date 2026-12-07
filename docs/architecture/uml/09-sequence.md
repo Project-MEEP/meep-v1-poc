@@ -18,6 +18,14 @@ sequenceDiagram
     participant GH as GitHub PR and CI
     participant Codex as Codex reviewer
 
+    TPM->>TPM: Write the wave design package: scope, requirements trace, design, tests, D-questions
+    TPM->>ORC: Wave design package for the feasibility check
+    loop at most two rounds, then the owner decides
+        ORC-->>TPM: Feasibility findings
+        TPM->>TPM: Revise the package
+    end
+    ORC->>Owner: The package's D-questions, with recommendations
+    Owner-->>ORC: Answers by decision ID: the package is confirmed
     Owner->>ORC: "draft X"
     ORC->>Owner: Directive draft with owner questions and recommendations
     Owner-->>ORC: Answers by decision ID and "prototype X", for example D63-A, prototype T070
@@ -27,7 +35,7 @@ sequenceDiagram
     Fork-->>ORC: Dry-run tree and evidence
     ORC->>ORC: Re-check the prototype (PL-46)
     ORC->>TPM: A5 pre-send check request with the dry-run tree
-    TPM->>TPM: Replay the patches, run both sides and the accept block on the real base
+    TPM->>TPM: Replay the patches, run both sides and the accept block on the real base, and match the directive to its design package (A5 item 12)
     TPM-->>ORC: Clear, or findings by line, back to the ORC as drafter (A5)
     Owner->>ORC: "start X", for example D62-A, one PR, start 4d2
     ORC->>Builder: Directive file
@@ -56,9 +64,9 @@ sequenceDiagram
     ORC->>ORC: Record lessons as PL-NN
 ```
 
-**What to notice:** the owner opens each stage by name (steps 1, 3, 12 and 27), the builder never talks to the owner or to Codex directly, and the dry-run tree is the yardstick the PR is checked against (step 16). The TPM checks the order before it is sent (steps 9 to 11) and the build before it merges (steps 23 to 25). It never checks a directive it drafted itself (STD-02 section 2).
+**What to notice:** the owner opens each stage by name (steps 6, 7, 9, 18 and 33), the builder never talks to the owner or to Codex directly, and the dry-run tree is the yardstick the PR is checked against (step 16). The TPM checks the order before it is sent (steps 9 to 11) and the build before it merges (steps 23 to 25). It never checks a directive it drafted itself (STD-02 section 2).
 
-Answers and a gate often come in one message (step 3). The ORC prototypes an addendum in its own scratch worktree or in a fork; addenda 1507-CT and 1950-CT were done by the ORC itself.
+Answers and a gate often come in one message (step 9). The ORC prototypes an addendum in its own scratch worktree or in a fork; addenda 1507-CT and 1950-CT were done by the ORC itself.
 
 ## 2. The MEEP system: saving one record
 

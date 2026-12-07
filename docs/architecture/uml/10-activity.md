@@ -8,6 +8,8 @@
 ```mermaid
 swimlane-beta TB
   subgraph owner [Owner]
+    answerWdp[Answer the design package questions by decision ID]
+    ownerDecides[Decide when feasibility is still open after two rounds]
     start([Owner says draft X])
     answer[Answer questions by decision ID]
     gateProto[Authorize prototype, says prototype X]
@@ -15,6 +17,7 @@ swimlane-beta TB
     go[Give per-PR merge go]
   end
   subgraph orc [ORC orchestrator]
+    feas{Feasible? At most two rounds}
     draft[Draft STD-02 directive with owner questions]
     recheck{Prototype re-check passes? PL-46}
     tree{PR tree equals dry-run tree?}
@@ -32,7 +35,9 @@ swimlane-beta TB
     dry[Two-sided dry run, fail-closed accept block, PL-61 PL-63 PL-64 walks]
   end
   subgraph tpm [TPM reviewer]
-    a5{A5 pre-send check clear?}
+    wdp([TPM writes the wave design package])
+    revise[Revise the package]
+    a5{A5 pre-send check clear, design match included?}
     audit[Part B audit: replay commits, re-run accept, read the AI review gate line]
   end
   subgraph builder [Builder session]
@@ -44,6 +49,10 @@ swimlane-beta TB
     review{Codex finding?}
   end
 
+  wdp --> feas
+  feas -->|no, round 1| revise --> feas
+  feas -->|no, after round 2| ownerDecides --> answerWdp
+  feas -->|yes| answerWdp --> start
   start --> draft --> answer --> gateProto --> proto --> dry --> recheck
   recheck -->|no| proto
   recheck -->|yes| a5
@@ -62,7 +71,7 @@ swimlane-beta TB
   window -->|yes| merge --> log --> done
 ```
 
-**What to notice:** every loop back goes through the builder and then through CI again, so no change reaches the merge without a fresh `all-green`; and the owner's lane gates each stage: draft, prototype, build start and merge. The TPM's lane sits at the two gates the ORC does not judge alone: the order before the build starts (A5) and the build before the go (Part B audit, STD-02).
+**What to notice:** the flow starts with the TPM's wave design package, not with "draft X"; the ORC checks it for at most two rounds before the owner decides. After that, every loop back goes through the builder and then through CI again, so no change reaches the merge without a fresh `all-green`; and the owner's lane gates each stage: draft, prototype, build start and merge. The TPM's lane sits at the two gates the ORC does not judge alone: the order before the build starts (A5) and the build before the go (Part B audit, STD-02).
 
 An update-only re-merge after the go (ENG-05 item 4) is left out; `11-state-machine.md` draws it.
 
