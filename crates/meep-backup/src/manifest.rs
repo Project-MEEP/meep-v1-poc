@@ -125,18 +125,23 @@ pub fn check_fragment_versions(
 }
 
 /// The manifest of a whole archive, read with `read_manifest`. An archive that does not open as a
-/// zip, or has no `manifest.json`, is damaged. Checking every entry against its recorded size and
+/// zip, has no `manifest.json`, or has one over `MANIFEST_LIMIT`, is damaged. Checking every entry against its recorded size and
 /// SHA-256 is the writer's verification (7b, T084) and the restore's first step (7c, T097).
 pub fn read_archive_manifest(archive: &[u8]) -> Result<Manifest, Error> {
     let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|_| Error::BackupDamaged)?;
     let entry = zip
         .by_name("manifest.json")
         .map_err(|_| Error::BackupDamaged)?;
+    // Read one byte past the limit, so an entry over it is refused whole rather than parsed from
+    // a prefix that happens to be valid JSON (Codex P2 on #119).
     let mut bytes = Vec::new();
     entry
-        .take(MANIFEST_LIMIT)
+        .take(MANIFEST_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| Error::BackupDamaged)?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MANIFEST_LIMIT) {
+        return Err(Error::BackupDamaged);
+    }
     read_manifest(&bytes)
 }
 
