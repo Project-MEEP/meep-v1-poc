@@ -251,6 +251,7 @@ jobs:
           ACTION_OUTCOME: ${{ steps.claude.outcome }}
           STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
           AI_REVIEW_ENFORCE: ${{ vars.AI_REVIEW_ENFORCE }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
 
   review-path:
     name: review-path
@@ -266,6 +267,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: bash .github/scripts/test-review-path.sh
+      - run: bash .github/scripts/test-ai-review-gate.sh
       - run: bash .github/scripts/check-review-path.sh
         env:
           EVENT_NAME: ${{ github.event_name }}
