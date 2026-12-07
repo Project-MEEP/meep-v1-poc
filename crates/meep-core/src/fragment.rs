@@ -79,6 +79,10 @@ pub trait Snapshot {
     /// The change-log head in the same snapshot (FOUND-10); `None` only when the log is empty,
     /// which a real store never is.
     fn log_head(&self) -> Option<LogHead>;
+
+    /// How many records the snapshot could not read and so left out of `list` (owner decisions
+    /// D51-C, D54-A). The writer decides what a non-zero count means for a backup (D145).
+    fn left_out(&self) -> u64;
 }
 
 /// A problem found in imported data. The restore refusal lists every problem (FR-017). A problem

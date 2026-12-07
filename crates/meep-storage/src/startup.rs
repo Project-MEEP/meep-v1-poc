@@ -35,7 +35,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Present only while a first run is being made (owner decision D26).
@@ -68,6 +68,8 @@ pub enum Recovery<'a> {
 pub struct OpenStore {
     store: Store,
     record_wrap: Subkey,
+    dir: PathBuf,
+    db_key: DbKey,
     lock: StoreLock,
     health: Health,
 }
@@ -84,10 +86,17 @@ enum Health {
 }
 
 impl OpenStore {
-    fn new(store: Store, data_key: &DataKey, lock: StoreLock) -> Result<OpenStore, Error> {
+    fn new(
+        store: Store,
+        dir: &Path,
+        data_key: &DataKey,
+        lock: StoreLock,
+    ) -> Result<OpenStore, Error> {
         Ok(OpenStore {
             store,
             record_wrap: data_key.record_wrap_subkey()?,
+            dir: dir.to_path_buf(),
+            db_key: data_key.db_key()?,
             lock,
             health: Health::Sound,
         })
@@ -128,6 +137,7 @@ impl OpenStore {
             Health::HistoryBroken { .. } | Health::Unreadable => Access::ReadOnly,
         };
         Records::with_lock(self.store, self.record_wrap, clock, access, Some(self.lock))
+            .map(|records| records.with_snapshot_source(&self.dir, self.db_key))
     }
 }
 
@@ -289,7 +299,7 @@ fn create(
         // treats this run as unfinished (D26).
         remove_durably(dir, &marker).map(|()| store)
     });
-    match made.and_then(|store| OpenStore::new(store, &data_key, lock)) {
+    match made.and_then(|store| OpenStore::new(store, dir, &data_key, lock)) {
         Ok(open) => Ok(Started::Created { open, recovery_key }),
         Err(e) => {
             undo(dir, key_store, entry.as_ref());
@@ -432,7 +442,7 @@ fn checked_open(
         drop(store);
         store = open_checked(dir, data_key, store_id, Store::open)?;
     }
-    let mut open = OpenStore::new(store, data_key, lock).map_err(Refusal::Failed)?;
+    let mut open = OpenStore::new(store, dir, data_key, lock).map_err(Refusal::Failed)?;
     open.health = health;
     Ok(open)
 }

@@ -25,8 +25,9 @@ use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
 use crate::shred;
+use crate::snapshot::StoreSnapshot;
 use crate::sql;
-use crate::store::Store;
+use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use meep_core::address::Address;
@@ -44,6 +45,7 @@ use meep_core::ports::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use subtle::ConstantTimeEq;
@@ -321,7 +323,15 @@ pub struct Records {
     left_out: AtomicU64,
     checkpoint_owed: AtomicBool,
     checkpoints_failed: AtomicU64,
+    snapshot_source: Option<SnapshotSource>,
     _lock: Option<StoreLock>,
+}
+
+/// What `Records::snapshot` needs to open its own read-only connection: the store folder and the
+/// database key (WDP-7b, 7b2a addendum). The key is already in the process for the session.
+struct SnapshotSource {
+    dir: PathBuf,
+    key: DbKey,
 }
 
 impl Records {
@@ -357,10 +367,62 @@ impl Records {
             // owes a checkpoint (D56-A) and tries it as it opens, without waiting (D71-A, FR-041).
             checkpoint_owed: AtomicBool::new(access == Access::ReadWrite),
             checkpoints_failed: AtomicU64::new(0),
+            snapshot_source: None,
             _lock: lock,
         };
         records.settle(records.store()?.conn_mut());
         Ok(records)
+    }
+
+    /// The same record store, able to take snapshots of the store in `dir` opened with `key`
+    /// (T092). Start-up gives every record store this; one made without it refuses `snapshot`.
+    pub fn with_snapshot_source(mut self, dir: &Path, key: DbKey) -> Records {
+        self.snapshot_source = Some(SnapshotSource {
+            dir: dir.to_path_buf(),
+            key,
+        });
+        self
+    }
+
+    /// One consistent, read-only view of the store at one moment (T092; FR-041, FOUND-10; WDP-7b
+    /// 7b2a, revision 1). Its own read-only connection is opened first, with no lock held, so
+    /// the key setup and proof reads never hold up a save (item 1). Then, under the write mutex,
+    /// the read transaction begins, the log head is its first read, which pins the transaction's
+    /// view under WAL (item 2), and the clock gives `as_of`; no commit falls between them. Every
+    /// later read uses that connection and that transaction until the snapshot is dropped. The
+    /// account ID is the record store's own, fixed for the store (item 12). `left_out` is counted
+    /// once, here, over every row (item 6). A record store made without a snapshot source refuses
+    /// with `StoreFailed`.
+    pub fn snapshot(&self) -> Result<StoreSnapshot<'_>, Error> {
+        let source = self
+            .snapshot_source
+            .as_ref()
+            .ok_or(Error::StoreFailed { cause: Cause::None })?;
+        let store = Store::open_read_only(&source.dir, &source.key)?;
+        let (head, as_of) = {
+            let _writes = self.store()?;
+            sql::execute_batch(store.conn(), "BEGIN").map_err(|e| store_failed(&e))?;
+            (log_store::head(store.conn())?, self.now())
+        };
+        let left_out = AtomicU64::new(0);
+        list_in(self.account_id, store.conn(), None, &left_out);
+        Ok(StoreSnapshot::new(
+            self,
+            &self.wrap_subkey,
+            self.account_id,
+            store,
+            as_of,
+            head,
+            left_out.into_inner(),
+        ))
+    }
+
+    /// A snapshot has closed: retry an owed checkpoint once, without waiting, as before each write
+    /// (D56-A, D101-A), so a record deleted while the snapshot held the log open is folded in now.
+    pub(crate) fn snapshot_closed(&self) {
+        if let Ok(store) = self.store() {
+            self.settle(store.conn());
+        }
     }
 
     /// Declare an address a feature owns (FOUND-13).
@@ -661,17 +723,7 @@ impl Records {
 
     /// The envelope of a row, or `None` when any field is not what the store writes (D51-C).
     fn envelope(&self, id: RecordId, row: &EnvelopeRow) -> Option<Envelope> {
-        if row.authority != AUTHORITY {
-            return None;
-        }
-        Some(Envelope {
-            id,
-            account_id: self.account_id,
-            address: Address::parse(&row.address).ok()?,
-            provenance: Provenance::from_stored(&row.provenance)?,
-            created_at: parse_rfc3339(&row.created_at).ok()?,
-            updated_at: parse_rfc3339(&row.updated_at).ok()?,
-        })
+        envelope_of(self.account_id, id, row)
     }
 
     /// Record `id`'s alias: `NotFound` when there is no record, `Unreadable { id }` when the stored
@@ -709,36 +761,7 @@ impl Records {
     /// Record `id`'s row as stored: `NotFound` when there is none, `Unreadable { id }` when it is
     /// not what the store writes.
     fn stored(&self, conn: &Connection, id: RecordId) -> Result<Stored, Error> {
-        let row = sql::query_row(conn, SELECT_RECORD, [id.to_string()], |r| {
-            Ok(StoredRow {
-                alias: r.get(0)?,
-                envelope: EnvelopeRow::read(r)?,
-                content_ct: r.get(6)?,
-                content_nonce: r.get(7)?,
-                wrapped_key: r.get(8)?,
-                wrap_nonce: r.get(9)?,
-            })
-        })
-        .optional()
-        .map_err(|e| store_failed(&e))?
-        .ok_or(Error::NotFound)?;
-        let unreadable = || Error::Unreadable { id };
-        let envelope = self.envelope(id, &row.envelope).ok_or_else(unreadable)?;
-        let alias = Alias::from_stored(&row.alias).ok_or_else(unreadable)?;
-        let wrapped = WrappedRecordKey {
-            wrapped_key: fixed(row.wrapped_key).ok_or_else(unreadable)?,
-            wrap_nonce: fixed(row.wrap_nonce).ok_or_else(unreadable)?,
-        };
-        let sealed = SealedContent {
-            content_ct: row.content_ct,
-            content_nonce: fixed(Some(row.content_nonce)).ok_or_else(unreadable)?,
-        };
-        Ok(Stored {
-            alias,
-            envelope,
-            wrapped,
-            sealed,
-        })
+        stored_in(self.account_id, conn, id)
     }
 }
 
@@ -792,41 +815,24 @@ impl RecordStore for Records {
     }
 
     fn read(&self, id: RecordId) -> Result<Record, Error> {
-        let mut store = self.store()?;
-        let stored = self.stored(store.conn_mut(), id)?;
-        let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
-        let content = open_content(&key, &id, &stored.envelope.address, &stored.sealed)?;
-        Ok(Record {
-            envelope: stored.envelope,
-            content,
-        })
+        let store = self.store()?;
+        read_in(&self.wrap_subkey, self.account_id, store.conn(), id)
     }
 
     /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an
     /// envelope is left out, and a store that cannot be queried lists nothing; each is counted
     /// (`left_out`, D51-C, D54-A).
     fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope> {
-        let Ok(mut store) = self.store() else {
+        let Ok(store) = self.store() else {
             self.count_left_out();
             return Vec::new();
         };
-        let rows = sql::query_rows(store.conn_mut(), SELECT_ENVELOPES, [], |r| {
-            Ok((r.get::<_, String>(0)?, EnvelopeRow::read(r)?))
-        });
-        let Ok(rows) = rows else {
-            self.count_left_out();
-            return Vec::new();
-        };
-        let mut envelopes = Vec::with_capacity(rows.len());
-        for (id, row) in &rows {
-            match id.parse().ok().and_then(|id| self.envelope(id, row)) {
-                Some(envelope) => envelopes.push(envelope),
-                None => self.count_left_out(),
-            }
-        }
-        envelopes.retain(|e| address_prefix.is_none_or(|p| e.address.has_prefix(p)));
-        envelopes.sort_by_key(|e| (e.created_at, e.id));
-        envelopes
+        list_in(
+            self.account_id,
+            store.conn(),
+            address_prefix,
+            &self.left_out,
+        )
     }
 
     /// One transaction: the record's key is zeroed and deleted, the record is deleted, and
@@ -1022,6 +1028,109 @@ struct Stored {
     envelope: Envelope,
     wrapped: WrappedRecordKey,
     sealed: SealedContent,
+}
+
+/// The envelope of a row, or `None` when any field is not what the store writes (D51-C). Shared
+/// by the record store and the snapshot (T092), so both read a row the same way.
+fn envelope_of(account_id: AccountId, id: RecordId, row: &EnvelopeRow) -> Option<Envelope> {
+    if row.authority != AUTHORITY {
+        return None;
+    }
+    Some(Envelope {
+        id,
+        account_id,
+        address: Address::parse(&row.address).ok()?,
+        provenance: Provenance::from_stored(&row.provenance)?,
+        created_at: parse_rfc3339(&row.created_at).ok()?,
+        updated_at: parse_rfc3339(&row.updated_at).ok()?,
+    })
+}
+
+/// Record `id`'s row as stored: `NotFound` when there is none, `Unreadable { id }` when it is
+/// not what the store writes. Shared by the record store and the snapshot (T092).
+fn stored_in(account_id: AccountId, conn: &Connection, id: RecordId) -> Result<Stored, Error> {
+    let row = sql::query_row(conn, SELECT_RECORD, [id.to_string()], |r| {
+        Ok(StoredRow {
+            alias: r.get(0)?,
+            envelope: EnvelopeRow::read(r)?,
+            content_ct: r.get(6)?,
+            content_nonce: r.get(7)?,
+            wrapped_key: r.get(8)?,
+            wrap_nonce: r.get(9)?,
+        })
+    })
+    .optional()
+    .map_err(|e| store_failed(&e))?
+    .ok_or(Error::NotFound)?;
+    let unreadable = || Error::Unreadable { id };
+    let envelope = envelope_of(account_id, id, &row.envelope).ok_or_else(unreadable)?;
+    let alias = Alias::from_stored(&row.alias).ok_or_else(unreadable)?;
+    let wrapped = WrappedRecordKey {
+        wrapped_key: fixed(row.wrapped_key).ok_or_else(unreadable)?,
+        wrap_nonce: fixed(row.wrap_nonce).ok_or_else(unreadable)?,
+    };
+    let sealed = SealedContent {
+        content_ct: row.content_ct,
+        content_nonce: fixed(Some(row.content_nonce)).ok_or_else(unreadable)?,
+    };
+    Ok(Stored {
+        alias,
+        envelope,
+        wrapped,
+        sealed,
+    })
+}
+
+/// Record `id` decrypted: its row read with `stored_in`, its key unwrapped under `wrap_subkey`,
+/// its content opened. Shared by the record store and the snapshot (T092).
+pub(crate) fn read_in(
+    wrap_subkey: &Subkey,
+    account_id: AccountId,
+    conn: &Connection,
+    id: RecordId,
+) -> Result<Record, Error> {
+    let stored = stored_in(account_id, conn, id)?;
+    let key = unwrap_key(wrap_subkey, &id, &stored.wrapped)?;
+    let content = open_content(&key, &id, &stored.envelope.address, &stored.sealed)?;
+    Ok(Record {
+        envelope: stored.envelope,
+        content,
+    })
+}
+
+/// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an envelope
+/// is left out, and a query that fails lists nothing; each adds one to `left_out` (D51-C,
+/// D54-A). Shared by the record store and the snapshot (T092).
+pub(crate) fn list_in(
+    account_id: AccountId,
+    conn: &Connection,
+    address_prefix: Option<&str>,
+    left_out: &AtomicU64,
+) -> Vec<Envelope> {
+    let count = || {
+        left_out.fetch_add(1, Ordering::Relaxed);
+    };
+    let rows = sql::query_rows(conn, SELECT_ENVELOPES, [], |r| {
+        Ok((r.get::<_, String>(0)?, EnvelopeRow::read(r)?))
+    });
+    let Ok(rows) = rows else {
+        count();
+        return Vec::new();
+    };
+    let mut envelopes = Vec::with_capacity(rows.len());
+    for (id, row) in &rows {
+        match id
+            .parse()
+            .ok()
+            .and_then(|id| envelope_of(account_id, id, row))
+        {
+            Some(envelope) => envelopes.push(envelope),
+            None => count(),
+        }
+    }
+    envelopes.retain(|e| address_prefix.is_none_or(|p| e.address.has_prefix(p)));
+    envelopes.sort_by_key(|e| (e.created_at, e.id));
+    envelopes
 }
 
 /// The foundation's entry for the change, then the feature's events in the order given, all with

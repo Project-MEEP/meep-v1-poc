@@ -143,6 +143,11 @@ impl Store {
     }
 
     /// The store header row.
+    /// The connection, for reads only (the snapshot, T092).
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     pub fn header(&self) -> Result<StoreHeader, Error> {
         let (store_id, account_id, version, created_at, backup) = sql::query_row(
             &self.conn,

@@ -15,6 +15,7 @@ use meep_core::change_log::{
 use meep_core::clock::{parse_rfc3339, to_rfc3339};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::errors::{Cause, Error};
+use meep_core::fragment::LogHead;
 use meep_core::ports::{Actor, EventKind, LogEntryView, Outcome};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -147,14 +148,28 @@ pub fn append(tx: &Transaction<'_>, new: NewEntry) -> Result<ChainedEntry, Error
     Ok(sealed)
 }
 
+/// The log head for a snapshot (FOUND-10; T092): the last `change_log` row's `seq` and hash,
+/// read and checked against `change_log_head` exactly as every write checks it (`chain_end`), or
+/// `None` when the log is empty. A head that does not name the last row is `ChainBroken`; one
+/// that is not what the store writes is `StoreFailed`.
+pub(crate) fn head(conn: &Connection) -> Result<Option<LogHead>, Error> {
+    let (next, hash) = chain_end_in(conn)?;
+    Ok(next.checked_sub(1).map(|seq| LogHead { seq, hash }))
+}
+
 /// The next `seq` and the last entry's hash, read inside `tx`, when the head names the last
 /// entry (or the log is empty and has no head). Otherwise the log was cut or changed outside Meep,
 /// and writing would hide that: `ChainBroken` at the position `verify` names (D66-A, D67-A). Every
 /// write checks it first: `append` before it inserts, and destroying a record key, which logs
 /// nothing, before it destroys (contracts/ports.md).
 pub fn chain_end(tx: &Transaction<'_>) -> Result<(u64, ChainHash), Error> {
+    chain_end_in(tx)
+}
+
+/// `chain_end` on any connection, so the snapshot reads the head exactly as a write does.
+fn chain_end_in(conn: &Connection) -> Result<(u64, ChainHash), Error> {
     let last: Option<(i64, String)> =
-        sql::query_row(tx, SELECT_LAST, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        sql::query_row(conn, SELECT_LAST, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
             .map_err(|e| store_failed(&e))?;
     let unreadable = Error::StoreFailed { cause: Cause::None };
@@ -169,7 +184,7 @@ pub fn chain_end(tx: &Transaction<'_>) -> Result<(u64, ChainHash), Error> {
             (next, hash)
         }
     };
-    match head_break(read_head(tx)?, next, last_hash) {
+    match head_break(read_head(conn)?, next, last_hash) {
         None => Ok((next, last_hash)),
         Some(first_seq) => Err(Error::ChainBroken { first_seq }),
     }
