@@ -217,3 +217,23 @@ fn an_archive_without_a_readable_manifest_is_damaged() {
     let without = zip.finish().unwrap().into_inner();
     assert_eq!(read_archive_manifest(&without), Err(Error::BackupDamaged));
 }
+
+#[test]
+fn a_manifest_entry_over_the_limit_is_damaged_even_with_a_valid_prefix() {
+    // A valid manifest padded with spaces to one byte past the 16 MiB limit, then junk: a reader
+    // that stops at the limit, or reads past it without checking, parses the valid prefix and
+    // misses the junk (Codex P2 on #119). The whole entry is over the limit, so it is damaged.
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let mut bytes = manifest().to_string().into_bytes();
+    bytes.resize(LIMIT + 1, b' ');
+    bytes.push(b'x');
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        "manifest.json",
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    zip.write_all(&bytes).unwrap();
+    let oversized = zip.finish().unwrap().into_inner();
+    assert_eq!(read_archive_manifest(&oversized), Err(Error::BackupDamaged));
+}
