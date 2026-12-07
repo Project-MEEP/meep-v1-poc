@@ -120,10 +120,10 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use crate::keys::DataKey;
-    use crate::records::snapshot_hook;
     use crate::records::{Access, Records};
     use crate::sql;
     use crate::store::Store;
+    use crate::store::open_hook;
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
     use meep_core::ports::{Provenance, RecordStore};
@@ -153,12 +153,13 @@ mod tests {
         records
     }
 
-    /// Revision 1 item 1 (review S1): the snapshot's open step holds no lock. The open is paused
-    /// after the connection is made and before the lock; a save on another thread must complete
-    /// inside that window. Were the open inside the write mutex, the save would wait for the
-    /// pause to end and the 5-second window would fail the test.
+    /// Revision 1 item 1 (review S1, round 2): opening the snapshot's connection holds no lock.
+    /// The open is paused inside `Store::open_read_only`, with the open itself in progress, and a
+    /// save on another thread must complete inside that window. Were the open moved inside the
+    /// write mutex, the save would wait for the pause to end and the 5-second window would fail
+    /// the test.
     #[test]
-    fn a_save_completes_while_the_snapshot_open_step_is_held() {
+    fn a_save_completes_while_the_snapshot_open_is_in_progress() {
         let dir = tempfile::tempdir().unwrap();
         let records = records_in(dir.path());
         let records = &records;
@@ -166,7 +167,7 @@ mod tests {
         let (go_tx, go_rx) = mpsc::channel::<()>();
         std::thread::scope(|s| {
             let snapshot = s.spawn(move || {
-                snapshot_hook::set_after_open(move || {
+                open_hook::set_during_open(move || {
                     opened_tx.send(()).unwrap();
                     go_rx.recv().unwrap();
                 });
@@ -189,7 +190,7 @@ mod tests {
             assert_eq!(
                 saved,
                 Ok(true),
-                "the save completed while the open step was held"
+                "the save completed while the open was in progress"
             );
             assert!(snapshot.join().unwrap().is_ok());
         });

@@ -202,7 +202,7 @@ fn the_snapshot_reads_as_the_record_store_reads() {
 
 /// Revision 1 item 1, load check: saves on another thread complete while snapshots are opened
 /// and closed. The discriminating proof is the unit test
-/// `a_save_completes_while_the_snapshot_open_step_is_held` in `src/snapshot.rs`.
+/// `a_save_completes_while_the_snapshot_open_is_in_progress` in `src/snapshot.rs`.
 #[test]
 fn saves_complete_while_snapshots_are_opened() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,10 +222,19 @@ fn saves_complete_while_snapshots_are_opened() {
 }
 
 /// Revision 1 items 2 and 8 (test 7; review S2): while another thread saves and deletes, the
-/// snapshot's ids, head and contents stay what they were when it was taken. Both threads start
-/// together at a barrier, and the reader keeps checking until the writer is done.
+/// snapshot's ids, head and contents stay what they were when it was taken. The reader checks
+/// once before the writer starts (a barrier) and keeps checking until the writer is done, so it
+/// checks more than once. The writer marks itself done on drop, so a panicking writer fails the
+/// test instead of leaving the reader spinning.
 #[test]
 fn the_snapshot_holds_still_under_concurrent_saves_and_deletes() {
+    struct DoneOnDrop<'a>(&'a AtomicBool);
+    impl Drop for DoneOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let f = fixture(dir.path());
     let kept = save(&f.records, CONTENT);
@@ -235,31 +244,36 @@ fn the_snapshot_holds_still_under_concurrent_saves_and_deletes() {
     let first = snapshot.read(kept.id).unwrap();
     let start = Barrier::new(2);
     let done = AtomicBool::new(false);
+    let check = || {
+        let now: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
+        assert_eq!(now, ids);
+        assert_eq!(snapshot.log_head(), head);
+        assert_eq!(snapshot.read(kept.id).unwrap(), first);
+    };
     let mut checks = 0;
     std::thread::scope(|s| {
         s.spawn(|| {
+            let _done = DoneOnDrop(&done);
             start.wait();
             for _ in 0..20 {
                 let extra = save(&f.records, b"Churn.");
                 f.records.delete(extra.id, vec![]).unwrap();
             }
             f.records.delete(kept.id, vec![]).unwrap();
-            done.store(true, Ordering::SeqCst);
         });
+        check();
+        checks += 1;
         start.wait();
         loop {
             let finished = done.load(Ordering::SeqCst);
-            let now: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
-            assert_eq!(now, ids);
-            assert_eq!(snapshot.log_head(), head);
-            assert_eq!(snapshot.read(kept.id).unwrap(), first);
+            check();
             checks += 1;
             if finished {
                 break;
             }
         }
     });
-    assert!(checks >= 1);
+    assert!(checks > 1);
     assert_eq!(f.records.read(kept.id), Err(Error::NotFound));
     assert!(f.records.snapshot().unwrap().log_head().unwrap().seq > head.unwrap().seq);
     assert_eq!(snapshot.read(kept.id).unwrap(), first);
