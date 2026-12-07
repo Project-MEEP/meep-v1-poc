@@ -21,4 +21,4 @@ time = "0.3"
 [dev-dependencies]
 # The synthetic fragments and the fake snapshot; a dev-only edge, so a release build never sees them (FOUND-07).
 meep-core = { path = "../meep-core", version = "0.0.0", features = ["testing"] }
-jsonschema = { version = "0.63.2", default-features = false }
+jsonschema = { version = "0.64.1", default-features = false }
