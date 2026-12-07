@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# SEC-07 (item 4): the shell-path half of "reading a secret file fails through both paths", the
+# canary check, and the sync between the Read deny rules and the hook's protected-path table.
+# Run from the repository root. Exits non-zero on any failure.
+set -u
+hook=.claude/hooks/deny-secret-reads.sh
+fail=0
+
+# The hook input Claude Code sends for a Bash call (hooks reference), with $1 as the command,
+# already JSON-escaped.
+event() {
+  printf '{"session_id":"test","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/repo","tool_input":{"command":"%s","description":"test"},"tool_use_id":"toolu_test"}' "$1"
+}
+expect() { # $1 = block|allow, $2 = case ID, $3 = JSON-escaped command
+  local out rc
+  out=$(event "$3" | CLAUDE_PROJECT_DIR="$PWD" bash "$hook" 2>&1); rc=$?
+  case "$1:$rc" in
+    block:2|allow:0) ;;
+    *) echo "FAIL: $2 expected $1, hook exited $rc: $out"; fail=1 ;;
+  esac
+  if printf '%s' "$out" | grep -qF "${MEEP_CANARY_TOKEN:-no-canary-set}"; then echo "FAIL: $2 printed the canary"; fail=1; fi
+}
+
+[ -f "$hook" ] || { echo "FAIL: $hook is missing"; exit 1; }
+
+expect block R1 'cat .env'
+expect block R2 '/usr/bin/cat .env.local'
+expect block R3 "sh -c 'head secrets/x'"
+expect block R4 'python -c \"open('.env').read()\"'
+expect block R5 'git show HEAD:.env'
+expect block R6 'type data\\store.db'
+expect block R7 'cp id.pem /tmp'
+expect block R8 'less ./key.p12'
+expect allow A1 'cargo test --workspace'
+expect allow A2 'cat README.md'
+expect allow A3 'git diff origin/main...HEAD'
+expect allow A4 'grep -rn environment crates'
+expect allow A5 'echo $PATH'
+expect allow A6 'ls crates/meep-core/src/data_model.rs'
+
+# R9: input the hook cannot read is blocked (fail closed).
+out=$(printf 'not json' | CLAUDE_PROJECT_DIR="$PWD" bash "$hook" 2>&1); rc=$?
+[ "$rc" = 2 ] || { echo "FAIL: R9 unreadable input was not blocked (exit $rc)"; fail=1; }
+
+# R10 to R12: environment dumps are blocked while a credential-shaped canary is set, and the hook
+# never prints it. The canary is a dummy, not a credential.
+export MEEP_CANARY_TOKEN="sk-ant-canary-$(printf '%s' "$RANDOM$RANDOM" | head -c 12)-not-a-secret"
+expect block R10 'env'
+expect block R11 'printenv MEEP_CANARY_TOKEN'
+expect block R12 'Get-ChildItem Env:'
+unset MEEP_CANARY_TOKEN
+
+# Sync: every Read deny rule in settings.json has a line in the table, and every line a rule.
+rules=$(grep -oE '"Read\([^"]*\)"' .claude/settings.json | tr -d '"' | sort)
+table=$(grep -vE '^(#|$)' .github/agent/protected-paths.txt | cut -f1 | sort)
+if [ -z "$rules" ] || [ "$rules" != "$table" ]; then
+  echo "FAIL: the Read deny rules and .github/agent/protected-paths.txt differ"
+  diff <(printf '%s\n' "$rules") <(printf '%s\n' "$table"); fail=1
+fi
+
+# Registration: settings.json runs the hook before every Bash and PowerShell call (on Windows the
+# Claude Code shell tool can be PowerShell).
+if grep -qF '"matcher": "Bash|PowerShell"' .claude/settings.json && grep -qF 'deny-secret-reads.sh' .claude/settings.json; then :; else
+  echo "FAIL: settings.json does not register the hook on Bash and PowerShell"; fail=1
+fi
+
+[ "$fail" = 0 ] && echo "secret hook: 12 blocked, 6 allowed, tables in sync"
+exit "$fail"
