@@ -9,16 +9,17 @@
 
 use crate::address::Address;
 use crate::alias::Alias;
-use crate::change_log::Registry;
-use crate::clock::Clock;
+use crate::change_log::{ChainHash, ChainedEntry, Registry};
+use crate::clock::{Clock, to_rfc3339};
 use crate::detail::{DetailKey, DetailValue};
 use crate::errors::Error;
-use crate::fragment::Snapshot;
+use crate::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Snapshot};
 use crate::ids::{AccountId, RecordId};
 use crate::ports::{
     Actor, ApplyError, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog, KeyCustody,
     LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -444,5 +445,185 @@ impl Snapshot for FakeSnapshot {
             envelope: stored.envelope.clone(),
             content: stored.content.clone(),
         })
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.state.account_id
+    }
+
+    /// The fake log has no stored hashes, so its head is computed here: the log chained from the
+    /// genesis hash with the real `ChainedEntry::seal` (FOUND-10).
+    fn log_head(&self) -> Option<LogHead> {
+        let mut prev = ChainHash::GENESIS;
+        let mut head = None;
+        for entry in &self.state.log {
+            let seq = entry.seq;
+            let sealed = ChainedEntry::seal(entry.clone(), prev).ok()?;
+            prev = sealed.hash();
+            head = Some(LogHead { seq, hash: prev });
+        }
+        head
+    }
+}
+
+/// A synthetic backup fragment (spec 002 T082, owner decision D87-A): plain-text records under one
+/// address prefix, exported as `{"records": [...]}`. Two of them stand in for features until
+/// spec 001's names fragment lands. Synthetic content only; never in a release build (FOUND-07).
+pub struct SampleFragment {
+    id: &'static str,
+    prefix: &'static str,
+    version: FormatVersion,
+}
+
+impl SampleFragment {
+    /// `sample-notes`, over the addresses under `Alpha.Meep.Sample.Notes`.
+    pub fn notes() -> SampleFragment {
+        SampleFragment {
+            id: "sample-notes",
+            prefix: "Alpha.Meep.Sample.Notes",
+            version: FormatVersion::new(1, 0),
+        }
+    }
+
+    /// `sample-tasks`, over the addresses under `Alpha.Meep.Sample.Tasks`.
+    pub fn tasks() -> SampleFragment {
+        SampleFragment {
+            id: "sample-tasks",
+            prefix: "Alpha.Meep.Sample.Tasks",
+            version: FormatVersion::new(1, 0),
+        }
+    }
+
+    /// The same fragment declaring another version of its data (CHK042).
+    pub fn with_version(self, version: FormatVersion) -> SampleFragment {
+        SampleFragment { version, ..self }
+    }
+
+    /// The address prefix this fragment exports.
+    pub fn prefix(&self) -> &'static str {
+        self.prefix
+    }
+}
+
+fn sample_record(snapshot: &dyn Snapshot, envelope: &Envelope) -> Result<Value, Error> {
+    let record = snapshot.read(envelope.id)?;
+    let text =
+        String::from_utf8(record.content).map_err(|_| Error::Unreadable { id: envelope.id })?;
+    let time = |t| to_rfc3339(t).map_err(|_| Error::BackupBuildRefused);
+    Ok(json!({
+        "id": envelope.id.to_string(),
+        "address": envelope.address.as_str(),
+        "provenance": envelope.provenance.as_str(),
+        "created_at": time(envelope.created_at)?,
+        "updated_at": time(envelope.updated_at)?,
+        "text": text,
+    }))
+}
+
+impl BackupFragment for SampleFragment {
+    fn fragment_id(&self) -> &str {
+        self.id
+    }
+
+    fn fragment_version(&self) -> FormatVersion {
+        self.version
+    }
+
+    fn record_count(&self, data: &Value) -> Option<u64> {
+        let records = data.get("records")?.as_array()?;
+        u64::try_from(records.len()).ok()
+    }
+
+    /// The records under this fragment's prefix, sorted by address and then ID.
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        let mut envelopes = snapshot.list(Some(self.prefix));
+        envelopes.sort_by(|a, b| (a.address.as_str(), a.id).cmp(&(b.address.as_str(), b.id)));
+        let records = envelopes
+            .iter()
+            .map(|e| sample_record(snapshot, e))
+            .collect::<Result<Vec<Value>, Error>>()?;
+        Ok(json!({ "records": records }))
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "required": ["records"],
+            "properties": {
+                "records": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "address", "provenance", "created_at", "updated_at", "text"],
+                        "properties": {
+                            "id": { "type": "string" },
+                            "address": { "type": "string" },
+                            "provenance": { "enum": ["entered", "imported", "restored"] },
+                            "created_at": { "type": "string" },
+                            "updated_at": { "type": "string" },
+                            "text": { "type": "string" }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fn readme_section(&self) -> String {
+        format!(
+            "{}: synthetic test records, one plain-text item each.",
+            self.id
+        )
+    }
+
+    /// `SAMPLE-01`: a record is not an object with a text; `SAMPLE-02`: its address is not under
+    /// this fragment's prefix.
+    fn validate(&self, data: &Value) -> Vec<Problem> {
+        let Some(records) = data.get("records").and_then(Value::as_array) else {
+            return vec![problem("SAMPLE-01", "records".to_string())];
+        };
+        let mut problems = Vec::new();
+        for (i, record) in records.iter().enumerate() {
+            if record.get("text").and_then(Value::as_str).is_none() {
+                problems.push(problem("SAMPLE-01", format!("records[{i}].text")));
+            }
+            let address = record.get("address").and_then(Value::as_str);
+            let inside = address
+                .and_then(|a| Address::parse(a).ok())
+                .is_some_and(|a| a.has_prefix(self.prefix));
+            if !inside {
+                problems.push(problem("SAMPLE-02", format!("records[{i}].address")));
+            }
+        }
+        problems
+    }
+
+    /// Saves each record again, as restored (validated data only).
+    fn apply(&self, data: &Value, store: &dyn RecordStore) -> Result<(), Error> {
+        let records = data
+            .get("records")
+            .and_then(Value::as_array)
+            .ok_or(Error::BackupDamaged)?;
+        for record in records {
+            let field = |name| record.get(name).and_then(Value::as_str);
+            let (Some(address), Some(text)) = (field("address"), field("text")) else {
+                return Err(Error::BackupDamaged);
+            };
+            store.save(
+                address,
+                text.as_bytes().to_vec(),
+                Provenance::Restored,
+                vec![],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn problem(rule_id: &str, location: String) -> Problem {
+    Problem {
+        rule_id: rule_id.to_string(),
+        location,
     }
 }

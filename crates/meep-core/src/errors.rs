@@ -77,6 +77,16 @@ pub enum Error {
     /// The store or its key-slot file was made by a newer version of Meep, so it is not opened and
     /// nothing in it is changed (T051, owner decision D24).
     StoreTooNew,
+    /// The backup, or one of its fragments, was made by a newer version of Meep (a greater major
+    /// version), so nothing is read from it and nothing is guessed (FR-039, CHK042).
+    BackupTooNew,
+    /// The backup file is damaged or incomplete: its manifest is missing or does not read as this
+    /// version writes it (owner decision D91-B).
+    BackupDamaged,
+    /// A backup could not be assembled because a fragment or the snapshot broke the archive's rules
+    /// (a duplicate or malformed fragment ID, data its own count cannot read, an empty change log).
+    /// A programmer error, shown with `internal-error`.
+    BackupBuildRefused,
 }
 
 impl fmt::Display for Error {
@@ -89,7 +99,7 @@ impl std::error::Error for Error {}
 
 impl Error {
     /// The owner-facing message for this failure. Programmer errors (`KindExists`, `UnknownKind`,
-    /// `DetailRefused`, `StoreExists`) share the generic `internal-error` message and carry the
+    /// `DetailRefused`, `StoreExists`, `BackupBuildRefused`) share the generic `internal-error` message and carry the
     /// diagnostic code.
     /// Always `Some` today; the `Option` leaves room for a failure that is never shown.
     pub fn message(&self) -> Option<OwnerMessage> {
@@ -121,11 +131,14 @@ impl Error {
                 (MessageId::StoreUnreadable, Vec::new())
             }
             Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
+            Error::BackupTooNew => (MessageId::RestoreVersionTooNew, Vec::new()),
+            Error::BackupDamaged => (MessageId::RestoreBackupDamaged, Vec::new()),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
             | Error::StoreExists
-            | Error::TestBuildRefused => (
+            | Error::TestBuildRefused
+            | Error::BackupBuildRefused => (
                 MessageId::InternalError,
                 vec![("code", self.diagnostic_code().to_string())],
             ),
@@ -165,6 +178,9 @@ impl Error {
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
             Error::StoreTooNew => "E-STORE-TOO-NEW",
+            Error::BackupTooNew => "E-BACKUP-TOO-NEW",
+            Error::BackupDamaged => "E-BACKUP-DAMAGED",
+            Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
         }
     }
 
@@ -187,7 +203,10 @@ impl Error {
             | Error::StoreExists
             | Error::StoreOpenFailed { .. }
             | Error::TestBuildRefused
-            | Error::StoreTooNew => None,
+            | Error::StoreTooNew
+            | Error::BackupTooNew
+            | Error::BackupDamaged
+            | Error::BackupBuildRefused => None,
         }
     }
 
@@ -210,7 +229,10 @@ impl Error {
             | Error::StoreMissing
             | Error::StoreExists
             | Error::TestBuildRefused
-            | Error::StoreTooNew => Cause::None,
+            | Error::StoreTooNew
+            | Error::BackupTooNew
+            | Error::BackupDamaged
+            | Error::BackupBuildRefused => Cause::None,
         }
     }
 }
