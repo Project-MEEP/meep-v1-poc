@@ -1,0 +1,25 @@
+#!/bin/sh
+# SEC-07 (item 3): the pre-commit secret and personal-data check, versioned. Install it once per
+# clone with `git config core.hooksPath scripts/hooks` (docs/standards/DEV-SETUP.md). It runs on
+# the client and can be skipped, so it supplements CI's `guard` job (SEC-06), the control of record.
+# It blocks staged lines that add an email address (other than example.* and GitHub noreply), a
+# phone-shaped number, or a key-shaped string. It prints only the kind of each finding, never the
+# matched text, so a secret is not echoed to the terminal (SEC-07, standard section 6).
+added=$(git diff --cached -U0 --no-color) || { echo "BLOCKED: git diff failed, so the check cannot run"; exit 1; }
+added=$(printf '%s\n' "$added" | grep '^+' | grep -v '^+++')
+found=""
+if printf '%s\n' "$added" | grep -Eio '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' \
+  | grep -Eiv '@(example\.(com|org|net)|users\.noreply\.github\.com)$' | grep -q .; then
+  found="$found email-address"
+fi
+if printf '%s\n' "$added" | grep -Eq '(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'; then
+  found="$found key-shaped-string"
+fi
+if printf '%s\n' "$added" | grep -Eq '(\+?1[ -.]?)?\(?[0-9]{3}\)?[ -.][0-9]{3}[ -.][0-9]{4}'; then
+  found="$found phone-shaped-number"
+fi
+if [ -n "$found" ]; then
+  echo "BLOCKED (SEC-07): the staged changes add:$found. Remove it, or use a synthetic value."
+  exit 1
+fi
+exit 0

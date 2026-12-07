@@ -1,0 +1,9 @@
+# SEC-07: commands that print the whole environment, or one variable by name. The hook blocks a
+# command that matches any line (extended regular expression, case-insensitive). This supplements
+# removal (no credentials in an agent's shell); it is not the control.
+(^|[;&|(]|&&|\|\|)[[:space:]]*env[[:space:]]*($|[;&|)])
+(^|[^A-Za-z0-9_-])printenv([[:space:]]|$|[;&|)])
+(^|[;&|(]|&&|\|\|)[[:space:]]*(set|export[[:space:]]+-p|declare[[:space:]]+-x|typeset[[:space:]]+-x)[[:space:]]*($|[;&|)])
+/proc/[^[:space:]]*/environ
+(gci|get-childitem|dir|ls|get-item|gi)[[:space:]]+(-path[[:space:]]+)?env:
+getenvironmentvariables
