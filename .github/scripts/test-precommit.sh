@@ -19,6 +19,12 @@ printf '%s' "$out" | grep -qF 'key-shaped-string' || { echo "FAIL: the block doe
 if printf '%s' "$out" | grep -qF "$dummy"; then echo "FAIL: the hook printed the matched value"; fail=1; fi
 git -C "$tmp" rm -q --cached leak.txt
 
+# An added line that itself starts with "++" is still read (only the "+++ b/" header is dropped).
+printf '++ %s\n' "$dummy" > "$tmp/plus.txt"
+git -C "$tmp" add plus.txt
+(cd "$tmp" && sh "$hook" > /dev/null 2>&1) && { echo "FAIL: a key-shaped string on a line starting with ++ was not blocked"; fail=1; }
+git -C "$tmp" rm -q --cached plus.txt
+
 printf 'nothing to see\n' > "$tmp/clean.txt"
 git -C "$tmp" add clean.txt
 (cd "$tmp" && sh "$hook" > /dev/null 2>&1) || { echo "FAIL: a clean change was blocked"; fail=1; }

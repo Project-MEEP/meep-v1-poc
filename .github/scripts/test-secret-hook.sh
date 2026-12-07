@@ -38,6 +38,37 @@ expect allow A4 'grep -rn environment crates'
 expect allow A5 'echo $PATH'
 expect allow A6 'ls crates/meep-core/src/data_model.rs'
 
+# Fix round 1 (review of #121): other path forms, upper case, and more environment reads.
+expect block R13 'type .\\data\\x'
+expect block R14 'cat ../data/x'
+expect block R15 'cat $PWD/data/x'
+expect block R16 'type C:\\repo\\data\\x'
+expect block R17 'cat .Env'
+expect block R18 'type X.PEM'
+expect block R19 'Get-Content Env:X'
+expect block R20 '[Environment]::GetEnvironmentVariable(\"X\")'
+expect block R21 'gh auth token'
+expect block R22 '/usr/bin/env'
+expect allow A7 'grep -rn data crates'
+
+# A8: a long command (a heredoc pull request body, 40 000 characters) is read in time.
+long=$(printf 'line of text with a \\\"quote\\\" and a backslash \\\\ %.0s' $(seq 1 600))
+start=$SECONDS
+expect allow A8 "cat <<'EOF' > body.md\\n${long}\\nEOF"
+[ $((SECONDS - start)) -le 5 ] || { echo "FAIL: A8 took more than 5 seconds"; fail=1; }
+
+# R23, R24: the tables' edge cases, on a copy of the repository's tables. A last line without a
+# final newline is still read; a pattern grep cannot run blocks instead of counting as no match.
+tmp=$(mktemp -d); mkdir -p "$tmp/.github/agent"
+cp .github/agent/dump-commands.txt "$tmp/.github/agent/"
+printf '%s' "$(cat .github/agent/protected-paths.txt)" > "$tmp/.github/agent/protected-paths.txt"
+out=$(event 'less ./key.p12' | CLAUDE_PROJECT_DIR="$tmp" bash "$hook" 2>&1); rc=$?
+[ "$rc" = 2 ] || { echo "FAIL: R23 the last table line without a newline was skipped (exit $rc)"; fail=1; }
+printf 'Read(./bad)\t(unclosed\n' >> "$tmp/.github/agent/protected-paths.txt"
+out=$(event 'cargo test' | CLAUDE_PROJECT_DIR="$tmp" bash "$hook" 2>&1); rc=$?
+[ "$rc" = 2 ] || { echo "FAIL: R24 a pattern grep cannot run did not block (exit $rc)"; fail=1; }
+rm -rf "$tmp"
+
 # R9: input the hook cannot read is blocked (fail closed).
 out=$(printf 'not json' | CLAUDE_PROJECT_DIR="$PWD" bash "$hook" 2>&1); rc=$?
 [ "$rc" = 2 ] || { echo "FAIL: R9 unreadable input was not blocked (exit $rc)"; fail=1; }
@@ -64,5 +95,5 @@ if grep -qF '"matcher": "Bash|PowerShell"' .claude/settings.json && grep -qF 'de
   echo "FAIL: settings.json does not register the hook on Bash and PowerShell"; fail=1
 fi
 
-[ "$fail" = 0 ] && echo "secret hook: 12 blocked, 6 allowed, tables in sync"
+[ "$fail" = 0 ] && echo "secret hook: 24 blocked, 8 allowed, tables in sync"
 exit "$fail"
