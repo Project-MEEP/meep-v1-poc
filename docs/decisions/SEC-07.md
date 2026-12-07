@@ -1,7 +1,7 @@
 # SEC-07: Secrets management, aligned with the owner's secrets standard
 
 - **ID:** SEC-07
-- **Status:** Proposed (the owner confirms; items marked Open are the owner's choices)
+- **Status:** Confirmed (owner, 2026-12-06, M-S5: "confirmed"); items marked Open are the owner's choices
 - **Date:** 2026-12-06
 - **Owner:** Owner (started as M-S1, 2026-12-06)
 - **Refines:** SEC-06 (the guard), VZ-02 (the AI review gate)
@@ -16,7 +16,7 @@ Meep is a regulated project. It follows the owner's secrets management standard:
 | 2 | Secret scanning and push protection | Done | On for this repository |
 | 3 | A server-side scan is a required check; a pre-commit hook is installed | Done | `guard` (SEC-06) runs in CI and `all-green` needs it. The pre-commit hook is versioned in `scripts/hooks/pre-commit`; `docs/standards/DEV-SETUP.md` installs it; `test-precommit.sh` proves it blocks, including in a file with a NUL byte. The hook does not decode UTF-16 files; CI's `guard` does |
 | 4 | Agents cannot read secret files on either path; credentials stay out of agent shells | Done for reading secret files, with a stated limit. Removal: not verified | File tools: the `Read` deny rules in `.claude/settings.json`. Shell (Bash and PowerShell tools): the `PreToolUse` hook `.claude/hooks/deny-secret-reads.sh`, which blocks commands naming a protected path or reading the environment, ignoring case. One table, `.github/agent/protected-paths.txt`, mirrors the deny rules, and CI checks they match. `test-secret-hook.sh` proves the blocks and the allowed commands. Its canary check shows only that the hook itself never prints a credential; nothing yet tests that no credential reaches an agent's shell (removal), so that control is not verified |
-| 5 | Federation where supported; remaining secrets scoped to environments | Open (D140) | The AI review token moves to the environment `ai-review` used only by the `ai-security-review` job. Workload identity federation for the subscription token is not verified; it is revisited at the next rotation |
+| 5 | Federation where supported; remaining secrets scoped to environments | Done, with a stated exception | The AI review token lives in the environment `ai-review`, which only the `ai-security-review` job names (owner decision D140-A, an **Adapt**: no required reviewers, because the job runs on every pull request; each use shows in the Deployments log). A stored token instead of workload identity federation is an owner-chosen exception to WAF SE:09 (D143, 2026-12-06: "keep the token, document in md alt solution if wanted later"); the alternative, `claude-code-action` with `anthropic_federation_rule_id` and `anthropic_organization_id`, is described in the owner's standards repository (`insights/claude-code-action-federated-auth.md`) and is the revisit path |
 | 6 | Credentialed gates fail closed, or report-only has an end date | Open (M-S2) | `ai-security-review` is report-only until `AI_REVIEW_ENFORCE=true` (VZ-02). The owner sets the date; VZ-02 records it |
 | 7 | A rotation runbook per secret; rotation group named | Partial (M-S3) | Kept privately by the owner. The AI review token rotates with the owner's local Claude sign-in |
 | 8 | Leak response linked from the security section | Done | `SECURITY.md`, "If a secret leaks" |
@@ -25,11 +25,18 @@ Meep is a regulated project. It follows the owner's secrets management standard:
 **Stated limit (item 4, owner decision D141-C, 2026-12-06).** On native Windows the Claude Code sandbox does not run, so the shell-path protection is a hook that matches command text. A command can avoid it (an encoded name, a script that builds the path). The owner accepts it as a guardrail now. What it does not cover, by design:
 - reads that never name the file: recursive reads and archives (`grep -r`, `Select-String -Recurse`, `tar`, `Compress-Archive`), globs, and `cd data` followed by a bare file name;
 - secret files outside the table, such as a user's tool credentials in the home folder (`~/.config/gh/hosts.yml`, `~/.claude.json`, `id_rsa`, `.npmrc`);
-- reading one variable by name in a shell (`$X`, `$env:X`);
+- reading one variable by name in a shell (`$X`, `$env:X`), and whole-environment reads the table does not name: bare `export`, `cmd /c set`, or an interpreter one-liner that walks the environment;
 - a hook that cannot start or times out: Claude Code then runs the command. On Windows the hook needs Git Bash;
 - edits to the hook or its tables: they are not denied to agents; a change to them goes through a pull request, review and CI like any other.
 
 It also blocks commands that only mention a protected name in text, such as a pull request body written through a heredoc; such a command is reworded or the text is written with the file tool. Agent sessions move into WSL2 with the sandbox on later, with the workstation work. The controls of record are removal (no credential is placed in an agent's shell; CI passes the token only to the step that uses it), the git-ignored `data/` folder with its deny rules, and branch protection (ENG-03).
+
+**The AI review job (D140-A, D142-A).** Under the `pull_request` trigger the pull request's own copy of the workflow runs, so anyone who can push a branch could name the `ai-review` environment and reach the token; today that is the owner and sessions on the owner's sign-in, and fork pull requests get no secrets. Three controls narrow it:
+- the review action loads no settings from the checkout (`--setting-sources user`), so a pull request's own `.claude/settings.json` and hooks never run in the job that holds the token;
+- the `review-path` job (owner decision D142-A) fails any pull request that changes the AI review's own path (`ci.yml`, the AI review scripts, the review prompt, the check itself) or the agent controls (`.claude/settings.json`, `.claude/hooks/`, `.github/agent/`), until the owner adds the label `review-path-owner-approved`. Sessions never add that label (shared rule 12): they act through the owner's GitHub sign-in, so the rule is what gives the label its meaning. A pull request could remove the check itself, so it is a tripwire, not a boundary; running the review from the base commit's workflow (`pull_request_target`) can follow once sessions have their own identity;
+- the shell hook and its stated limit above (D141-C).
+
+`.github/CODEOWNERS` names the owner for these paths only as a review request: requiring code-owner review would block every pull request, because sessions open them under the owner's account.
 
 **Evidence.** Each item's state above was read on 2026-12-06 (repository settings, CI, agent settings and the owner's private inventory, names only). The tests named in items 3 and 4 run in CI's `agent-rules` job on every pull request. A live Claude Code session on Windows was blocked by the hook from `Get-Content .env` (PowerShell tool) and allowed `Get-Item SECURITY.md`, on 2026-12-06.
 
