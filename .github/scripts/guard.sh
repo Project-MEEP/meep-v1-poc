@@ -75,7 +75,17 @@ while IFS= read -r f; do
   tr -d '\000' < "$work/blob" > "$work/text$k.0"
   enc=$(utf16_kind "$work/blob")
   if [ -n "$enc" ]; then
-    iconv -c -f "$enc" -t UTF-8 < "$work/blob" > "$work/text$k.1" 2>/dev/null || rm -f "$work/text$k.1"
+    # iconv -c skips bytes it cannot convert and then exits 1; that reading is dropped and the
+    # NUL-stripped one still covers the blob. Any other failure, a missing iconv (127) included,
+    # means a UTF-16 blob went unread, so the guard fails (retroactive review of PR #56).
+    rc=0
+    iconv -c -f "$enc" -t UTF-8 < "$work/blob" > "$work/text$k.1" 2>/dev/null || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      rm -f "$work/text$k.1"
+      if [ "$rc" -gt 1 ]; then
+        echo "FAIL: iconv failed (exit $rc), so a UTF-16 file was not read:"; printf '%s\n' "$f"; fail=1
+      fi
+    fi
   fi
 done <<< "$nul_blobs"
 
