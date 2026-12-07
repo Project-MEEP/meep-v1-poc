@@ -325,7 +325,7 @@ Cargo workspace from plan.md: `crates/meep-core/`, `crates/meep-storage/`, `crat
 - [ ] T120 [P] Write the owner-facing documentation section covering: the recovery key is shown once and cannot be replaced in v1.0, the backup file is not encrypted, earlier backups and exports cannot be recalled, copies outside Meep (operating-system caches, disk wear) are outside what Meep manages, the store must not be on a network share, and v1.0 assumes one person uses the computer (FR-002, FR-010, FR-022, FR-023, FOUND-02)
 - [ ] T121 [P] Record the adjustments spec 001's tasks need now that the foundation owns the server and key primitives (T022, T023 move here; T049, T050, T054, T055 run on the real key custody; T026 and T027 are answered by this work) in `specs/002-foundation/plan.md` under Impacts, without editing spec 001 files (BUILD-01, FOUND-01)
 - [ ] T122 **[OWNER QUESTION]** After implementation, ask the owner to promote PLAN-13 to PLAN-27 from Proposed to Confirmed (or reject any), updating each record and `docs/decisions/README.md` (principle 23)
-- [ ] T123 Run `/speckit-analyze` for cross-artifact consistency and `/speckit-converge` to append any unbuilt work (principle 25)
+- [ ] T123 Run `/speckit-analyze` for cross-artifact consistency and `/speckit-converge` to append any unbuilt work (principle 25), and check FR-026: nothing the spec excludes (names, shared UI, distribution and updates, login, delegates, caregivers, insurance, AI or cloud features, v1.1 or later items) was built (D121-A)
 
 ---
 
