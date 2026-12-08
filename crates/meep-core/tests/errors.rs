@@ -49,6 +49,8 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreOtherComputer => 26,
         Error::RestoreInconsistent => 27,
         Error::RestoreOldStranded { .. } => 28,
+        Error::RestoreLeftoverFolder { .. } => 29,
+        Error::RestoreLeftoverNotEmpty { .. } => 30,
     }
 }
 
@@ -112,6 +114,8 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
         Error::RestoreInconsistent => "E-RESTORE-INCONSISTENT",
         Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
+        Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
+        Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
     }
 }
 
@@ -163,6 +167,12 @@ fn every_error() -> Vec<Error> {
         Error::RestoreOtherComputer,
         Error::RestoreInconsistent,
         Error::RestoreOldStranded {
+            folder: RestoreFolder::Old,
+        },
+        Error::RestoreLeftoverFolder {
+            folder: RestoreFolder::Staging,
+        },
+        Error::RestoreLeftoverNotEmpty {
             folder: RestoreFolder::Old,
         },
     ]
@@ -297,6 +307,13 @@ fn restore_start_refusals_map_to_their_messages() {
         assert_eq!(m.id, MessageId::RestoreOldStranded);
         assert_eq!(m.args, vec![("folder", name.to_string())]);
         assert_eq!(folder.name(), name);
+        // 7c2b1 item 5: the leftover folder at start, and the removal refused, both name it.
+        let m = Error::RestoreLeftoverFolder { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverFolder);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        let m = Error::RestoreLeftoverNotEmpty { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverNotEmpty);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
     }
 }
 

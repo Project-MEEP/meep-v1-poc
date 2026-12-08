@@ -49,8 +49,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     }
     // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
     // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
-    // (7c2b1; D167 B2 to B4, B6, B10).
-    assert_eq!(MessageId::ALL.len(), 50);
+    // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
+    // 5, Proposed).
+    assert_eq!(MessageId::ALL.len(), 52);
 }
 
 #[test]

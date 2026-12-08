@@ -102,7 +102,8 @@ fn a_stray_folder_missing_a_live_file_refuses_and_names_it() {
 
 /// N2, rule 3: while any restore artefact is in the folder (a record, `restore.old/` or
 /// `restore.staging/`), a start never falls through to making a new store, even where the table
-/// opens normally beside it (a stray folder, or a Done record from another computer).
+/// opens normally beside it (a stray folder, or a Done record from another computer). A leftover
+/// folder is named, so the owner can be offered its removal (7c2b1 item 5).
 #[test]
 fn start_never_creates_a_store_while_a_restore_artefact_exists() {
     let done = record::encode(&restore_kit::record(5, Phase::Done, THIS)).unwrap();
@@ -117,12 +118,16 @@ fn start_never_creates_a_store_while_a_restore_artefact_exists() {
         (
             "empty stray folder",
             vec![("restore.staging/link-probe".into(), Vec::new())],
-            Error::RestoreInconsistent,
+            Error::RestoreLeftoverFolder {
+                folder: RestoreFolder::Staging,
+            },
         ),
         (
             "side files only",
             vec![("restore.old/store.db-wal".into(), b"synthetic".to_vec())],
-            Error::RestoreInconsistent,
+            Error::RestoreLeftoverFolder {
+                folder: RestoreFolder::Old,
+            },
         ),
         (
             "Done record from another computer",

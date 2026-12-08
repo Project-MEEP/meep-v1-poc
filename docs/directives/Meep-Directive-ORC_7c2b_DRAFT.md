@@ -354,3 +354,39 @@ About 2,500 lines of code and tests across three PRs (7c2b1 about 750, 7c2b2 abo
   - The known-issues row for safety-copy disk use stays open until the removal UI in 7c2c.
 - **Q1, Q2 and Q5–Q9:** accepted as drafted.
 - **Owner texts:** the six new texts, plus `E-RESTORE-NO-SPACE`, join D167 as Proposed.
+
+## 7c2b1 prototype findings, ruled (TPM, 2026-12-08; proto/7c2b1 14b9e0c on proto/7c2a)
+Built in full: the `RestoreFs` port with `StdFs` over meep-durable, the V10 persistence model, the generation record, `observe`, the pure `route()` (13 rows held as data, last row escalates), and `at_start`, with every refusal row and the computer id. Rulings on the builder's items:
+1. **Accepted:** completeness over 144,000 input classes, not about 26,000. The class count is larger because each file in the store folder is old, new, unknown or absent; a restore folder can be absent or present and empty; adoption doubles the record classes; and both keychain inputs are enumerated in full. More coverage, same rule.
+2. **Accepted** (evidence per phase): rollback phases prove each old file by hash in `dir` or `restore.old/`, and an unknown file refuses; Committed and Done need both files in `dir`. **Carried to 7c2b3:** Committed is checked against `store_id` (Z7) and the safety folder.
+3. **Accepted:** hashes are used in Prepared and Staged too, which is conservative, since no store has been opened since P2.
+4. **Accepted** (Rev 4 Y2): another computer's id on an *adopted* record takes the key path, not `RefuseOtherComputer`. It is added to the precedence list.
+5. **For EXE:** N2 rule 3 applied literally means an empty stray restore folder with no store refuses start (`E-RESTORE-INCONSISTENT`) instead of creating a store. That is the safe direction, never `create()` over an artefact. The cost is that the owner must remove the folder by hand. TPM recommends keeping it, and adding the folder name to the text and a known-issues row.
+6. **Accepted:** the computer id is made only on OpenNormally or LeaveStrayFolder, never on a refusal (M10); the read-back is P2's, in 7c2b2.
+7. **Accepted** as transitional: acting routes sweep, then refuse with a stand-in until 7c2b2 and 7c2b3.
+8. **Accepted:** the provided `KeyStore` methods default to an error read as "unavailable", and a wrong-length entry is never overwritten. Known-issues row KEY-01: the `OsKeyStore` computer-id path has no real-keychain test.
+9. **Accepted** (record shape).
+10. **Ruled: refuse.** A restore record with a newer **minor** version is refused (`E-RESTORE-TOO-NEW`), not read with unknown members ignored. Records drive deletions in 7c2b3, so ignoring an unknown member there could delete on a misread (D152). FR-039's newer-minor tolerance stays for data, where N1f warns. A test and a break are added.
+11, 12, 13: **accepted** (names fail closed; the exact-name `.tmp` sweep for k ≤ N; `pub` visibility for the tests; `OldStranded` as an `Error` variant).
+14. **Owner text (next batch):** add `{ $folder }` to B4 (`E-RESTORE-OLD-STRANDED`), so the message names the folder as R5 says.
+15. **Next batch:** the codes `E-RESTORE-RECORD-UNREADABLE` (B2's text under that code), `E-RESTORE-TOO-NEW` (new text), and the four message ids.
+16. **Accepted;** known-issues row STRAY-01: a stray folder is silent at start and is seen only at P1 (`E-RESTORE-LEFTOVERS`). A health warning is a candidate for 7c2c.
+17. **Carried to 7c2b2 and 7c2b3:** the model gains keychain loss and reordering (V10), plus injected failures (disk full, failed flush).
+18. Known-issues rows for the real 7c2b1 PR: items 2 (Z7 deferred), 5, 7, 8 (KEY-01), 13, 14 and 16 (STRAY-01).
+
+### Item 5, EXE ruling (2026-12-08): keep the refusal and add an owner action, in 7c2b1
+The refusal stays: start never calls `create()` over an artefact. A patient is never made to delete folders by hand, so 7c2b1 also ships the owner action **"Remove the empty leftover restore folder"**. TPM call: it goes in **7c2b1**, so the refusal never ships without its remedy.
+- `pub fn remove_empty_leftover(dir, folder: RestoreFolder) -> Result<(), Error>` in `restore/at_start.rs` or a sibling module:
+  - takes the store lock;
+  - re-proves the folder is empty: no entries at any depth, re-read when the action runs, never taken from the start-up observation;
+  - removes only that folder, through meep-durable (`remove_if_present` on the folder, then a folder flush of `dir`);
+  - refuses with `E-RESTORE-LEFTOVER-NOT-EMPTY` if anything is in it, and touches nothing.
+- The refusal text names the folder, `{ $folder }`, and offers the action. Both texts are Proposed for the next batch.
+- Tests:
+  - `removing_an_empty_leftover_folder_lets_start_continue`: after removal, start creates or opens normally;
+  - `a_leftover_folder_with_a_file_is_not_removed`: one file at depth 2; refused, and the file is still there;
+  - `a_file_that_appears_after_observe_stops_the_removal`: observe sees it empty, a file is then planted, and the action refuses (proves the re-read).
+- Breaks:
+  - LR1 drops the emptiness check;
+  - LR2 uses the start-up observation instead of re-reading;
+  - LR3 removes recursively, so a non-empty folder would be deleted.
