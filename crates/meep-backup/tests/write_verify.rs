@@ -446,3 +446,21 @@ fn the_backup_file_is_readable_by_its_owner_only() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// Codex P2 on #134: a symbolic link already at this backup's exact `.partial` name is left alone
+/// by the cleanup and refused by `create_new`; the failed backup must not then delete it, because
+/// this call never created it.
+#[cfg(unix)]
+#[test]
+fn a_link_at_this_backups_partial_name_is_not_deleted_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    let target = dir.path().join("kept.txt");
+    std::fs::write(&target, b"synthetic").unwrap();
+    let link = dir.path().join("meep-backup-20261122T080000Z.zip.partial");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let result = backup(&store, clock.as_ref(), dir.path());
+    assert!(matches!(result, Err(Error::BackupFailed { .. })));
+    assert!(std::fs::symlink_metadata(&link).is_ok());
+    assert!(target.exists());
+}
