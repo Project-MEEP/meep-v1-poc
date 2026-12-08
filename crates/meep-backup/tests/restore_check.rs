@@ -1,0 +1,240 @@
+//! Checking a backup before a restore, writing nothing (spec 002 T094, T143; FR-017, FR-019,
+//! FR-039; D91-B; WDP-7c Revision 2, wave 7c1). Synthetic values only.
+
+// ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use meep_backup::build_archive;
+use meep_backup::restore_check::{
+    Checked, PROBLEM_LIMIT, UNKNOWN_FRAGMENT, check_backup, restore_preview, store_is_empty,
+};
+use meep_backup::verify::verify_bytes;
+use meep_core::errors::{Cause, Error};
+use meep_core::fragment::{BackupFragment, FormatVersion, Problem, Snapshot};
+use meep_core::messages::MessageId;
+use meep_core::ports::RecordStore;
+use meep_core::testing::SampleFragment;
+use serde_json::Value;
+
+/// The notes fragment, with `validate` returning `n` synthetic problems.
+struct Strict {
+    inner: SampleFragment,
+    n: usize,
+}
+
+impl BackupFragment for Strict {
+    fn fragment_id(&self) -> &str {
+        self.inner.fragment_id()
+    }
+    fn fragment_version(&self) -> FormatVersion {
+        self.inner.fragment_version()
+    }
+    fn record_count(&self, data: &Value) -> Option<u64> {
+        self.inner.record_count(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        self.inner.export(snapshot)
+    }
+    fn schema(&self) -> Value {
+        self.inner.schema()
+    }
+    fn readme_section(&self) -> String {
+        self.inner.readme_section()
+    }
+    fn validate(&self, _data: &Value) -> Vec<Problem> {
+        (0..self.n)
+            .map(|i| Problem {
+                rule_id: "SAMPLE-09".to_string(),
+                location: format!("records[{i}]"),
+            })
+            .collect()
+    }
+    fn apply(&self, data: &Value, store: &dyn RecordStore) -> Result<(), Error> {
+        self.inner.apply(data, store)
+    }
+}
+
+fn archive(fragments: &[&dyn BackupFragment]) -> Vec<u8> {
+    let (store, _) = support::store(2);
+    support::save(&store, support::TASKS, "synthetic task");
+    build_archive(&store.snapshot(), fragments, support::README).unwrap()
+}
+
+fn sample() -> Vec<u8> {
+    let (notes, tasks) = support::fragments();
+    archive(&[&notes, &tasks])
+}
+
+#[test]
+fn a_good_backup_is_ready() {
+    let (notes, tasks) = support::fragments();
+    assert_eq!(
+        check_backup(&sample(), &[&notes, &tasks]),
+        Ok(Checked::Ready)
+    );
+}
+
+/// FR-019 (break: an unknown fragment skipped): a fragment this Meep does not know is reported
+/// by name, and the restore is refused, never dropped silently.
+#[test]
+fn an_unknown_fragment_is_reported_by_name() {
+    let (notes, _) = support::fragments();
+    let Ok(Checked::Refused(report)) = check_backup(&sample(), &[&notes]) else {
+        panic!("an unknown fragment must refuse the restore");
+    };
+    assert_eq!(
+        report.groups,
+        vec![(
+            "sample-tasks".to_string(),
+            vec![Problem {
+                rule_id: UNKNOWN_FRAGMENT.to_string(),
+                location: "sample-tasks".to_string(),
+            }]
+        )]
+    );
+}
+
+/// D91-B: the writer still calls an archive with a fragment it does not know a failure, while a
+/// restore names it (one check, two readings).
+#[test]
+fn the_writer_still_fails_on_an_unknown_fragment() {
+    let (notes, _) = support::fragments();
+    assert_eq!(
+        verify_bytes(&sample(), &[&notes]),
+        Err(Error::BackupFailed { cause: Cause::None })
+    );
+}
+
+/// FR-017, T143 (breaks: the limit removed; the rest not counted): every problem is either
+/// listed or counted, at most 100 are listed, and the message names the count of the rest.
+#[test]
+fn at_most_100_problems_are_listed_and_the_rest_counted() {
+    let strict = Strict {
+        inner: SampleFragment::notes(),
+        n: 150,
+    };
+    let tasks = SampleFragment::tasks();
+    let fragments: [&dyn BackupFragment; 2] = [&strict, &tasks];
+    let bytes = archive(&fragments);
+    let Ok(Checked::Refused(report)) = check_backup(&bytes, &fragments) else {
+        panic!("problems must refuse the restore");
+    };
+    let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
+    assert_eq!(listed, PROBLEM_LIMIT);
+    assert_eq!(report.more, 50);
+    assert_eq!(report.total(), 150);
+    let message = report.message();
+    assert_eq!(message.id, MessageId::RestoreRefused);
+    assert!(message.args[0].1.ends_with("; +50"));
+    assert!(
+        message.args[0]
+            .1
+            .starts_with("sample-notes: SAMPLE-09 at records[0]")
+    );
+}
+
+/// FR-017, T143: problems are grouped by fragment, in manifest order, each fragment once.
+#[test]
+fn problems_are_grouped_by_fragment_in_manifest_order() {
+    let notes = Strict {
+        inner: SampleFragment::notes(),
+        n: 3,
+    };
+    let tasks = Strict {
+        inner: SampleFragment::tasks(),
+        n: 2,
+    };
+    let bytes = archive(&[&notes, &tasks]);
+    let Ok(Checked::Refused(report)) = check_backup(&bytes, &[&notes, &tasks]) else {
+        panic!("problems must refuse the restore");
+    };
+    let shape: Vec<(String, usize)> = report
+        .groups
+        .iter()
+        .map(|(id, p)| (id.clone(), p.len()))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("sample-notes".to_string(), 3),
+            ("sample-tasks".to_string(), 2)
+        ]
+    );
+    assert_eq!(report.more, 0);
+}
+
+/// D91-B (break: a damaged archive reported as a refusal): a damaged archive is
+/// `BackupDamaged`, never a problem list.
+#[test]
+fn a_damaged_backup_is_backup_damaged() {
+    let (notes, tasks) = support::fragments();
+    let mut bytes = sample();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x01;
+    assert_eq!(
+        check_backup(&bytes, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+}
+
+/// T143 (break: the log head ignored): "empty" means no records, none left out, and no log entry
+/// beyond the first. A store whose only record was deleted still holds history, so it is not
+/// empty.
+#[test]
+fn empty_means_no_records_and_no_history_beyond_the_first_entry() {
+    let (store, _) = support::store(0);
+    assert!(store_is_empty(&store.snapshot()));
+
+    let (saved, _) = support::store(1);
+    assert!(!store_is_empty(&saved.snapshot()));
+
+    let id = saved.list(None)[0].id;
+    saved.delete(id, vec![]).unwrap();
+    let snapshot = saved.snapshot();
+    assert!(snapshot.list(None).is_empty());
+    assert!(!store_is_empty(&snapshot), "history beyond the first entry");
+}
+
+/// T143 (break: left-out rows ignored): a store whose only record could not be read is not empty.
+#[test]
+fn a_store_with_a_record_left_out_is_not_empty() {
+    let (store, _) = support::store(1);
+    let mut snapshot = store.snapshot();
+    let id = snapshot.list(None)[0].id;
+    snapshot.leave_out(id);
+    assert!(snapshot.list(None).is_empty());
+    assert!(!store_is_empty(&snapshot));
+}
+
+/// FR-017: the preview says whether "Replace everything" is needed, and writes nothing.
+#[test]
+fn the_preview_says_whether_replace_everything_is_needed() {
+    let (notes, tasks) = support::fragments();
+    let bytes = sample();
+    let (empty, _) = support::store(0);
+    let preview = restore_preview(&empty.snapshot(), &bytes, &[&notes, &tasks]).unwrap();
+    assert_eq!(preview.checked, Checked::Ready);
+    assert!(!preview.needs_replace_everything);
+
+    let (full, _) = support::store(1);
+    let before = full.list(None);
+    let preview = restore_preview(&full.snapshot(), &bytes, &[&notes, &tasks]).unwrap();
+    assert!(preview.needs_replace_everything);
+    assert_eq!(full.list(None), before, "a preview writes nothing");
+}
+
+/// FR-039, D91-B (break: a newer archive reported as damaged): a fragment written with a newer
+/// major version is `BackupTooNew`, never `BackupDamaged` and never a problem list.
+#[test]
+fn a_newer_fragment_major_is_backup_too_new() {
+    let newer = SampleFragment::notes().with_version(FormatVersion::new(2, 0));
+    let tasks = SampleFragment::tasks();
+    let bytes = archive(&[&newer, &tasks]);
+    let (notes, tasks) = support::fragments();
+    assert_eq!(
+        check_backup(&bytes, &[&notes, &tasks]),
+        Err(Error::BackupTooNew)
+    );
+}
