@@ -148,6 +148,62 @@ fn a_torn_or_higher_unreadable_generation_refuses() {
     assert_eq!(highest(&fs), RecordRead::Unreadable);
 }
 
+/// `record` re-encoded as format `version`, with `extra` members, and a checksum that is valid for
+/// what it holds: a record as a newer Meep would write it.
+fn as_version(record: &RestoreRecord, version: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+    let serde_json::Value::Object(mut m) =
+        serde_json::from_slice(&record::encode(record).unwrap()).unwrap()
+    else {
+        panic!("a record is a JSON object");
+    };
+    m.remove("checksum");
+    m.insert("format_version".into(), version.into());
+    for (k, v) in extra {
+        m.insert((*k).into(), (*v).into());
+    }
+    let text = serde_json_canonicalizer::to_string(&serde_json::Value::Object(m.clone())).unwrap();
+    let sum = data_encoding::HEXLOWER.encode(&restore_kit::sha(text.as_bytes()));
+    m.insert("checksum".into(), sum.into());
+    serde_json_canonicalizer::to_string(&serde_json::Value::Object(m))
+        .unwrap()
+        .into_bytes()
+}
+
+/// TPM ruling 10 on 7c2b1 (N21, D152): a record whose format has a newer MINOR version is refused as
+/// too new, never read with its unknown members ignored, because records drive deletions and a
+/// misread must never act. (Backup data keeps FR-039's newer-minor tolerance; this is the record
+/// only.) A newer major is refused the same way, and the start changes nothing.
+#[test]
+fn a_record_with_a_newer_minor_is_refused_too_new() {
+    let good = restore_kit::record(3, Phase::Swapping, THIS);
+    let cases = [
+        ("newer minor", as_version(&good, "1.1", &[])),
+        (
+            "newer minor, unknown member",
+            as_version(&good, "1.1", &[("future_member", "synthetic")]),
+        ),
+        ("newer major", as_version(&good, "2.0", &[])),
+    ];
+    for (case, bytes) in cases {
+        let fs = with_old_store();
+        fs.put(&file_name(3), &bytes);
+        assert_eq!(highest(&fs), RecordRead::TooNew, "{case}");
+        let before = fs.tree();
+        let keys = IdKeys::with(Some(THIS));
+        assert_eq!(
+            at_start(&fs, dir(), &keys),
+            Err(Error::RestoreTooNew),
+            "{case}"
+        );
+        assert_eq!(fs.tree(), before, "{case}");
+        assert_eq!(keys.calls(), ["computer_id"], "{case}");
+    }
+    // This version's own record still reads.
+    let fs = with_old_store();
+    fs.put(&file_name(3), &as_version(&good, "1.0", &[]));
+    assert_eq!(highest(&fs), RecordRead::Valid(good));
+}
+
 /// R5: a `*.tmp` file is never read as a record, whatever it holds.
 #[test]
 fn a_tmp_file_is_never_a_record() {
