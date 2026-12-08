@@ -200,3 +200,125 @@ fn the_first_run_flushes_the_marker_before_the_store_and_its_removal_after() {
     assert!(last.iter().any(|n| n == STORE_FILE), "{flushes:?}");
     assert!(last.iter().any(|n| n == SLOTS_FILE), "{flushes:?}");
 }
+
+/// A store made by a real first run, with `records` saved and then `deleted` of them deleted, and
+/// its first-run marker put back afterwards, as a copy or a sync could. Its id.
+fn live_store_with_marker(
+    dir: &std::path::Path,
+    keys: &Keys,
+    records: usize,
+    deleted: usize,
+) -> meep_core::ids::StoreId {
+    use meep_core::ports::{Provenance, RecordStore};
+    let Started::Created { open, .. } = start(dir, keys, Recovery::NotGiven).unwrap() else {
+        panic!("the first start creates the store");
+    };
+    let store_id = open.store().header().unwrap().store_id;
+    let records_api = open.into_records(std::sync::Arc::new(clock())).unwrap();
+    records_api
+        .register_address(
+            meep_core::address::Address::parse("Alpha.Meep.Sample.Notes.Item").unwrap(),
+        )
+        .unwrap();
+    let mut saved = Vec::new();
+    for i in 0..records {
+        saved.push(
+            records_api
+                .save(
+                    "Alpha.Meep.Sample.Notes.Item",
+                    format!("synthetic {i}").into_bytes(),
+                    Provenance::Entered,
+                    vec![],
+                )
+                .unwrap()
+                .id,
+        );
+    }
+    for id in saved.iter().take(deleted) {
+        records_api.delete(*id, vec![]).unwrap();
+    }
+    drop(records_api);
+    std::fs::write(dir.join(CREATING_FILE), b"").unwrap();
+    store_id
+}
+
+/// XDL8 (break: no proof asked for before deleting; or records not counted): a first-run marker
+/// beside a store holding records deletes nothing. The start is refused, and every file and the
+/// keychain entry stay.
+#[test]
+fn a_marker_beside_a_store_with_records_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let store_id = live_store_with_marker(dir.path(), &keys, 1, 0);
+    let before = names(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert_eq!(names(dir.path()), before);
+    assert!(keys.get(&store_id).unwrap().is_some());
+}
+
+/// XDL8 (break: history past the first entry not checked): a store whose only record was deleted
+/// still has history, so it is not a first run either.
+#[test]
+fn a_marker_beside_a_store_with_history_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    live_store_with_marker(dir.path(), &keys, 1, 1);
+    let before = names(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert_eq!(names(dir.path()), before);
+}
+
+/// XDL8 (break: a missing key taken as proof): with no key for the store on this computer (a store
+/// synced in from another one), nothing can be proven, so nothing is deleted.
+#[test]
+fn a_marker_with_no_key_on_this_computer_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let store_id = made_store(dir.path(), &keys);
+    keys.delete(&store_id).unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    let before = names(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert_eq!(names(dir.path()), before);
+}
+
+/// XDL8: the owner's explicit "start over" removes an unproven first run, and the next start makes
+/// a new store.
+#[test]
+fn the_owner_can_discard_an_unproven_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let old_id = live_store_with_marker(dir.path(), &keys, 1, 0);
+    meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
+    assert!(keys.get(&old_id).unwrap().is_none());
+    let Started::Created { open, .. } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    else {
+        panic!("a new store is made");
+    };
+    assert_ne!(open.store().header().unwrap().store_id, old_id);
+}
+
+/// XDL8 (break: discard without its marker): the explicit discard refuses when there is no
+/// first-run marker, so it can never delete an ordinary store.
+#[test]
+fn discarding_without_a_marker_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    live_store_with_marker(dir.path(), &keys, 1, 0);
+    std::fs::remove_file(dir.path().join(CREATING_FILE)).unwrap();
+    let before = names(dir.path());
+    assert_eq!(
+        meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys),
+        Err(Error::NotFound)
+    );
+    assert_eq!(names(dir.path()), before);
+}

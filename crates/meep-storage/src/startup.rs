@@ -354,6 +354,12 @@ fn clean_up_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error>
     remove_durably(dir, &dir.join(CREATING_FILE))
 }
 
+/// The owner's explicit "start over" for an unproven first run (XDL8). Stub until S2: discards nothing.
+pub fn discard_unfinished_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    let _ = (dir, key_store);
+    Err(Error::StoreFirstRunUnproven)
+}
+
 /// Every later run.
 fn open(
     dir: &Path,

@@ -9,6 +9,7 @@ store-wrong-key = That key does not open this store. Check it and try again.
 store-damaged-readonly = Some of your data could not be read. Meep has opened what it can, and you cannot make changes. You can make a rescue backup of what can be read.
 store-damaged-readonly-interim = Some of your data could not be read. Meep has opened what it can, and you cannot make changes.
 store-unreadable = Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store.
+store-first-run-unproven = Meep found an unfinished first start beside your data, so it did not open or delete anything. Your data is unchanged.
 store-version-too-new = This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed.
 history-does-not-verify = Your history does not verify. The first entry that does not match is number { $seq }. The most likely causes are a software fault or the store being edited outside Meep.
 backup-not-encrypted-warning = This backup is not encrypted. Anyone who has the file can read everything in it. Keep it somewhere safe.

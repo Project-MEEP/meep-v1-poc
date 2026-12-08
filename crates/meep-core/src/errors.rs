@@ -67,6 +67,11 @@ pub enum Error {
     StoreMissing,
     /// Create was asked to write where a store already exists (a programmer error).
     StoreExists,
+    /// A first-run marker (`store.creating`) sits beside a store that start-up cannot prove is an
+    /// unfinished first run: no key for it on this computer, or records, or history past its first
+    /// entry. Nothing is opened or deleted (no-data-loss review XDL8; owner direction with D155 and
+    /// D156). The owner may discard it explicitly (`startup::discard_unfinished_first_run`).
+    StoreFirstRunUnproven,
     /// Creating or opening the store failed for another reason; the cause is content-free.
     StoreOpenFailed {
         cause: Cause,
@@ -151,6 +156,7 @@ impl Error {
                 MessageId::BackupRecordsUnreadableInterim,
                 vec![("count", count.to_string())],
             ),
+            Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -193,6 +199,7 @@ impl Error {
             Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
             Error::StoreMissing => "E-STORE-MISSING",
             Error::StoreExists => "E-STORE-EXISTS",
+            Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
             Error::StoreTooNew => "E-STORE-TOO-NEW",
@@ -221,6 +228,7 @@ impl Error {
             | Error::StoreKeyRejected
             | Error::StoreMissing
             | Error::StoreExists
+            | Error::StoreFirstRunUnproven
             | Error::StoreOpenFailed { .. }
             | Error::TestBuildRefused
             | Error::StoreTooNew
@@ -252,6 +260,7 @@ impl Error {
             | Error::StoreKeyRejected
             | Error::StoreMissing
             | Error::StoreExists
+            | Error::StoreFirstRunUnproven
             | Error::TestBuildRefused
             | Error::StoreTooNew
             | Error::BackupTooNew

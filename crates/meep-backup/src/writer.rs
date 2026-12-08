@@ -323,6 +323,7 @@ fn classify(e: &Error) -> Class {
         | Error::StoreKeyRejected
         | Error::StoreMissing
         | Error::StoreExists
+        | Error::StoreFirstRunUnproven
         | Error::StoreOpenFailed { .. }
         | Error::TestBuildRefused
         | Error::StoreTooNew
@@ -424,6 +425,7 @@ mod tests {
             Error::StoreKeyRejected,
             Error::StoreMissing,
             Error::StoreExists,
+            Error::StoreFirstRunUnproven,
             Error::StoreOpenFailed { cause: Cause::None },
             Error::TestBuildRefused,
             Error::StoreTooNew,

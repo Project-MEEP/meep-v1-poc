@@ -31,6 +31,7 @@ messages! {
     StoreDamagedReadonly => "store-damaged-readonly",
     StoreDamagedReadonlyInterim => "store-damaged-readonly-interim",
     StoreUnreadable => "store-unreadable",
+    StoreFirstRunUnproven => "store-first-run-unproven",
     StoreVersionTooNew => "store-version-too-new",
     HistoryDoesNotVerify => "history-does-not-verify",
     BackupNotEncryptedWarning => "backup-not-encrypted-warning",
