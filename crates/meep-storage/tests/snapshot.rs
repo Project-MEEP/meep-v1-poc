@@ -14,7 +14,7 @@ use meep_core::address::Address;
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::Snapshot;
-use meep_core::ports::{Envelope, KeyCustody, Provenance, RecordStore};
+use meep_core::ports::{Change, Envelope, KeyCustody, Provenance, RecordStore};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
@@ -535,4 +535,148 @@ fn every_corruption_is_classified_once() {
             "{name}: subset"
         );
     }
+}
+
+/// Per record: each change's seq and the content after it (`None` once deleted).
+type History = std::collections::BTreeMap<meep_core::ids::RecordId, Vec<(u64, Option<Vec<u8>>)>>;
+
+/// The newest change-log seq.
+fn log_seq(records: &Records) -> u64 {
+    records.read_log(0..u64::MAX).last().unwrap().seq
+}
+
+/// T085 (FR-041, FR-042), by seq only (WDP-7b 7b2c Revision 1, item 6): replaying every change
+/// whose seq is at or before the snapshot's head gives exactly what the snapshot lists and reads.
+/// No clock value is used: `backwards` steps the clock back between operations, and the result is
+/// the same.
+fn the_snapshot_is_the_log_replayed_to_its_head(backwards: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    // Per record: its history as (seq of the change, content after it, or None once deleted).
+    let mut history: History = std::collections::BTreeMap::new();
+    let step = |f: &Fixture| {
+        if backwards {
+            let earlier = f.clock.now() - time::Duration::hours(1);
+            f.clock.set(earlier);
+        }
+    };
+    let a = save(&f.records, b"a1");
+    history
+        .entry(a.id)
+        .or_default()
+        .push((log_seq(&f.records), Some(b"a1".to_vec())));
+    step(&f);
+    let b = save(&f.records, b"b1");
+    history
+        .entry(b.id)
+        .or_default()
+        .push((log_seq(&f.records), Some(b"b1".to_vec())));
+    step(&f);
+    let a2 = f
+        .records
+        .update(a.id, a.updated_at, b"a2".to_vec(), vec![])
+        .unwrap();
+    history
+        .entry(a.id)
+        .or_default()
+        .push((log_seq(&f.records), Some(b"a2".to_vec())));
+
+    let snapshot = f.records.snapshot().unwrap();
+    let head = snapshot.log_head().unwrap().seq;
+    assert_eq!(head, log_seq(&f.records));
+
+    step(&f);
+    let c = save(&f.records, b"c1");
+    history
+        .entry(c.id)
+        .or_default()
+        .push((log_seq(&f.records), Some(b"c1".to_vec())));
+    step(&f);
+    f.records
+        .update(a.id, a2.updated_at, b"a3".to_vec(), vec![])
+        .unwrap();
+    history
+        .entry(a.id)
+        .or_default()
+        .push((log_seq(&f.records), Some(b"a3".to_vec())));
+    step(&f);
+    f.records.delete(b.id, vec![]).unwrap();
+    history
+        .entry(b.id)
+        .or_default()
+        .push((log_seq(&f.records), None));
+
+    // The expected view: each record's last change at or before the head.
+    let mut expected = std::collections::BTreeMap::new();
+    for (id, changes) in &history {
+        if let Some((_, Some(content))) = changes.iter().rfind(|(seq, _)| *seq <= head) {
+            expected.insert(*id, content.clone());
+        }
+    }
+    let listed: std::collections::BTreeMap<_, _> = snapshot
+        .list(None)
+        .iter()
+        .map(|e| (e.id, snapshot.read(e.id).unwrap().content))
+        .collect();
+    assert_eq!(listed, expected, "backwards clock: {backwards}");
+    assert_eq!(snapshot.log_head().unwrap().seq, head);
+}
+
+#[test]
+fn the_snapshot_is_the_log_replayed_to_its_head_by_seq() {
+    the_snapshot_is_the_log_replayed_to_its_head(false);
+}
+
+#[test]
+fn the_snapshot_is_the_log_replayed_to_its_head_with_the_clock_stepped_back() {
+    the_snapshot_is_the_log_replayed_to_its_head(true);
+}
+
+fn batch(f: &Fixture, texts: &[&str]) -> Vec<Envelope> {
+    f.records
+        .apply(
+            texts
+                .iter()
+                .map(|t| Change::Save {
+                    address: NOTES.to_string(),
+                    content: t.as_bytes().to_vec(),
+                    provenance: Provenance::Entered,
+                    events: vec![],
+                })
+                .collect(),
+        )
+        .unwrap()
+}
+
+/// T085, FR-018 (Revision 1, item 7): a batch committed before the snapshot is wholly in it, and
+/// one committed while it is open is wholly out of it, with the snapshot's head unchanged. This
+/// proves the commit boundary; WAL gives the mid-batch guarantee. Break: a snapshot read outside
+/// its pinned transaction makes "wholly out" fail.
+#[test]
+fn a_batch_is_wholly_in_or_wholly_out_of_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let before = batch(&f, &["one", "two", "three"]);
+    let snapshot = f.records.snapshot().unwrap();
+    let head = snapshot.log_head();
+    let during = batch(&f, &["four", "five", "six"]);
+    let listed: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
+    for e in &before {
+        assert!(
+            listed.contains(&e.id),
+            "a batch before the snapshot is wholly in"
+        );
+    }
+    for e in &during {
+        assert!(
+            !listed.contains(&e.id),
+            "a batch during the snapshot is wholly out"
+        );
+        assert_eq!(snapshot.read(e.id), Err(Error::NotFound));
+    }
+    assert_eq!(
+        snapshot.log_head(),
+        head,
+        "a later commit does not move the head"
+    );
 }
