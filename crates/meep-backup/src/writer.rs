@@ -165,11 +165,16 @@ fn write_verify_publish(
     if final_path.exists() {
         return Err(io_failed(io::ErrorKind::AlreadyExists));
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(partial)
-        .map_err(|e| io_failed(e.kind()))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // The backup is plain (FOUND-02): on POSIX only its owner may read it, whatever the umask
+    // allows (review round 2, the AI review's finding). The hard link shares these permissions.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(partial).map_err(|e| io_failed(e.kind()))?;
     for chunk in bytes.chunks(CHUNK) {
         point("backup.partial.write")?;
         file.write_all(chunk).map_err(|e| io_failed(e.kind()))?;

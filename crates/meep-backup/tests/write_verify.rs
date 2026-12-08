@@ -430,3 +430,19 @@ fn a_symbolic_link_named_like_a_partial_is_left_alone() {
     assert!(std::fs::symlink_metadata(&link).is_ok());
     assert!(target.exists());
 }
+
+/// FOUND-02, review round 2: on POSIX the backup is readable and writable by its owner only
+/// (0600), not by other local users, whatever the umask would allow.
+#[cfg(unix)]
+#[test]
+fn the_backup_file_is_readable_by_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
+    let mode = std::fs::metadata(dir.path().join(&outcome.file_name))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
