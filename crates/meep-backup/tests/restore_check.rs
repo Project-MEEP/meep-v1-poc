@@ -81,6 +81,39 @@ fn rewrite_manifest(bytes: &[u8], change: impl Fn(&mut Value)) -> Vec<u8> {
     rewritten.finish().unwrap().into_inner()
 }
 
+/// The archive `bytes` with the entry at `path` replaced by `content`, and the manifest's size and SHA-256
+/// for it updated to match, so the size is the only thing a check can object to.
+fn rewrite_entry(bytes: &[u8], path: &str, content: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let sha: String = Sha256::digest(content)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let size = content.len() as u64;
+    let mut rewritten = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, old) in support::entries(bytes) {
+        let new = if name == path {
+            content.to_vec()
+        } else if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(&old).unwrap();
+            for file in manifest["files"].as_array_mut().unwrap() {
+                if file["path"] == path {
+                    file["size"] = Value::from(size);
+                    file["sha256"] = Value::from(sha.clone());
+                }
+            }
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            old
+        };
+        rewritten
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut rewritten, &new).unwrap();
+    }
+    rewritten.finish().unwrap().into_inner()
+}
+
 fn sample() -> Vec<u8> {
     let (notes, tasks) = support::fragments();
     archive(&[&notes, &tasks])
@@ -316,6 +349,76 @@ fn a_fragment_listed_twice_is_damaged() {
     });
     assert_eq!(
         check_backup(&repeated, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+}
+
+/// D159 (Codex security review of #139): a read-me over 1 MiB is damage, though its size and SHA-256 match
+/// the manifest; the writer refuses the same archive (both sides).
+#[test]
+fn an_oversized_readme_is_refused_on_both_sides() {
+    let (notes, tasks) = support::fragments();
+    let big = vec![b' '; 1024 * 1024 + 1];
+    let bytes = rewrite_entry(&sample(), "READ-ME-FIRST.txt", &big);
+    assert_eq!(
+        check_backup(&bytes, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+    assert_eq!(
+        verify_bytes(&bytes, &[&notes, &tasks]),
+        Err(Error::BackupFailed { cause: Cause::None })
+    );
+}
+
+/// D159: a data file the manifest says is over 1 GiB is refused before anything is read or allocated.
+#[test]
+fn an_oversized_data_entry_is_refused_before_reading() {
+    let (notes, tasks) = support::fragments();
+    let bytes = rewrite_manifest(&sample(), |m| {
+        for file in m["files"].as_array_mut().unwrap() {
+            if file["path"] == "data/sample-notes.json" {
+                file["size"] = Value::from(1024u64 * 1024 * 1024 + 1);
+            }
+        }
+    });
+    assert_eq!(
+        check_backup(&bytes, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+}
+
+/// D159: sizes that are each within their limit but together over 2 GiB are refused before reading.
+#[test]
+fn sizes_together_over_2_gib_are_refused_before_reading() {
+    let (notes, tasks) = support::fragments();
+    let bytes = rewrite_manifest(&sample(), |m| {
+        for file in m["files"].as_array_mut().unwrap() {
+            if file["path"].as_str().unwrap().starts_with("data/") {
+                file["size"] = Value::from(1024u64 * 1024 * 1024);
+            }
+        }
+    });
+    assert_eq!(
+        check_backup(&bytes, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+}
+
+/// D159 (break: neither the ZIP's own size nor the length read is compared): a manifest size that disagrees
+/// with the entry is refused, though the SHA-256 still matches the entry's real content.
+#[test]
+fn a_declared_size_that_disagrees_is_refused() {
+    let (notes, tasks) = support::fragments();
+    let bytes = rewrite_manifest(&sample(), |m| {
+        for file in m["files"].as_array_mut().unwrap() {
+            if file["path"] == "READ-ME-FIRST.txt" {
+                let size = file["size"].as_u64().unwrap();
+                file["size"] = Value::from(size + 1);
+            }
+        }
+    });
+    assert_eq!(
+        check_backup(&bytes, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }

@@ -193,3 +193,137 @@ fn hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    //! D159: each limit decides on its own. The limits are set one byte under a real archive's sizes, so
+    //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
+    use super::{Fault, check_archive_within};
+    use crate::build_archive;
+    use crate::entry::Limits;
+    use crate::manifest::read_archive_manifest;
+    use meep_core::address::Address;
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::fragment::BackupFragment;
+    use meep_core::ports::{ChangeLog, Provenance, RecordStore};
+    use meep_core::testing::{FakeStore, SampleFragment};
+    use std::sync::Arc;
+
+    fn archive() -> (Vec<u8>, [SampleFragment; 2]) {
+        let clock = Arc::new(FixedClock::new(
+            parse_rfc3339("2026-11-22T08:00:00Z").unwrap(),
+        ));
+        let store = FakeStore::new(clock);
+        for address in [
+            "Alpha.Meep.Sample.Notes.Item",
+            "Alpha.Meep.Sample.Tasks.Item",
+        ] {
+            store
+                .register_address(Address::parse(address).unwrap())
+                .unwrap();
+        }
+        store
+            .save(
+                "Alpha.Meep.Sample.Notes.Item",
+                b"synthetic note".to_vec(),
+                Provenance::Entered,
+                vec![],
+            )
+            .unwrap();
+        let fragments = [SampleFragment::notes(), SampleFragment::tasks()];
+        let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
+        let bytes = build_archive(&store.snapshot(), &refs, "Synthetic read-me.\n").unwrap();
+        (bytes, fragments)
+    }
+
+    /// The archive's sizes: the read-me, the largest data file, the manifest, and the total.
+    fn sizes(bytes: &[u8]) -> (u64, u64, u64, u64) {
+        let manifest = read_archive_manifest(bytes).unwrap();
+        let file = |pred: &dyn Fn(&str) -> bool| {
+            manifest
+                .files
+                .iter()
+                .filter(|f| pred(&f.path))
+                .map(|f| f.size)
+                .max()
+                .unwrap()
+        };
+        let readme = file(&|p| p == "READ-ME-FIRST.txt");
+        let data = file(&|p| p.starts_with("data/"));
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let manifest_size = zip.by_name("manifest.json").unwrap().size();
+        let total = manifest.files.iter().map(|f| f.size).sum::<u64>() + manifest_size;
+        (readme, data, manifest_size, total)
+    }
+
+    fn check(bytes: &[u8], fragments: &[SampleFragment; 2], limits: &Limits) -> Result<(), Fault> {
+        let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
+        check_archive_within(bytes, &refs, limits).map(|_| ())
+    }
+
+    /// Exact sizes as limits pass: every limit is "at most", not "below".
+    #[test]
+    fn an_archive_exactly_at_every_limit_passes() {
+        let (bytes, fragments) = archive();
+        let (readme, data, manifest, total) = sizes(&bytes);
+        let exact = Limits {
+            readme,
+            schema: Limits::D159.schema,
+            manifest,
+            data,
+            total,
+        };
+        assert_eq!(check(&bytes, &fragments, &exact), Ok(()));
+        assert_eq!(check(&bytes, &fragments, &Limits::D159), Ok(()));
+    }
+
+    /// D159 (break: the per-entry limit removed): a read-me one byte over its limit is refused.
+    #[test]
+    fn a_readme_over_its_limit_is_refused() {
+        let (bytes, fragments) = archive();
+        let (readme, ..) = sizes(&bytes);
+        let limits = Limits {
+            readme: readme - 1,
+            ..Limits::D159
+        };
+        assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+
+    /// D159 (break: the per-entry limit removed): a data file one byte over its limit is refused.
+    #[test]
+    fn a_data_file_over_its_limit_is_refused() {
+        let (bytes, fragments) = archive();
+        let (_, data, ..) = sizes(&bytes);
+        let limits = Limits {
+            data: data - 1,
+            ..Limits::D159
+        };
+        assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+
+    /// D159 (break: the manifest's limit removed): a manifest one byte over its limit is refused.
+    #[test]
+    fn a_manifest_over_its_limit_is_refused() {
+        let (bytes, fragments) = archive();
+        let (_, _, manifest, _) = sizes(&bytes);
+        let limits = Limits {
+            manifest: manifest - 1,
+            ..Limits::D159
+        };
+        assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+
+    /// D159 (break: the total not checked): every entry within its own limit, but together one byte over the
+    /// total, is refused before anything is read.
+    #[test]
+    fn entries_together_over_the_total_are_refused() {
+        let (bytes, fragments) = archive();
+        let (.., total) = sizes(&bytes);
+        let limits = Limits {
+            total: total - 1,
+            ..Limits::D159
+        };
+        assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+}
