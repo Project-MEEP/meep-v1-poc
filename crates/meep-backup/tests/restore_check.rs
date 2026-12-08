@@ -308,6 +308,28 @@ fn a_store_with_a_record_left_out_is_not_empty() {
     assert!(!store_is_empty(&snapshot));
 }
 
+/// T143 (break: the record list ignored): a store with a record listed is not empty. The other
+/// two clauses are pinned to "empty" first, none left out and a new store's genesis head through
+/// a stand-in snapshot, so only the record list can decide (WDP-7c N2).
+#[test]
+fn a_store_with_a_record_listed_is_not_empty() {
+    let (store, _) = support::store(1);
+    let inner = store.snapshot();
+    let (new_store, _) = support::store(0);
+    let snapshot = WithHead {
+        inner: &inner,
+        head: new_store.snapshot().log_head(),
+    };
+    assert_eq!(snapshot.list(None).len(), 1);
+    assert_eq!(snapshot.left_out(), 0);
+    assert_eq!(
+        snapshot.log_head().map(|head| head.seq),
+        Some(0),
+        "the stand-in reports the genesis head, so the log head says empty"
+    );
+    assert!(!store_is_empty(&snapshot));
+}
+
 /// WDP-7c N2, D152 (break: a missing head read as empty): a snapshot with no log head is a broken
 /// store, never an empty one, so the preview asks for "Replace everything". The stand-in has no
 /// records, none left out and no head, a state the fake, like the real store, cannot reach.
