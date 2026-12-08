@@ -415,7 +415,7 @@ impl Records {
         };
         let left_out = AtomicU64::new(0);
         list_in(self.account_id, store.conn(), None, &left_out);
-        let key_destroyed = key_destroyed_in(store.conn(), &left_out)?;
+        let key_destroyed = key_destroyed_in(store.conn())?;
         Ok(StoreSnapshot::new(
             self,
             &self.wrap_subkey,
@@ -1112,24 +1112,13 @@ pub(crate) fn read_in(
 }
 
 /// The ids of records whose key alone was destroyed, in `id` order (D147). An id that does not
-/// parse adds one to `left_out` and is not listed (D51-C); a query that fails is `StoreFailed`,
-/// because the snapshot could not tell destroyed records from unreadable ones.
-pub(crate) fn key_destroyed_in(
-    conn: &Connection,
-    left_out: &AtomicU64,
-) -> Result<Vec<RecordId>, Error> {
+/// parse is not listed and not counted again: `list_in` has already counted that row in
+/// `left_out` (D51-C; Codex P2 on #134). A query that fails is `StoreFailed`, because the
+/// snapshot could not tell destroyed records from unreadable ones.
+pub(crate) fn key_destroyed_in(conn: &Connection) -> Result<Vec<RecordId>, Error> {
     let rows = sql::query_rows(conn, SELECT_KEY_DESTROYED, [], |r| r.get::<_, String>(0))
         .map_err(|e| store_failed(&e))?;
-    let mut ids = Vec::with_capacity(rows.len());
-    for id in rows {
-        match id.parse() {
-            Ok(id) => ids.push(id),
-            Err(_) => {
-                left_out.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-    Ok(ids)
+    Ok(rows.iter().filter_map(|id| id.parse().ok()).collect())
 }
 
 /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an envelope

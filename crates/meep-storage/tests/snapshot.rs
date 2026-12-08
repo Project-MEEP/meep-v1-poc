@@ -399,3 +399,26 @@ fn a_damaged_key_is_not_reported_as_destroyed() {
         Err(Error::Unreadable { id: damaged.id })
     );
 }
+
+/// Codex P2 on #134: a row whose id does not parse and which has no key row is counted once in
+/// `left_out`, not once by the list and again by the destroyed-key read.
+#[test]
+fn a_malformed_id_without_a_key_is_counted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let saved = save(&f.records, CONTENT);
+    let conn = support::keyed(dir.path(), &f.data_key);
+    conn.execute(
+        "DELETE FROM record_keys WHERE record_id = ?1",
+        params![saved.id.to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE records SET id = 'not-a-record-id' WHERE id = ?1",
+        params![saved.id.to_string()],
+    )
+    .unwrap();
+    let snapshot = f.records.snapshot().unwrap();
+    assert_eq!(snapshot.left_out(), 1);
+    assert!(snapshot.key_destroyed().is_empty());
+}
