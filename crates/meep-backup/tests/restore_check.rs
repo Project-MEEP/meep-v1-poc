@@ -198,6 +198,7 @@ fn empty_means_no_records_and_no_history_beyond_the_first_entry() {
 }
 
 /// T143 (break: left-out rows ignored): a store whose only record could not be read is not empty.
+/// The other two clauses are pinned to "empty" first, so only the left-out count can decide.
 #[test]
 fn a_store_with_a_record_left_out_is_not_empty() {
     let (store, _) = support::store(1);
@@ -205,7 +206,79 @@ fn a_store_with_a_record_left_out_is_not_empty() {
     let id = snapshot.list(None)[0].id;
     snapshot.leave_out(id);
     assert!(snapshot.list(None).is_empty());
+    assert_eq!(
+        snapshot.log_head().map(|head| head.seq),
+        Some(0),
+        "the fake's first save is seq 0, so the log head says empty"
+    );
+    assert_eq!(snapshot.left_out(), 1);
     assert!(!store_is_empty(&snapshot));
+}
+
+/// FR-017 (break: unknown fragments listed first): problems follow manifest order whether the
+/// fragment is known or not, an unknown one after a known one and before one.
+#[test]
+fn unknown_and_known_fragments_keep_manifest_order() {
+    let notes = Strict {
+        inner: SampleFragment::notes(),
+        n: 1,
+    };
+    let tasks = Strict {
+        inner: SampleFragment::tasks(),
+        n: 1,
+    };
+    let writer: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let bytes = archive(&writer);
+    let order = |reader: &[&dyn BackupFragment]| -> Vec<(String, String)> {
+        let Ok(Checked::Refused(report)) = check_backup(&bytes, reader) else {
+            panic!("problems must refuse the restore");
+        };
+        report
+            .groups
+            .iter()
+            .map(|(id, p)| (id.clone(), p[0].rule_id.clone()))
+            .collect()
+    };
+    assert_eq!(
+        order(&[&notes]),
+        [
+            ("sample-notes".to_string(), "SAMPLE-09".to_string()),
+            ("sample-tasks".to_string(), UNKNOWN_FRAGMENT.to_string()),
+        ]
+    );
+    assert_eq!(
+        order(&[&tasks]),
+        [
+            ("sample-notes".to_string(), UNKNOWN_FRAGMENT.to_string()),
+            ("sample-tasks".to_string(), "SAMPLE-09".to_string()),
+        ]
+    );
+}
+
+/// FR-039, D91-B: an archive whose format major version is newer is `BackupTooNew`.
+#[test]
+fn a_newer_format_major_is_backup_too_new() {
+    let (notes, tasks) = support::fragments();
+    let bytes = sample();
+    let mut rewritten = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, content) in support::entries(&bytes) {
+        let content = if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(&content).unwrap();
+            manifest["format_version"] = Value::from("2.0");
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            content
+        };
+        rewritten
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut rewritten, &content).unwrap();
+    }
+    let newer = rewritten.finish().unwrap().into_inner();
+    assert_eq!(
+        check_backup(&newer, &[&notes, &tasks]),
+        Err(Error::BackupTooNew)
+    );
 }
 
 /// FR-017: the preview says whether "Replace everything" is needed, and writes nothing.
@@ -219,10 +292,14 @@ fn the_preview_says_whether_replace_everything_is_needed() {
     assert!(!preview.needs_replace_everything);
 
     let (full, _) = support::store(1);
-    let before = full.list(None);
+    let before = (full.list(None), full.snapshot().log_head());
     let preview = restore_preview(&full.snapshot(), &bytes, &[&notes, &tasks]).unwrap();
     assert!(preview.needs_replace_everything);
-    assert_eq!(full.list(None), before, "a preview writes nothing");
+    assert_eq!(
+        (full.list(None), full.snapshot().log_head()),
+        before,
+        "a preview writes nothing: the same records and the same log head"
+    );
 }
 
 /// FR-039, D91-B (break: a newer archive reported as damaged): a fragment written with a newer

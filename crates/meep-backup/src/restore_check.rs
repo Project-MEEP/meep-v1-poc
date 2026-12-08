@@ -3,7 +3,7 @@
 //! restore that finds any is refused whole and nothing is written. The store-changing half of
 //! the restore is wave 7c2.
 
-use crate::verify::{Fault, check_archive};
+use crate::verify::{Entry, Fault, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::messages::{MessageId, OwnerMessage};
@@ -74,21 +74,24 @@ pub fn check_backup(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<C
         Fault::Damaged => Error::BackupDamaged,
         Fault::TooNew => Error::BackupTooNew,
     })?;
+    // One pass in manifest order, known and unknown fragments together (FR-017).
     let mut all: Vec<(String, Vec<Problem>)> = Vec::new();
-    for id in &checked.unknown {
-        all.push((
-            id.clone(),
-            vec![Problem {
-                rule_id: UNKNOWN_FRAGMENT.to_string(),
-                location: id.clone(),
-            }],
-        ));
-    }
-    for (id, data) in &checked.data {
-        let Some(fragment) = fragments.iter().find(|f| f.fragment_id() == id) else {
-            continue;
+    for entry in &checked.entries {
+        let (id, problems) = match entry {
+            Entry::Unknown(id) => (
+                id,
+                vec![Problem {
+                    rule_id: UNKNOWN_FRAGMENT.to_string(),
+                    location: id.clone(),
+                }],
+            ),
+            Entry::Known { id, data } => {
+                let Some(fragment) = fragments.iter().find(|f| f.fragment_id() == id) else {
+                    continue;
+                };
+                (id, fragment.validate(data))
+            }
         };
-        let problems = fragment.validate(data);
         if !problems.is_empty() {
             all.push((id.clone(), problems));
         }
@@ -116,7 +119,9 @@ fn limit(all: Vec<(String, Vec<Problem>)>) -> ProblemReport {
 }
 
 /// Whether a store is "empty" for a restore (FR-017, T143): no records, none left out, and no
-/// log entry other than the first.
+/// log entry other than the first. Each clause can decide alone: in a real store any record has
+/// a log entry after the first, but the test fake's log has no first entry of its own, so a
+/// fake with one record has head seq 0 and only the record list says it is not empty.
 pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
     snapshot.list(None).is_empty()
         && snapshot.left_out() == 0

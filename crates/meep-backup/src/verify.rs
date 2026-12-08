@@ -26,12 +26,18 @@ pub(crate) enum Fault {
     TooNew,
 }
 
-/// A checked archive: its manifest, each known fragment's data in manifest order, and the ids
-/// of fragments this Meep does not know (FR-019).
+/// One fragment the manifest lists, in manifest order.
+pub(crate) enum Entry {
+    /// A fragment this Meep knows, with its data read and counted.
+    Known { id: String, data: Value },
+    /// A fragment this Meep does not know, named by its id (FR-019).
+    Unknown(String),
+}
+
+/// A checked archive: its manifest and each fragment it lists, known or not, in manifest order.
 pub(crate) struct Checked {
     pub(crate) manifest: Manifest,
-    pub(crate) data: Vec<(String, Value)>,
-    pub(crate) unknown: Vec<String>,
+    pub(crate) entries: Vec<Entry>,
 }
 
 /// Read the file at `path` from disk and verify it (`verify_bytes`).
@@ -47,7 +53,11 @@ pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Man
 pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
     let failed = || Error::BackupFailed { cause: Cause::None };
     let checked = check_archive(bytes, fragments).map_err(|_| failed())?;
-    if !checked.unknown.is_empty() {
+    if checked
+        .entries
+        .iter()
+        .any(|e| matches!(e, Entry::Unknown(_)))
+    {
         return Err(failed());
     }
     Ok(checked.manifest)
@@ -62,8 +72,8 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
 /// - each known fragment's data reads as JSON and, counted the fragment's own way, holds the
 ///   manifest's record count.
 ///
-/// A fragment the manifest lists that no given fragment knows is returned in `unknown`, not a
-/// fault, so a restore can name it (FR-019).
+/// A fragment the manifest lists that no given fragment knows is returned as `Entry::Unknown`, in
+/// its manifest place, not as a fault, so a restore can name it (FR-019).
 pub(crate) fn check_archive(
     bytes: &[u8],
     fragments: &[&dyn BackupFragment],
@@ -100,14 +110,13 @@ pub(crate) fn check_archive(
     if !listed.contains("READ-ME-FIRST.txt") {
         return Err(Fault::Damaged);
     }
-    let mut data = Vec::new();
-    let mut unknown = Vec::new();
+    let mut entries = Vec::new();
     for feature in &manifest.features {
         let Some(fragment) = fragments
             .iter()
             .find(|f| f.fragment_id() == feature.fragment_id)
         else {
-            unknown.push(feature.fragment_id.clone());
+            entries.push(Entry::Unknown(feature.fragment_id.clone()));
             continue;
         };
         let path = format!("data/{}.json", feature.fragment_id);
@@ -122,13 +131,12 @@ pub(crate) fn check_archive(
         if fragment.record_count(&value) != Some(feature.record_count) {
             return Err(Fault::Damaged);
         }
-        data.push((feature.fragment_id.clone(), value));
+        entries.push(Entry::Known {
+            id: feature.fragment_id.clone(),
+            data: value,
+        });
     }
-    Ok(Checked {
-        manifest,
-        data,
-        unknown,
-    })
+    Ok(Checked { manifest, entries })
 }
 
 /// An entry's content, read up to one byte past `size`, so a longer entry shows as a mismatch
