@@ -308,8 +308,8 @@ fn classify(e: &Error) -> Class {
         | Error::BackupRecordsLeftOut { .. }
         | Error::BackupRecordsUnclaimed { .. }
         | Error::BackupFailed { .. } => Class::AsIs,
-        // D147: a destroyed key never reaches the writer through `read` (it reads as
-        // `Unreadable`, and fragments skip it); if one did, it did not finish.
+        // A destroyed key never reaches the writer through `read`: the snapshot leaves the record out
+        // as damage (D152 B), and a read of it is `Unreadable`. If one did, it did not finish.
         Error::RecordKeyDestroyed
         // Inside one snapshot, a listed id that is not found is a fragment fault.
         | Error::NotFound

@@ -480,7 +480,7 @@ fn health(store: &mut Store) -> Health {
     if !pages_read(conn) {
         return Health::Unreadable;
     }
-    match log_store::verify(conn) {
+    match log_store::verify_store(conn) {
         Ok(_) => Health::Sound,
         Err(Error::ChainBroken { first_seq }) => Health::HistoryBroken { first_seq },
         Err(_) => Health::Unreadable,

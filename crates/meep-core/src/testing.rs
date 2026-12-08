@@ -105,16 +105,17 @@ impl FakeStore {
         FakeSnapshot {
             as_of: self.clock.now(),
             state: guard.clone(),
-            left_out: BTreeSet::new(),
-            unreadable: BTreeSet::new(),
             // A record whose key alone was destroyed (`destroy_record_key`) keeps its row and loses
-            // its key: the fake's model of D55-A. In id order, as the store gives them.
-            key_destroyed: guard
+            // its key (D55-A). It cannot be read, so it is damage: left out and counted, as the real
+            // store does (owner decision D152 B), never a skipped "destroyed" key.
+            left_out: guard
                 .records
                 .keys()
                 .filter(|id| !guard.keys.contains_key(id))
                 .copied()
                 .collect(),
+            unreadable: BTreeSet::new(),
+            key_destroyed: Vec::new(),
         }
     }
 

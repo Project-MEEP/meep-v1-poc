@@ -263,8 +263,13 @@ pub(crate) fn replace(
     // an error (review of #140, N4): if a power loss did bring the old slot back, its wrapping key no
     // longer matches the keychain, and the next start asks for the recovery key, which rewraps again
     // (D27-A). Reporting a failure for a rewrap that took effect would mislead the caller.
-    let _ = meep_durable::sync_dir(dir);
-    Ok(())
+    // A recovery slot is different (XDL7): if a power loss brought back the old one, the recovery key the
+    // owner was just given would no longer open the store. So for `Recovery`, an unflushed rewrap is an
+    // error, and the caller must not treat the new key as in force.
+    match meep_durable::sync_dir(dir) {
+        Err(e) if method == Method::Recovery => Err(io_failed(&e)),
+        _ => Ok(()),
+    }
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
@@ -377,6 +382,12 @@ fn decode(bytes: &[u8]) -> Option<Slots> {
             key_id,
             created_at: s.get("created_at")?.as_str()?.to_owned(),
         });
+    }
+    // One slot per method (no-silent-skip audit, DL28): a file with two would let a rewrap's `retain` drop
+    // the second without a trace, so it is refused as unreadable, like any other malformed slot file.
+    let mut methods = std::collections::BTreeSet::new();
+    if !slots.iter().all(|s| methods.insert(s.method.as_str())) {
+        return None;
     }
     Some(Slots {
         format_version,

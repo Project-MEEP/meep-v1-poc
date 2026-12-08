@@ -114,9 +114,11 @@ pub trait BackupFragment {
     /// The version of this fragment's data, kept in the manifest (CHK042).
     fn fragment_version(&self) -> FormatVersion;
 
-    /// How many records `data` holds, counted the feature's way, so the count can be checked
-    /// again from data read back (FR-043) or restored (FR-017); `None` when `data` is not in this
-    /// fragment's shape.
+    /// How many of the snapshot's listed records `data` holds, one for each record exported, so the
+    /// count can be checked again from data read back (FR-043) or restored (FR-017); `None` when
+    /// `data` is not in this fragment's shape. The backup writer refuses unless the fragments'
+    /// counts together equal the records the snapshot lists (`BackupRecordsUnclaimed`): every
+    /// listed record belongs to exactly one fragment, and none is skipped silently (D152, DL27).
     fn record_count(&self, data: &Value) -> Option<u64>;
 
     /// The feature's data, read from one snapshot. It skips every id in

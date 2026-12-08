@@ -19,7 +19,11 @@ pub(crate) struct Collected {
 }
 
 /// Export every fragment from `snapshot`. A duplicate, reserved or malformed ID, or data the
-/// fragment's own count cannot read, is a programmer error (`BackupBuildRefused`).
+/// fragment's own count cannot read, is a programmer error (`BackupBuildRefused`). The fragments'
+/// counts must together equal the records the snapshot lists (less any `key_destroyed`, empty
+/// since D152 B): fewer means records no fragment claimed, more means a record claimed twice.
+/// Either is refused, `BackupRecordsUnclaimed` with the difference, so no record is ever left out
+/// of a backup silently (owner decision D152; no-silent-skip audit, DL27).
 pub(crate) fn collect(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
@@ -31,7 +35,7 @@ pub(crate) fn collect(
             return Err(Error::BackupBuildRefused);
         }
     }
-    by_id
+    let collected: Vec<Collected> = by_id
         .into_iter()
         .map(|(id, fragment)| {
             let data = fragment.export(snapshot)?;
@@ -46,7 +50,21 @@ pub(crate) fn collect(
                 schema: json_bytes(&fragment.schema())?,
             })
         })
-        .collect()
+        .collect::<Result<_, Error>>()?;
+    let claimed = collected
+        .iter()
+        .try_fold(0u64, |sum, c| sum.checked_add(c.record_count))
+        .ok_or(Error::BackupBuildRefused)?;
+    let listed = u64::try_from(snapshot.list(None).len()).map_err(|_| Error::BackupBuildRefused)?;
+    let destroyed =
+        u64::try_from(snapshot.key_destroyed().len()).map_err(|_| Error::BackupBuildRefused)?;
+    let expected = listed.saturating_sub(destroyed);
+    if claimed != expected {
+        return Err(Error::BackupRecordsUnclaimed {
+            count: claimed.abs_diff(expected),
+        });
+    }
+    Ok(collected)
 }
 
 /// `^[a-z][a-z0-9-]*$`, and not an envelope entry's name.
