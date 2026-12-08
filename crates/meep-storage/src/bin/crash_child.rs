@@ -191,6 +191,8 @@ fn backup(
         target,
     ) {
         Ok(_) => ExitCode::from(EXIT_OK),
+        // Any I/O cause counts as injected: in these tests the only I/O failures are the
+        // failpoints' (review N3 on #138). A real disk error would read the same here.
         Err(Error::BackupFailed {
             cause: Cause::Io(_),
         }) => ExitCode::from(EXIT_INJECTED),

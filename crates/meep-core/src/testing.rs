@@ -478,13 +478,29 @@ impl FakeSnapshot {
     /// Leave record `id` out, as a real snapshot does for a damaged row (D51-C): it is no longer
     /// listed, it counts in `left_out`, and it is never a destroyed key. The partition holds by
     /// construction: every record is either listed or left out (WDP-7b 7b2c Revision 1).
+    ///
+    /// Panics on an id the snapshot does not hold: a test cannot claim a row that does not exist
+    /// (review N1 on #138).
     pub fn leave_out(&mut self, id: RecordId) {
+        assert!(
+            self.state.records.contains_key(&id),
+            "leave_out: no such record in this snapshot"
+        );
         self.left_out.insert(id);
         self.key_destroyed.retain(|d| *d != id);
     }
 
     /// Make record `id` list but fail to read, as for a damaged key or content (D145-C).
+    ///
+    /// Panics unless `id` is a listed record whose key is intact: one left out or with a destroyed
+    /// key is already classified (review N2 on #138).
     pub fn set_unreadable(&mut self, id: RecordId) {
+        assert!(
+            self.state.records.contains_key(&id)
+                && !self.left_out.contains(&id)
+                && !self.key_destroyed.contains(&id),
+            "set_unreadable: not a listed record with an intact key"
+        );
         self.unreadable.insert(id);
     }
 }

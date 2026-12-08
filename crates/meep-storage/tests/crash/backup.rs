@@ -232,11 +232,17 @@ fn row(row: Row) {
         .iter()
         .any(|e| r.read(e.id).unwrap().content == SAVED_TEXT);
     assert_eq!(saved_present, saw_saved, "{name}: acknowledged save");
+    // (iv) read through the archive, not its compressed bytes (review S1 on #138): the notes
+    // fragment holds the 120 records of the snapshot, not the 121st saved after it.
     if row.final_file {
-        let bytes = std::fs::read(&final_path).unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            !text.contains("saved during the backup"),
+        let manifest = verify_file(&final_path, &frags).expect("the final file verifies");
+        let notes = manifest
+            .features
+            .iter()
+            .find(|f| f.fragment_id == "sample-notes")
+            .expect("the notes fragment");
+        assert_eq!(
+            notes.record_count, RECORDS as u64,
             "{name}: (iv) snapshot only"
         );
     }

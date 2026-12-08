@@ -560,6 +560,18 @@ fn the_snapshot_is_the_log_replayed_to_its_head(backwards: bool) {
             f.clock.set(earlier);
         }
     };
+    // A record saved and deleted before the snapshot is not in it (review N4).
+    let gone = save(&f.records, b"gone");
+    history
+        .entry(gone.id)
+        .or_default()
+        .push((log_seq(&f.records), Some(b"gone".to_vec())));
+    f.records.delete(gone.id, vec![]).unwrap();
+    history
+        .entry(gone.id)
+        .or_default()
+        .push((log_seq(&f.records), None));
+    step(&f);
     let a = save(&f.records, b"a1");
     history
         .entry(a.id)

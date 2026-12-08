@@ -66,11 +66,6 @@ fn the_fake_snapshot_partitions_its_rows() {
     snapshot.leave_out(ids[3]);
     let listed: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
     assert_eq!(listed.len() as u64 + snapshot.left_out(), 4);
-    assert!(
-        listed
-            .iter()
-            .all(|id| !snapshot.key_destroyed().contains(id) || ids[2] == *id)
-    );
     assert_eq!(snapshot.key_destroyed(), [ids[2]]);
     assert!(
         snapshot
