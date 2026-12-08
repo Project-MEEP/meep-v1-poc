@@ -9,12 +9,9 @@ mod support;
 
 use meep_backup::codes;
 use meep_backup::verify::verify_file;
-use meep_backup::writer::{Class, classify, is_stale_partial};
 use meep_backup::{BackupOutcome, write_backup};
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
-use meep_core::detail::DetailKey;
-use meep_core::errors::{AddressReason, Cause, Error};
-use meep_core::ids::RecordId;
+use meep_core::errors::{Cause, Error};
 use meep_core::messages::MessageId;
 use meep_core::ports::{BackupLedger, ChangeLog, KeyCustody, Provenance, RecordStore};
 use meep_core::testing::FakeStore;
@@ -342,6 +339,7 @@ fn only_exact_stale_partials_are_removed() {
         "meep-backup-2025010T000000Z.zip.partial",
         "meep-backup-20250101T0000000Z.zip.partial",
         "old-meep-backup-20250101T000000Z.zip.partial",
+        "MEEP-BACKUP-20250101T000000Z.ZIP.PARTIAL",
     ];
     for name in keep
         .iter()
@@ -354,10 +352,6 @@ fn only_exact_stale_partials_are_removed() {
     expected.push(outcome.file_name.clone());
     expected.sort();
     assert_eq!(names(dir.path()), expected);
-    assert!(is_stale_partial("meep-backup-20261122T080000Z.zip.partial"));
-    assert!(!is_stale_partial(
-        "meep-backup-20261122T080000Z.zip.partial "
-    ));
 }
 
 /// Review item 7: a folder that does not exist fails the backup before anything is written.
@@ -392,53 +386,6 @@ fn a_stale_partial_that_cannot_be_removed_is_kept_and_reported() {
     assert_eq!(outcome.diagnostics, [codes::BACKUP_STALE_PARTIAL_KEPT]);
 }
 
-/// Review item 8: every error from building the archive has one place, and a new variant does
-/// not compile until it is given one (the match in `classify` has no wildcard).
-#[test]
-fn every_build_error_is_classified() {
-    let left_out = [Error::Unreadable {
-        id: RecordId::new(),
-    }];
-    let as_is = [
-        Error::BackupBuildRefused,
-        Error::BackupRecordsLeftOut { count: 1 },
-        Error::BackupFailed { cause: Cause::None },
-    ];
-    let failed = [
-        Error::RecordKeyDestroyed,
-        Error::NotFound,
-        Error::AddressInvalid {
-            reason: AddressReason::BadSegment,
-        },
-        Error::StoreReadOnly,
-        Error::StoreFailed { cause: Cause::None },
-        Error::Stale,
-        Error::KindExists,
-        Error::UnknownKind,
-        Error::DetailRefused {
-            key: DetailKey::Address,
-        },
-        Error::ChainBroken { first_seq: 1 },
-        Error::StoreKeyRejected,
-        Error::StoreMissing,
-        Error::StoreExists,
-        Error::StoreOpenFailed { cause: Cause::None },
-        Error::TestBuildRefused,
-        Error::StoreTooNew,
-        Error::BackupTooNew,
-        Error::BackupDamaged,
-    ];
-    for e in left_out {
-        assert_eq!(classify(&e), Class::LeftOut, "{e}");
-    }
-    for e in as_is {
-        assert_eq!(classify(&e), Class::AsIs, "{e}");
-    }
-    for e in failed {
-        assert_eq!(classify(&e), Class::Failed, "{e}");
-    }
-}
-
 /// Review item 6: every code the writer reports is in the registry.
 #[test]
 fn every_backup_code_is_registered() {
@@ -454,4 +401,32 @@ fn every_backup_code_is_registered() {
     for code in codes::ALL.iter().chain(refusals.iter()) {
         assert!(registry.contains(&format!("`{code}`")), "{code}");
     }
+}
+
+/// Review S2: a directory that carries a stale partial's name is not removed (regular files only).
+#[test]
+fn a_directory_named_like_a_partial_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    let named = dir.path().join("meep-backup-20250101T000000Z.zip.partial");
+    std::fs::create_dir(&named).unwrap();
+    std::fs::write(named.join("inside.txt"), b"synthetic").unwrap();
+    backup(&store, clock.as_ref(), dir.path()).unwrap();
+    assert!(named.join("inside.txt").exists());
+}
+
+/// Review S2: a symbolic link that carries a stale partial's name is not removed, and nor is
+/// what it points to.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_named_like_a_partial_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    let target = dir.path().join("kept.txt");
+    std::fs::write(&target, b"synthetic").unwrap();
+    let link = dir.path().join("meep-backup-20250101T000000Z.zip.partial");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    backup(&store, clock.as_ref(), dir.path()).unwrap();
+    assert!(std::fs::symlink_metadata(&link).is_ok());
+    assert!(target.exists());
 }

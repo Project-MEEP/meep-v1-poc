@@ -101,7 +101,10 @@ pub fn write_backup(
             return Err(e);
         }
     };
-    if fs::remove_file(&partial).is_err() && partial.exists() {
+    if fs::remove_file(&partial).is_err()
+        && partial.exists()
+        && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT)
+    {
         diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
     }
     // From here the backup counts as made. Failpoints after publishing are for crash tests
@@ -143,7 +146,7 @@ pub fn write_backup(
         file_name,
         as_of,
         record_count,
-        key_destroyed_skipped: snapshot.key_destroyed().len() as u64,
+        key_destroyed_skipped: u64::try_from(snapshot.key_destroyed().len()).unwrap_or(u64::MAX),
         messages,
         diagnostics,
     })
@@ -194,16 +197,39 @@ fn write_verify_publish(
 fn publish(partial: &Path, final_path: &Path) -> Result<(), Error> {
     match fs::hard_link(partial, final_path) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            Err(io_failed(io::ErrorKind::AlreadyExists))
-        }
-        Err(_) => {
+        Err(e) if links_unsupported(&e) => {
             if final_path.exists() {
                 return Err(io_failed(io::ErrorKind::AlreadyExists));
             }
             fs::rename(partial, final_path).map_err(|e| io_failed(e.kind()))
         }
+        // The name is taken, the partial vanished, permission, I/O: the backup did not finish.
+        Err(e) => Err(io_failed(e.kind())),
     }
+}
+
+/// Whether a failed `hard_link` means this file system has no hard links (review S1), so the
+/// fallback may run, and nothing else: `ErrorKind::Unsupported`, or the operating system's own
+/// "not supported" code. Linux returns EPERM for a link on FAT (link(2)); a real permission
+/// problem then fails again at the rename, so the fallback never hides it.
+fn links_unsupported(e: &io::Error) -> bool {
+    if e.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = e.raw_os_error() else {
+        return false;
+    };
+    // Windows: ERROR_INVALID_FUNCTION (1) and ERROR_NOT_SUPPORTED (50), as FAT and exFAT return.
+    #[cfg(windows)]
+    let unsupported = [1, 50];
+    // EPERM (1) and EOPNOTSUPP (95) on Linux; EPERM (1) and ENOTSUP (45) on macOS.
+    #[cfg(target_os = "linux")]
+    let unsupported = [1, 95];
+    #[cfg(target_os = "macos")]
+    let unsupported = [1, 45];
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let unsupported: [i32; 0] = [];
+    unsupported.contains(&code)
 }
 
 /// On POSIX, flush the folder so the new name survives a crash. Windows cannot open a folder to
@@ -211,10 +237,10 @@ fn publish(partial: &Path, final_path: &Path) -> Result<(), Error> {
 /// verified file in place, so it is not an error.
 fn sync_folder(final_path: &Path) {
     #[cfg(unix)]
-    if let Some(dir) = final_path.parent() {
-        if let Ok(folder) = std::fs::File::open(dir) {
-            let _ = folder.sync_all();
-        }
+    if let Some(dir) = final_path.parent()
+        && let Ok(folder) = std::fs::File::open(dir)
+    {
+        let _ = folder.sync_all();
     }
     #[cfg(not(unix))]
     let _ = final_path;
@@ -232,7 +258,14 @@ fn remove_stale_partials(
     for entry in entries {
         let entry = entry.map_err(|e| io_failed(e.kind()))?;
         let name = entry.file_name();
-        if name.to_str().is_some_and(is_stale_partial) && fs::remove_file(entry.path()).is_err() {
+        // Regular files only, never following a link: a directory or a symbolic link that
+        // happens to carry the name is left alone (review S2). `DirEntry::file_type` does not
+        // follow links.
+        let regular = entry.file_type().is_ok_and(|t| t.is_file());
+        if regular
+            && name.to_str().is_some_and(is_stale_partial)
+            && fs::remove_file(entry.path()).is_err()
+        {
             kept = true;
         }
     }
@@ -243,7 +276,7 @@ fn remove_stale_partials(
 }
 
 /// Exactly `meep-backup-YYYYMMDDTHHMMSSZ.zip.partial`.
-pub fn is_stale_partial(name: &str) -> bool {
+fn is_stale_partial(name: &str) -> bool {
     let Some(stamp) = name
         .strip_prefix("meep-backup-")
         .and_then(|rest| rest.strip_suffix("Z.zip.partial"))
@@ -273,7 +306,7 @@ fn final_name(as_of: OffsetDateTime) -> String {
 /// How an error from building the archive is reported (Revision 1, item 8). No wildcard: a new
 /// variant does not compile until it is placed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Class {
+enum Class {
     /// A record could not be read: the backup is refused (D145-C).
     LeftOut,
     /// Kept as it is: a programmer error, or already a backup refusal.
@@ -282,7 +315,7 @@ pub enum Class {
     Failed,
 }
 
-pub fn classify(e: &Error) -> Class {
+fn classify(e: &Error) -> Class {
     match e {
         Error::Unreadable { .. } => Class::LeftOut,
         Error::BackupBuildRefused
@@ -324,7 +357,9 @@ fn count_unreadable(snapshot: &dyn Snapshot, reported: Option<RecordId>) -> u64 
         .map(|e| e.id)
         .collect();
     failing.extend(reported);
-    snapshot.left_out() + failing.len() as u64
+    snapshot
+        .left_out()
+        .saturating_add(u64::try_from(failing.len()).unwrap_or(u64::MAX))
 }
 
 fn unreadable_id(e: &Error) -> Option<RecordId> {
@@ -359,9 +394,190 @@ mod tests {
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::publish;
-    use meep_core::errors::{Cause, Error};
+    use super::{Class, classify, count_unreadable, is_stale_partial, links_unsupported, publish};
+    use meep_core::address::Address;
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::detail::DetailKey;
+    use meep_core::errors::{AddressReason, Cause, Error};
+    use meep_core::fragment::{LogHead, Snapshot};
+    use meep_core::ids::{AccountId, RecordId};
+    use meep_core::ports::{ChangeLog, Envelope, Provenance, Record, RecordStore};
+    use meep_core::testing::{FakeSnapshot, FakeStore};
     use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    /// Review item 8: every error from building the archive has one place, and a new variant does
+    /// not compile until it is given one (the match in `classify` has no wildcard).
+    #[test]
+    fn every_build_error_is_classified() {
+        let left_out = [Error::Unreadable {
+            id: RecordId::new(),
+        }];
+        let as_is = [
+            Error::BackupBuildRefused,
+            Error::BackupRecordsLeftOut { count: 1 },
+            Error::BackupFailed { cause: Cause::None },
+        ];
+        let failed = [
+            Error::RecordKeyDestroyed,
+            Error::NotFound,
+            Error::AddressInvalid {
+                reason: AddressReason::BadSegment,
+            },
+            Error::StoreReadOnly,
+            Error::StoreFailed { cause: Cause::None },
+            Error::Stale,
+            Error::KindExists,
+            Error::UnknownKind,
+            Error::DetailRefused {
+                key: DetailKey::Address,
+            },
+            Error::ChainBroken { first_seq: 1 },
+            Error::StoreKeyRejected,
+            Error::StoreMissing,
+            Error::StoreExists,
+            Error::StoreOpenFailed { cause: Cause::None },
+            Error::TestBuildRefused,
+            Error::StoreTooNew,
+            Error::BackupTooNew,
+            Error::BackupDamaged,
+        ];
+        for e in left_out {
+            assert_eq!(classify(&e), Class::LeftOut, "{e}");
+        }
+        for e in as_is {
+            assert_eq!(classify(&e), Class::AsIs, "{e}");
+        }
+        for e in failed {
+            assert_eq!(classify(&e), Class::Failed, "{e}");
+        }
+    }
+
+    /// D103-A: exactly the names Meep makes, and no near miss.
+    #[test]
+    fn only_meeps_own_partial_names_are_stale() {
+        assert!(is_stale_partial("meep-backup-20261122T080000Z.zip.partial"));
+        for name in [
+            "meep-backup-20261122T080000Z.zip.partial ",
+            "MEEP-BACKUP-20261122T080000Z.ZIP.PARTIAL",
+            "meep-backup-20261122T0800000Z.zip.partial",
+            "meep-backup-2026112T080000Z.zip.partial",
+            "meep-backup-20261122X080000Z.zip.partial",
+            "meep-backup-20261122T080000Z.zip",
+        ] {
+            assert!(!is_stale_partial(name), "{name}");
+        }
+    }
+
+    /// Review S1: only "this file system has no hard links" lets the fallback run.
+    #[test]
+    fn only_an_unsupported_link_takes_the_fallback() {
+        use std::io;
+        assert!(links_unsupported(&io::Error::from(
+            io::ErrorKind::Unsupported
+        )));
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::AlreadyExists,
+            io::ErrorKind::StorageFull,
+        ] {
+            assert!(!links_unsupported(&io::Error::from(kind)), "{kind:?}");
+        }
+        #[cfg(windows)]
+        {
+            assert!(links_unsupported(&io::Error::from_raw_os_error(50)));
+            // ERROR_ACCESS_DENIED: a real refusal, not a missing feature.
+            assert!(!links_unsupported(&io::Error::from_raw_os_error(5)));
+        }
+    }
+
+    /// Review S1: a partial that vanished before publishing fails the backup; the fallback rename
+    /// is not tried.
+    #[test]
+    fn a_vanished_partial_fails_publishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("b.zip.partial");
+        let final_path = dir.path().join("b.zip");
+        assert_eq!(
+            publish(&partial, &final_path),
+            Err(Error::BackupFailed {
+                cause: Cause::Io(ErrorKind::NotFound)
+            })
+        );
+        assert!(!final_path.exists());
+    }
+
+    /// Review: the count is the distinct records that could not be read: the rows left out, every
+    /// listed record whose read fails, and the one a fragment reported, counted once.
+    #[test]
+    fn the_count_adds_left_out_rows_and_distinct_failing_reads() {
+        let (store, ids) = stub_store();
+        let stub = Stub {
+            inner: store.snapshot(),
+            failing: ids[0],
+            left_out: 1,
+        };
+        assert_eq!(count_unreadable(&stub, None), 2);
+        assert_eq!(count_unreadable(&stub, Some(ids[0])), 2);
+        assert_eq!(count_unreadable(&stub, Some(ids[1])), 3);
+    }
+
+    fn stub_store() -> (FakeStore, Vec<RecordId>) {
+        let clock = Arc::new(FixedClock::new(
+            parse_rfc3339("2026-12-08T10:00:00Z").unwrap(),
+        ));
+        let store = FakeStore::new(clock);
+        store
+            .register_address(Address::parse("Alpha.Meep.Sample.Notes.Item").unwrap())
+            .unwrap();
+        for text in ["a", "b"] {
+            store
+                .save(
+                    "Alpha.Meep.Sample.Notes.Item",
+                    text.as_bytes().to_vec(),
+                    Provenance::Entered,
+                    vec![],
+                )
+                .unwrap();
+        }
+        let ids = store.list(None).iter().map(|e| e.id).collect();
+        (store, ids)
+    }
+
+    /// A snapshot that left `left_out` rows out and cannot read `failing`.
+    struct Stub {
+        inner: FakeSnapshot,
+        failing: RecordId,
+        left_out: u64,
+    }
+
+    impl Snapshot for Stub {
+        fn as_of(&self) -> time::OffsetDateTime {
+            self.inner.as_of()
+        }
+        fn list(&self, prefix: Option<&str>) -> Vec<Envelope> {
+            self.inner.list(prefix)
+        }
+        fn read(&self, id: RecordId) -> Result<Record, Error> {
+            if id == self.failing {
+                return Err(Error::Unreadable { id });
+            }
+            self.inner.read(id)
+        }
+        fn account_id(&self) -> AccountId {
+            self.inner.account_id()
+        }
+        fn log_head(&self) -> Option<LogHead> {
+            self.inner.log_head()
+        }
+        fn left_out(&self) -> u64 {
+            self.left_out
+        }
+        fn key_destroyed(&self) -> &[RecordId] {
+            self.inner.key_destroyed()
+        }
+    }
 
     /// FR-043, Revision 1 item 3 (break: `rename` in place of `hard_link`): publishing never
     /// replaces a file that already holds the final name, even when it appears after the early

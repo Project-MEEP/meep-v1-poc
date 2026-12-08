@@ -70,3 +70,41 @@ fn a_refused_publish_leaves_nothing() {
 fn a_failure_after_the_snapshot_leaves_nothing() {
     fails_cleanly_at("backup.snapshot", ErrorKind::StorageFull);
 }
+
+/// Review N1: after the file has its final name, an injected error at a later failpoint is
+/// ignored on purpose; the backup still counts as made.
+fn still_made_at(name: &str) {
+    let _armed = armed(name, Action::Error(ErrorKind::StorageFull));
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(2);
+    let (notes, tasks) = support::fragments();
+    let outcome = write_backup(
+        &store.snapshot(),
+        &[&notes, &tasks],
+        &store,
+        clock.as_ref(),
+        dir.path(),
+    )
+    .expect(name);
+    assert!(dir.path().join(&outcome.file_name).exists(), "{name}");
+    assert_eq!(
+        store.last_successful_backup().unwrap(),
+        Some(support::taken_at()),
+        "{name}"
+    );
+}
+
+#[test]
+fn an_error_after_publishing_still_counts_as_made() {
+    still_made_at("backup.published");
+}
+
+#[test]
+fn an_error_after_removing_the_partial_still_counts_as_made() {
+    still_made_at("backup.partial.removed");
+}
+
+#[test]
+fn an_error_after_recording_still_counts_as_made() {
+    still_made_at("backup.ledger");
+}
