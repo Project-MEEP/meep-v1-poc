@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SEC-07 (owner decision D142-A): a pull request that changes anything under .github/ (workflows,
 # actions, CI scripts, the review prompt, CODEOWNERS) or .claude/ (settings, hooks, skills), or
-# .mcp.json, fails until the owner adds the label `review-path-owner-approved` after the head commit
-# reached this pull request. Sessions never add that label (shared rule 12): they act through the
-# owner's GitHub sign-in, so the rule is what gives the label its meaning.
+# .mcp.json, fails until the label `review-path-owner-approved` is added after the head commit
+# reached this pull request: by the owner, or by Executive Coordination at the owner's standing
+# instruction once the independent review has read the diff (D142-A, amended 2026-12-08). Other
+# sessions never add that label (shared rule 12): they act through the owner's GitHub sign-in, so
+# the rule is what gives the label its meaning.
 # Renames count on both sides (`--no-renames`). Both times are GitHub's own: the label's "labeled"
 # event, and the earliest `pull_request` workflow run of THIS pull request for the head commit. Not
 # the commit's date (the pusher sets it), and not the commit's first check suite (a commit pushed to
