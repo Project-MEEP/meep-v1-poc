@@ -387,6 +387,7 @@ mod tests {
 
     use super::{Class, classify, count_unreadable, is_stale_partial};
     use meep_core::address::Address;
+    use meep_core::change_log::ChainHash;
     use meep_core::clock::{FixedClock, parse_rfc3339};
     use meep_core::detail::DetailKey;
     use meep_core::errors::{AddressReason, Cause, Error};
@@ -522,6 +523,9 @@ mod tests {
         }
         fn log_head(&self) -> Option<LogHead> {
             self.inner.log_head()
+        }
+        fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+            self.inner.log_hash_at(seq)
         }
         fn left_out(&self) -> u64 {
             self.left_out

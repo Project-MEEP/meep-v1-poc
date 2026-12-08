@@ -2,10 +2,11 @@
 //! FR-041, FOUND-05). The foundation collects fragments; the features supply their own data,
 //! schema and part of the read-me.
 
+use crate::address::Address;
 use crate::change_log::ChainHash;
 use crate::errors::Error;
 use crate::ids::{AccountId, RecordId};
-use crate::ports::{Envelope, Record, RecordStore};
+use crate::ports::{Envelope, Provenance, Record};
 use serde_json::Value;
 use std::fmt;
 use time::OffsetDateTime;
@@ -80,6 +81,11 @@ pub trait Snapshot {
     /// which a real store never is.
     fn log_head(&self) -> Option<LogHead>;
 
+    /// The hash of the change-log entry at `seq`, as of this snapshot; `Ok(None)` when the log has
+    /// no entry there (FOUND-10, T159; WDP-7c R5). A read that fails is its error, never "no entry"
+    /// (D152; 7c2a Q4).
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error>;
+
     /// How many records the snapshot could not read and so left out of `list` (owner decisions
     /// D51-C, D54-A). The writer decides what a non-zero count means for a backup (D145).
     fn left_out(&self) -> u64;
@@ -144,6 +150,27 @@ pub trait BackupFragment {
     /// Check imported data against the feature's own rules and return every problem found.
     fn validate(&self, data: &Value) -> Vec<Problem>;
 
-    /// Write validated data through the record store during a restore.
-    fn apply(&self, data: &Value, store: &dyn RecordStore) -> Result<(), Error>;
+    /// Write validated data during a restore: every record `data` holds goes to `sink`, with its
+    /// id, times and provenance as exported (D154 a). A record that does not read is
+    /// `Err(BackupDamaged)`, never skipped (D152).
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error>;
+}
+
+/// One record as a backup holds it, handed to a restore (owner decision D154 a): its id, times and
+/// provenance are kept as exported, never regenerated, so a restore reproduces it exactly (SC-004).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredRecord {
+    pub id: RecordId,
+    pub address: Address,
+    pub provenance: Provenance,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub content: Vec<u8>,
+}
+
+/// Where a fragment's `apply` puts restored records (D154 a). The foundation's implementation writes
+/// them into the staged store in one transaction (7c2b); a fragment never calls `RecordStore::save`
+/// during a restore. A record id given twice is refused (`BackupDamaged`).
+pub trait RestoreSink {
+    fn restore(&self, record: RestoredRecord) -> Result<(), Error>;
 }
