@@ -4,6 +4,7 @@
 //! not know are ignored (owner decision D127-A for fragments). A manifest that does not read is
 //! damaged (owner decision D91-B).
 
+use crate::entry::{self, Limits};
 use meep_core::change_log::ChainHash;
 use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
@@ -13,13 +14,10 @@ use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 /// The archive format this version of Meep writes and reads.
 pub const FORMAT_VERSION: FormatVersion = FormatVersion::new(1, 0);
-
-/// The largest `manifest.json` read, so a hostile archive cannot exhaust memory (PL-64).
-const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// The archive's manifest. The structs do not deny unknown members, so a newer minor version
 /// reads (FR-039).
@@ -128,21 +126,20 @@ pub fn check_fragment_versions(
 /// zip, has no `manifest.json`, or has one over `MANIFEST_LIMIT`, is damaged. Checking every entry against its recorded size and
 /// SHA-256 is the writer's verification (7b, T084) and the restore's first step (7c, T097).
 pub fn read_archive_manifest(archive: &[u8]) -> Result<Manifest, Error> {
+    read_archive_manifest_within(archive, &Limits::D159).map(|(manifest, _)| manifest)
+}
+
+/// `read_archive_manifest` under `limits`, also giving the manifest's size in bytes. Reading goes through
+/// `entry`, so the manifest is refused whole when it is over its limit or longer than the ZIP says, never
+/// parsed from a prefix that happens to be valid JSON (Codex P2 on #119; D159).
+pub(crate) fn read_archive_manifest_within(
+    archive: &[u8],
+    limits: &Limits,
+) -> Result<(Manifest, u64), Error> {
     let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|_| Error::BackupDamaged)?;
-    let entry = zip
-        .by_name("manifest.json")
-        .map_err(|_| Error::BackupDamaged)?;
-    // Read one byte past the limit, so an entry over it is refused whole rather than parsed from
-    // a prefix that happens to be valid JSON (Codex P2 on #119).
-    let mut bytes = Vec::new();
-    entry
-        .take(MANIFEST_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Error::BackupDamaged)?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MANIFEST_LIMIT) {
-        return Err(Error::BackupDamaged);
-    }
-    read_manifest(&bytes)
+    let bytes = entry::read_manifest(&mut zip, limits).ok_or(Error::BackupDamaged)?;
+    let size = u64::try_from(bytes.len()).map_err(|_| Error::BackupDamaged)?;
+    read_manifest(&bytes).map(|manifest| (manifest, size))
 }
 
 fn check_members(manifest: &Manifest) -> Result<(), Error> {
