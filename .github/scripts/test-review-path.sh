@@ -85,10 +85,12 @@ if command -v jq > /dev/null; then
   [ "$got" = "2026-12-07T09:00:00Z" ] || { echo "FAIL: J2 the runs filter gave '$got', not this pull request's first run (an earlier run on another branch must not count)"; fail=1; }
   got=$(jq -r "$(filter runs 3)" "$samples/runs.json")
   [ -z "$got" ] || { echo "FAIL: J3 the runs filter found runs for a pull request that has none"; fail=1; }
+  got=$(jq -r "$(filter labeled_by 1)" "$samples/events.json" | sort | tail -1)
+  [ "$got" = "2026-12-07T10:00:00Z sample-owner" ] || { echo "FAIL: J4 the labeled_by filter gave '$got', not the latest label's time and account"; fail=1; }
 elif [ -n "${CI:-}" ]; then
   echo "FAIL: jq is required in CI for the filter tests"; fail=1
 else
-  echo "note: jq is not installed here; the filter tests J1 to J3 run in CI"
+  echo "note: jq is not installed here; the filter tests J1 to J4 run in CI"
 fi
 
 grep -qE '^    environment: ai-review$' "$wf" || { echo "FAIL: the ai-security-review job does not name the ai-review environment"; fail=1; }
