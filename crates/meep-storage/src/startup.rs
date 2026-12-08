@@ -387,8 +387,24 @@ fn proven_first_run(dir: &Path, key_store: &dyn KeyStore) -> bool {
 /// unfinished first run (XDL8): remove the store, its side files, its slot file and its keychain
 /// entry, then the marker. It takes the store's lock, and it refuses unless the marker is there, so
 /// it never deletes a store that is not marked as a first run. Only the shell calls it, after the
-/// owner confirms.
+/// owner confirms. Like `start`, it runs the test-feature guard first (FOUND-07 item 3, D13a): a
+/// build with a test-only feature changes nothing outside tests (Codex P1 on #141).
 pub fn discard_unfinished_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    discard_unfinished_first_run_under(
+        dir,
+        key_store,
+        &crate::test_features::BuildProfile::current(),
+    )
+}
+
+/// `discard_unfinished_first_run` under `profile`: tests inject the build profile, as they do for
+/// `test_features::check`, because they cannot unset the test variable in-process.
+pub fn discard_unfinished_first_run_under(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    profile: &crate::test_features::BuildProfile,
+) -> Result<(), Error> {
+    crate::test_features::check(profile)?;
     let _lock = match lock::acquire(dir) {
         LockOutcome::Acquired(lock) => lock,
         LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Error::StoreReadOnly),

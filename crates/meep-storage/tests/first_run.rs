@@ -322,3 +322,24 @@ fn discarding_without_a_marker_deletes_nothing() {
     );
     assert_eq!(names(dir.path()), before);
 }
+
+/// FOUND-07 item 3, D13a (Codex P1 on #141; break: the guard not run): a release build with a
+/// test-only feature compiled in refuses the explicit discard before touching anything.
+#[test]
+fn the_discard_refuses_a_build_with_a_test_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let store_id = live_store_with_marker(dir.path(), &keys, 1, 0);
+    let before = names(dir.path());
+    let profile = meep_storage::test_features::BuildProfile {
+        release: true,
+        test_features: vec!["meep-storage/in-memory-key-store"],
+        allow_var: true,
+    };
+    assert_eq!(
+        meep_storage::startup::discard_unfinished_first_run_under(dir.path(), &keys, &profile),
+        Err(Error::TestBuildRefused)
+    );
+    assert_eq!(names(dir.path()), before);
+    assert!(keys.get(&store_id).unwrap().is_some());
+}
