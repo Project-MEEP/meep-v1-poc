@@ -8,6 +8,13 @@ use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::messages::{MessageId, OwnerMessage};
 
+/// Whether reading a supplied archive streams its entries (verify while streaming, keep only known
+/// data, parse per entry). Until it does, the check holds entries in memory up to the D159 limits
+/// (accepted risk AR-01), so no production restore path may call it: build criterion R8, enforced by
+/// `tests/r8_guard.rs` (owner decisions D164, D166). The streaming item sets this to `true` and
+/// lifts the guard in the same change.
+pub const STREAMING: bool = false;
+
 /// The most problems a refusal lists; the rest are counted (FR-017, CHK033).
 pub const PROBLEM_LIMIT: usize = 100;
 

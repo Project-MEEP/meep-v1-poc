@@ -59,6 +59,7 @@ The record of owner backups. `meep-backup` reaches the store only through it, so
 | `fragment_id()` | Stable id, for example `names`: lowercase letters, digits and hyphens, starting with a letter; `store` and `manifest` are reserved |
 | `fragment_version()` | The `major.minor` version of the fragment's data, kept in the manifest (CHK042; owner decision D90-A) |
 | `record_count(data)` | How many records `data` holds, counted the feature's way, so the count can be checked again from data read back or restored; none when `data` is not in the fragment's shape (owner decision D90-A) |
+| `record_ids(data)` | The id of each record `data` holds, once per record, so the writer can check that every listed record is claimed exactly once by id; none when `data` is not in the fragment's shape. Its length must equal `record_count`. A record no fragment claims, one claimed twice, or an id the snapshot does not list refuses the backup with `BackupRecordsUnclaimed`, so a missing record and a duplicate cannot cancel (D152, DL27) |
 | `export(snapshot)` | Returns the feature's data for the owner backup, read from one consistent snapshot (FR-041). It skips every id in `snapshot.key_destroyed()` and returns every other read `Err`, so the writer can refuse a backup with unreadable records (D145-C, D147); `record_count` then counts what was exported |
 | `schema()` | Returns the machine-readable schema of that data (FR-036) |
 | `readme_section()` | Returns the feature's part of READ-ME-FIRST.txt, including how its fields map to standard formats where relevant (FR-037) |

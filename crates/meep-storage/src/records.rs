@@ -280,14 +280,11 @@ const SELECT_RECORD: &str = "SELECT r.alias, r.address, r.provenance, r.authorit
     r.updated_at, r.content_ct, r.content_nonce, k.wrapped_key, k.wrap_nonce
     FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
 
-/// Rows with no `record_keys` row, which is how `shred::destroy_key` leaves a record whose key
-/// alone was destroyed (both key columns are NOT NULL). This only narrows the listed records; it
-/// never classifies a row on its own (see `key_destroyed_in`).
-const SELECT_KEYLESS: &str = "SELECT r.id FROM records r
-    WHERE NOT EXISTS (SELECT 1 FROM record_keys k WHERE k.record_id = r.id)";
-
-const SELECT_ENVELOPES: &str =
-    "SELECT id, address, provenance, authority, created_at, updated_at FROM records";
+/// Every row's envelope columns, and whether it has its `record_keys` row. A row without one (how
+/// `shred::destroy_key` leaves a record whose key alone was destroyed) cannot be decrypted, so
+/// `list_in` counts it as left out: damage, never a silent skip (owner decision D152 B).
+const SELECT_ENVELOPES: &str = "SELECT id, address, provenance, authority, created_at, updated_at,
+    EXISTS (SELECT 1 FROM record_keys k WHERE k.record_id = records.id) FROM records";
 
 const UPDATE_CONTENT: &str =
     "UPDATE records SET content_ct = ?2, content_nonce = ?3, updated_at = ?4 WHERE id = ?1";
@@ -414,10 +411,11 @@ impl Records {
             (log_store::head(store.conn())?, self.now())
         };
         // One classification (D147; EXE root-cause review on #134): every row is either listed or
-        // left out, and the destroyed keys are a subset of the listed records.
+        // left out. A keyless row is left out as damage (D152 B), so no record is ever called
+        // "key destroyed" and skipped: `key_destroyed` stays empty until the port goes (D152 C).
         let left_out = AtomicU64::new(0);
-        let listed = list_in(self.account_id, store.conn(), None, &left_out);
-        let key_destroyed = key_destroyed_in(store.conn(), &listed)?;
+        let _listed = list_in(self.account_id, store.conn(), None, &left_out);
+        let key_destroyed = Vec::new();
         Ok(StoreSnapshot::new(
             self,
             &self.wrap_subkey,
@@ -485,7 +483,7 @@ impl Records {
     /// FR-013): the number of entries checked, or `ChainBroken { first_seq }` at the first
     /// position where it deviates (D66-A, D67-A). Integrity only (T080).
     pub fn verify(&self) -> Result<u64, Error> {
-        log_store::verify(self.store()?.conn_mut())
+        log_store::verify_store(self.store()?.conn_mut())
     }
 
     fn count_left_out(&self) {
@@ -1113,30 +1111,6 @@ pub(crate) fn read_in(
     })
 }
 
-/// The records whose key alone was destroyed (D147): the `listed` records, which are intact,
-/// that have no `record_keys` row, in `id` order. They are taken only from what `list_in` listed,
-/// so a row that was left out (a malformed id or a damaged envelope) is never also called
-/// destroyed, and nothing here counts or parses on its own: `list_in` is the one classifier
-/// (Codex P2 and EXE root-cause review on #134). A query that fails is `StoreFailed`, because the
-/// snapshot could not tell destroyed records from unreadable ones.
-pub(crate) fn key_destroyed_in(
-    conn: &Connection,
-    listed: &[Envelope],
-) -> Result<Vec<RecordId>, Error> {
-    let keyless: std::collections::BTreeSet<String> =
-        sql::query_rows(conn, SELECT_KEYLESS, [], |r| r.get::<_, String>(0))
-            .map_err(|e| store_failed(&e))?
-            .into_iter()
-            .collect();
-    let mut ids: Vec<RecordId> = listed
-        .iter()
-        .filter(|e| keyless.contains(&e.id.to_string()))
-        .map(|e| e.id)
-        .collect();
-    ids.sort();
-    Ok(ids)
-}
-
 /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an envelope
 /// is left out, and a query that fails lists nothing; each adds one to `left_out` (D51-C,
 /// D54-A). Shared by the record store and the snapshot (T092).
@@ -1150,14 +1124,23 @@ pub(crate) fn list_in(
         left_out.fetch_add(1, Ordering::Relaxed);
     };
     let rows = sql::query_rows(conn, SELECT_ENVELOPES, [], |r| {
-        Ok((r.get::<_, String>(0)?, EnvelopeRow::read(r)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            EnvelopeRow::read(r)?,
+            r.get::<_, bool>(6)?,
+        ))
     });
     let Ok(rows) = rows else {
         count();
         return Vec::new();
     };
     let mut envelopes = Vec::with_capacity(rows.len());
-    for (id, row) in &rows {
+    for (id, row, has_key) in &rows {
+        // A row without its key cannot be read: damage, counted, never skipped silently (D152 B).
+        if !has_key {
+            count();
+            continue;
+        }
         match id
             .parse()
             .ok()

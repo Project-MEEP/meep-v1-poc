@@ -263,8 +263,13 @@ pub(crate) fn replace(
     // an error (review of #140, N4): if a power loss did bring the old slot back, its wrapping key no
     // longer matches the keychain, and the next start asks for the recovery key, which rewraps again
     // (D27-A). Reporting a failure for a rewrap that took effect would mislead the caller.
-    let _ = meep_durable::sync_dir(dir);
-    Ok(())
+    // A recovery slot is different (XDL7): if a power loss brought back the old one, the recovery key the
+    // owner was just given would no longer open the store. So for `Recovery`, an unflushed rewrap is an
+    // error, and the caller must not treat the new key as in force.
+    match meep_durable::sync_dir(dir) {
+        Err(e) if method == Method::Recovery => Err(io_failed(&e)),
+        _ => Ok(()),
+    }
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
@@ -378,6 +383,12 @@ fn decode(bytes: &[u8]) -> Option<Slots> {
             created_at: s.get("created_at")?.as_str()?.to_owned(),
         });
     }
+    // One slot per method (no-silent-skip audit, DL28): a file with two would let a rewrap's `retain` drop
+    // the second without a trace, so it is refused as unreadable, like any other malformed slot file.
+    let mut methods = std::collections::BTreeSet::new();
+    if !slots.iter().all(|s| methods.insert(s.method.as_str())) {
+        return None;
+    }
     Some(Slots {
         format_version,
         store_id,
@@ -475,6 +486,79 @@ mod tests {
         assert_ne!(
             after.slot(Method::Keychain).unwrap().wrap_nonce,
             before.slot(Method::Keychain).unwrap().wrap_nonce
+        );
+    }
+
+    /// DL28, D152 (break: the one-slot-per-method check removed): a key-slot file with two slots of one
+    /// method does not open, so a rewrap can never drop the second slot silently.
+    #[test]
+    fn a_slot_file_with_two_slots_of_one_method_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let keychain = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(
+            dir.path(),
+            &store_id,
+            &data_key,
+            &keychain,
+            &recovery,
+            &clock(),
+        )
+        .unwrap();
+        let path = dir.path().join(SLOTS_FILE);
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let slots = doc["slots"].as_array_mut().unwrap();
+        let mut second = slots
+            .iter()
+            .find(|s| s["method"] == "keychain")
+            .unwrap()
+            .clone();
+        second["slot_id"] = serde_json::Value::from(99);
+        slots.push(second);
+        std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        assert!(matches!(
+            read(dir.path()),
+            Err(Error::StoreOpenFailed { .. })
+        ));
+    }
+
+    /// XDL7 (break: a recovery rewrap's failed flush ignored): a recovery-slot rewrap whose folder flush
+    /// fails is an error, so a recovery key is never treated as in force before its slot is durable.
+    #[test]
+    fn a_recovery_rewrap_with_a_failed_flush_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let keychain = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(
+            dir.path(),
+            &store_id,
+            &data_key,
+            &keychain,
+            &recovery,
+            &clock(),
+        )
+        .unwrap();
+        let new_bytes: [u8; 32] = rand::random();
+        meep_durable::probe::fail_next_sync(dir.path());
+        assert!(
+            replace(
+                dir.path(),
+                &data_key,
+                Method::Recovery,
+                &new_bytes,
+                None,
+                &clock(),
+            )
+            .is_err()
         );
     }
 
