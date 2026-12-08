@@ -257,7 +257,9 @@ jobs:
     name: review-path
     runs-on: ubuntu-latest
     # SEC-07, owner decision D142-A: a pull request that changes the AI review's own path fails here
-    # until the owner adds the label review-path-owner-approved. Sessions never add it (rule 12).
+    # until the label review-path-owner-approved is added: by the owner, or by Executive
+    # Coordination at the owner's standing instruction (D142-A, amended 2026-12-08). Other sessions
+    # never add it (rule 12).
     permissions:
       contents: read
       pull-requests: read
