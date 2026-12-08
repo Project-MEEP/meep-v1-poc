@@ -28,3 +28,11 @@ The owner, 2026-12-06: "Yes", given to the TPM's proposal to fold that day's les
 - **A5 item 11, owner-facing text:** EXACT text an owner reads is checked against every Confirmed decision on that behaviour (PR #96 case).
 - **B2 step 2, evidence:** a control's evidence is its own output. For the AI security review, that means the gate's summary line, not the job conclusion. Report-only mode once kept the job green when no review ran (PL-79). Since M-S2b a review that did not run fails the job, and since 2026-12-07 enforcement is on (VZ-02), but the summary line is still the evidence.
 - **ENG-05 item 4** compares `git patch-id --stable` instead of bytes (D114-A), and names the gate line as the AI review evidence.
+
+## Amendment, 2026-12-08: invariants and ownership
+
+From the #134 review (PL-81). The owner, 2026-12-08: "The important part is that we need to make sure we're putting the right fix in and that we're actually addressing the right anti-pattern when we're remediating this."
+
+- **Design package (section 2, step 1):** a design that partitions or counts data states its invariant, carries a combination-table test over the inputs that can overlap, and names a fail-side break that removes the single classification point. In #134 a snapshot row was classified in two places with different rules; Codex found one overlap and a root-cause review the second.
+- **A5 item 13, invariants:** the pre-send check asks for the invariant and its combination test, not only named cases.
+- **A5 item 14, ownership:** every delete, rename or overwrite touches only what the call owns (a handle, an RAII guard or a recorded creation), never a name alone; a deliberate non-owned delete states its bound. In #134 a failed backup could delete a link that held its partial file's name.

@@ -1,6 +1,6 @@
 # SOP: directives and conformance audits
 
-Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check). Amended 2026-12-06 with that day's lessons: A3, A4, A5 items 10 and 11, B2 step 2 (STD-02 amendment of that date). Amended 2026-12-06 again: the design-first sequence in section 2 and A5 item 12 (owner: "confirm TPM designs first").
+Status: Confirmed (STD-02, owner 2026-11-22). Amended 2026-11-27. Roles amended 2026-12-05 (owner: "update STD-02 roles"; the TPM runs the pre-send check). Amended 2026-12-06 with that day's lessons: A3, A4, A5 items 10 and 11, B2 step 2 (STD-02 amendment of that date). Amended 2026-12-06 again: the design-first sequence in section 2 and A5 item 12 (owner: "confirm TPM designs first"). Amended 2026-12-08: invariants in the design package, and A5 items 13 and 14 (PL-81; STD-02 amendment of that date).
 Home: `docs/standards/SOP-DIRECTIVES.md`
 
 ## 1. Purpose
@@ -24,7 +24,7 @@ This SOP covers both: how to **write** directives an agent will execute reliably
 
 **Design-first sequence** (owner, 2026-12-06: "confirm TPM designs first"):
 
-1. The TPM writes the wave design package: scope, a requirements trace (requirement, what it needs, where it is designed, what proves it), the design, the test strategy with its fail-side breaks, the owner questions and the risks.
+1. The TPM writes the wave design package: scope, a requirements trace (requirement, what it needs, where it is designed, what proves it), the design, the test strategy with its fail-side breaks, the owner questions and the risks. When the design partitions or counts data, the package states the invariant (for example "every row is in exactly one class"), carries a combination-table test over the inputs that can overlap, and names a fail-side break that removes the single classification point (PL-81).
 2. The ORC checks it for feasibility. At most two rounds; then the owner decides.
 3. The owner answers the package's questions, in the ORC session.
 4. The ORC drafts the directive from the package, so the builder follows exact instructions and makes no design choice.
@@ -107,6 +107,8 @@ The TPM runs all of these on every directive the ORC drafts, after the ORC's pro
 10. **Moved base:** record the base SHA each A5 dry run used. When a prerequisite's head moves after A5 (a fix round, an addendum or a merge), re-run the accept block of every queued directive that depends on it, on the new base, before its "start" (D71 case, PL-71).
 11. **Owner-facing text:** check every EXACT block an owner will read (messages, read-me text, owner pages) against every Confirmed decision on the same behaviour, not only against the FR it cites (PR #96 case).
 12. **Design match:** every requirement in the wave design package's trace has a step and an acceptance check in the directive, every answered owner decision is applied as answered, and nothing in the directive goes beyond the package without an owner answer. A gap goes back to the drafter, or to the TPM when the package itself is wrong.
+13. **Invariants, not only examples:** where a step partitions or counts data, the directive states the invariant and tests it over every combination of the inputs that can overlap, not only named cases; one place decides each class, and a fail-side break removes that place (#134 case, PL-81).
+14. **Ownership:** every delete, rename or overwrite in a step touches only what that call owns, through a handle, an RAII guard or a recorded creation, never by a name alone. A deliberate delete of something the call did not create states how it is bounded, in the code (#134 case, PL-81).
 
 ### A6. Report template (orchestrator to owner)
 
