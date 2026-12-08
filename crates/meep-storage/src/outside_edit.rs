@@ -24,6 +24,7 @@ const DROP_TRIGGERS: &str = "DROP TRIGGER IF EXISTS change_log_no_update;
     DROP TRIGGER IF EXISTS change_log_no_delete;";
 const CHANGE_ENTRY: &str = "UPDATE change_log SET kind = 'record_updated' WHERE seq = ?1";
 const REMOVE_ENTRY: &str = "DELETE FROM change_log WHERE seq = ?1";
+const ERASE_HISTORY: &str = "DELETE FROM change_log; DELETE FROM change_log_head;";
 /// Swapping an entry with the one after it, in three steps through a free position past the end.
 const MOVE_PAST_END: &str =
     "UPDATE change_log SET seq = (SELECT max(seq) FROM change_log) + 1 WHERE seq = ?1";
@@ -78,6 +79,14 @@ impl OutsideEdit {
     pub fn remove_entry(&mut self, seq: u64) -> Result<(), Error> {
         self.drop_triggers()?;
         self.try_remove_entry(seq)
+    }
+
+    /// Remove every entry and the head, as a hand edit erasing the whole history would.
+    pub fn erase_history(&mut self) -> Result<(), Error> {
+        self.drop_triggers()?;
+        sql::execute_batch(self.store.conn_mut(), ERASE_HISTORY).map_err(|_| Error::StoreFailed {
+            cause: meep_core::errors::Cause::None,
+        })
     }
 
     /// Swap entry `seq` with the entry after it, as a hand edit would.

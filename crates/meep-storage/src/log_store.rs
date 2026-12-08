@@ -208,6 +208,17 @@ pub fn verify(conn: &Connection) -> Result<u64, Error> {
     checked
 }
 
+/// `verify` for a store's own log, which always holds at least its `store_created` entry at seq 0.
+/// A store log with no entries (and so no head) has lost its whole history, so it is
+/// `ChainBroken { first_seq: 0 }`, never a sound history of nothing (no-silent-skip audit, DL35;
+/// owner decision D152). The generic `verify` still verifies an empty log (PLAN-17).
+pub fn verify_store(conn: &Connection) -> Result<u64, Error> {
+    match verify(conn)? {
+        0 => Err(Error::ChainBroken { first_seq: 0 }),
+        checked => Ok(checked),
+    }
+}
+
 /// The chain check itself, for `verify`, which runs it inside one read snapshot: the store reads
 /// the rows and the head, and `change_log::verify_chain` judges them (D79-A).
 fn check_chain(conn: &Connection) -> Result<u64, Error> {

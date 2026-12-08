@@ -34,6 +34,9 @@ impl BackupFragment for Strict {
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.inner.record_count(data)
     }
+    fn record_ids(&self, data: &Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        self.inner.record_ids(data)
+    }
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
         self.inner.export(snapshot)
     }
