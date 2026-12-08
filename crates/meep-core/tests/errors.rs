@@ -40,6 +40,8 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupTooNew => 17,
         Error::BackupDamaged => 18,
         Error::BackupBuildRefused => 19,
+        Error::BackupFailed { .. } => 20,
+        Error::BackupRecordsLeftOut { .. } => 21,
     }
 }
 
@@ -94,6 +96,8 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupTooNew => "E-BACKUP-TOO-NEW",
         Error::BackupDamaged => "E-BACKUP-DAMAGED",
         Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
+        Error::BackupFailed { .. } => "E-BACKUP-FAILED",
+        Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
     }
 }
 
@@ -134,6 +138,10 @@ fn every_error() -> Vec<Error> {
         Error::BackupTooNew,
         Error::BackupDamaged,
         Error::BackupBuildRefused,
+        Error::BackupFailed {
+            cause: Cause::Io(std::io::ErrorKind::StorageFull),
+        },
+        Error::BackupRecordsLeftOut { count: 2 },
     ]
 }
 
@@ -209,9 +217,26 @@ fn backup_failures_map_to_their_messages() {
         Error::BackupTooNew,
         Error::BackupDamaged,
         Error::BackupBuildRefused,
+        Error::BackupRecordsLeftOut { count: 2 },
     ] {
         assert_eq!(e.cause(), Cause::None);
     }
+}
+
+/// FR-043, T091; owner decisions D145-C, D146-A: a backup that did not finish shows
+/// `backup-failed` with its content-free cause; one refused for unreadable records shows the
+/// interim text until the rescue backup exists (7e), naming how many records could not be read
+/// (D148-A).
+#[test]
+fn writing_a_backup_maps_its_two_failures_to_their_messages() {
+    let disk_full = Cause::Io(std::io::ErrorKind::StorageFull);
+    let failed = Error::BackupFailed { cause: disk_full };
+    assert_eq!(id_of(&failed), Some(MessageId::BackupFailed));
+    assert_eq!(failed.cause(), disk_full);
+    let left_out = Error::BackupRecordsLeftOut { count: 2 };
+    let m = left_out.message().unwrap();
+    assert_eq!(m.id, MessageId::BackupRecordsUnreadableInterim);
+    assert_eq!(m.args, vec![("count", "2".to_string())]);
 }
 
 #[test]

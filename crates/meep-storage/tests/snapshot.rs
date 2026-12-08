@@ -14,7 +14,7 @@ use meep_core::address::Address;
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::Snapshot;
-use meep_core::ports::{Envelope, Provenance, RecordStore};
+use meep_core::ports::{Envelope, KeyCustody, Provenance, RecordStore};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
@@ -356,4 +356,46 @@ fn a_record_store_without_a_source_refuses_a_snapshot() {
         records.snapshot(),
         Err(Error::StoreFailed { cause: Cause::None })
     ));
+}
+
+/// D147 (as Executive Coordination reads it): a record whose key alone was destroyed (D55-A) is
+/// reported by `key_destroyed`, not counted in `left_out`; it still lists and still reads as
+/// `Unreadable`, as `ports.md` and `delete.rs` say.
+#[test]
+fn a_destroyed_key_is_reported_apart_from_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let kept = save(&f.records, CONTENT);
+    let destroyed = save(&f.records, CONTENT);
+    f.records.destroy_record_key(destroyed.id).unwrap();
+    let snapshot = f.records.snapshot().unwrap();
+    assert_eq!(snapshot.key_destroyed(), [destroyed.id]);
+    assert_eq!(snapshot.left_out(), 0);
+    assert_eq!(snapshot.list(None).len(), 2);
+    assert_eq!(
+        snapshot.read(destroyed.id),
+        Err(Error::Unreadable { id: destroyed.id })
+    );
+    assert_eq!(snapshot.read(kept.id).unwrap().content, CONTENT);
+}
+
+/// D147, break K2: a key row that is there but damaged (cut to 47 bytes) is not "destroyed". The
+/// record is unreadable, so the backup still refuses it (D145-C).
+#[test]
+fn a_damaged_key_is_not_reported_as_destroyed() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let damaged = save(&f.records, CONTENT);
+    support::keyed(dir.path(), &f.data_key)
+        .execute(
+            "UPDATE record_keys SET wrapped_key = substr(wrapped_key, 1, 47) WHERE record_id = ?1",
+            params![damaged.id.to_string()],
+        )
+        .unwrap();
+    let snapshot = f.records.snapshot().unwrap();
+    assert!(snapshot.key_destroyed().is_empty());
+    assert_eq!(
+        snapshot.read(damaged.id),
+        Err(Error::Unreadable { id: damaged.id })
+    );
 }

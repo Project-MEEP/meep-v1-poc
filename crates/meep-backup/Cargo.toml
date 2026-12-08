@@ -9,6 +9,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Crash hooks for the backup writer's failpoint tests (PLAN-18); test-only, never in a release
+# build (FOUND-07).
+failpoints = ["meep-core/failpoints"]
+
 [dependencies]
 meep-core = { path = "../meep-core", version = "0.0.0" }
 serde = { version = "1", features = ["derive"] }
@@ -22,3 +27,4 @@ time = "0.3"
 # The synthetic fragments and the fake snapshot; a dev-only edge, so a release build never sees them (FOUND-07).
 meep-core = { path = "../meep-core", version = "0.0.0", features = ["testing"] }
 jsonschema = { version = "0.64.1", default-features = false }
+tempfile = "3"

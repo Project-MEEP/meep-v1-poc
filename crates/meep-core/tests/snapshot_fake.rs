@@ -8,8 +8,9 @@
 
 use meep_core::address::Address;
 use meep_core::clock::FixedClock;
+use meep_core::errors::Error;
 use meep_core::fragment::Snapshot;
-use meep_core::ports::{ChangeLog, Provenance, RecordStore};
+use meep_core::ports::{ChangeLog, KeyCustody, Provenance, RecordStore};
 use meep_core::testing::FakeStore;
 use std::sync::Arc;
 use time::macros::datetime;
@@ -39,4 +40,17 @@ fn a_test_can_set_the_count_and_it_stays_the_same() {
     snapshot.list(None);
     snapshot.list(Some("Beta"));
     assert_eq!(snapshot.left_out(), 2);
+}
+
+/// D147: the fake reports a record whose key alone was destroyed, and still reads it as
+/// `Unreadable`, as the store does.
+#[test]
+fn a_fake_snapshot_reports_a_destroyed_key() {
+    let s = store();
+    let id = s.list(None)[0].id;
+    s.destroy_record_key(id).unwrap();
+    let snapshot = s.snapshot();
+    assert_eq!(snapshot.key_destroyed(), [id]);
+    assert_eq!(snapshot.left_out(), 0);
+    assert_eq!(snapshot.read(id), Err(Error::Unreadable { id }));
 }
