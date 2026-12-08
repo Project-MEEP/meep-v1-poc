@@ -277,7 +277,10 @@ fn restore_start_refusals_map_to_their_messages() {
         id_of(&Error::RestoreRecordUnreadable),
         Some(MessageId::RestoreRecordUnreadable)
     );
-    assert_eq!(id_of(&Error::RestoreTooNew), Some(MessageId::RestorePlanTooNew));
+    assert_eq!(
+        id_of(&Error::RestoreTooNew),
+        Some(MessageId::RestorePlanTooNew)
+    );
     assert_eq!(
         id_of(&Error::RestoreOtherComputer),
         Some(MessageId::RestoreOtherComputer)

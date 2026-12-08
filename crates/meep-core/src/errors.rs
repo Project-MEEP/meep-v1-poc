@@ -21,6 +21,26 @@ pub enum AddressReason {
     AlreadyRegistered,
 }
 
+/// A folder an interrupted restore uses inside the store folder (WDP-7c Revision 5; build criterion
+/// R5): a fixed Meep name, never content, so a refusal may name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RestoreFolder {
+    /// `restore.old/`, where a restore sets the earlier store aside.
+    Old,
+    /// `restore.staging/`, where a restore builds the new store.
+    Staging,
+}
+
+impl RestoreFolder {
+    /// The folder's name inside the store folder.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RestoreFolder::Old => "restore.old",
+            RestoreFolder::Staging => "restore.staging",
+        }
+    }
+}
+
 /// What went wrong underneath a storage failure, without any message text (ERR-01 item 3).
 /// It goes to the diagnostic log only, never to the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +132,25 @@ pub enum Error {
     BackupRecordsUnclaimed {
         count: u64,
     },
+    /// Start-up found a restore record that cannot be read: a torn or tampered generation, a
+    /// generation file above the highest valid one, or record files of which none is valid
+    /// (WDP-7c Revision 5.1 V3 a, 5.2 D1). Nothing is opened, changed or deleted. Owner text D167 B2,
+    /// under this code (the record replaced the plan).
+    RestoreRecordUnreadable,
+    /// Start-up found a restore record written by a newer Meep (WDP-7c N21). Nothing is changed.
+    RestoreTooNew,
+    /// Start-up found an unfinished restore started on another computer (owner decision D157 b).
+    /// Nothing is changed (I32).
+    RestoreOtherComputer,
+    /// Start-up found a restore whose files do not match what its record says, or that no row of the
+    /// routing table covers (WDP-7c Revision 5 section 3, functional escalation). Nothing is changed.
+    RestoreInconsistent,
+    /// Start-up found, with no restore record, a restore folder holding a store file the store
+    /// folder lacks: earlier data set aside and not back in place (WDP-7c N2, I35; R5). Nothing is
+    /// changed, and no new store is made over it. `folder` names the folder.
+    RestoreOldStranded {
+        folder: RestoreFolder,
+    },
 }
 
 impl fmt::Display for Error {
@@ -167,6 +206,15 @@ impl Error {
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
             Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
+            Error::RestoreRecordUnreadable => (MessageId::RestoreRecordUnreadable, Vec::new()),
+            Error::RestoreTooNew => (MessageId::RestorePlanTooNew, Vec::new()),
+            Error::RestoreOtherComputer => (MessageId::RestoreOtherComputer, Vec::new()),
+            Error::RestoreInconsistent => (MessageId::RestoreInconsistent, Vec::new()),
+            // R5: the folder is named; it is a fixed Meep name, not content.
+            Error::RestoreOldStranded { folder } => (
+                MessageId::RestoreOldStranded,
+                vec![("folder", folder.name().to_string())],
+            ),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -219,6 +267,11 @@ impl Error {
             Error::BackupFailed { .. } => "E-BACKUP-FAILED",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+            Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
+            Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
+            Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
+            Error::RestoreInconsistent => "E-RESTORE-INCONSISTENT",
+            Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
         }
     }
 
@@ -248,7 +301,12 @@ impl Error {
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
             | Error::BackupRecordsLeftOut { .. }
-            | Error::BackupRecordsUnclaimed { .. } => None,
+            | Error::BackupRecordsUnclaimed { .. }
+            | Error::RestoreRecordUnreadable
+            | Error::RestoreTooNew
+            | Error::RestoreOtherComputer
+            | Error::RestoreInconsistent
+            | Error::RestoreOldStranded { .. } => None,
         }
     }
 
@@ -279,7 +337,12 @@ impl Error {
             | Error::BackupDamaged
             | Error::BackupBuildRefused
             | Error::BackupRecordsLeftOut { .. }
-            | Error::BackupRecordsUnclaimed { .. } => Cause::None,
+            | Error::BackupRecordsUnclaimed { .. }
+            | Error::RestoreRecordUnreadable
+            | Error::RestoreTooNew
+            | Error::RestoreOtherComputer
+            | Error::RestoreInconsistent
+            | Error::RestoreOldStranded { .. } => Cause::None,
         }
     }
 }

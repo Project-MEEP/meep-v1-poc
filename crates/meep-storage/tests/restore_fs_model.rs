@@ -47,10 +47,7 @@ fn the_model_fs_loses_any_subset_of_unflushed_name_ops() {
     fs.flush_dir(root()).unwrap();
     assert_eq!(listings(&fs.crash_states()), set(&[&["a", "b"]]));
     fs.remove_file(&root().join("a")).unwrap();
-    assert_eq!(
-        listings(&fs.crash_states()),
-        set(&[&["a", "b"], &["b"]])
-    );
+    assert_eq!(listings(&fs.crash_states()), set(&[&["a", "b"], &["b"]]));
 
     // A new folder whose own name is not flushed takes its flushed files with it.
     let fs = ModelFs::new(root());
@@ -82,7 +79,9 @@ fn the_model_fs_loses_any_subset_of_unflushed_name_ops() {
 /// sectors at the new length; a flushed one persists whole.
 #[test]
 fn an_unflushed_write_persists_as_any_mix_of_whole_sectors() {
-    let new: Vec<u8> = (0..(2 * SECTOR + 76)).map(|i| (i % 251) as u8 + 1).collect();
+    let new: Vec<u8> = (0..(2 * SECTOR + 76))
+        .map(|i| (i % 251) as u8 + 1)
+        .collect();
     let fs = ModelFs::new(root());
     fs.crash_after(2);
     assert!(fs.write_new(&root().join("r"), &new).is_err());
@@ -128,7 +127,10 @@ fn a_crash_point_stops_every_later_step() {
     let fs = ModelFs::new(root());
     fs.put("a", b"A");
     fs.crash_after(3);
-    assert!(fs.rename_no_replace(&root().join("a"), &root().join("b")).is_err());
+    assert!(
+        fs.rename_no_replace(&root().join("a"), &root().join("b"))
+            .is_err()
+    );
     assert_eq!(
         fs.log(),
         [
@@ -194,8 +196,14 @@ fn the_std_and_model_adapters_agree() {
         note("create d", fs.create_dir(&d));
         note("create d again", fs.create_dir(&d));
         note("write d/b", fs.write_new(&d.join("b"), b"synthetic b"));
-        note("move a to d/a", fs.rename_no_replace(&a, &d.join("a")).map(|_| ()));
-        note("move d/a onto d/b", fs.rename_no_replace(&d.join("a"), &d.join("b")).map(|_| ()));
+        note(
+            "move a to d/a",
+            fs.rename_no_replace(&a, &d.join("a")).map(|_| ()),
+        );
+        note(
+            "move d/a onto d/b",
+            fs.rename_no_replace(&d.join("a"), &d.join("b")).map(|_| ()),
+        );
         note("remove missing", fs.remove_file(&real.join("gone")));
         note("remove full d", fs.remove_dir(&d));
         note("flush d", fs.flush_dir(&d));

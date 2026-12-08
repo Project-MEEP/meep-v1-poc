@@ -258,8 +258,8 @@ fn a_done_record_from_another_computer_opens_normally_untouched() {
     let mut done = restore_kit::record(4, Phase::Done, THIS);
     done.keychain_pending = vec![done.new_store_id];
     let committed = restore_kit::record(3, Phase::Committed, THIS);
-    fs.put(&record::file_name(3), &record::encode(&committed));
-    fs.put(&record::file_name(4), &record::encode(&done));
+    fs.put(&record::file_name(3), &record::encode(&committed).unwrap());
+    fs.put(&record::file_name(4), &record::encode(&done).unwrap());
     let before = fs.tree();
     let keys = IdKeys::with(Some(OTHER));
     assert_eq!(at_start(&fs, dir, &keys), Ok(Proceed::BesideArtefacts));
@@ -387,10 +387,7 @@ fn a_provable_old_store_rolls_back() {
 #[test]
 fn committed_rolls_forward() {
     for old in folders(&OLD) {
-        let observed = Observed {
-            old,
-            ..present()
-        };
+        let observed = Observed { old, ..present() };
         assert_eq!(
             first(&valid(Phase::Committed, false), &observed, here()),
             (Row::RollForward, Action::RollForward)
@@ -418,16 +415,15 @@ fn done_finishes() {
 /// names the folder; `restore.old/` is named first.
 #[test]
 fn a_stranded_store_file_refuses_and_names_its_folder() {
-    let only = |old: Option<StoreFiles<OldFile>>, staging: Option<StoreFiles<StagedFile>>| {
-        Observed {
+    let only =
+        |old: Option<StoreFiles<OldFile>>, staging: Option<StoreFiles<StagedFile>>| Observed {
             dir: StoreFiles {
                 db: DirFile::Present,
                 keys: DirFile::Absent,
             },
             old,
             staging,
-        }
-    };
+        };
     let keys_aside = Some(StoreFiles {
         db: OldFile::Absent,
         keys: OldFile::Present,
@@ -549,7 +545,12 @@ fn evidence_refusals_come_before_the_key_path() {
                 ComputerIdRead::Missing,
                 KeychainState::Available,
             );
-            let known = first_match(&record, &observed, ComputerIdRead::Found(THIS), KeychainState::Available);
+            let known = first_match(
+                &record,
+                &observed,
+                ComputerIdRead::Found(THIS),
+                KeychainState::Available,
+            );
             if matches!(asked, Some((Row::KeyPath, _))) {
                 assert!(
                     !matches!(known, Some((Row::Contradicted | Row::Escalation, _))),

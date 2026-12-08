@@ -4,9 +4,9 @@
 //! finds none. On the real file system, through the public start. Synthetic values only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
 #[path = "support/restore_kit.rs"]
 mod restore_kit;
+mod support;
 
 use meep_core::errors::{Error, RestoreFolder};
 use meep_storage::lock::LOCK_FILE;
@@ -31,7 +31,10 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
                 out.insert(path.clone(), Vec::new());
                 walk(&entry.path(), &path, out);
             } else {
-                out.insert(format!("{prefix}{name}"), std::fs::read(entry.path()).unwrap());
+                out.insert(
+                    format!("{prefix}{name}"),
+                    std::fs::read(entry.path()).unwrap(),
+                );
             }
         }
     }
@@ -39,6 +42,9 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     walk(dir, "", &mut out);
     out
 }
+
+/// A named fixture: files to make, by path in the store folder, and the refusal expected.
+type Case = (&'static str, Vec<(String, Vec<u8>)>, Error);
 
 fn refusal(dir: &Path, keys: &IdKeys) -> Refusal {
     match startup::start(dir, keys, Recovery::NotGiven, &clock()) {
@@ -60,8 +66,14 @@ fn a_stray_folder_missing_a_live_file_refuses_and_names_it() {
     let cases = [
         (vec!["restore.old/store.db"], RestoreFolder::Old),
         (vec!["restore.old/store.keys"], RestoreFolder::Old),
-        (vec!["store.db", "restore.staging/store.keys"], RestoreFolder::Staging),
-        (vec!["restore.staging/store.db", "restore.old/store.keys"], RestoreFolder::Old),
+        (
+            vec!["store.db", "restore.staging/store.keys"],
+            RestoreFolder::Staging,
+        ),
+        (
+            vec!["restore.staging/store.db", "restore.old/store.keys"],
+            RestoreFolder::Old,
+        ),
     ];
     for (files, folder) in cases {
         let temp = tempfile::tempdir().unwrap();
@@ -93,8 +105,8 @@ fn a_stray_folder_missing_a_live_file_refuses_and_names_it() {
 /// opens normally beside it (a stray folder, or a Done record from another computer).
 #[test]
 fn start_never_creates_a_store_while_a_restore_artefact_exists() {
-    let done = record::encode(&restore_kit::record(5, Phase::Done, THIS));
-    let cases: Vec<(&str, Vec<(String, Vec<u8>)>, Error)> = vec![
+    let done = record::encode(&restore_kit::record(5, Phase::Done, THIS)).unwrap();
+    let cases: Vec<Case> = vec![
         (
             "stranded",
             vec![("restore.old/store.db".into(), b"synthetic".to_vec())],
@@ -125,9 +137,16 @@ fn start_never_creates_a_store_while_a_restore_artefact_exists() {
         }
         let before = tree(temp.path());
         let keys = IdKeys::with(Some(OTHER));
-        assert_eq!(refusal(temp.path(), &keys), Refusal::Failed(error), "{case}");
+        assert_eq!(
+            refusal(temp.path(), &keys),
+            Refusal::Failed(error),
+            "{case}"
+        );
         assert_eq!(tree(temp.path()), before, "{case}: nothing was made");
-        assert!(!keys.calls().contains(&"set"), "{case}: no keychain entry was made");
+        assert!(
+            !keys.calls().contains(&"set"),
+            "{case}: no keychain entry was made"
+        );
     }
 }
 
@@ -136,10 +155,10 @@ fn start_never_creates_a_store_while_a_restore_artefact_exists() {
 #[test]
 fn a_refusing_start_changes_no_file_and_no_keychain_entry() {
     let swapping = restore_kit::record(2, Phase::Swapping, THIS);
-    let text = String::from_utf8(record::encode(&swapping)).unwrap();
+    let text = String::from_utf8(record::encode(&swapping).unwrap()).unwrap();
     let too_new = text.replacen("\"1.0\"", "\"2.0\"", 1);
     assert_ne!(too_new, text);
-    let cases: Vec<(&str, Vec<(String, Vec<u8>)>, Error)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "stranded",
             vec![("restore.old/store.keys".into(), b"synthetic".to_vec())],
@@ -170,7 +189,11 @@ fn a_refusing_start_changes_no_file_and_no_keychain_entry() {
         }
         let before = tree(temp.path());
         let keys = IdKeys::with(None);
-        assert_eq!(refusal(temp.path(), &keys), Refusal::Failed(error), "{case}");
+        assert_eq!(
+            refusal(temp.path(), &keys),
+            Refusal::Failed(error),
+            "{case}"
+        );
         assert_eq!(tree(temp.path()), before, "{case}");
         assert_eq!(keys.calls(), ["computer_id"], "{case}");
         assert_eq!(*keys.id.borrow(), None, "{case}");
@@ -226,7 +249,10 @@ mod with_a_store {
         let temp = tempfile::tempdir().unwrap();
         let keys = Keys::default();
         assert!(matches!(start(temp.path(), &keys), Started::Created { .. }));
-        let made = keys.computer_id().unwrap().expect("the first run made an id");
+        let made = keys
+            .computer_id()
+            .unwrap()
+            .expect("the first run made an id");
         assert!(matches!(start(temp.path(), &keys), Started::Opened(_)));
         assert_eq!(keys.computer_id().unwrap(), Some(made), "an id is kept");
 

@@ -30,6 +30,8 @@ pub const SECTOR: usize = 512;
 
 type NodeId = usize;
 type Entries = BTreeMap<String, NodeId>;
+/// Name operations since a folder's last flush: the name and what it now points to.
+type Pending = Vec<(String, Option<NodeId>)>;
 
 #[derive(Clone, Debug)]
 enum Node {
@@ -62,8 +64,7 @@ pub struct ModelFs {
     nodes: RefCell<Vec<Node>>,
     live: RefCell<BTreeMap<NodeId, Entries>>,
     durable: RefCell<BTreeMap<NodeId, Entries>>,
-    /// Name operations since each folder's last flush: the name and what it now points to.
-    pending: RefCell<BTreeMap<NodeId, Vec<(String, Option<NodeId>)>>>,
+    pending: RefCell<BTreeMap<NodeId, Pending>>,
     log: RefCell<Vec<Op>>,
     crash_after: Cell<Option<usize>>,
     steps: Cell<usize>,
@@ -115,24 +116,44 @@ impl ModelFs {
 
     /// Fixture: a durable file at `rel` (folders on the way must exist), created directly.
     pub fn put(&self, rel: &str, bytes: &[u8]) {
-        let (parent, name) = self.split(&self.root.join(rel)).expect("put: parent folder");
+        let (parent, name) = self
+            .split(&self.root.join(rel))
+            .expect("put: parent folder");
         let id = self.add(Node::File {
             content: bytes.to_vec(),
             durable: bytes.to_vec(),
             unflushed: false,
         });
-        self.live.borrow_mut().get_mut(&parent).unwrap().insert(name.clone(), id);
-        self.durable.borrow_mut().get_mut(&parent).unwrap().insert(name, id);
+        self.live
+            .borrow_mut()
+            .get_mut(&parent)
+            .unwrap()
+            .insert(name.clone(), id);
+        self.durable
+            .borrow_mut()
+            .get_mut(&parent)
+            .unwrap()
+            .insert(name, id);
     }
 
     /// Fixture: a durable, empty folder at `rel`, created directly.
     pub fn put_dir(&self, rel: &str) {
-        let (parent, name) = self.split(&self.root.join(rel)).expect("put_dir: parent folder");
+        let (parent, name) = self
+            .split(&self.root.join(rel))
+            .expect("put_dir: parent folder");
         let id = self.add(Node::Folder);
         self.live.borrow_mut().insert(id, Entries::new());
         self.durable.borrow_mut().insert(id, Entries::new());
-        self.live.borrow_mut().get_mut(&parent).unwrap().insert(name.clone(), id);
-        self.durable.borrow_mut().get_mut(&parent).unwrap().insert(name, id);
+        self.live
+            .borrow_mut()
+            .get_mut(&parent)
+            .unwrap()
+            .insert(name.clone(), id);
+        self.durable
+            .borrow_mut()
+            .get_mut(&parent)
+            .unwrap()
+            .insert(name, id);
     }
 
     /// Every file and folder the running process sees, by relative path ('/'-separated; a folder
@@ -201,11 +222,14 @@ impl ModelFs {
         let mut sizes: Vec<usize> = name_choices.iter().map(|c| c.2.len()).collect();
         sizes.extend(content_choices.iter().map(|c| c.1.len()));
         let total: usize = sizes.iter().product();
-        assert!(total <= 1 << 20, "model: {total} crash states is too many to enumerate");
+        assert!(
+            total <= 1 << 20,
+            "model: {total} crash states is too many to enumerate"
+        );
         let mut states = Vec::with_capacity(total);
         for mut index in 0..total {
             let mut names_now: BTreeMap<NodeId, Entries> = durable.clone();
-            for (folder, _) in live.iter() {
+            for folder in live.keys() {
                 names_now.entry(*folder).or_default();
             }
             for (folder, name, options) in &name_choices {
@@ -268,7 +292,10 @@ impl ModelFs {
         rest.components()
             .map(|c| match c {
                 Component::Normal(s) => Ok(s.to_string_lossy().into_owned()),
-                _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "model: bad path")),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "model: bad path",
+                )),
             })
             .collect()
     }
@@ -285,7 +312,10 @@ impl ModelFs {
         let mut at = ROOT;
         for part in parts {
             if !matches!(nodes[at], Node::Folder) {
-                return Err(io::Error::new(io::ErrorKind::NotADirectory, "model: not a folder"));
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "model: not a folder",
+                ));
             }
             match live[&at].get(&part) {
                 Some(id) => at = *id,
@@ -307,16 +337,19 @@ impl ModelFs {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "model: no parent"))?;
         match self.lookup(parent)? {
             Some(id) if matches!(self.nodes.borrow()[id], Node::Folder) => Ok((id, name)),
-            Some(_) => Err(io::Error::new(io::ErrorKind::NotADirectory, "model: not a folder")),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "model: not a folder",
+            )),
             None => Err(io::Error::from(io::ErrorKind::NotFound)),
         }
     }
 
     fn step(&self, op: Op) -> io::Result<()> {
-        if let Some(limit) = self.crash_after.get() {
-            if self.steps.get() >= limit {
-                return Err(crashed());
-            }
+        if let Some(limit) = self.crash_after.get()
+            && self.steps.get() >= limit
+        {
+            return Err(crashed());
         }
         self.steps.set(self.steps.get() + 1);
         self.log.borrow_mut().push(op);
@@ -344,7 +377,10 @@ impl ModelFs {
     fn file(&self, path: &Path) -> io::Result<NodeId> {
         match self.lookup(path)? {
             Some(id) if matches!(self.nodes.borrow()[id], Node::File { .. }) => Ok(id),
-            Some(_) => Err(io::Error::new(io::ErrorKind::IsADirectory, "model: a folder")),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "model: a folder",
+            )),
             None => Err(io::Error::from(io::ErrorKind::NotFound)),
         }
     }
@@ -352,7 +388,10 @@ impl ModelFs {
     fn folder(&self, path: &Path) -> io::Result<NodeId> {
         match self.lookup(path)? {
             Some(id) if matches!(self.nodes.borrow()[id], Node::Folder) => Ok(id),
-            Some(_) => Err(io::Error::new(io::ErrorKind::NotADirectory, "model: a file")),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "model: a file",
+            )),
             None => Err(io::Error::from(io::ErrorKind::NotFound)),
         }
     }
@@ -391,7 +430,10 @@ fn torn(old: &[u8], new: &[u8]) -> Vec<Vec<u8>> {
         return vec![new.to_vec()];
     }
     let sectors = new.len().div_ceil(SECTOR);
-    assert!(sectors <= 10, "model: an unflushed write of {sectors} sectors is too large");
+    assert!(
+        sectors <= 10,
+        "model: an unflushed write of {sectors} sectors is too large"
+    );
     let mut out = vec![old.to_vec()];
     for mask in 0..(1usize << sectors) {
         let mut bytes = new.to_vec();

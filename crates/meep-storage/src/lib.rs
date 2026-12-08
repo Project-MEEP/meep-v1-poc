@@ -10,6 +10,7 @@ pub mod log_store;
 pub mod outside_edit;
 pub mod records;
 pub mod recovery;
+pub mod restore;
 mod shred;
 pub mod slots;
 pub mod snapshot;

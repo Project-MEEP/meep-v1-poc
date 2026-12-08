@@ -36,6 +36,33 @@ impl fmt::Debug for KeychainKey {
     }
 }
 
+/// This computer's id (WDP-7c Revision 3 N16, owner decision D157 b): a random, non-secret 128-bit
+/// value this computer's keychain keeps under one fixed name, `meep-computer-id`. A restore record
+/// carries the id of the computer that wrote it, so a store folder synced to another computer cannot
+/// finish or roll back that restore there: the other computer's keychain holds another id, or none.
+/// It holds nothing secret and is not a store key; it is never counted as one (I13, X9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComputerId([u8; 16]);
+
+impl ComputerId {
+    /// A new random id, from the operating system's secure random source.
+    pub fn generate() -> ComputerId {
+        ComputerId(rand::random())
+    }
+
+    pub const fn from_bytes(bytes: [u8; 16]) -> ComputerId {
+        ComputerId(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// The keychain entry name of the computer id (WDP-7c N16). Permanent once shipped. It cannot be
+/// taken for a store's entry, whose name is a hyphenated UUID.
+pub const COMPUTER_ID_ENTRY: &str = "meep-computer-id";
+
 /// Where the keychain slot's wrapping key is kept. The entry is named by the store's `store_id`
 /// (data-model.md store_header.store_id). Every implementation follows the same rules, which
 /// `tests/key_store_double.rs` checks:
@@ -43,10 +70,26 @@ impl fmt::Debug for KeychainKey {
 /// - `set` replaces any key already held for that entry;
 /// - `delete` of an entry that is not there is `Ok(())`;
 /// - entries for different stores never affect each other.
+///
+/// The same keychain keeps this computer's id (`ComputerId`, WDP-7c N16) under its own fixed name.
+/// `computer_id` of an id never stored is `Ok(None)`; an error means the keychain cannot be asked,
+/// which start-up treats as "cannot tell" (D27-A). A key store that keeps no computer id (the test
+/// doubles written before restore) answers with an error for both, the provided default, so a start
+/// over it never makes one and a restore over it is refused before anything is written (X4(c)).
 pub trait KeyStore {
     fn get(&self, store_id: &StoreId) -> Result<Option<KeychainKey>, Error>;
     fn set(&self, store_id: &StoreId, key: &KeychainKey) -> Result<(), Error>;
     fn delete(&self, store_id: &StoreId) -> Result<(), Error>;
+
+    /// This computer's id, if the keychain holds one.
+    fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
+        Err(keychain_failed())
+    }
+
+    /// Keep `id` as this computer's id, replacing any held.
+    fn set_computer_id(&self, _id: &ComputerId) -> Result<(), Error> {
+        Err(keychain_failed())
+    }
 }
 
 /// The keychain service name of every real store's entry; the entry's user name is the store's
@@ -78,18 +121,22 @@ impl OsKeyStore {
     }
 
     fn entry(&self, store_id: &StoreId) -> Result<keyring_core::Entry, Error> {
+        self.named(&store_id.to_string())
+    }
+
+    /// The entry named `user` under this service.
+    fn named(&self, user: &str) -> Result<keyring_core::Entry, Error> {
         // `keyring`'s `v1` feature picks and registers the platform store on first use.
         if keyring::Entry::store_status().is_err() {
             return Err(keychain_failed());
         }
-        let user = store_id.to_string();
         #[cfg(windows)]
         let entry = {
             let modifiers = std::collections::HashMap::from([("persistence", "Local")]);
-            keyring_core::Entry::new_with_modifiers(self.service, &user, &modifiers)
+            keyring_core::Entry::new_with_modifiers(self.service, user, &modifiers)
         };
         #[cfg(not(windows))]
-        let entry = keyring_core::Entry::new(self.service, &user);
+        let entry = keyring_core::Entry::new(self.service, user);
         entry.map_err(|_| keychain_failed())
     }
 }
@@ -134,6 +181,28 @@ impl KeyStore for OsKeyStore {
             Err(_) => Err(keychain_failed()),
         }
     }
+
+    /// An entry of the wrong length under the computer id's name is an error, not "none", so it is
+    /// never silently replaced.
+    fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
+        match self.named(COMPUTER_ID_ENTRY)?.get_secret() {
+            Ok(secret) => {
+                let bytes: [u8; 16] = secret
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| keychain_failed())?;
+                Ok(Some(ComputerId(bytes)))
+            }
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(_) => Err(keychain_failed()),
+        }
+    }
+
+    fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
+        self.named(COMPUTER_ID_ENTRY)?
+            .set_secret(&id.0)
+            .map_err(|_| keychain_failed())
+    }
 }
 
 #[cfg(feature = "in-memory-key-store")]
@@ -141,7 +210,7 @@ pub use in_memory::InMemoryKeyStore;
 
 #[cfg(feature = "in-memory-key-store")]
 mod in_memory {
-    use super::{Error, KeyStore, KeychainKey, StoreId};
+    use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId};
     use meep_core::errors::Cause;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -156,6 +225,7 @@ mod in_memory {
     #[derive(Default)]
     pub struct InMemoryKeyStore {
         entries: RefCell<HashMap<StoreId, Zeroizing<[u8; 32]>>>,
+        computer: RefCell<Option<ComputerId>>,
     }
 
     impl InMemoryKeyStore {
@@ -185,6 +255,15 @@ mod in_memory {
         fn delete(&self, store_id: &StoreId) -> Result<(), Error> {
             let mut entries = self.entries.try_borrow_mut().map_err(|_| busy())?;
             entries.remove(store_id);
+            Ok(())
+        }
+
+        fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
+            Ok(*self.computer.try_borrow().map_err(|_| busy())?)
+        }
+
+        fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
+            *self.computer.try_borrow_mut().map_err(|_| busy())? = Some(*id);
             Ok(())
         }
     }

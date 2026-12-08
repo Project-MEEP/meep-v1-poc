@@ -114,7 +114,7 @@ fn a_torn_or_higher_unreadable_generation_refuses() {
     let good = restore_kit::record(1, Phase::Swapping, THIS);
     let mut next = good.clone();
     next.generation = 2;
-    let bytes = record::encode(&next);
+    let bytes = record::encode(&next).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
     let tampered = text.replacen("\"swapping\"", "\"prepared\"", 1);
     assert_ne!(tampered, text);
@@ -124,12 +124,12 @@ fn a_torn_or_higher_unreadable_generation_refuses() {
         ("torn", file_name(2), bytes[..bytes.len() / 2].to_vec()),
         ("garbage", file_name(2), b"not a record".to_vec()),
         ("tampered", file_name(2), tampered.into_bytes()),
-        ("misnamed", file_name(3), record::encode(&misnamed)),
+        ("misnamed", file_name(3), record::encode(&misnamed).unwrap()),
         ("empty", file_name(2), Vec::new()),
     ];
     for (case, name, content) in cases {
         let fs = with_old_store();
-        fs.put(&file_name(1), &record::encode(&good));
+        fs.put(&file_name(1), &record::encode(&good).unwrap());
         fs.put(&name, &content);
         assert_eq!(highest(&fs), RecordRead::Unreadable, "{case}");
         let before = fs.tree();
@@ -144,7 +144,7 @@ fn a_torn_or_higher_unreadable_generation_refuses() {
     }
     // A lone torn generation is unreadable too (V3 a), never "no record".
     let fs = with_old_store();
-    fs.put(&file_name(1), &record::encode(&good)[..10]);
+    fs.put(&file_name(1), &record::encode(&good).unwrap()[..10]);
     assert_eq!(highest(&fs), RecordRead::Unreadable);
 }
 
@@ -155,12 +155,12 @@ fn a_tmp_file_is_never_a_record() {
     let mut five = four.clone();
     five.generation = 5;
     let fs = with_old_store();
-    fs.put(&file_name(4), &record::encode(&four));
-    fs.put("store.restore.5.tmp", &record::encode(&five));
+    fs.put(&file_name(4), &record::encode(&four).unwrap());
+    fs.put("store.restore.5.tmp", &record::encode(&five).unwrap());
     fs.put("store.restore.6.tmp", b"torn");
     assert_eq!(highest(&fs), RecordRead::Valid(four));
     let only = with_old_store();
-    only.put("store.restore.5.tmp", &record::encode(&five));
+    only.put("store.restore.5.tmp", &record::encode(&five).unwrap());
     assert_eq!(highest(&only), RecordRead::None);
 }
 
@@ -173,12 +173,12 @@ fn generations_parse_as_integers() {
     ten.phase = Phase::Staged;
     ten.staged_files = Some(restore_kit::new_hashes());
     let fs = with_old_store();
-    fs.put(&file_name(9), &record::encode(&nine));
-    fs.put(&file_name(10), &record::encode(&ten));
+    fs.put(&file_name(9), &record::encode(&nine).unwrap());
+    fs.put(&file_name(10), &record::encode(&ten).unwrap());
     assert_eq!(generation_of(&highest(&fs)), Some(10));
     let mut big = nine.clone();
     big.generation = 100;
-    fs.put(&file_name(100), &record::encode(&big));
+    fs.put(&file_name(100), &record::encode(&big).unwrap());
     assert_eq!(generation_of(&highest(&fs)), Some(100));
 }
 
@@ -196,8 +196,8 @@ fn a_name_that_is_no_generation_number_is_unreadable() {
         "store.restore.-1",
     ] {
         let fs = with_old_store();
-        fs.put(&file_name(1), &record::encode(&one));
-        fs.put(name, &record::encode(&one));
+        fs.put(&file_name(1), &record::encode(&one).unwrap());
+        fs.put(name, &record::encode(&one).unwrap());
         assert_eq!(highest(&fs), RecordRead::Unreadable, "{name}");
     }
 }
@@ -214,14 +214,29 @@ fn a_refusing_start_deletes_no_generation() {
         db: [0xAB; 32],
         keys: [0xCD; 32],
     };
-    let cases: Vec<(&str, RestoreRecord, Option<meep_storage::keychain::ComputerId>, Error)> = vec![
-        ("another computer", two.clone(), Some(OTHER), Error::RestoreOtherComputer),
-        ("old files not proven", lost, Some(THIS), Error::RestoreInconsistent),
+    let cases: Vec<(
+        &str,
+        RestoreRecord,
+        Option<meep_storage::keychain::ComputerId>,
+        Error,
+    )> = vec![
+        (
+            "another computer",
+            two.clone(),
+            Some(OTHER),
+            Error::RestoreOtherComputer,
+        ),
+        (
+            "old files not proven",
+            lost,
+            Some(THIS),
+            Error::RestoreInconsistent,
+        ),
     ];
     for (case, top, id, refusal) in cases {
         let fs = with_old_store();
-        fs.put(&file_name(1), &record::encode(&one));
-        fs.put(&file_name(2), &record::encode(&top));
+        fs.put(&file_name(1), &record::encode(&one).unwrap());
+        fs.put(&file_name(2), &record::encode(&top).unwrap());
         fs.put("store.restore.2.tmp", b"leftover");
         let before = fs.tree();
         let keys = IdKeys::with(id);
@@ -241,7 +256,7 @@ fn stale_generations_are_all_swept_after_an_acting_route() {
     for generation in 1..=3 {
         let mut r = restore_kit::record(generation, Phase::Swapping, THIS);
         r.old_files = restore_kit::old_hashes();
-        fs.put(&file_name(generation), &record::encode(&r));
+        fs.put(&file_name(generation), &record::encode(&r).unwrap());
     }
     fs.put("store.restore.2.tmp", b"leftover");
     fs.put("store.restore.3.tmp", b"leftover");
@@ -263,6 +278,30 @@ fn stale_generations_are_all_swept_after_an_acting_route() {
     );
     assert_eq!(fs.log().last(), Some(&Op::FlushDir(String::new())));
     assert_eq!(keys.calls(), ["computer_id"]);
+}
+
+/// V2: a new generation must be the highest, or it would never be read. A write at or below a
+/// generation already there, or beside a name in the record's namespace that is no generation
+/// number, is refused and writes nothing.
+#[test]
+fn a_write_that_would_not_be_the_highest_generation_is_refused() {
+    let five = restore_kit::record(5, Phase::Prepared, THIS);
+    for (generation, extra) in [(5, None), (4, None), (6, Some("store.restore.01"))] {
+        let fs = with_old_store();
+        fs.put(&file_name(5), &record::encode(&five).unwrap());
+        if let Some(name) = extra {
+            fs.put(name, b"unplaceable");
+        }
+        let before = fs.tree();
+        let mut next = five.clone();
+        next.generation = generation;
+        assert_eq!(
+            record::write_next(&fs, dir(), &next),
+            Err(Error::RestoreInconsistent),
+            "{generation}"
+        );
+        assert_eq!(fs.tree(), before, "{generation}");
+    }
 }
 
 /// Rev 5 section 1: a record keeps every field exactly, through its write and its read, in every
