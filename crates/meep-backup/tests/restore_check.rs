@@ -1,5 +1,6 @@
-//! Checking a backup before a restore, writing nothing (spec 002 T094, T143; FR-017, FR-019,
-//! FR-039; D91-B; WDP-7c Revision 2, wave 7c1). Synthetic values only.
+//! Checking a backup before a restore, writing nothing (spec 002 T094, T143, T159; FR-017, FR-019,
+//! FR-039; D91-B, D153; WDP-7c Revision 2, waves 7c1 and 7c2a: N1, N3, R5, R6). Synthetic values
+//! only.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,15 +9,20 @@ mod support;
 
 use meep_backup::build_archive;
 use meep_backup::restore_check::{
-    Checked, PROBLEM_LIMIT, UNKNOWN_FRAGMENT, check_backup, restore_preview, store_is_empty,
+    ArchiveSource, Checked, History, PROBLEM_LIMIT, Preview, ProblemReport, UNKNOWN_FRAGMENT,
+    check_backup, restore_preview, store_is_empty,
 };
 use meep_backup::verify::verify_bytes;
+use meep_core::change_log::ChainHash;
 use meep_core::errors::{Cause, Error};
-use meep_core::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Snapshot};
+use meep_core::fragment::{BackupFragment, FormatVersion, LogHead, Problem, RestoreSink, Snapshot};
+use meep_core::ids::AccountId;
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
-use meep_core::testing::SampleFragment;
-use serde_json::Value;
+use meep_core::testing::{FakeStore, SampleFragment};
+use serde_json::{Value, json};
+use std::cell::Cell;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 /// The notes fragment, with `validate` returning `n` synthetic problems.
 struct Strict {
@@ -54,8 +60,48 @@ impl BackupFragment for Strict {
             })
             .collect()
     }
-    fn apply(&self, data: &Value, store: &dyn RecordStore) -> Result<(), Error> {
-        self.inner.apply(data, store)
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
+        self.inner.apply(data, sink)
+    }
+}
+
+/// A sample fragment that counts how often the archive check reads its data (`record_count`) and
+/// checks it (`validate`), so a test can see how many times one preview checked the archive (R6).
+struct Counted {
+    inner: SampleFragment,
+    counted: Cell<u32>,
+    validated: Cell<u32>,
+}
+
+impl BackupFragment for Counted {
+    fn fragment_id(&self) -> &str {
+        self.inner.fragment_id()
+    }
+    fn fragment_version(&self) -> FormatVersion {
+        self.inner.fragment_version()
+    }
+    fn record_count(&self, data: &Value) -> Option<u64> {
+        self.counted.set(self.counted.get() + 1);
+        self.inner.record_count(data)
+    }
+    fn record_ids(&self, data: &Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        self.inner.record_ids(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        self.inner.export(snapshot)
+    }
+    fn schema(&self) -> Value {
+        self.inner.schema()
+    }
+    fn readme_section(&self) -> String {
+        self.inner.readme_section()
+    }
+    fn validate(&self, data: &Value) -> Vec<Problem> {
+        self.validated.set(self.validated.get() + 1);
+        self.inner.validate(data)
+    }
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
+        self.inner.apply(data, sink)
     }
 }
 
@@ -81,6 +127,9 @@ impl Snapshot for WithHead<'_> {
     }
     fn log_head(&self) -> Option<LogHead> {
         self.head
+    }
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+        self.inner.log_hash_at(seq)
     }
     fn left_out(&self) -> u64 {
         self.inner.left_out()
@@ -148,9 +197,86 @@ fn rewrite_entry(bytes: &[u8], path: &str, content: &[u8]) -> Vec<u8> {
     rewritten.finish().unwrap().into_inner()
 }
 
+/// The archive `bytes` without the entry at `path`, and without its line in the manifest's `files`.
+fn remove_entry(bytes: &[u8], path: &str) -> Vec<u8> {
+    let mut rewritten = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, content) in support::entries(bytes) {
+        let content = if name == path {
+            continue;
+        } else if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(&content).unwrap();
+            let files = manifest["files"].as_array_mut().unwrap();
+            files.retain(|f| f["path"] != path);
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            content
+        };
+        rewritten
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut rewritten, &content).unwrap();
+    }
+    rewritten.finish().unwrap().into_inner()
+}
+
 fn sample() -> Vec<u8> {
     let (notes, tasks) = support::fragments();
     archive(&[&notes, &tasks])
+}
+
+/// A backup of `store` as it is now, made with both sample fragments by the product's own builder.
+fn backup_of(store: &FakeStore) -> Vec<u8> {
+    let (notes, tasks) = support::fragments();
+    build_archive(&store.snapshot(), &[&notes, &tasks], support::README).unwrap()
+}
+
+/// The in-memory archive source the preview reads (the streaming review's test double).
+fn source(bytes: &[u8]) -> Cursor<Vec<u8>> {
+    Cursor::new(bytes.to_vec())
+}
+
+/// Preview restoring `bytes` into `store`, with both sample fragments.
+fn preview(store: &FakeStore, bytes: &[u8]) -> Preview {
+    let (notes, tasks) = support::fragments();
+    restore_preview(&store.snapshot(), &mut source(bytes), &[&notes, &tasks]).unwrap()
+}
+
+/// The archive `bytes` with `data/store.json` replaced by `content`, its size and SHA-256 in the
+/// manifest updated to match, so only the store data's own checks (N1) can object to it.
+fn with_store_data(bytes: &[u8], content: &[u8]) -> Vec<u8> {
+    rewrite_entry(bytes, "data/store.json", content)
+}
+
+/// The archive `bytes` with its own store data's members changed by `change`, the rest as it was.
+fn change_store_data(bytes: &[u8], change: impl Fn(&mut Value)) -> Vec<u8> {
+    let mut data = store_data_of(bytes);
+    change(&mut data);
+    with_store_data(bytes, &serde_json::to_vec(&data).unwrap())
+}
+
+/// The `data/store.json` members an archive holds.
+fn store_data_of(bytes: &[u8]) -> Value {
+    support::json(bytes, "data/store.json")
+}
+
+/// What a restore's check of `bytes` finds, with both sample fragments.
+fn check_of(bytes: &[u8]) -> Result<Checked, Error> {
+    let (notes, tasks) = support::fragments();
+    check_backup(bytes, &[&notes, &tasks])
+}
+
+/// A refusal naming one problem with the store's own data, and nothing else.
+fn refused_for_store(rule_id: &str, location: &str) -> Result<Checked, Error> {
+    Ok(Checked::Refused(ProblemReport {
+        groups: vec![(
+            "store".to_string(),
+            vec![Problem {
+                rule_id: rule_id.to_string(),
+                location: location.to_string(),
+            }],
+        )],
+        more: 0,
+    }))
 }
 
 #[test]
@@ -345,7 +471,7 @@ fn a_store_with_no_log_head_is_not_empty() {
     assert!(snapshot.list(None).is_empty());
     assert_eq!(snapshot.left_out(), 0);
     assert!(!store_is_empty(&snapshot));
-    let preview = restore_preview(&snapshot, &sample(), &[&notes, &tasks]).unwrap();
+    let preview = restore_preview(&snapshot, &mut source(&sample()), &[&notes, &tasks]).unwrap();
     assert!(preview.needs_replace_everything);
 }
 
@@ -511,14 +637,22 @@ fn the_preview_says_whether_replace_everything_is_needed() {
     let (notes, tasks) = support::fragments();
     let bytes = sample();
     let (empty, _) = support::store(0);
-    let preview = restore_preview(&empty.snapshot(), &bytes, &[&notes, &tasks]).unwrap();
+    let preview =
+        restore_preview(&empty.snapshot(), &mut source(&bytes), &[&notes, &tasks]).unwrap();
     assert_eq!(preview.checked, Checked::Ready);
     assert!(!preview.needs_replace_everything);
+    assert_eq!(preview.history, Some(History::Empty));
 
     let (full, _) = support::store(1);
     let before = (full.list(None), full.snapshot().log_head());
-    let preview = restore_preview(&full.snapshot(), &bytes, &[&notes, &tasks]).unwrap();
+    let preview =
+        restore_preview(&full.snapshot(), &mut source(&bytes), &[&notes, &tasks]).unwrap();
     assert!(preview.needs_replace_everything);
+    assert_eq!(
+        preview.history,
+        Some(History::CannotCompare),
+        "a backup of another store's history cannot be compared"
+    );
     assert_eq!(
         (full.list(None), full.snapshot().log_head()),
         before,
@@ -537,5 +671,325 @@ fn a_newer_fragment_major_is_backup_too_new() {
     assert_eq!(
         check_backup(&bytes, &[&notes, &tasks]),
         Err(Error::BackupTooNew)
+    );
+}
+
+/// R5, D153 (break: an empty store compared anyway): restoring into an empty store loses nothing,
+/// so the preview makes no comparison and shows no history text.
+#[test]
+fn the_preview_of_an_empty_store_makes_no_comparison() {
+    let (empty, _) = support::store(0);
+    let preview = preview(&empty, &sample());
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.history, Some(History::Empty));
+    assert_eq!(History::Empty.message(), None);
+}
+
+/// D153, Q6 (break: no "same" case, so nothing saved since reads as zero changes back): a backup of
+/// the live store with nothing saved since holds the same history, and says so.
+#[test]
+fn the_preview_of_the_same_history_says_so() {
+    let (store, _) = support::store(2);
+    let bytes = backup_of(&store);
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.history, Some(History::Same));
+    let message = History::Same.message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreSameHistory);
+    assert!(message.args.is_empty());
+}
+
+/// D153, FOUND-10 (break: the count off by one): two saves after the backup put it two changes
+/// back, and the text carries that count.
+#[test]
+fn the_preview_counts_how_far_back_a_backup_goes() {
+    let (store, _) = support::store(2);
+    let bytes = backup_of(&store);
+    support::save(&store, support::NOTES, "saved after the backup");
+    support::save(&store, support::TASKS, "also saved after the backup");
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.history, Some(History::Back(2)));
+    let message = History::Back(2).message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreGoesBack);
+    assert_eq!(message.args, vec![("count", "2".to_string())]);
+}
+
+/// Item 12 (break: the account not compared): a backup whose account differs, rewritten in the
+/// manifest and in `data/store.json` alike so the store data's own checks pass, cannot be compared,
+/// though its head is the live store's.
+#[test]
+fn another_account_cannot_be_compared() {
+    let (store, _) = support::store(2);
+    let other = AccountId::new().to_string();
+    let bytes = change_store_data(&backup_of(&store), |d| {
+        d["account_id"] = Value::from(other.clone());
+    });
+    let bytes = rewrite_manifest(&bytes, |m| m["account_id"] = Value::from(other.clone()));
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.history, Some(History::CannotCompare));
+    let message = History::CannotCompare.message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreCannotCompare);
+    assert!(message.args.is_empty());
+}
+
+/// Item 12 (break: the entry at the backup's head not compared): a backup whose head names another
+/// entry at the same seq is from another history, so it cannot be compared.
+#[test]
+fn another_history_at_that_seq_cannot_be_compared() {
+    let (store, _) = support::store(2);
+    let bytes = rewrite_manifest(&backup_of(&store), |m| {
+        m["change_log_head"]["hash"] = Value::from("ab".repeat(32));
+    });
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.history, Some(History::CannotCompare));
+}
+
+/// Item 12: a backup whose head is past the live store's cannot be compared. Pinned here; it rests
+/// on `log_hash_at` giving no entry past the head (breaks R1 and R2).
+#[test]
+fn a_backup_ahead_of_the_live_store_cannot_be_compared() {
+    let (store, _) = support::store(2);
+    let live = store.snapshot().log_head().unwrap();
+    let bytes = rewrite_manifest(&backup_of(&store), |m| {
+        m["change_log_head"]["seq"] = Value::from(live.seq + 1);
+    });
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.history, Some(History::CannotCompare));
+}
+
+/// N3 (break: a fragment named `store` dropped): `store` is the store's own data, never a fragment,
+/// so a manifest listing a fragment `store` names it as unknown, and its data is not read as a
+/// fragment's.
+#[test]
+fn a_manifest_fragment_named_store_is_reported_unknown() {
+    let (notes, tasks) = support::fragments();
+    let bytes = rewrite_manifest(&sample(), |m| {
+        m["features"].as_array_mut().unwrap().push(json!({
+            "fragment_id": "store",
+            "fragment_version": "1.0",
+            "record_count": 0,
+        }));
+    });
+    let Ok(Checked::Refused(report)) = check_backup(&bytes, &[&notes, &tasks]) else {
+        panic!("a fragment named store must refuse the restore");
+    };
+    assert_eq!(
+        report.groups,
+        vec![(
+            "store".to_string(),
+            vec![Problem {
+                rule_id: UNKNOWN_FRAGMENT.to_string(),
+                location: "store".to_string(),
+            }]
+        )]
+    );
+}
+
+/// N1a, DL21 (break: missing store data accepted): a backup without `data/store.json`, neither in
+/// the archive nor in its manifest, is refused, naming the missing file.
+#[test]
+fn store_data_missing_is_refused() {
+    let bytes = remove_entry(&sample(), "data/store.json");
+    assert_eq!(
+        check_of(&bytes),
+        refused_for_store("STORE-01", "data/store.json")
+    );
+}
+
+/// N1b, DL21 (break: the store data's shape not checked): store data that is not a JSON object
+/// holding `account_id` and `format_version` as text is refused, each shape the same way.
+#[test]
+fn store_data_that_is_not_the_store_shape_is_refused() {
+    let base = sample();
+    let no_account = change_store_data(&base, |d| {
+        d.as_object_mut().unwrap().remove("account_id");
+    });
+    let numeric_format = change_store_data(&base, |d| d["format_version"] = Value::from(1));
+    for (shape, bytes) in [
+        ("not JSON", with_store_data(&base, b"not json")),
+        ("an array", with_store_data(&base, b"[]")),
+        ("no account_id", no_account),
+        ("a numeric format_version", numeric_format),
+    ] {
+        assert_eq!(
+            check_of(&bytes),
+            refused_for_store("STORE-02", "data/store.json"),
+            "{shape}"
+        );
+    }
+}
+
+/// N1c, DL21 (break: the account id's form not checked): an `account_id` that is not an account id
+/// is refused at that member.
+#[test]
+fn store_data_with_a_malformed_account_id_is_refused() {
+    let bytes = change_store_data(&sample(), |d| {
+        d["account_id"] = Value::from("not-an-account-id");
+    });
+    assert_eq!(
+        check_of(&bytes),
+        refused_for_store("STORE-03", "account_id")
+    );
+}
+
+/// N1d, Q1 (c) (break: the account not compared with the manifest's): store data naming another
+/// valid account than the manifest is refused at that member.
+#[test]
+fn store_data_naming_another_account_is_refused() {
+    let bytes = change_store_data(&sample(), |d| {
+        d["account_id"] = Value::from(AccountId::new().to_string());
+    });
+    assert_eq!(
+        check_of(&bytes),
+        refused_for_store("STORE-04", "account_id")
+    );
+}
+
+/// N1e, Q1 (c) (break: the format version not checked): a `format_version` that does not read, or
+/// differs from the manifest's, is refused at that member.
+#[test]
+fn store_data_with_another_format_is_refused() {
+    let base = sample();
+    for version in ["1.1", "one"] {
+        let bytes = change_store_data(&base, |d| d["format_version"] = Value::from(version));
+        assert_eq!(
+            check_of(&bytes),
+            refused_for_store("STORE-05", "format_version"),
+            "{version}"
+        );
+    }
+}
+
+/// N1f, D152, XDL11 (break: unknown members dropped silently): members of the store data this Meep
+/// does not know are never ignored silently. They do not refuse the restore: the preview is ready
+/// and carries one named warning listing them in sorted order.
+#[test]
+fn store_data_with_unknown_members_is_a_named_warning() {
+    let base = sample();
+    let bytes = change_store_data(&base, |d| {
+        d["zeta_member"] = Value::from(1);
+        d["alpha_member"] = Value::from("synthetic");
+    });
+    let (empty, _) = support::store(0);
+    assert!(preview(&empty, &base).warnings.is_empty());
+    let warned = preview(&empty, &bytes);
+    assert_eq!(warned.checked, Checked::Ready);
+    assert_eq!(
+        warned.warnings,
+        vec![Problem {
+            rule_id: "STORE-06".to_string(),
+            location: "alpha_member, zeta_member".to_string(),
+        }]
+    );
+}
+
+/// N1, D91-B (break: the writer's verify skips the store data): a file the writer made must be
+/// perfect, so store data that a restore would refuse or warn about fails the writer's own verify.
+#[test]
+fn the_writer_fails_its_own_verify_on_bad_store_data() {
+    let (notes, tasks) = support::fragments();
+    let base = sample();
+    assert_eq!(verify_bytes(&base, &[&notes, &tasks]).map(|_| ()), Ok(()));
+    let another = change_store_data(&base, |d| {
+        d["account_id"] = Value::from(AccountId::new().to_string());
+    });
+    let extra = change_store_data(&base, |d| d["extra_member"] = Value::from(true));
+    for (case, bytes) in [("another account", another), ("an unknown member", extra)] {
+        assert_eq!(
+            verify_bytes(&bytes, &[&notes, &tasks]),
+            Err(Error::BackupFailed { cause: Cause::None }),
+            "{case}"
+        );
+    }
+}
+
+/// R6, DL32 (break: the preview checks the archive a second time): one preview reads and checks
+/// each fragment's data once, and its checked result and history both come from that one check.
+#[test]
+fn the_preview_keeps_the_checked_result() {
+    let (store, _) = support::store(2);
+    let bytes = backup_of(&store);
+    let notes = Counted {
+        inner: SampleFragment::notes(),
+        counted: Cell::new(0),
+        validated: Cell::new(0),
+    };
+    let tasks = SampleFragment::tasks();
+    let preview =
+        restore_preview(&store.snapshot(), &mut source(&bytes), &[&notes, &tasks]).unwrap();
+    assert_eq!(
+        (notes.counted.get(), notes.validated.get()),
+        (1, 1),
+        "one check: the notes data read and checked once"
+    );
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.history, Some(History::Same));
+}
+
+/// Q2: a refused backup is never compared, so its preview carries no history.
+#[test]
+fn a_refused_backup_has_no_history() {
+    let (store, _) = support::store(2);
+    let strict = Strict {
+        inner: SampleFragment::notes(),
+        n: 1,
+    };
+    let tasks = SampleFragment::tasks();
+    let bytes = archive(&[&strict, &tasks]);
+    let preview =
+        restore_preview(&store.snapshot(), &mut source(&bytes), &[&strict, &tasks]).unwrap();
+    assert!(matches!(preview.checked, Checked::Refused(_)));
+    assert_eq!(preview.history, None);
+}
+
+/// The streaming review's amendment: the preview reads a backup file through the same source, read
+/// whole inside the check until streaming lands (R8 still guards it).
+#[test]
+fn the_preview_reads_a_backup_file() {
+    let (store, _) = support::store(2);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synthetic-backup.zip");
+    std::fs::write(&path, backup_of(&store)).unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let (notes, tasks) = support::fragments();
+    let preview = restore_preview(&store.snapshot(), &mut file, &[&notes, &tasks]).unwrap();
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.history, Some(History::Same));
+}
+
+/// A test double for a backup file cut short after its length was read: it states one byte more
+/// than it holds. Created directly in the test; neither the fake nor a real file stays in this state.
+struct CutShort(Cursor<Vec<u8>>);
+
+impl Read for CutShort {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for CutShort {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl ArchiveSource for CutShort {
+    fn byte_len(&self) -> std::io::Result<u64> {
+        Ok(self.0.get_ref().len() as u64 + 1)
+    }
+}
+
+/// D91-B (break: the length read not compared): a source that reads shorter than its stated length
+/// is damaged, never checked as the part that was read, even when that part is a whole archive.
+#[test]
+fn a_source_that_reads_shorter_than_its_length_is_damaged() {
+    let (store, _) = support::store(2);
+    let (notes, tasks) = support::fragments();
+    let mut cut = CutShort(source(&backup_of(&store)));
+    assert_eq!(
+        restore_preview(&store.snapshot(), &mut cut, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
     );
 }

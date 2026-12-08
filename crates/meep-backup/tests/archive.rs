@@ -11,8 +11,8 @@ use meep_backup::build_archive;
 use meep_core::change_log::{ChainHash, ChainedEntry};
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
-use meep_core::fragment::{BackupFragment, FormatVersion, Problem, Snapshot};
-use meep_core::ports::{ChangeLog, RecordStore};
+use meep_core::fragment::{BackupFragment, FormatVersion, Problem, RestoreSink, Snapshot};
+use meep_core::ports::ChangeLog;
 use meep_core::testing::{FakeStore, SampleFragment};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -197,7 +197,7 @@ impl BackupFragment for Named {
     fn validate(&self, _: &Value) -> Vec<Problem> {
         Vec::new()
     }
-    fn apply(&self, _: &Value, _: &dyn RecordStore) -> Result<(), Error> {
+    fn apply(&self, _: &Value, _: &dyn RestoreSink) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -242,6 +242,9 @@ impl Snapshot for NoHead<'_> {
     }
     fn log_head(&self) -> Option<meep_core::fragment::LogHead> {
         None
+    }
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+        self.0.log_hash_at(seq)
     }
     fn left_out(&self) -> u64 {
         self.0.left_out()

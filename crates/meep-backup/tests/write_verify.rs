@@ -590,8 +590,12 @@ impl meep_core::fragment::BackupFragment for Twice {
     fn validate(&self, data: &serde_json::Value) -> Vec<meep_core::fragment::Problem> {
         self.0.validate(data)
     }
-    fn apply(&self, data: &serde_json::Value, store: &dyn RecordStore) -> Result<(), Error> {
-        self.0.apply(data, store)
+    fn apply(
+        &self,
+        data: &serde_json::Value,
+        sink: &dyn meep_core::fragment::RestoreSink,
+    ) -> Result<(), Error> {
+        self.0.apply(data, sink)
     }
 }
 
