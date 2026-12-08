@@ -30,10 +30,13 @@ fail() { summary "FAIL: review path: $1"; exit 1; }
 epoch() { [ -n "$1" ] || return 1; date -d "$1" +%s 2>/dev/null; }
 # The label's "labeled" times, one per line, from the issue events.
 labeled_filter=".[] | select(.event == \"labeled\" and .label.name == \"$label\") | .created_at"
+# The same events with who added the label: "<time> <account>", one per line. Visibility only, for
+# the job summary (owner, "135 yes + log", 2026-12-08); it is never a control.
+labeled_by_filter=".[] | select(.event == \"labeled\" and .label.name == \"$label\") | .created_at + \" \" + (.actor.login // \"unknown\")"
 # This pull request's own workflow runs for the head commit: their creation times, one per line.
 runs_filter() { printf '.workflow_runs[] | select(any(.pull_requests[]?; .number == %s)) | .created_at' "$1"; }
 if [ "${1:-}" = "--filters" ]; then
-  printf 'labeled\t%s\nruns\t%s\n' "$labeled_filter" "$(runs_filter "${2:-0}")"; exit 0
+  printf 'labeled\t%s\nruns\t%s\nlabeled_by\t%s\n' "$labeled_filter" "$(runs_filter "${2:-0}")" "$labeled_by_filter"; exit 0
 fi
 
 if [ "${EVENT_NAME:-pull_request}" != "pull_request" ]; then
@@ -71,5 +74,10 @@ head_time=$(epoch "$seen_at") || fail "no workflow run of this pull request for 
 if [ "$label_time" -lt "$head_time" ]; then
   fail "the label was added before the latest commit reached this pull request ($files). The owner reviews the new commit, then removes and re-adds $label."
 fi
-summary "review path: changed ($files) and approved by the owner's label after the latest push."
+summary "review path: changed ($files) and approved by the label after the latest push."
+# Who added the latest label, and when: visibility only. A read that fails is reported, never a
+# failure of the check; every account that can label is the owner's today (D142-A, M-S6).
+labeled_by=$(gh api --paginate "repos/${REPO:-}/issues/${PR_NUMBER:-}/events" --jq "$labeled_by_filter" 2>/dev/null \
+  | grep . | sort | tail -1 || true)
+summary "review path: label $label last added at ${labeled_by:-an unknown time by an unknown account}."
 exit 0
