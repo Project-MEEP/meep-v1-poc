@@ -36,7 +36,8 @@ copy the block to the other.
 12. **Secrets (SEC-07).** Never read, print or relay a secret value. Agents are
     blocked from secret files and environment dumps (`.claude/settings.json` and
     its hook); a blocked command is changed, never worked around. Never add the
-    label `review-path-owner-approved`; only the owner does (D142-A).
+    label `review-path-owner-approved`; only the owner, or Executive Coordination
+    at the owner's standing instruction (D142-A, amended 2026-12-08), does.
 <!-- shared-rules:end -->
 
 ## Review guidelines
