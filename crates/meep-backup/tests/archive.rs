@@ -182,6 +182,9 @@ impl BackupFragment for Named {
     fn record_count(&self, data: &Value) -> Option<u64> {
         data["records"].as_array().map(|r| r.len() as u64)
     }
+    fn record_ids(&self, data: &Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        data["records"].as_array().map(|_| Vec::new())
+    }
     fn export(&self, _: &dyn Snapshot) -> Result<Value, Error> {
         Ok(json!({ "records": [] }))
     }

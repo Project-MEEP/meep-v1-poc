@@ -575,6 +575,9 @@ impl meep_core::fragment::BackupFragment for Twice {
     fn record_count(&self, data: &serde_json::Value) -> Option<u64> {
         self.0.record_count(data)
     }
+    fn record_ids(&self, data: &serde_json::Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        self.0.record_ids(data)
+    }
     fn export(&self, snapshot: &dyn Snapshot) -> Result<serde_json::Value, Error> {
         self.0.export(snapshot)
     }
@@ -609,6 +612,35 @@ fn a_record_claimed_twice_refuses_the_backup() {
             dir.path()
         ),
         Err(Error::BackupRecordsUnclaimed { count: 1 })
+    );
+    assert!(names(dir.path()).is_empty());
+}
+
+/// DL27, Codex P1 on #143 (break: the check compares totals only): a record left out and another
+/// claimed twice cannot cancel. Each listed record must be claimed exactly once, by its id, so the
+/// backup is refused with both counted.
+#[test]
+fn a_record_left_out_and_another_claimed_twice_do_not_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    store
+        .register_address(
+            meep_core::address::Address::parse("Alpha.Meep.Sample.Other.Item").unwrap(),
+        )
+        .unwrap();
+    support::save(&store, "Alpha.Meep.Sample.Other.Item", "synthetic other");
+    let (notes, tasks) = support::fragments();
+    let twice = Twice(meep_core::testing::SampleFragment::notes());
+    let snapshot = store.snapshot();
+    assert_eq!(
+        write_backup(
+            &snapshot,
+            &[&notes, &tasks, &twice],
+            &store,
+            clock.as_ref(),
+            dir.path()
+        ),
+        Err(Error::BackupRecordsUnclaimed { count: 2 })
     );
     assert!(names(dir.path()).is_empty());
 }

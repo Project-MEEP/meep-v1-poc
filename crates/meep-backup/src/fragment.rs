@@ -3,6 +3,7 @@
 
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Snapshot};
+use meep_core::ids::RecordId;
 use std::collections::BTreeMap;
 
 /// Fragment IDs that would collide with the envelope's own entries (`data/store.json`,
@@ -19,11 +20,13 @@ pub(crate) struct Collected {
 }
 
 /// Export every fragment from `snapshot`. A duplicate, reserved or malformed ID, or data the
-/// fragment's own count cannot read, is a programmer error (`BackupBuildRefused`). The fragments'
-/// counts must together equal the records the snapshot lists (less any `key_destroyed`, empty
-/// since D152 B): fewer means records no fragment claimed, more means a record claimed twice.
-/// Either is refused, `BackupRecordsUnclaimed` with the difference, so no record is ever left out
-/// of a backup silently (owner decision D152; no-silent-skip audit, DL27).
+/// fragment's own count or ids cannot read, or a count that disagrees with its ids, is a programmer
+/// error (`BackupBuildRefused`). Every record the snapshot lists (less any `key_destroyed`, empty
+/// since D152 B) must be claimed by exactly one fragment, by id: a record no fragment claimed, a
+/// record claimed twice, and an id the snapshot does not list each count once, and any count
+/// refuses the backup with `BackupRecordsUnclaimed`. Checking ids, not totals, means a record left
+/// out and another claimed twice cannot cancel, so no record is ever left out of a backup silently
+/// (owner decision D152; no-silent-skip audit, DL27; Codex P1 on #143).
 pub(crate) fn collect(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
@@ -35,6 +38,7 @@ pub(crate) fn collect(
             return Err(Error::BackupBuildRefused);
         }
     }
+    let mut claims: BTreeMap<RecordId, u64> = BTreeMap::new();
     let collected: Vec<Collected> = by_id
         .into_iter()
         .map(|(id, fragment)| {
@@ -42,6 +46,15 @@ pub(crate) fn collect(
             let record_count = fragment
                 .record_count(&data)
                 .ok_or(Error::BackupBuildRefused)?;
+            let ids = fragment
+                .record_ids(&data)
+                .ok_or(Error::BackupBuildRefused)?;
+            if u64::try_from(ids.len()).ok() != Some(record_count) {
+                return Err(Error::BackupBuildRefused);
+            }
+            for record in ids {
+                *claims.entry(record).or_insert(0) += 1;
+            }
             Ok(Collected {
                 id: id.to_string(),
                 version: fragment.fragment_version(),
@@ -51,20 +64,33 @@ pub(crate) fn collect(
             })
         })
         .collect::<Result<_, Error>>()?;
-    let claimed = collected
-        .iter()
-        .try_fold(0u64, |sum, c| sum.checked_add(c.record_count))
-        .ok_or(Error::BackupBuildRefused)?;
-    let listed = u64::try_from(snapshot.list(None).len()).map_err(|_| Error::BackupBuildRefused)?;
-    let destroyed =
-        u64::try_from(snapshot.key_destroyed().len()).map_err(|_| Error::BackupBuildRefused)?;
-    let expected = listed.saturating_sub(destroyed);
-    if claimed != expected {
-        return Err(Error::BackupRecordsUnclaimed {
-            count: claimed.abs_diff(expected),
-        });
+    let count = unclaimed(snapshot, &claims);
+    if count != 0 {
+        return Err(Error::BackupRecordsUnclaimed { count });
     }
     Ok(collected)
+}
+
+/// How far `claims` is from every expected record claimed exactly once: each expected record with
+/// no claim, each claim beyond the first, and each claim of a record that is not expected, count
+/// once. Expected are the records the snapshot lists, less any `key_destroyed`.
+fn unclaimed(snapshot: &dyn Snapshot, claims: &BTreeMap<RecordId, u64>) -> u64 {
+    let destroyed = snapshot.key_destroyed();
+    let expected: BTreeMap<RecordId, ()> = snapshot
+        .list(None)
+        .into_iter()
+        .filter(|e| !destroyed.contains(&e.id))
+        .map(|e| (e.id, ()))
+        .collect();
+    let missing = expected
+        .keys()
+        .filter(|id| !claims.contains_key(id))
+        .count() as u64;
+    let extra: u64 = claims
+        .iter()
+        .map(|(id, n)| if expected.contains_key(id) { n - 1 } else { *n })
+        .sum();
+    missing + extra
 }
 
 /// `^[a-z][a-z0-9-]*$`, and not an envelope entry's name.

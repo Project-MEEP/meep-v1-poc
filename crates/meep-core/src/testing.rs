@@ -631,6 +631,14 @@ impl BackupFragment for SampleFragment {
         u64::try_from(records.len()).ok()
     }
 
+    fn record_ids(&self, data: &Value) -> Option<Vec<RecordId>> {
+        let records = data.get("records")?.as_array()?;
+        records
+            .iter()
+            .map(|r| r.get("id")?.as_str()?.parse().ok())
+            .collect()
+    }
+
     /// The records under this fragment's prefix, sorted by address and then ID.
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
         // D147: a record whose key alone was destroyed is skipped, not refused.
