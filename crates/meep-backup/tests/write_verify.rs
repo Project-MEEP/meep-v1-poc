@@ -103,6 +103,23 @@ fn a_backup_is_written_verified_and_named() {
     assert_eq!(manifest.as_of, "2026-11-22T08:00:00Z");
 }
 
+/// FR-043, WDP-7c Revision 3 N1 (break: the folder flush after publishing skipped, as it was on
+/// Windows): the final name is flushed into its folder.
+#[test]
+fn the_final_name_is_flushed_into_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    meep_durable::probe::take();
+    let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
+    let flushes = meep_durable::probe::take_for(dir.path());
+    assert!(
+        flushes
+            .iter()
+            .any(|names| names.contains(&outcome.file_name)),
+        "a flush of the folder holds the final name: {flushes:?}"
+    );
+}
+
 /// FR-044, D97-A: the backup is recorded only after the file has its final name.
 #[test]
 fn the_backup_is_recorded_only_after_the_file_is_named() {

@@ -1,0 +1,210 @@
+//! Durable folder changes (spec 002 FOUND-06, FR-043; WDP-7c Revision 3, N1 and N8). A function
+//! that did nothing would pass a test that only expects `Ok`, so each one is also shown failing
+//! where it must: a no-op cannot pass these.
+
+// ERR-01: tests may unwrap and expect.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use meep_durable::{
+    Moved, NoLinks, create_owner_only, links_unsupported, remove_durably, remove_if_present,
+    rename_no_replace, sync_dir,
+};
+use std::fs;
+use std::io::ErrorKind;
+
+#[test]
+fn a_real_folder_is_flushed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a"), b"synthetic").unwrap();
+    sync_dir(dir.path()).unwrap();
+}
+
+/// N1 (break: `sync_dir` as a no-op): flushing opens a handle on the folder, so a missing folder
+/// is an error, not a silent success.
+#[test]
+fn a_missing_folder_cannot_be_flushed() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    assert_eq!(sync_dir(&missing).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+/// N1: why the Windows branch needs its own flags. A plain read-only open of a folder is refused
+/// there, so the Unix way would fail on Windows, and the old code skipped it instead.
+#[cfg(windows)]
+#[test]
+fn on_windows_a_plain_open_of_a_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(fs::File::open(dir.path()).is_err());
+    sync_dir(dir.path()).unwrap();
+}
+
+#[test]
+fn a_file_is_removed_durably_and_a_missing_one_is_fine() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marker");
+    fs::write(&path, b"").unwrap();
+    remove_durably(dir.path(), &path).unwrap();
+    assert!(!path.exists());
+    remove_durably(dir.path(), &path).unwrap();
+}
+
+/// N1 (break: the flush skipped after a removal): the folder is flushed even when the file is
+/// already gone, so a folder that cannot be opened is an error.
+#[test]
+fn a_removal_in_a_missing_folder_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    assert!(remove_durably(&missing, &missing.join("marker")).is_err());
+}
+
+#[test]
+fn a_file_is_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("from");
+    let to = dir.path().join("to");
+    fs::write(&from, b"synthetic").unwrap();
+    let moved = rename_no_replace(&from, &to, NoLinks::Refuse).unwrap();
+    assert_eq!(
+        moved,
+        Moved {
+            linked: true,
+            source_kept: false,
+            flushed: true
+        }
+    );
+    assert!(!from.exists());
+    assert_eq!(fs::read(&to).unwrap(), b"synthetic");
+}
+
+/// N8 (break: `std::fs::rename`, which replaces): an existing name is never replaced, and both
+/// files are left as they were.
+#[test]
+fn an_existing_name_is_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("from");
+    let to = dir.path().join("to");
+    fs::write(&from, b"new").unwrap();
+    fs::write(&to, b"earlier").unwrap();
+    assert_eq!(
+        rename_no_replace(&from, &to, NoLinks::CheckThenRename)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"new");
+    assert_eq!(fs::read(&to).unwrap(), b"earlier");
+}
+
+#[test]
+fn a_missing_source_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("to");
+    for no_links in [NoLinks::Refuse, NoLinks::CheckThenRename] {
+        assert!(rename_no_replace(&dir.path().join("from"), &to, no_links).is_err());
+        assert!(!to.exists());
+    }
+}
+
+/// N1: a flush is recorded with the names it made durable (the probe the callers' tests use).
+#[cfg(feature = "probe")]
+#[test]
+fn a_flush_is_recorded_with_the_names_it_made_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("b"), b"").unwrap();
+    fs::write(dir.path().join("a"), b"").unwrap();
+    meep_durable::probe::take();
+    sync_dir(dir.path()).unwrap();
+    assert_eq!(
+        meep_durable::probe::take_for(dir.path()),
+        [vec!["a".to_string(), "b".to_string()]]
+    );
+    assert!(sync_dir(&dir.path().join("missing")).is_err());
+    assert!(
+        meep_durable::probe::take().is_empty(),
+        "a failed flush is not recorded"
+    );
+}
+
+/// WDP-7c Revision 4, X3 (breaks: no flush between the link and the removal; no flush after the
+/// removal): the new name is flushed before the old one is removed, so the file has a durable name
+/// at every point, then the removal is flushed. Across two folders, as a restore moves files.
+#[cfg(feature = "probe")]
+#[test]
+fn a_rename_flushes_the_new_name_before_removing_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    fs::create_dir(&old).unwrap();
+    let from = dir.path().join("store.keys");
+    let to = old.join("store.keys");
+    fs::write(&from, b"synthetic").unwrap();
+    meep_durable::probe::take();
+    rename_no_replace(&from, &to, NoLinks::Refuse).unwrap();
+    let flushes: Vec<(std::path::PathBuf, Vec<String>)> = meep_durable::probe::take()
+        .into_iter()
+        .map(|f| (f.dir, f.names))
+        .collect();
+    assert_eq!(
+        flushes,
+        [
+            (old.clone(), vec!["store.keys".to_string()]),
+            (dir.path().to_path_buf(), vec!["old".to_string()]),
+        ],
+        "first the target folder with the new name, while the old name still exists; then the source folder without it"
+    );
+}
+
+/// Only an unsupported link takes the `CheckThenRename` fallback (moved from the writer, review F35): a
+/// real permission or I/O error never does.
+#[test]
+fn only_an_unsupported_link_takes_the_fallback() {
+    assert!(links_unsupported(&std::io::Error::from(
+        ErrorKind::Unsupported
+    )));
+    for kind in [
+        ErrorKind::AlreadyExists,
+        ErrorKind::NotFound,
+        ErrorKind::PermissionDenied,
+        ErrorKind::Other,
+    ] {
+        assert!(!links_unsupported(&std::io::Error::from(kind)), "{kind:?}");
+    }
+    #[cfg(windows)]
+    {
+        assert!(links_unsupported(&std::io::Error::from_raw_os_error(50)));
+        assert!(!links_unsupported(&std::io::Error::from_raw_os_error(5)));
+    }
+}
+
+/// FR-003 (review F7): an owner-only file is new, never an existing name opened.
+#[test]
+fn an_owner_only_file_is_always_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.keys");
+    drop(create_owner_only(&path).unwrap());
+    assert_eq!(
+        create_owner_only(&path).unwrap_err().kind(),
+        ErrorKind::AlreadyExists
+    );
+}
+
+/// FR-003: on Unix only its owner can read it, whatever the umask allows.
+#[cfg(unix)]
+#[test]
+fn an_owner_only_file_has_mode_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.keys");
+    drop(create_owner_only(&path).unwrap());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn removing_a_missing_file_is_fine_and_a_folder_is_not_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    remove_if_present(&dir.path().join("missing")).unwrap();
+    assert!(remove_if_present(dir.path()).is_err());
+    assert!(dir.path().exists());
+}

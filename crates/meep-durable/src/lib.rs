@@ -1,0 +1,208 @@
+//! Making name changes in a folder durable, the same way everywhere Meep needs it (spec 002
+//! FOUND-06, FR-043; WDP-7c Revision 3, N1 and N8). One owner for one decision: the backup writer,
+//! the first run and the key-slot rewrap use these, and so will restore.
+//!
+//! What each platform promises:
+//! - **Unix:** a folder is opened and `fsync`ed, which POSIX documents as making its entries
+//!   durable.
+//! - **Windows:** a folder is opened with `GENERIC_READ | GENERIC_WRITE` and
+//!   `FILE_FLAG_BACKUP_SEMANTICS` (`CreateFileW` documents that flag as needed to open a folder) and
+//!   flushed with `FlushFileBuffers` (`sync_all`). Microsoft does not document that this persists
+//!   name changes, nor that NTFS recovers them in the order they were made. It is the strongest
+//!   step available without unsafe code, so callers never rely on ordering alone: a recovery checks
+//!   what is on disk (WDP-7c Revision 3).
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// The test-only marker the release check looks for (FOUND-07): present only with `probe`.
+#[cfg(feature = "probe")]
+#[used]
+static PROBE_MARKER: &str = "MEEP_TEST_FEATURE_DURABLE_PROBE";
+
+/// The test-only features of meep-durable compiled in, as `crate/feature`, for the start-up guard in
+/// meep-storage (FOUND-07 item 3, D13c; review F33). Empty in a product build.
+pub fn compiled_test_features() -> Vec<&'static str> {
+    // Stub until S2: reports nothing.
+    Vec::new()
+}
+
+/// Flush `dir`, so the names created, renamed or removed in it survive a power loss as far as the
+/// platform allows. An error is returned, never swallowed: a folder that cannot be opened or
+/// flushed is not durable.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    // Stub until S2: does nothing, as Windows did before.
+    let _ = dir;
+    Ok(())
+}
+
+/// Remove `path`, which must be in `dir`, if it is there, then flush `dir`. A file already gone
+/// is not an error; a folder that cannot be flushed is.
+pub fn remove_durably(dir: &Path, path: &Path) -> io::Result<()> {
+    // Stub until S2: removes, never flushes.
+    let _ = dir;
+    remove_if_present(path)
+}
+
+/// What `rename_no_replace` does where the file system has no hard links (FAT32 and exFAT, for example a
+/// USB stick), where the no-replace link cannot be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLinks {
+    /// Fail, changing nothing. A restore uses this: its store folder must support links (WDP-7c, X10).
+    Refuse,
+    /// Check the name is free, then rename. The window left is another program creating that exact name in
+    /// between. The backup writer uses this, so a backup can go to a USB stick (owner decision D158).
+    CheckThenRename,
+}
+
+/// What `rename_no_replace` did, once the new name exists. Errors are returned only while the new name does
+/// not exist yet; from then on the facts are reported, and the caller decides what they mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    /// A hard link was made, so the file had a name at every point; `false` means the `CheckThenRename` path.
+    pub linked: bool,
+    /// The old name could not be removed, so the file has both names, with equal content.
+    pub source_kept: bool,
+    /// Every folder flush succeeded. `false` means the names are in place but may not survive a power loss.
+    pub flushed: bool,
+}
+
+/// Give the file at `from` the name `to`, never replacing a file already called `to`
+/// (`std::fs::rename` replaces it, on every platform), and durably. In order:
+/// 1. link `to` to the same file, which fails if `to` exists;
+/// 2. flush `to`'s folder, so the new name is on disk;
+/// 3. remove `from`;
+/// 4. flush `from`'s folder.
+///
+/// The file has a durable name at every point (WDP-7c Revision 4, X3): without step 2, a power loss that kept
+/// the removal and lost the link would leave the file under neither name. A stop between steps 1 and 3 leaves
+/// both names on one file, with equal content, which the caller resolves from what is on disk. One owner for
+/// this operation: the backup writer publishes with it, and restore moves files with it (review F35).
+pub fn rename_no_replace(from: &Path, to: &Path, no_links: NoLinks) -> io::Result<Moved> {
+    rename_no_replace_with(from, to, no_links, || {})
+}
+
+/// `rename_no_replace`, calling `linked` once the new name is flushed and before the old name is removed: the
+/// moment the file has both names. A caller puts its own crash-test point there (the writer's
+/// `backup.published`), so a kill can be tested in that window without this crate knowing about failpoints.
+/// Not called on the `CheckThenRename` path, which has no such moment.
+pub fn rename_no_replace_with(
+    from: &Path,
+    to: &Path,
+    no_links: NoLinks,
+    linked: impl FnOnce(),
+) -> io::Result<Moved> {
+    // Stub until S2: replaces, as `std::fs::rename` does, and flushes nothing.
+    let _ = no_links;
+    fs::rename(from, to)?;
+    linked();
+    Ok(Moved {
+        linked: true,
+        source_kept: false,
+        flushed: true,
+    })
+}
+
+/// Whether a failed `hard_link` means this file system has no hard links, and nothing else:
+/// `ErrorKind::Unsupported`, or the operating system's own "not supported" code. Linux returns EPERM for a
+/// link on FAT (link(2)); a real permission problem then fails again at the rename, so the fallback never
+/// hides it.
+pub fn links_unsupported(e: &io::Error) -> bool {
+    if e.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = e.raw_os_error() else {
+        return false;
+    };
+    // Windows: ERROR_INVALID_FUNCTION (1) and ERROR_NOT_SUPPORTED (50), as FAT and exFAT return.
+    #[cfg(windows)]
+    let unsupported = [1, 50];
+    // EPERM (1) and EOPNOTSUPP (95) on Linux; EPERM (1) and ENOTSUP (45) on macOS.
+    #[cfg(target_os = "linux")]
+    let unsupported = [1, 95];
+    #[cfg(target_os = "macos")]
+    let unsupported = [1, 45];
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let unsupported: [i32; 0] = [];
+    unsupported.contains(&code)
+}
+
+/// Create a new file at `path` that only its owner can read: `create_new`, so an existing name is never
+/// opened, and mode 0600 on Unix from its first byte, whatever the umask allows. Windows has no mode bits;
+/// there the file takes the protection of its folder (FR-003). One owner for the store, its key slots and
+/// the backup writer (review F7).
+pub fn create_owner_only(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Remove the file at `path`; a file already gone is not an error (review F7).
+pub fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Test-only: a record of every folder flush made on this thread, with the names the folder held
+/// at that moment, so a test can show a flush happened and what it made durable (WDP-7c
+/// Revision 3, N1). Behind the `probe` feature, which only dev-dependencies turn on, so a release
+/// build never has it (FOUND-07).
+#[cfg(feature = "probe")]
+pub mod probe {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    /// One flush: the folder, and its names, sorted.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Flush {
+        pub dir: PathBuf,
+        pub names: Vec<String>,
+    }
+
+    thread_local! {
+        static FLUSHES: RefCell<Vec<Flush>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[allow(dead_code)] // called by `sync_dir` from S2
+    pub(crate) fn record(dir: &Path) {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        FLUSHES.with(|f| {
+            f.borrow_mut().push(Flush {
+                dir: dir.to_path_buf(),
+                names,
+            });
+        });
+    }
+
+    /// Every flush recorded on this thread since the last call, oldest first.
+    pub fn take() -> Vec<Flush> {
+        FLUSHES.with(|f| std::mem::take(&mut *f.borrow_mut()))
+    }
+
+    /// The names held at each flush of `dir` since the last call, oldest first.
+    pub fn take_for(dir: &Path) -> Vec<Vec<String>> {
+        take()
+            .into_iter()
+            .filter(|f| f.dir == dir)
+            .map(|f| f.names)
+            .collect()
+    }
+}

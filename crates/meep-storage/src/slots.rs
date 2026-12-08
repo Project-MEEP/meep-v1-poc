@@ -425,6 +425,35 @@ mod tests {
         FixedClock::new(parse_rfc3339("2026-11-30T08:00:00Z").unwrap())
     }
 
+    /// WDP-7c Revision 3 N1 (break: no flush after the rename, as before on every platform): the
+    /// rewrapped file's name is flushed into the folder before `replace` returns.
+    #[test]
+    fn a_rewrap_is_flushed_into_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let old = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(dir.path(), &store_id, &data_key, &old, &recovery, &clock()).unwrap();
+        let new_bytes: [u8; 32] = rand::random();
+        meep_durable::probe::take();
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &new_bytes,
+            None,
+            &clock(),
+        )
+        .unwrap();
+        let flushes = meep_durable::probe::take_for(dir.path());
+        let last = flushes.last().expect("a flush after the rename");
+        assert!(last.iter().any(|n| n == SLOTS_FILE), "{flushes:?}");
+        assert!(!last.iter().any(|n| n == "store.keys.new"), "{flushes:?}");
+    }
+
     /// FR-055, FOUND-12: replacing a slot rewraps the data key only. The database file is byte for
     /// byte unchanged, the new wrapping key opens the slot with a fresh nonce, the old one no
     /// longer does, and the other slot is untouched.

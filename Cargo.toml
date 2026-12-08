@@ -6,6 +6,7 @@ members = [
   "crates/meep-core",
   "crates/meep-storage",
   "crates/meep-backup",
+  "crates/meep-durable",
   "crates/meep-web",
   "tests/acceptance",
 ]
