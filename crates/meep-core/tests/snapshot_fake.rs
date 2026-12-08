@@ -48,8 +48,8 @@ fn a_test_can_leave_a_record_out_and_the_count_stays_the_same() {
 }
 
 /// Partition N3: the fake's rows partition exactly as a real snapshot's do. Every record is
-/// listed or left out, never both, and destroyed keys are a subset of the listed records,
-/// whatever a test leaves out, makes unreadable or destroys.
+/// listed or left out, never both, whatever a test leaves out, makes unreadable or destroys; a
+/// destroyed key is left out as damage (D152 B), so `key_destroyed` stays empty.
 #[test]
 fn the_fake_snapshot_partitions_its_rows() {
     let s = store();
@@ -66,7 +66,8 @@ fn the_fake_snapshot_partitions_its_rows() {
     snapshot.leave_out(ids[3]);
     let listed: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
     assert_eq!(listed.len() as u64 + snapshot.left_out(), 4);
-    assert_eq!(snapshot.key_destroyed(), [ids[2]]);
+    assert!(snapshot.key_destroyed().is_empty());
+    assert_eq!(listed, [ids[1]]);
     assert!(
         snapshot
             .key_destroyed()
@@ -75,15 +76,15 @@ fn the_fake_snapshot_partitions_its_rows() {
     );
 }
 
-/// D147: the fake reports a record whose key alone was destroyed, and still reads it as
-/// `Unreadable`, as the store does.
+/// D152 B: the fake counts a record whose key alone was destroyed as left out (damage), as the store
+/// does, never as a skipped "destroyed" key, and still reads it as `Unreadable`.
 #[test]
-fn a_fake_snapshot_reports_a_destroyed_key() {
+fn a_fake_snapshot_counts_a_destroyed_key_as_left_out() {
     let s = store();
     let id = s.list(None)[0].id;
     s.destroy_record_key(id).unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.key_destroyed(), [id]);
-    assert_eq!(snapshot.left_out(), 0);
+    assert!(snapshot.key_destroyed().is_empty());
+    assert_eq!(snapshot.left_out(), 1);
     assert_eq!(snapshot.read(id), Err(Error::Unreadable { id }));
 }

@@ -306,6 +306,7 @@ fn classify(e: &Error) -> Class {
         Error::Unreadable { .. } => Class::LeftOut,
         Error::BackupBuildRefused
         | Error::BackupRecordsLeftOut { .. }
+        | Error::BackupRecordsUnclaimed { .. }
         | Error::BackupFailed { .. } => Class::AsIs,
         // D147: a destroyed key never reaches the writer through `read` (it reads as
         // `Unreadable`, and fragments skip it); if one did, it did not finish.

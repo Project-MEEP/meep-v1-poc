@@ -478,6 +478,79 @@ mod tests {
         );
     }
 
+    /// DL28, D152 (break: the one-slot-per-method check removed): a key-slot file with two slots of one
+    /// method does not open, so a rewrap can never drop the second slot silently.
+    #[test]
+    fn a_slot_file_with_two_slots_of_one_method_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let keychain = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(
+            dir.path(),
+            &store_id,
+            &data_key,
+            &keychain,
+            &recovery,
+            &clock(),
+        )
+        .unwrap();
+        let path = dir.path().join(SLOTS_FILE);
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let slots = doc["slots"].as_array_mut().unwrap();
+        let mut second = slots
+            .iter()
+            .find(|s| s["method"] == "keychain")
+            .unwrap()
+            .clone();
+        second["slot_id"] = serde_json::Value::from(99);
+        slots.push(second);
+        std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        assert!(matches!(
+            read(dir.path()),
+            Err(Error::StoreOpenFailed { .. })
+        ));
+    }
+
+    /// XDL7 (break: a recovery rewrap's failed flush ignored): a recovery-slot rewrap whose folder flush
+    /// fails is an error, so a recovery key is never treated as in force before its slot is durable.
+    #[test]
+    fn a_recovery_rewrap_with_a_failed_flush_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let keychain = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(
+            dir.path(),
+            &store_id,
+            &data_key,
+            &keychain,
+            &recovery,
+            &clock(),
+        )
+        .unwrap();
+        let new_bytes: [u8; 32] = rand::random();
+        meep_durable::probe::fail_next_sync(dir.path());
+        assert!(
+            replace(
+                dir.path(),
+                &data_key,
+                Method::Recovery,
+                &new_bytes,
+                None,
+                &clock(),
+            )
+            .is_err()
+        );
+    }
+
     /// FR-055, FOUND-12: replacing a slot rewraps the data key only. The database file is byte for
     /// byte unchanged, the new wrapping key opens the slot with a fresh nonce, the old one no
     /// longer does, and the other slot is untouched.

@@ -345,23 +345,20 @@ fn a_record_that_cannot_be_read_refuses_the_backup() {
     assert!(names(dir.path()).is_empty());
 }
 
-/// D147 (break K1: the fragment does not skip; K3: destroyed keys counted as left out): a record
-/// whose key alone was destroyed neither blocks the backup nor appears in it, and the manifest
-/// counts what was exported.
+/// D152 B (owner: "A silent skip hides data loss and that is NOT ok"): a record whose key alone was
+/// destroyed is damage, so the backup is refused with it in the count (D145-C) and no file is made.
+/// This replaces D147's skip on purpose.
 #[test]
-fn a_destroyed_key_does_not_block_the_backup_and_is_not_exported() {
+fn a_destroyed_key_is_damage_and_refuses_the_backup() {
     let dir = tempfile::tempdir().unwrap();
     let (store, clock) = support::store(2);
     let gone = store.list(None)[0].id;
     store.destroy_record_key(gone).unwrap();
-    let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
-    assert_eq!(outcome.key_destroyed_skipped, 1);
-    assert_eq!(outcome.record_count, 1);
-    let bytes = std::fs::read(dir.path().join(&outcome.file_name)).unwrap();
-    let data = support::json(&bytes, "data/sample-notes.json");
-    let exported = data["records"].as_array().unwrap();
-    assert_eq!(exported.len(), 1);
-    assert!(exported.iter().all(|r| r["id"] != gone.to_string()));
+    assert_eq!(
+        backup(&store, clock.as_ref(), dir.path()),
+        Err(Error::BackupRecordsLeftOut { count: 1 })
+    );
+    assert!(names(dir.path()).is_empty());
 }
 
 /// D103-A, F12 (break: a prefix match, or the cleanup not run): exactly the partial names Meep
@@ -523,7 +520,7 @@ fn a_dangling_link_at_this_backups_partial_name_is_kept() {
 }
 
 /// Partition N2: mixed damage counts each record once. One left out (1), one listed but unreadable
-/// (1), one whose key alone was destroyed (0, skipped by D147): the refusal names 2.
+/// (1), one whose key alone was destroyed (1, damage under D152 B): the refusal names 3.
 #[test]
 fn mixed_damage_is_counted_once_per_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -541,6 +538,77 @@ fn mixed_damage_is_counted_once_per_record() {
         clock.as_ref(),
         dir.path(),
     );
-    assert_eq!(result, Err(Error::BackupRecordsLeftOut { count: 2 }));
+    assert_eq!(result, Err(Error::BackupRecordsLeftOut { count: 3 }));
+    assert!(names(dir.path()).is_empty());
+}
+
+/// D152, no-silent-skip audit DL27 (break: the coverage check removed): a record whose address no
+/// fragment owns is not left out of a backup silently; the backup is refused with it counted, and no
+/// file is made.
+#[test]
+fn a_record_no_fragment_claims_refuses_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    store
+        .register_address(
+            meep_core::address::Address::parse("Alpha.Meep.Sample.Other.Item").unwrap(),
+        )
+        .unwrap();
+    support::save(&store, "Alpha.Meep.Sample.Other.Item", "synthetic other");
+    assert_eq!(
+        backup(&store, clock.as_ref(), dir.path()),
+        Err(Error::BackupRecordsUnclaimed { count: 1 })
+    );
+    assert!(names(dir.path()).is_empty());
+}
+
+/// The same fragment under a second id: every record it exports is claimed twice.
+struct Twice(meep_core::testing::SampleFragment);
+
+impl meep_core::fragment::BackupFragment for Twice {
+    fn fragment_id(&self) -> &str {
+        "sample-twice"
+    }
+    fn fragment_version(&self) -> meep_core::fragment::FormatVersion {
+        self.0.fragment_version()
+    }
+    fn record_count(&self, data: &serde_json::Value) -> Option<u64> {
+        self.0.record_count(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<serde_json::Value, Error> {
+        self.0.export(snapshot)
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.0.schema()
+    }
+    fn readme_section(&self) -> String {
+        self.0.readme_section()
+    }
+    fn validate(&self, data: &serde_json::Value) -> Vec<meep_core::fragment::Problem> {
+        self.0.validate(data)
+    }
+    fn apply(&self, data: &serde_json::Value, store: &dyn RecordStore) -> Result<(), Error> {
+        self.0.apply(data, store)
+    }
+}
+
+/// DL27: a record two fragments both claim is refused too, so the counts can never balance by luck.
+#[test]
+fn a_record_claimed_twice_refuses_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    let (notes, tasks) = support::fragments();
+    let twice = Twice(meep_core::testing::SampleFragment::notes());
+    let snapshot = store.snapshot();
+    assert_eq!(
+        write_backup(
+            &snapshot,
+            &[&notes, &tasks, &twice],
+            &store,
+            clock.as_ref(),
+            dir.path()
+        ),
+        Err(Error::BackupRecordsUnclaimed { count: 1 })
+    );
     assert!(names(dir.path()).is_empty());
 }

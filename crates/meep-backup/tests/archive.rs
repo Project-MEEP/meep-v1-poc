@@ -215,7 +215,9 @@ fn a_duplicate_or_malformed_fragment_id_is_refused() {
             "{id:?}"
         );
     }
-    assert!(build_archive(&snapshot, &[&Named("ok-2")], README).is_ok());
+    // A valid id is accepted. `Named` exports no records, so the notes fragment claims the store's one
+    // note; alone, `Named` would leave it unclaimed, which is refused (D152, DL27).
+    assert!(build_archive(&snapshot, &[&notes, &Named("ok-2")], README).is_ok());
 }
 
 /// A real store always has its first log entry; a snapshot with no head cannot be backed up.

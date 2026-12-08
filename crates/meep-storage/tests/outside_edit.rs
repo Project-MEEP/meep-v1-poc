@@ -92,6 +92,23 @@ fn an_edit_of_an_entry_that_does_not_exist_is_an_error() {
     assert_eq!(records(dir.path(), &keys).verify(), Ok(4));
 }
 
+/// DL35, D152 (break: an empty store log verifies): a store's whole history erased, entries and head
+/// alike, is a broken history at its first entry, never a sound history of nothing. Nothing that a
+/// real store holds (its `store_created` entry) may vanish silently.
+#[test]
+fn an_erased_history_is_broken_at_its_first_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = InMemoryKeyStore::new();
+    store_with_three_records(dir.path(), &keys);
+    let mut outside = OutsideEdit::open(dir.path(), &keys).unwrap();
+    outside.erase_history().unwrap();
+    drop(outside);
+    let records = start(dir.path(), &keys)
+        .into_records(Arc::new(support::clock()))
+        .unwrap();
+    assert_eq!(records.verify(), Err(Error::ChainBroken { first_seq: 0 }));
+}
+
 /// FR-033, D75-A: a damaged last page is unreadable data at the next start, not a broken history.
 #[test]
 fn a_damaged_last_page_reads_as_unreadable_data() {
