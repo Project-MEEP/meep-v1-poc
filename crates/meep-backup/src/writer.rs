@@ -352,7 +352,10 @@ fn classify(e: &Error) -> Class {
 
 /// The distinct records that could not be read: the rows the snapshot left out, every listed
 /// record (other than a destroyed key, D147) whose read fails, and `reported`, the one a fragment
-/// found unreadable. Only on the refusal path.
+/// found unreadable. Only on the refusal path. It cannot count a row twice: a left-out row is
+/// never listed (the `Snapshot` invariant), and listed ids are counted through one set. A fragment
+/// that forgets to skip a destroyed key reports it as unreadable, and it is counted here: that
+/// fails closed (the backup is refused), which is acceptable.
 fn count_unreadable(snapshot: &dyn Snapshot, reported: Option<RecordId>) -> u64 {
     let destroyed: BTreeSet<RecordId> = snapshot.key_destroyed().iter().copied().collect();
     let mut failing: BTreeSet<RecordId> = snapshot

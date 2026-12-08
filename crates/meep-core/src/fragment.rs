@@ -89,6 +89,10 @@ pub trait Snapshot {
     /// it). They still list, and `read` still returns `Unreadable` for them; they are not in
     /// `left_out`. A fragment skips them, so deliberate destruction neither blocks an owner backup
     /// nor appears in it.
+    ///
+    /// Invariant: every stored row is either listed (`list(None)`) or counted in `left_out`, never
+    /// both, and `key_destroyed` is a subset of the listed records. A damaged record (its id or
+    /// envelope does not read) is left out even if its key row is also gone.
     fn key_destroyed(&self) -> &[RecordId];
 }
 

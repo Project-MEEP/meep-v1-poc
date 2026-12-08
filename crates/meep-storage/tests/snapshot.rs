@@ -400,25 +400,139 @@ fn a_damaged_key_is_not_reported_as_destroyed() {
     );
 }
 
-/// Codex P2 on #134: a row whose id does not parse and which has no key row is counted once in
-/// `left_out`, not once by the list and again by the destroyed-key read.
+/// One row of the classification table: how a saved record is damaged, and what the snapshot and
+/// the writer must then say about it.
+struct Case {
+    name: &'static str,
+    damage: &'static [&'static str],
+    left_out: u64,
+    listed: usize,
+    key_destroyed: usize,
+    refusal_count: u64,
+}
+
+const MALFORMED_ID: &str = "UPDATE records SET id = 'not-a-record-id' WHERE id = ?1";
+const MALFORMED_KEY_ID: &str =
+    "UPDATE record_keys SET record_id = 'not-a-record-id' WHERE record_id = ?1";
+const BAD_ENVELOPE: &str = "UPDATE records SET authority = 'full' WHERE id = ?1";
+const MISSING_KEY: &str = "DELETE FROM record_keys WHERE record_id = ?1";
+const DAMAGED_KEY: &str =
+    "UPDATE record_keys SET wrapped_key = substr(wrapped_key, 1, 47) WHERE record_id = ?1";
+
+/// D147, D51-C; Codex P2 and the root-cause review on #134 (break: classify destroyed keys by a
+/// separate query over all rows, and "bad envelope + missing key" fails). One classification:
+/// every row is listed or left out, never both; `key_destroyed` is a subset of the listed rows;
+/// and the count the writer refuses with (`left_out` plus listed, not-destroyed records whose read
+/// fails) names each damaged record once.
 #[test]
-fn a_malformed_id_without_a_key_is_counted_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = fixture(dir.path());
-    let saved = save(&f.records, CONTENT);
-    let conn = support::keyed(dir.path(), &f.data_key);
-    conn.execute(
-        "DELETE FROM record_keys WHERE record_id = ?1",
-        params![saved.id.to_string()],
-    )
-    .unwrap();
-    conn.execute(
-        "UPDATE records SET id = 'not-a-record-id' WHERE id = ?1",
-        params![saved.id.to_string()],
-    )
-    .unwrap();
-    let snapshot = f.records.snapshot().unwrap();
-    assert_eq!(snapshot.left_out(), 1);
-    assert!(snapshot.key_destroyed().is_empty());
+fn every_corruption_is_classified_once() {
+    let cases = [
+        Case {
+            name: "clean",
+            damage: &[],
+            left_out: 0,
+            listed: 1,
+            key_destroyed: 0,
+            refusal_count: 0,
+        },
+        Case {
+            name: "malformed id",
+            damage: &[MALFORMED_KEY_ID, MALFORMED_ID],
+            left_out: 1,
+            listed: 0,
+            key_destroyed: 0,
+            refusal_count: 1,
+        },
+        Case {
+            name: "bad envelope",
+            damage: &[BAD_ENVELOPE],
+            left_out: 1,
+            listed: 0,
+            key_destroyed: 0,
+            refusal_count: 1,
+        },
+        Case {
+            name: "missing key row",
+            damage: &[MISSING_KEY],
+            left_out: 0,
+            listed: 1,
+            key_destroyed: 1,
+            refusal_count: 0,
+        },
+        Case {
+            name: "damaged key",
+            damage: &[DAMAGED_KEY],
+            left_out: 0,
+            listed: 1,
+            key_destroyed: 0,
+            refusal_count: 1,
+        },
+        Case {
+            name: "malformed id + missing key (Codex P2)",
+            damage: &[MISSING_KEY, MALFORMED_ID],
+            left_out: 1,
+            listed: 0,
+            key_destroyed: 0,
+            refusal_count: 1,
+        },
+        Case {
+            name: "bad envelope + missing key",
+            damage: &[BAD_ENVELOPE, MISSING_KEY],
+            left_out: 1,
+            listed: 0,
+            key_destroyed: 0,
+            refusal_count: 1,
+        },
+        Case {
+            name: "bad envelope + damaged key",
+            damage: &[BAD_ENVELOPE, DAMAGED_KEY],
+            left_out: 1,
+            listed: 0,
+            key_destroyed: 0,
+            refusal_count: 1,
+        },
+    ];
+    for case in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let f = fixture(dir.path());
+        let saved = save(&f.records, CONTENT);
+        let conn = support::keyed(dir.path(), &f.data_key);
+        // The damage stands for an edit outside Meep, which no foreign key stops.
+        conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        for statement in case.damage {
+            conn.execute(statement, params![saved.id.to_string()])
+                .unwrap();
+        }
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+            .unwrap();
+        let snapshot = f.records.snapshot().unwrap();
+        let listed = snapshot.list(None);
+        let destroyed = snapshot.key_destroyed();
+        let failing = listed
+            .iter()
+            .filter(|e| !destroyed.contains(&e.id) && snapshot.read(e.id).is_err())
+            .count() as u64;
+        let name = case.name;
+        assert_eq!(snapshot.left_out(), case.left_out, "{name}: left_out");
+        assert_eq!(listed.len(), case.listed, "{name}: listed");
+        assert_eq!(destroyed.len(), case.key_destroyed, "{name}: key_destroyed");
+        assert_eq!(
+            snapshot.left_out() + failing,
+            case.refusal_count,
+            "{name}: refusal count"
+        );
+        // The invariant: listed and left out partition the rows; destroyed keys are listed.
+        assert_eq!(
+            listed.len() as u64 + snapshot.left_out(),
+            rows as u64,
+            "{name}: partition"
+        );
+        assert!(
+            destroyed
+                .iter()
+                .all(|id| listed.iter().any(|e| e.id == *id)),
+            "{name}: subset"
+        );
+    }
 }
