@@ -23,6 +23,14 @@ use meep_core::ports::{Envelope, Record};
 use std::sync::atomic::AtomicU64;
 use time::OffsetDateTime;
 
+/// What `Records::snapshot` reads at the snapshot's moment, in its transaction.
+pub(crate) struct Fixed {
+    pub(crate) as_of: OffsetDateTime,
+    pub(crate) head: Option<LogHead>,
+    pub(crate) left_out: u64,
+    pub(crate) key_destroyed: Vec<RecordId>,
+}
+
 /// A read transaction on a read-only connection, held open until the snapshot is dropped.
 pub struct StoreSnapshot<'a> {
     records: &'a Records,
@@ -33,28 +41,28 @@ pub struct StoreSnapshot<'a> {
     as_of: OffsetDateTime,
     head: Option<LogHead>,
     left_out: u64,
+    key_destroyed: Vec<RecordId>,
 }
 
 impl<'a> StoreSnapshot<'a> {
-    /// A snapshot over `store`, whose read transaction has already begun, with the head and
-    /// `as_of` read at its moment and `left_out` counted in it (`Records::snapshot`).
+    /// A snapshot over `store`, whose read transaction has already begun, with what was read at
+    /// its moment (`Records::snapshot`).
     pub(crate) fn new(
         records: &'a Records,
         wrap_subkey: &'a Subkey,
         account_id: AccountId,
         store: Store,
-        as_of: OffsetDateTime,
-        head: Option<LogHead>,
-        left_out: u64,
+        fixed: Fixed,
     ) -> StoreSnapshot<'a> {
         StoreSnapshot {
             records,
             wrap_subkey,
             account_id,
             store: Some(store),
-            as_of,
-            head,
-            left_out,
+            as_of: fixed.as_of,
+            head: fixed.head,
+            left_out: fixed.left_out,
+            key_destroyed: fixed.key_destroyed,
         }
     }
 
@@ -98,6 +106,10 @@ impl Snapshot for StoreSnapshot<'_> {
 
     fn left_out(&self) -> u64 {
         self.left_out
+    }
+
+    fn key_destroyed(&self) -> &[RecordId] {
+        &self.key_destroyed
     }
 }
 

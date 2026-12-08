@@ -83,6 +83,13 @@ pub trait Snapshot {
     /// How many records the snapshot could not read and so left out of `list` (owner decisions
     /// D51-C, D54-A). The writer decides what a non-zero count means for a backup (D145).
     fn left_out(&self) -> u64;
+
+    /// The records in this snapshot whose key alone was destroyed (D55-A, FR-010), fixed when the
+    /// snapshot is taken, in `id` order (owner decision D147, as Executive Coordination reads
+    /// it). They still list, and `read` still returns `Unreadable` for them; they are not in
+    /// `left_out`. A fragment skips them, so deliberate destruction neither blocks an owner backup
+    /// nor appears in it.
+    fn key_destroyed(&self) -> &[RecordId];
 }
 
 /// A problem found in imported data. The restore refusal lists every problem (FR-017). A problem
@@ -108,7 +115,10 @@ pub trait BackupFragment {
     /// fragment's shape.
     fn record_count(&self, data: &Value) -> Option<u64>;
 
-    /// The feature's data, read from one snapshot.
+    /// The feature's data, read from one snapshot. It skips every id in
+    /// `snapshot.key_destroyed()` (D147) and returns every other read `Err`, so the backup writer
+    /// can refuse when a record could not be read (D145-C). `record_count` then counts only what
+    /// was exported.
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error>;
 
     /// The machine-readable schema of that data (FR-036).

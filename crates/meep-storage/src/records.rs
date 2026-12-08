@@ -25,7 +25,7 @@ use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
 use crate::shred;
-use crate::snapshot::StoreSnapshot;
+use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -280,6 +280,12 @@ const SELECT_RECORD: &str = "SELECT r.alias, r.address, r.provenance, r.authorit
     r.updated_at, r.content_ct, r.content_nonce, k.wrapped_key, k.wrap_nonce
     FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
 
+/// Records whose key alone was destroyed (D55-A): the row is there and its `record_keys` row is
+/// not, which is how `shred::destroy_key` leaves it (both key columns are NOT NULL). A key row that
+/// is there but damaged is not matched: that record is unreadable, not destroyed (D147).
+const SELECT_KEY_DESTROYED: &str = "SELECT r.id FROM records r
+    WHERE NOT EXISTS (SELECT 1 FROM record_keys k WHERE k.record_id = r.id) ORDER BY r.id";
+
 const SELECT_ENVELOPES: &str =
     "SELECT id, address, provenance, authority, created_at, updated_at FROM records";
 
@@ -409,14 +415,18 @@ impl Records {
         };
         let left_out = AtomicU64::new(0);
         list_in(self.account_id, store.conn(), None, &left_out);
+        let key_destroyed = key_destroyed_in(store.conn(), &left_out)?;
         Ok(StoreSnapshot::new(
             self,
             &self.wrap_subkey,
             self.account_id,
             store,
-            as_of,
-            head,
-            left_out.into_inner(),
+            Fixed {
+                as_of,
+                head,
+                left_out: left_out.into_inner(),
+                key_destroyed,
+            },
         ))
     }
 
@@ -1099,6 +1109,27 @@ pub(crate) fn read_in(
         envelope: stored.envelope,
         content,
     })
+}
+
+/// The ids of records whose key alone was destroyed, in `id` order (D147). An id that does not
+/// parse adds one to `left_out` and is not listed (D51-C); a query that fails is `StoreFailed`,
+/// because the snapshot could not tell destroyed records from unreadable ones.
+pub(crate) fn key_destroyed_in(
+    conn: &Connection,
+    left_out: &AtomicU64,
+) -> Result<Vec<RecordId>, Error> {
+    let rows = sql::query_rows(conn, SELECT_KEY_DESTROYED, [], |r| r.get::<_, String>(0))
+        .map_err(|e| store_failed(&e))?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for id in rows {
+        match id.parse() {
+            Ok(id) => ids.push(id),
+            Err(_) => {
+                left_out.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(ids)
 }
 
 /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an envelope

@@ -87,6 +87,18 @@ pub enum Error {
     /// (a duplicate or malformed fragment ID, data its own count cannot read, an empty change log).
     /// A programmer error, shown with `internal-error`.
     BackupBuildRefused,
+    /// An owner backup did not finish: writing, verifying, flushing or naming the file failed, so
+    /// no backup file was made and the store is unchanged (FR-043, T091). `cause` is content-free.
+    BackupFailed {
+        cause: Cause,
+    },
+    /// An owner backup was refused because `count` records could not be read: rows the snapshot
+    /// left out, and records whose read failed while the backup was written (owner decisions
+    /// D145-C, D146-A; EXE review N4). No file is written. Shown with the interim text until the
+    /// rescue backup exists (7e); the text names the count (owner decision D148-A).
+    BackupRecordsLeftOut {
+        count: u64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -133,6 +145,12 @@ impl Error {
             Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
             Error::BackupTooNew => (MessageId::RestoreVersionTooNew, Vec::new()),
             Error::BackupDamaged => (MessageId::RestoreBackupDamaged, Vec::new()),
+            Error::BackupFailed { .. } => (MessageId::BackupFailed, Vec::new()),
+            // D148-A: the refusal names how many records could not be read.
+            Error::BackupRecordsLeftOut { count } => (
+                MessageId::BackupRecordsUnreadableInterim,
+                vec![("count", count.to_string())],
+            ),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -181,6 +199,8 @@ impl Error {
             Error::BackupTooNew => "E-BACKUP-TOO-NEW",
             Error::BackupDamaged => "E-BACKUP-DAMAGED",
             Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
+            Error::BackupFailed { .. } => "E-BACKUP-FAILED",
+            Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         }
     }
 
@@ -206,7 +226,9 @@ impl Error {
             | Error::StoreTooNew
             | Error::BackupTooNew
             | Error::BackupDamaged
-            | Error::BackupBuildRefused => None,
+            | Error::BackupBuildRefused
+            | Error::BackupFailed { .. }
+            | Error::BackupRecordsLeftOut { .. } => None,
         }
     }
 
@@ -214,7 +236,9 @@ impl Error {
     /// variant wraps no underlying failure.
     pub fn cause(&self) -> Cause {
         match self {
-            Error::StoreFailed { cause } | Error::StoreOpenFailed { cause } => *cause,
+            Error::StoreFailed { cause }
+            | Error::StoreOpenFailed { cause }
+            | Error::BackupFailed { cause } => *cause,
             Error::AddressInvalid { .. }
             | Error::StoreReadOnly
             | Error::Stale
@@ -232,7 +256,8 @@ impl Error {
             | Error::StoreTooNew
             | Error::BackupTooNew
             | Error::BackupDamaged
-            | Error::BackupBuildRefused => Cause::None,
+            | Error::BackupBuildRefused
+            | Error::BackupRecordsLeftOut { .. } => Cause::None,
         }
     }
 }

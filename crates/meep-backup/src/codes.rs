@@ -1,0 +1,23 @@
+//! Diagnostic codes an owner backup returns in `BackupOutcome::diagnostics` when it still counts
+//! as made (contracts/diagnostic-codes.md; WDP-7b, 7b2b Revision 1, item 6). They are codes only,
+//! with no record content (LOG-01); until the diagnostic log exists, the caller drops them. A
+//! refused backup carries its code through `Error::diagnostic_code()` instead.
+
+/// The verified file is in place, but recording it failed, so the last-backup time stays older
+/// (owner decision D98-A).
+pub const BACKUP_RECORD_FAILED: &str = "E-BACKUP-RECORD-FAILED";
+
+/// Whether a change came after the backup could not be read, so the changes-after messages are
+/// shown, the safe direction.
+pub const BACKUP_CHANGES_UNKNOWN: &str = "E-BACKUP-CHANGES-UNKNOWN";
+
+/// A `.partial` file left by an earlier crash could not be removed (owner decision D103-A); the
+/// backup goes on (warn, never block).
+pub const BACKUP_STALE_PARTIAL_KEPT: &str = "E-BACKUP-STALE-PARTIAL-KEPT";
+
+/// Every code above, for the registry test.
+pub const ALL: &[&str] = &[
+    BACKUP_RECORD_FAILED,
+    BACKUP_CHANGES_UNKNOWN,
+    BACKUP_STALE_PARTIAL_KEPT,
+];
