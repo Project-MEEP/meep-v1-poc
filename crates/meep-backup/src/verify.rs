@@ -16,6 +16,9 @@ use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
+/// The store's own data file is `data/store.json`; every other `data/<id>.json` is a fragment's.
+const STORE_DATA: &str = "store";
+
 /// What `check_archive` found wrong with an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Fault {
@@ -68,6 +71,8 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
 /// - every entry the manifest lists is there, once, with the recorded size and SHA-256;
 /// - no entry is unlisted, except `manifest.json` itself;
 /// - `READ-ME-FIRST.txt` is there and not empty;
+/// - each fragment is listed once in `features`, and every fragment data file (`data/<id>.json`, other than the
+///   store's own `data/store.json`) belongs to a listed fragment, so no data is carried that nothing checks;
 /// - no known fragment has a newer major version (`check_fragment_versions`);
 /// - each known fragment's data reads as JSON and, counted the fragment's own way, holds the
 ///   manifest's record count.
@@ -109,6 +114,24 @@ pub(crate) fn check_archive(
     }
     if !listed.contains("READ-ME-FIRST.txt") {
         return Err(Fault::Damaged);
+    }
+    // Before any data is loaded: a repeated fragment would be read and kept again for each listing, and a data
+    // file with no fragment listed would be carried but never checked (review of #139).
+    let mut ids = BTreeSet::new();
+    for feature in &manifest.features {
+        if !ids.insert(feature.fragment_id.as_str()) {
+            return Err(Fault::Damaged);
+        }
+    }
+    for path in &listed {
+        if let Some(id) = path
+            .strip_prefix("data/")
+            .and_then(|p| p.strip_suffix(".json"))
+            && id != STORE_DATA
+            && !ids.contains(id)
+        {
+            return Err(Fault::Damaged);
+        }
     }
     let mut entries = Vec::new();
     for feature in &manifest.features {

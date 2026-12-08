@@ -62,6 +62,25 @@ fn archive(fragments: &[&dyn BackupFragment]) -> Vec<u8> {
     build_archive(&store.snapshot(), fragments, support::README).unwrap()
 }
 
+/// The archive `bytes` with its manifest changed by `change`, every other entry as it was.
+fn rewrite_manifest(bytes: &[u8], change: impl Fn(&mut Value)) -> Vec<u8> {
+    let mut rewritten = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, content) in support::entries(bytes) {
+        let content = if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(&content).unwrap();
+            change(&mut manifest);
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            content
+        };
+        rewritten
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut rewritten, &content).unwrap();
+    }
+    rewritten.finish().unwrap().into_inner()
+}
+
 fn sample() -> Vec<u8> {
     let (notes, tasks) = support::fragments();
     archive(&[&notes, &tasks])
@@ -259,25 +278,45 @@ fn unknown_and_known_fragments_keep_manifest_order() {
 #[test]
 fn a_newer_format_major_is_backup_too_new() {
     let (notes, tasks) = support::fragments();
-    let bytes = sample();
-    let mut rewritten = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, content) in support::entries(&bytes) {
-        let content = if name == "manifest.json" {
-            let mut manifest: Value = serde_json::from_slice(&content).unwrap();
-            manifest["format_version"] = Value::from("2.0");
-            serde_json::to_vec(&manifest).unwrap()
-        } else {
-            content
-        };
-        rewritten
-            .start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut rewritten, &content).unwrap();
-    }
-    let newer = rewritten.finish().unwrap().into_inner();
+    let newer = rewrite_manifest(&sample(), |m| m["format_version"] = Value::from("2.0"));
     assert_eq!(
         check_backup(&newer, &[&notes, &tasks]),
         Err(Error::BackupTooNew)
+    );
+}
+
+/// FR-017, FR-019 (Codex review of #139, P1; break: the data files not reconciled): a fragment's data file
+/// with no fragment listed in the manifest is damage, never `Ready`, though its checksum is right.
+#[test]
+fn a_data_file_with_no_fragment_listed_is_damaged() {
+    let (notes, tasks) = support::fragments();
+    let unlisted = rewrite_manifest(&sample(), |m| {
+        let features = m["features"].as_array_mut().unwrap();
+        features.retain(|f| f["fragment_id"] != "sample-tasks");
+    });
+    assert_eq!(
+        check_backup(&unlisted, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+    assert_eq!(
+        verify_bytes(&unlisted, &[&notes, &tasks]),
+        Err(Error::BackupFailed { cause: Cause::None })
+    );
+}
+
+/// Codex review of #139, P2 (break: repeated fragments allowed): a fragment listed twice is damage, found
+/// before any data is loaded.
+#[test]
+fn a_fragment_listed_twice_is_damaged() {
+    let (notes, tasks) = support::fragments();
+    let repeated = rewrite_manifest(&sample(), |m| {
+        let features = m["features"].as_array_mut().unwrap();
+        let first = features[0].clone();
+        features.push(first);
+    });
+    assert_eq!(
+        check_backup(&repeated, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
     );
 }
 
