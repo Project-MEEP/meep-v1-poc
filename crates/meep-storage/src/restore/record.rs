@@ -11,7 +11,8 @@
 //! - **Read** (`read_highest`): the highest-numbered generation file decides (D1). A `*.tmp` file is
 //!   never a record (R5); numbers are parsed as integers (R5). A torn, tampered or misnamed highest
 //!   file, or a name in the record's namespace that is no generation number, is `Unreadable`, never
-//!   a fall back to an older generation. A newer major format is `TooNew` (N21).
+//!   a fall back to an older generation. A newer format, major or minor, is `TooNew` (N21; TPM
+//!   ruling 10: a record is never read with members it does not know).
 //! - **Sweep** (`remove_below`): only after the start-up route acts (D2), never on a refusal (M10).
 //!
 //! The encoding is canonical JSON (RFC 8785, as the change log's details) with a SHA-256 checksum
@@ -345,7 +346,10 @@ fn decode(bytes: &[u8], generation: u64) -> RecordRead {
     else {
         return RecordRead::Unreadable;
     };
-    if !RECORD_FORMAT.can_read(version) {
+    // TPM ruling 10 on 7c2b1: any newer version, minor included, is too new. FR-039's newer-minor
+    // tolerance is for backup data; a record drives deletions, so a member this Meep does not know
+    // must never be ignored (D152).
+    if version > RECORD_FORMAT {
         return RecordRead::TooNew;
     }
     let Some(Value::String(sum)) = m.remove("checksum") else {
@@ -355,9 +359,8 @@ fn decode(bytes: &[u8], generation: u64) -> RecordRead {
         Ok(text) if checksum(&text) == sum => {}
         _ => return RecordRead::Unreadable,
     }
-    // A newer minor version may add members this Meep ignores (FR-039's rule for formats); a record
-    // of this version has exactly these.
-    if version <= RECORD_FORMAT && m.len() != members_count() {
+    // A record of this version has exactly these members.
+    if m.len() != MEMBERS {
         return RecordRead::Unreadable;
     }
     match fields(&m) {
@@ -366,9 +369,8 @@ fn decode(bytes: &[u8], generation: u64) -> RecordRead {
     }
 }
 
-fn members_count() -> usize {
-    11
-}
+/// The members of a record besides its checksum.
+const MEMBERS: usize = 11;
 
 fn hash_of(v: Option<&Value>) -> Option<[u8; 32]> {
     let text = v?.as_str()?;
