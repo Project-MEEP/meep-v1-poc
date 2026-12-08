@@ -262,7 +262,7 @@ fn a_done_record_from_another_computer_opens_normally_untouched() {
     fs.put(&record::file_name(4), &record::encode(&done).unwrap());
     let before = fs.tree();
     let keys = IdKeys::with(Some(OTHER));
-    assert_eq!(at_start(&fs, dir, &keys), Ok(Proceed::BesideArtefacts));
+    assert_eq!(at_start(&fs, dir, &keys), Ok(Proceed::BesideRecord));
     assert_eq!(fs.tree(), before);
     assert_eq!(keys.calls(), ["computer_id"]);
 }

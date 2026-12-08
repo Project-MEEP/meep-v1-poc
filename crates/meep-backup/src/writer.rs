@@ -315,7 +315,9 @@ fn classify(e: &Error) -> Class {
         | Error::RestoreTooNew
         | Error::RestoreOtherComputer
         | Error::RestoreInconsistent
-        | Error::RestoreOldStranded { .. } => Class::Failed,
+        | Error::RestoreOldStranded { .. }
+        | Error::RestoreLeftoverFolder { .. }
+        | Error::RestoreLeftoverNotEmpty { .. } => Class::Failed,
     }
 }
 

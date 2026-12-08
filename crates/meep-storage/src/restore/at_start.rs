@@ -17,7 +17,7 @@ use super::observe::observe;
 use super::record::{self, RecordRead};
 use super::route::{Action, ComputerIdRead, KeychainState, route};
 use crate::keychain::{ComputerId, KeyStore};
-use meep_core::errors::Error;
+use meep_core::errors::{Error, RestoreFolder};
 use std::path::Path;
 
 /// How the start goes on after the restore's part.
@@ -25,9 +25,12 @@ use std::path::Path;
 pub enum Proceed {
     /// Nothing of a restore is in the folder.
     Normally,
-    /// The store opens, but a restore artefact stays beside it: a stray restore folder (Rev 3 R7)
-    /// or another computer's Done record (D3). Start-up then never makes a new store (N2).
-    BesideArtefacts,
+    /// The store opens, but another computer's Done record stays beside it (D3). Start-up then
+    /// never makes a new store (N2).
+    BesideRecord,
+    /// The store opens, but a stray restore folder stays beside it (Rev 3 R7). Start-up then never
+    /// makes a new store, and names the folder so the owner can be offered its removal (N2; item 5).
+    BesideStrayFolder(RestoreFolder),
 }
 
 /// The restore's part of a start in the store folder `dir`. `Err` is a refusal that changed nothing.
@@ -63,12 +66,12 @@ pub fn at_start(
             Ok(if matches!(record, RecordRead::None) {
                 Proceed::Normally
             } else {
-                Proceed::BesideArtefacts
+                Proceed::BesideRecord
             })
         }
-        Action::LeaveStrayFolder { .. } => {
+        Action::LeaveStrayFolder { folder } => {
             make_id();
-            Ok(Proceed::BesideArtefacts)
+            Ok(Proceed::BesideStrayFolder(folder))
         }
         Action::RefuseOldStranded { folder } => Err(Error::RestoreOldStranded { folder }),
         Action::RefuseRecordUnreadable => Err(Error::RestoreRecordUnreadable),

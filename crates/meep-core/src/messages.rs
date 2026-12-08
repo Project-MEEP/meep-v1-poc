@@ -57,6 +57,8 @@ messages! {
     RestoreOldStranded => "restore-old-stranded",
     RestoreOtherComputer => "restore-other-computer",
     RestorePlanTooNew => "restore-plan-too-new",
+    RestoreLeftoverFolder => "restore-leftover-folder",
+    RestoreLeftoverNotEmpty => "restore-leftover-not-empty",
     AddressInvalidSegments => "address-invalid-segments",
     AddressInvalidSegment => "address-invalid-segment",
     SaveFailed => "save-failed",

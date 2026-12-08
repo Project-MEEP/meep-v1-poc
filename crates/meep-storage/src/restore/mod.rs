@@ -4,13 +4,15 @@
 //!   model, its second adapter, lives with the tests);
 //! - `record`: the one record of a restore's state, in generations;
 //! - `observe` and `route`: what a start sees, and the pure decision table that says what it means;
-//! - `at_start`: the restore's part of every start, wired into `startup::start`.
+//! - `at_start`: the restore's part of every start, wired into `startup::start`;
+//! - `leftover`: the owner action that removes an empty leftover restore folder (item 5).
 //!
 //! These are public so the integration tests and the model check can drive them over the model;
 //! the shell calls only `startup::start`, and from 7c2b2 the restore calls.
 
 pub mod at_start;
 pub mod fs;
+pub mod leftover;
 pub mod observe;
 pub mod record;
 pub mod route;

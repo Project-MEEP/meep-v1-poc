@@ -151,6 +151,17 @@ pub enum Error {
     RestoreOldStranded {
         folder: RestoreFolder,
     },
+    /// Start-up found, with no store, a restore folder left by an earlier restore that holds no store
+    /// file: it will not make a new store beside it (WDP-7c N2), and names the folder so the owner
+    /// can be offered its removal (7c2b1 item 5). Nothing is changed. Its text is Proposed.
+    RestoreLeftoverFolder {
+        folder: RestoreFolder,
+    },
+    /// The owner asked Meep to remove a leftover restore folder, and it is not empty: something is in
+    /// it, at any depth. Nothing is removed or changed (7c2b1 item 5). Its text is Proposed.
+    RestoreLeftoverNotEmpty {
+        folder: RestoreFolder,
+    },
 }
 
 impl fmt::Display for Error {
@@ -215,6 +226,14 @@ impl Error {
                 MessageId::RestoreOldStranded,
                 vec![("folder", folder.name().to_string())],
             ),
+            Error::RestoreLeftoverFolder { folder } => (
+                MessageId::RestoreLeftoverFolder,
+                vec![("folder", folder.name().to_string())],
+            ),
+            Error::RestoreLeftoverNotEmpty { folder } => (
+                MessageId::RestoreLeftoverNotEmpty,
+                vec![("folder", folder.name().to_string())],
+            ),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -272,6 +291,8 @@ impl Error {
             Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
             Error::RestoreInconsistent => "E-RESTORE-INCONSISTENT",
             Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
+            Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
+            Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
         }
     }
 
@@ -306,7 +327,9 @@ impl Error {
             | Error::RestoreTooNew
             | Error::RestoreOtherComputer
             | Error::RestoreInconsistent
-            | Error::RestoreOldStranded { .. } => None,
+            | Error::RestoreOldStranded { .. }
+            | Error::RestoreLeftoverFolder { .. }
+            | Error::RestoreLeftoverNotEmpty { .. } => None,
         }
     }
 
@@ -342,7 +365,9 @@ impl Error {
             | Error::RestoreTooNew
             | Error::RestoreOtherComputer
             | Error::RestoreInconsistent
-            | Error::RestoreOldStranded { .. } => Cause::None,
+            | Error::RestoreOldStranded { .. }
+            | Error::RestoreLeftoverFolder { .. }
+            | Error::RestoreLeftoverNotEmpty { .. } => Cause::None,
         }
     }
 }

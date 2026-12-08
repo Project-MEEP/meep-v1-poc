@@ -267,8 +267,12 @@ pub fn start(
     let has_slots = exists(&dir.join(slots::SLOTS_FILE)).map_err(Refusal::Failed)?;
     match (has_store, has_slots) {
         // N2, rule 3: never fall through to a new store while a restore artefact is in the folder.
-        (false, false) if proceed == Proceed::BesideArtefacts => {
+        // A leftover folder is named, so the owner can be offered its removal (7c2b1 item 5).
+        (false, false) if proceed == Proceed::BesideRecord => {
             Err(Refusal::Failed(Error::RestoreInconsistent))
+        }
+        (false, false) if let Proceed::BesideStrayFolder(folder) = proceed => {
+            Err(Refusal::Failed(Error::RestoreLeftoverFolder { folder }))
         }
         // A log or shared-memory file with no database beside it was not made by this run, so it
         // is refused before anything is written, and kept (D26).
