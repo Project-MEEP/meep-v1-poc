@@ -20,10 +20,13 @@ pub struct BuildProfile {
 }
 
 impl BuildProfile {
-    /// This build: its profile, the test-only features of meep-storage and meep-core that are
-    /// compiled in (D13c), and the test variable.
+    /// This build: its profile, the test-only features of meep-storage, meep-core, meep-durable and
+    /// (where linked) meep-backup that are compiled in (D13c; review F33), and the test variable.
     pub fn current() -> BuildProfile {
         let mut test_features = meep_core::compiled_test_features();
+        test_features.extend(meep_durable::compiled_test_features());
+        #[cfg(feature = "failpoints")]
+        test_features.extend(meep_backup::compiled_test_features());
         if cfg!(feature = "plaintext-test-store") {
             test_features.push("meep-storage/plaintext-test-store");
         }

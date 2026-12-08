@@ -22,3 +22,18 @@ pub use archive::build_archive;
 pub use ledger::last_backup_message;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
 pub use writer::{BackupOutcome, write_backup};
+
+/// The test-only marker the release check looks for (FOUND-07): present only with `failpoints`.
+#[cfg(feature = "failpoints")]
+#[used]
+static FAILPOINTS_MARKER: &str = "MEEP_TEST_FEATURE_BACKUP_FAILPOINTS";
+
+/// The test-only features of meep-backup compiled in, as `crate/feature`, for the start-up guard in
+/// meep-storage (FOUND-07 item 3, D13c; review F33). Empty in a product build.
+pub fn compiled_test_features() -> Vec<&'static str> {
+    if cfg!(feature = "failpoints") {
+        vec!["meep-backup/failpoints"]
+    } else {
+        Vec::new()
+    }
+}
