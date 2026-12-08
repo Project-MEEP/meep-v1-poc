@@ -560,3 +560,66 @@ fn evidence_refusals_come_before_the_key_path() {
         }
     }
 }
+
+/// Revision 5 section 3, X1, Z7, V6: `observe` identifies a store file by hash only while the
+/// record is below Committed (no store has been opened since the hashes were taken); from
+/// Committed on, and with no record, presence only. In `restore.old/` only the old hash identifies
+/// a file, in staging only the staged hash. Side files are never evidence.
+#[test]
+fn observe_identifies_by_hash_only_below_committed() {
+    use meep_storage::restore::observe::observe;
+    use restore_kit::{OLD_DB, OLD_KEYS};
+    let dir = Path::new("store");
+    let fs = ModelFs::new(dir);
+    fs.put("store.db", OLD_DB);
+    fs.put("store.keys", b"not the recorded old keys");
+    fs.put("store.db-wal", b"synthetic wal");
+    fs.put_dir("restore.old");
+    fs.put("restore.old/store.keys", OLD_KEYS);
+    fs.put("restore.old/store.db", NEW_DB);
+    fs.put_dir("restore.staging");
+    fs.put("restore.staging/store.keys", NEW_KEYS);
+    fs.put("restore.staging/store.db", OLD_DB);
+    let hashed = Observed {
+        dir: StoreFiles {
+            db: DirFile::Old,
+            keys: DirFile::Present,
+        },
+        old: Some(StoreFiles {
+            db: OldFile::Present,
+            keys: OldFile::Old,
+        }),
+        staging: Some(StoreFiles {
+            db: StagedFile::Present,
+            keys: StagedFile::New,
+        }),
+    };
+    let unhashed = Observed {
+        dir: StoreFiles {
+            db: DirFile::Present,
+            keys: DirFile::Present,
+        },
+        old: Some(StoreFiles {
+            db: OldFile::Present,
+            keys: OldFile::Present,
+        }),
+        staging: Some(StoreFiles {
+            db: StagedFile::Present,
+            keys: StagedFile::Present,
+        }),
+    };
+    for phase in [Phase::Staged, Phase::Swapping, Phase::RollingBack] {
+        assert_eq!(
+            observe(&fs, dir, &valid(phase, false)).unwrap(),
+            hashed,
+            "{phase:?}"
+        );
+    }
+    for read in [
+        valid(Phase::Committed, false),
+        valid(Phase::Done, false),
+        RecordRead::None,
+    ] {
+        assert_eq!(observe(&fs, dir, &read).unwrap(), unhashed, "{read:?}");
+    }
+}
