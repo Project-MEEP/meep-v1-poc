@@ -38,6 +38,8 @@ messages! {
     BackupChangesAfter => "backup-changes-after",
     BackupMakeAnother => "backup-make-another",
     BackupFailed => "backup-failed",
+    BackupRecordsUnreadable => "backup-records-unreadable",
+    BackupRecordsUnreadableInterim => "backup-records-unreadable-interim",
     LastSuccessfulBackup => "last-successful-backup",
     LastSuccessfulBackupNone => "last-successful-backup-none",
     RestoreNeedsReplaceEverything => "restore-needs-replace-everything",

@@ -30,6 +30,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+      # D99-A: the time crate's local offset is sound only without --cfg unsound_local_offset.
+      - name: No unsound local-offset flag
+        run: bash .github/scripts/check-unsound-offset.sh
       - name: Injection and logging checks (SEC-05, LOG-01)
         run: |
           bash .github/scripts/check-sec05.sh
@@ -88,6 +91,12 @@ jobs:
           MEEP_ALLOW_TEST_FEATURES: "1"
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test -p meep-storage --features failpoints
+        env:
+          # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
+          MEEP_ALLOW_TEST_FEATURES: "1"
+      # T084: the backup writer's failure at each step before the file is named (failpoints).
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo test -p meep-backup --features failpoints
         env:
           # FOUND-07 item 3 (D13): runs with a test-only feature compiled in need the test variable.
           MEEP_ALLOW_TEST_FEATURES: "1"
@@ -289,6 +298,7 @@ jobs:
       - run: bash .github/scripts/check-agent-rules-sync.sh
       - run: bash .github/scripts/test-secret-hook.sh
       - run: bash .github/scripts/test-precommit.sh
+      - run: bash .github/scripts/test-unsound-offset.sh
 
   commit-identity:
     name: commit-identity

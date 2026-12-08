@@ -25,7 +25,7 @@ use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
 use crate::shred;
-use crate::snapshot::StoreSnapshot;
+use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -280,6 +280,12 @@ const SELECT_RECORD: &str = "SELECT r.alias, r.address, r.provenance, r.authorit
     r.updated_at, r.content_ct, r.content_nonce, k.wrapped_key, k.wrap_nonce
     FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
 
+/// Rows with no `record_keys` row, which is how `shred::destroy_key` leaves a record whose key
+/// alone was destroyed (both key columns are NOT NULL). This only narrows the listed records; it
+/// never classifies a row on its own (see `key_destroyed_in`).
+const SELECT_KEYLESS: &str = "SELECT r.id FROM records r
+    WHERE NOT EXISTS (SELECT 1 FROM record_keys k WHERE k.record_id = r.id)";
+
 const SELECT_ENVELOPES: &str =
     "SELECT id, address, provenance, authority, created_at, updated_at FROM records";
 
@@ -407,16 +413,22 @@ impl Records {
             sql::execute_batch(store.conn(), "BEGIN").map_err(|e| store_failed(&e))?;
             (log_store::head(store.conn())?, self.now())
         };
+        // One classification (D147; EXE root-cause review on #134): every row is either listed or
+        // left out, and the destroyed keys are a subset of the listed records.
         let left_out = AtomicU64::new(0);
-        list_in(self.account_id, store.conn(), None, &left_out);
+        let listed = list_in(self.account_id, store.conn(), None, &left_out);
+        let key_destroyed = key_destroyed_in(store.conn(), &listed)?;
         Ok(StoreSnapshot::new(
             self,
             &self.wrap_subkey,
             self.account_id,
             store,
-            as_of,
-            head,
-            left_out.into_inner(),
+            Fixed {
+                as_of,
+                head,
+                left_out: left_out.into_inner(),
+                key_destroyed,
+            },
         ))
     }
 
@@ -1099,6 +1111,30 @@ pub(crate) fn read_in(
         envelope: stored.envelope,
         content,
     })
+}
+
+/// The records whose key alone was destroyed (D147): the `listed` records, which are intact,
+/// that have no `record_keys` row, in `id` order. They are taken only from what `list_in` listed,
+/// so a row that was left out (a malformed id or a damaged envelope) is never also called
+/// destroyed, and nothing here counts or parses on its own: `list_in` is the one classifier
+/// (Codex P2 and EXE root-cause review on #134). A query that fails is `StoreFailed`, because the
+/// snapshot could not tell destroyed records from unreadable ones.
+pub(crate) fn key_destroyed_in(
+    conn: &Connection,
+    listed: &[Envelope],
+) -> Result<Vec<RecordId>, Error> {
+    let keyless: std::collections::BTreeSet<String> =
+        sql::query_rows(conn, SELECT_KEYLESS, [], |r| r.get::<_, String>(0))
+            .map_err(|e| store_failed(&e))?
+            .into_iter()
+            .collect();
+    let mut ids: Vec<RecordId> = listed
+        .iter()
+        .filter(|e| keyless.contains(&e.id.to_string()))
+        .map(|e| e.id)
+        .collect();
+    ids.sort();
+    Ok(ids)
 }
 
 /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an envelope

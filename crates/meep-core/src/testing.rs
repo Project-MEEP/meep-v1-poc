@@ -106,6 +106,14 @@ impl FakeStore {
             as_of: self.clock.now(),
             state: guard.clone(),
             left_out: 0,
+            // A record whose key alone was destroyed (`destroy_record_key`) keeps its row and loses
+            // its key: the fake's model of D55-A. In id order, as the store gives them.
+            key_destroyed: guard
+                .records
+                .keys()
+                .filter(|id| !guard.keys.contains_key(id))
+                .copied()
+                .collect(),
         }
     }
 
@@ -458,6 +466,7 @@ pub struct FakeSnapshot {
     as_of: OffsetDateTime,
     state: State,
     left_out: u64,
+    key_destroyed: Vec<RecordId>,
 }
 
 impl FakeSnapshot {
@@ -514,6 +523,10 @@ impl Snapshot for FakeSnapshot {
     /// Zero unless a test set a count with `set_left_out`.
     fn left_out(&self) -> u64 {
         self.left_out
+    }
+
+    fn key_destroyed(&self) -> &[RecordId] {
+        &self.key_destroyed
     }
 }
 
@@ -587,7 +600,10 @@ impl BackupFragment for SampleFragment {
 
     /// The records under this fragment's prefix, sorted by address and then ID.
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        // D147: a record whose key alone was destroyed is skipped, not refused.
+        let destroyed = snapshot.key_destroyed();
         let mut envelopes = snapshot.list(Some(self.prefix));
+        envelopes.retain(|e| !destroyed.contains(&e.id));
         envelopes.sort_by(|a, b| (a.address.as_str(), a.id).cmp(&(b.address.as_str(), b.id)));
         let records = envelopes
             .iter()

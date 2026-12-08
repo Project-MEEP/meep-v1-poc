@@ -19,6 +19,8 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `backup-changes-after` | Changes exist after the as-of time (FR-042, FOUND-06) | "Changes you made after {time} aren't in this backup." |
 | `backup-make-another` | Action label next to the message above | "Make another backup" |
 | `backup-failed` | A backup was interrupted or failed (FR-043) | "The backup did not finish, so no backup file was made. Your data is unchanged. Try again." |
+| `backup-records-unreadable` | An owner backup refused because some records could not be read, once the rescue backup exists (7e): owner decisions D145-C, D146-A, D148-A (the count) | "{count} of your records could not be read, so no backup file was made. Your data is unchanged. You can make a rescue backup of what can be read." |
+| `backup-records-unreadable-interim` | The same, until the rescue backup exists (D146-A; as D75-A did for `store-damaged-readonly-interim`). Its text is `backup-records-unreadable` without its last sentence | "{count} of your records could not be read, so no backup file was made. Your data is unchanged." |
 | `last-successful-backup` | Shown by the Settings screen (FR-044) | "Last successful backup: {time}" |
 | `last-successful-backup-none` | No backup yet | "You have not made a backup yet." |
 | `restore-needs-replace-everything` | Restoring into a store that holds data (FR-017) | "This store already holds data. Restoring will replace everything in it. Choose \"Replace everything\" to continue." |

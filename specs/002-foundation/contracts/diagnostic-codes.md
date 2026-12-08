@@ -34,7 +34,11 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-BACKUP-TOO-NEW` | `BackupTooNew` | A backup's format, or one of its fragments, has a greater major version than this Meep reads, so nothing is read from it and nothing is guessed (FR-039, CHK042) | `restore-version-too-new` |
 | `E-BACKUP-DAMAGED` | `BackupDamaged` | A backup file is damaged or incomplete: no readable manifest, or a manifest member that does not read as this version writes it (D91-B) | `restore-backup-damaged` |
 | `E-BACKUP-BUILD-REFUSED` | `BackupBuildRefused` | A backup could not be assembled: a duplicate, reserved or malformed fragment ID, data a fragment's own count cannot read, or a snapshot with no change log (programmer error) | `internal-error` |
+| `E-BACKUP-FAILED` | `BackupFailed` | An owner backup did not finish: writing, verifying, flushing or naming the file failed, or the target folder could not be read; no backup file was made and the store is unchanged (FR-043, T091) | `backup-failed` |
+| `E-BACKUP-RECORDS-LEFT-OUT` | `BackupRecordsLeftOut` | An owner backup was refused because records could not be read: rows the snapshot left out, or records whose read failed while it was written; nothing is written (D145-C, D146-A) | `backup-records-unreadable-interim` (until 7e) |
 
 Not an `Error` variant: `E-CLOCK-NO-LOCAL-OFFSET` is reported once per process when the local offset cannot be determined and times are shown in UTC (D99-A; `meep_core::clock`). It is code only; until the diagnostic log exists, it is dropped.
+
+Not `Error` variants: three codes an owner backup returns in `BackupOutcome::diagnostics` when it still counts as made (`meep_backup::codes`). `E-BACKUP-RECORD-FAILED`: the verified file is in place but recording it failed, so the last-backup time stays older (D98-A). `E-BACKUP-CHANGES-UNKNOWN`: whether a change came after the backup could not be read, so the changes-after messages are shown (the safe direction). `E-BACKUP-STALE-PARTIAL-KEPT`: a `.partial` file left by an earlier crash could not be removed (D103-A; warn, never block). Until the diagnostic log exists, the caller drops them.
 
 Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-01 item 1), followed by a repository path and line, or `<dep>` for a panic outside the repository.

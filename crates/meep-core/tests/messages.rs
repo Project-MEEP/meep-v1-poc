@@ -47,7 +47,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         );
         assert!(seen.insert(id), "duplicate {id}");
     }
-    assert_eq!(MessageId::ALL.len(), 39);
+    assert_eq!(MessageId::ALL.len(), 41);
 }
 
 #[test]
@@ -201,5 +201,23 @@ fn the_owner_approved_backup_damaged_text_is_exact() {
     assert_eq!(
         c["restore-version-too-new"],
         "This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again."
+    );
+}
+
+/// Owner-approved wording (D146-A, amended by D148-A to name the count, 2026-12-08): the refusal for unreadable records, and its
+/// interim form until the rescue backup exists, which is the same text without its last sentence
+/// (as D75-A). Exact; do not reword.
+#[test]
+fn the_owner_approved_records_unreadable_texts_are_exact() {
+    let c = catalog();
+    let offer = " You can make a rescue backup of what can be read.";
+    let full = &c["backup-records-unreadable"];
+    assert_eq!(
+        full,
+        "{ $count } of your records could not be read, so no backup file was made. Your data is unchanged. You can make a rescue backup of what can be read."
+    );
+    assert_eq!(
+        c["backup-records-unreadable-interim"],
+        full[..full.len() - offer.len()]
     );
 }
