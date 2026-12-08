@@ -9,6 +9,7 @@
 
 mod archive;
 pub mod codes;
+mod entry;
 mod fragment;
 mod ledger;
 pub mod manifest;

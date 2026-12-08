@@ -7,13 +7,14 @@
 //!   `BackupTooNew` (owner decision D91-B), and reports a fragment this Meep does not know as a
 //!   problem by name (FR-019) instead of failing.
 
-use crate::manifest::{Manifest, check_fragment_versions, read_archive_manifest};
+use crate::entry::{self, Limits};
+use crate::manifest::{Manifest, check_fragment_versions, read_archive_manifest_within};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::BackupFragment;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
-use std::io::{Cursor, Read};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
 use std::path::Path;
 
 /// The store's own data file is `data/store.json`; every other `data/<id>.json` is a fragment's.
@@ -79,14 +80,27 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
 ///
 /// A fragment the manifest lists that no given fragment knows is returned as `Entry::Unknown`, in
 /// its manifest place, not as a fault, so a restore can name it (FR-019).
+///
+/// Sizes are claims made by the archive, so nothing is allocated on them (D159, `entry`): every entry and
+/// the total are within `Limits::D159` before anything is read, and each read stops one byte past its size.
 pub(crate) fn check_archive(
     bytes: &[u8],
     fragments: &[&dyn BackupFragment],
 ) -> Result<Checked, Fault> {
-    let manifest = read_archive_manifest(bytes).map_err(|e| match e {
-        Error::BackupTooNew => Fault::TooNew,
-        _ => Fault::Damaged,
-    })?;
+    check_archive_within(bytes, fragments, &Limits::D159)
+}
+
+/// `check_archive` under `limits`; tests use small ones, so each limit can be shown to decide on its own.
+pub(crate) fn check_archive_within(
+    bytes: &[u8],
+    fragments: &[&dyn BackupFragment],
+    limits: &Limits,
+) -> Result<Checked, Fault> {
+    let (manifest, manifest_size) =
+        read_archive_manifest_within(bytes, limits).map_err(|e| match e {
+            Error::BackupTooNew => Fault::TooNew,
+            _ => Fault::Damaged,
+        })?;
     check_fragment_versions(&manifest, fragments).map_err(|e| match e {
         Error::BackupTooNew => Fault::TooNew,
         _ => Fault::Damaged,
@@ -103,13 +117,30 @@ pub(crate) fn check_archive(
             return Err(Fault::Damaged);
         }
     }
-    for entry in &manifest.files {
-        let content = read_entry(&mut zip, &entry.path, entry.size).ok_or(Fault::Damaged)?;
-        if u64::try_from(content.len()).ok() != Some(entry.size) || hex(&content) != entry.sha256 {
+    // D159: the declared sizes together, the manifest's included, fit the total before anything is read.
+    if !entry::within_total(
+        manifest
+            .files
+            .iter()
+            .map(|f| f.size)
+            .chain(std::iter::once(manifest_size)),
+        limits,
+    ) {
+        return Err(Fault::Damaged);
+    }
+    // Each entry is read once. Fragment data is kept from this pass, so it is never read again.
+    let mut kept: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+    for file in &manifest.files {
+        let content =
+            entry::read_listed(&mut zip, &file.path, file.size, limits).ok_or(Fault::Damaged)?;
+        if hex(&content) != file.sha256 {
             return Err(Fault::Damaged);
         }
-        if entry.path == "READ-ME-FIRST.txt" && content.is_empty() {
+        if file.path == "READ-ME-FIRST.txt" && content.is_empty() {
             return Err(Fault::Damaged);
+        }
+        if file.path.starts_with("data/") {
+            kept.insert(file.path.as_str(), content);
         }
     }
     if !listed.contains("READ-ME-FIRST.txt") {
@@ -143,13 +174,7 @@ pub(crate) fn check_archive(
             continue;
         };
         let path = format!("data/{}.json", feature.fragment_id);
-        let size = manifest
-            .files
-            .iter()
-            .find(|f| f.path == path)
-            .map(|f| f.size)
-            .ok_or(Fault::Damaged)?;
-        let content = read_entry(&mut zip, &path, size).ok_or(Fault::Damaged)?;
+        let content = kept.remove(path.as_str()).ok_or(Fault::Damaged)?;
         let value: Value = serde_json::from_slice(&content).map_err(|_| Fault::Damaged)?;
         if fragment.record_count(&value) != Some(feature.record_count) {
             return Err(Fault::Damaged);
@@ -160,18 +185,6 @@ pub(crate) fn check_archive(
         });
     }
     Ok(Checked { manifest, entries })
-}
-
-/// An entry's content, read up to one byte past `size`, so a longer entry shows as a mismatch
-/// instead of being read whole. `None` when it is missing or does not read (a bad CRC included).
-fn read_entry(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, path: &str, size: u64) -> Option<Vec<u8>> {
-    let entry = zip.by_name(path).ok()?;
-    let mut content = Vec::new();
-    entry
-        .take(size.saturating_add(1))
-        .read_to_end(&mut content)
-        .ok()?;
-    Some(content)
 }
 
 fn hex(bytes: &[u8]) -> String {
