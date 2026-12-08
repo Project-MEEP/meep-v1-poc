@@ -1,0 +1,23 @@
+[package]
+name = "meep-durable"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Test-only: record every folder flush (`probe`). Never default, never in a release build (FOUND-07).
+probe = []
+
+# Standard library only: no third-party crate and no unsafe code (VZ-01; WDP-7c Revision 3, N1).
+[dependencies]
+
+[dev-dependencies]
+# The flush probe's tests run with a plain `cargo test -p meep-durable`; a dev-only edge, so a release build
+# never sees it (FOUND-07; review F34, as meep-core does).
+meep-durable = { path = ".", version = "0.0.0", features = ["probe"] }
+tempfile = "3"

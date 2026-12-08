@@ -25,7 +25,12 @@ const STORAGE_TEST_FEATURES: [&str; 3] = [
     "meep-storage/in-memory-key-store",
     "meep-storage/failpoints",
 ];
-const CORE_TEST_FEATURES: [&str; 2] = ["meep-core/testing", "meep-core/failpoints"];
+const CORE_TEST_FEATURES: [&str; 4] = [
+    "meep-core/testing",
+    "meep-core/failpoints",
+    "meep-durable/probe",
+    "meep-backup/failpoints",
+];
 
 /// D13a: with no test-only feature compiled in, the guard passes, release or not, variable or not.
 #[test]
@@ -139,4 +144,15 @@ fn store_create_follows_the_current_profile() {
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         }
     }
+}
+
+/// FOUND-07 item 3, review F33 (break: the probe left out of `current`): a test build of storage compiles
+/// meep-durable's flush probe in (a dev-dependency), and the guard sees it, as every test-only feature.
+#[test]
+fn the_flush_probe_is_registered_with_the_guard() {
+    assert!(
+        BuildProfile::current()
+            .test_features
+            .contains(&"meep-durable/probe")
+    );
 }

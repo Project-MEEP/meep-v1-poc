@@ -136,7 +136,7 @@ pub fn create(
     };
     let bytes = encode(&slots)?;
     let path = dir.join(SLOTS_FILE);
-    let mut file = match owner_only_new_file().open(&path) {
+    let mut file = match meep_durable::create_owner_only(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::StoreExists),
         Err(e) => return Err(io_failed(&e)),
@@ -249,7 +249,7 @@ pub(crate) fn replace(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_failed(&e)),
     }
-    let written = owner_only_new_file().open(&staged).and_then(|mut file| {
+    let written = meep_durable::create_owner_only(&staged).and_then(|mut file| {
         file.write_all(&bytes)?;
         file.sync_all()
     });
@@ -257,21 +257,14 @@ pub(crate) fn replace(
         let _ = std::fs::remove_file(&staged);
         return Err(io_failed(&e));
     }
-    std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))
-}
-
-/// Options for a new key-slot file: it must not exist yet, and on Unix it is made with mode 0600, so
-/// only the owner can read it from its first byte (FR-003). Windows has no mode bits; there the file
-/// takes the protection of the store folder, as `store.db` does.
-fn owner_only_new_file() -> std::fs::OpenOptions {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options
+    std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))?;
+    // The new name is flushed into the folder, so a power loss cannot bring back the old slot file
+    // (WDP-7c Revision 3, N1). The rewrap has happened once the rename returns, so a failed flush is not
+    // an error (review of #140, N4): if a power loss did bring the old slot back, its wrapping key no
+    // longer matches the keychain, and the next start asks for the recovery key, which rewraps again
+    // (D27-A). Reporting a failure for a rewrap that took effect would mislead the caller.
+    let _ = meep_durable::sync_dir(dir);
+    Ok(())
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
@@ -423,6 +416,66 @@ mod tests {
 
     fn clock() -> FixedClock {
         FixedClock::new(parse_rfc3339("2026-11-30T08:00:00Z").unwrap())
+    }
+
+    /// WDP-7c Revision 3 N1 (break: no flush after the rename, as before on every platform): the
+    /// rewrapped file's name is flushed into the folder before `replace` returns.
+    #[test]
+    fn a_rewrap_is_flushed_into_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let old = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(dir.path(), &store_id, &data_key, &old, &recovery, &clock()).unwrap();
+        let new_bytes: [u8; 32] = rand::random();
+        meep_durable::probe::take();
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &new_bytes,
+            None,
+            &clock(),
+        )
+        .unwrap();
+        let flushes = meep_durable::probe::take_for(dir.path());
+        let last = flushes.last().expect("a flush after the rename");
+        assert!(last.iter().any(|n| n == SLOTS_FILE), "{flushes:?}");
+        assert!(!last.iter().any(|n| n == "store.keys.new"), "{flushes:?}");
+    }
+
+    /// Review of #140, N4 (break: the flush error returned): a rewrap that took effect is `Ok` even when
+    /// the folder flush fails, and the new slot is in place.
+    #[test]
+    fn a_rewrap_with_a_failed_flush_is_ok_and_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let old = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(dir.path(), &store_id, &data_key, &old, &recovery, &clock()).unwrap();
+        let before = read(dir.path()).unwrap();
+        let new_bytes: [u8; 32] = rand::random();
+        meep_durable::probe::fail_next_sync(dir.path());
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &new_bytes,
+            None,
+            &clock(),
+        )
+        .unwrap();
+        let after = read(dir.path()).unwrap();
+        assert_ne!(
+            after.slot(Method::Keychain).unwrap().wrap_nonce,
+            before.slot(Method::Keychain).unwrap().wrap_nonce
+        );
     }
 
     /// FR-055, FOUND-12: replacing a slot rewraps the data key only. The database file is byte for

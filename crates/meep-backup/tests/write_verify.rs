@@ -103,6 +103,42 @@ fn a_backup_is_written_verified_and_named() {
     assert_eq!(manifest.as_of, "2026-11-22T08:00:00Z");
 }
 
+/// FR-043, WDP-7c Revision 3 N1 (break: the folder flush after publishing skipped, as it was on
+/// Windows): the final name is flushed into its folder.
+#[test]
+fn the_final_name_is_flushed_into_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    meep_durable::probe::take();
+    let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
+    let flushes = meep_durable::probe::take_for(dir.path());
+    assert!(
+        flushes
+            .iter()
+            .any(|names| names.contains(&outcome.file_name)),
+        "a flush of the folder holds the final name: {flushes:?}"
+    );
+}
+
+/// Review of #140, N3 (break: the flush result ignored): when the folder cannot be flushed after the final
+/// name is made, the backup still counts as made and says so: `E-BACKUP-FLUSH-UNCONFIRMED`, and the partial
+/// name is kept rather than removed before the final name is durable.
+#[test]
+fn an_unconfirmed_flush_is_reported_and_the_backup_still_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    meep_durable::probe::fail_next_sync(dir.path());
+    let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
+    assert!(
+        outcome
+            .diagnostics
+            .contains(&codes::BACKUP_FLUSH_UNCONFIRMED),
+        "{:?}",
+        outcome.diagnostics
+    );
+    assert!(dir.path().join(&outcome.file_name).exists());
+}
+
 /// FR-044, D97-A: the backup is recorded only after the file has its final name.
 #[test]
 fn the_backup_is_recorded_only_after_the_file_is_named() {

@@ -176,3 +176,27 @@ fn the_returned_key_opens_this_store_and_no_other_key_does() {
     ));
     assert_eq!(slots::read(dir.path()).unwrap().slots.len(), 2);
 }
+
+/// D26, WDP-7c Revision 3 N1 (breaks: the marker's creation not flushed; its removal not flushed,
+/// as on Windows before): the marker is made durable before the store is made, and its removal
+/// is made durable before the recovery key is returned.
+#[test]
+fn the_first_run_flushes_the_marker_before_the_store_and_its_removal_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    meep_durable::probe::take();
+    let Started::Created { .. } = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("the first start creates the store");
+    };
+    let flushes = meep_durable::probe::take_for(dir.path());
+    let first = flushes.first().expect("a flush after the marker");
+    assert!(first.iter().any(|n| n == CREATING_FILE), "{flushes:?}");
+    assert!(
+        !first.iter().any(|n| n == STORE_FILE || n == SLOTS_FILE),
+        "{flushes:?}"
+    );
+    let last = flushes.last().expect("a flush after the removal");
+    assert!(!last.iter().any(|n| n == CREATING_FILE), "{flushes:?}");
+    assert!(last.iter().any(|n| n == STORE_FILE), "{flushes:?}");
+    assert!(last.iter().any(|n| n == SLOTS_FILE), "{flushes:?}");
+}

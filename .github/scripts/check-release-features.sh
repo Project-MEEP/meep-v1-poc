@@ -4,8 +4,9 @@
 # Fails closed (PL-56): a missing tool, a failed cargo call or an empty artifact scan is a failure, never a pass.
 set -euo pipefail
 # ERR-01 item 9: the fault-injection (failpoints) and fake-store (testing) features are test-only too.
-FEATURES="plaintext-test-store in-memory-key-store failpoints testing"
-MARKERS="MEEP_TEST_FEATURE_PLAINTEXT_STORE MEEP_TEST_FEATURE_IN_MEMORY_KEY_STORE MEEP_TEST_FEATURE_TESTING MEEP_TEST_FEATURE_FAILPOINTS"
+# meep-durable's flush probe is test-only too (review F33).
+FEATURES="plaintext-test-store in-memory-key-store failpoints testing probe"
+MARKERS="MEEP_TEST_FEATURE_PLAINTEXT_STORE MEEP_TEST_FEATURE_IN_MEMORY_KEY_STORE MEEP_TEST_FEATURE_TESTING MEEP_TEST_FEATURE_FAILPOINTS MEEP_TEST_FEATURE_DURABLE_PROBE MEEP_TEST_FEATURE_BACKUP_FAILPOINTS"
 
 if [ ! -f Cargo.toml ]; then
   echo "No Cargo.toml yet; release-feature check skipped."

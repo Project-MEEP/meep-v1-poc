@@ -15,9 +15,14 @@ pub const BACKUP_CHANGES_UNKNOWN: &str = "E-BACKUP-CHANGES-UNKNOWN";
 /// backup goes on (warn, never block).
 pub const BACKUP_STALE_PARTIAL_KEPT: &str = "E-BACKUP-STALE-PARTIAL-KEPT";
 
+/// The backup has its final name, but a folder flush after publishing failed, so the name may not survive
+/// a power loss (review of #140, N3); the backup still counts as made (warn, never block).
+pub const BACKUP_FLUSH_UNCONFIRMED: &str = "E-BACKUP-FLUSH-UNCONFIRMED";
+
 /// Every code above, for the registry test.
 pub const ALL: &[&str] = &[
     BACKUP_RECORD_FAILED,
     BACKUP_CHANGES_UNKNOWN,
     BACKUP_STALE_PARTIAL_KEPT,
+    BACKUP_FLUSH_UNCONFIRMED,
 ];

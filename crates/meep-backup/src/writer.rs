@@ -20,8 +20,9 @@ use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::ids::RecordId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::BackupLedger;
+use meep_durable::NoLinks;
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use time::{OffsetDateTime, UtcOffset};
@@ -93,9 +94,12 @@ pub fn write_backup(
     let file_name = final_name(as_of);
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(format!("{file_name}.partial"));
-    let (manifest, partial_kept) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
-    if partial_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
+    let (manifest, moved) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
+    if moved.source_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
         diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+    }
+    if !moved.flushed {
+        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
     }
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
@@ -150,39 +154,27 @@ pub fn write_backup(
 /// on panic without running Drop, and a crash or kill does not run it either: there the next
 /// backup's D103-A sweep removes the stale partial.
 ///
-/// Durability: these steps give process-crash ordering. Power-loss durability rests on the order
-/// `sync_all` on the partial, then the hard link, then the folder sync on POSIX, checked by
-/// review (WDP-7b 7b2c Revision 1, item 5).
+/// Durability: `sync_all` on the partial, then `meep_durable::rename_no_replace`, which links the final
+/// name, flushes the folder, removes the partial and flushes again, on every platform (WDP-7c Revision 3, N1;
+/// Revision 4, X3). Microsoft does not document that a folder flush persists names; that residual is stated
+/// in WDP-7c.
 struct PartialFile<'a> {
     path: &'a Path,
     armed: bool,
 }
 
 impl<'a> PartialFile<'a> {
-    /// Create `path` with `create_new` (mode 0600 on POSIX), returning the guard and the handle.
+    /// Create `path` new and owner-only (`meep_durable::create_owner_only`): the backup is plain
+    /// (FOUND-02), so on POSIX only its owner may read it, whatever the umask allows (review round 2). The
+    /// final name shares these permissions.
     fn create(path: &'a Path) -> Result<(PartialFile<'a>, fs::File), Error> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        // The backup is plain (FOUND-02): on POSIX only its owner may read it, whatever the
-        // umask allows (review round 2). The hard link shares these permissions.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(path).map_err(|e| io_failed(e.kind()))?;
+        let file = meep_durable::create_owner_only(path).map_err(|e| io_failed(e.kind()))?;
         Ok((PartialFile { path, armed: true }, file))
     }
 
-    /// After a hard-link publish the partial is a second name for the finished file: remove it
-    /// now. Returns whether it is still there (reported, never a failure).
-    fn release_linked(mut self) -> bool {
-        self.armed = false;
-        fs::remove_file(self.path).is_err() && self.path.exists()
-    }
-
-    /// After a rename publish the partial name no longer exists, so there is nothing to own.
-    fn release_renamed(mut self) {
+    /// Once the file has its final name, `rename_no_replace` has removed the partial name (or reported that
+    /// it could not), so there is nothing left to own.
+    fn release(mut self) {
         self.armed = false;
     }
 }
@@ -196,14 +188,14 @@ impl Drop for PartialFile<'_> {
 }
 
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
-/// close; verify on a fresh open; publish by hard link. Returns the manifest and whether the
-/// partial could not be removed after publishing.
+/// close; verify on a fresh open; publish by `rename_no_replace`. Returns the manifest and what the publish
+/// reported: whether the partial name was kept, and whether every flush succeeded.
 fn write_verify_publish(
     bytes: &[u8],
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
-) -> Result<(crate::manifest::Manifest, bool), Error> {
+) -> Result<(crate::manifest::Manifest, meep_durable::Moved), Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
     if final_path.exists() {
@@ -225,85 +217,17 @@ fn write_verify_publish(
     point("backup.verified")?;
 
     point("backup.publish")?;
-    let published = publish(partial, final_path)?;
-    sync_folder(final_path);
-    let _ = point("backup.published");
-    let kept = match published {
-        Published::Linked => owned.release_linked(),
-        Published::Renamed => {
-            owned.release_renamed();
-            false
-        }
-    };
-    Ok((manifest, kept))
-}
-
-/// How `publish` gave the file its final name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Published {
-    /// A hard link: the partial is a second name for the same file.
-    Linked,
-    /// A rename, where the file system has no hard links: the partial name is gone.
-    Renamed,
-}
-
-/// Give the verified file its final name without ever replacing a file (FR-043). A hard link
-/// fails if the name exists (link(2), CreateHardLinkW). Where the file system has no hard links
-/// (FAT32 and exFAT, for example a USB stick), the name is checked and the file renamed; the
-/// window left is another program creating that exact name in between. Meep cannot race itself:
-/// the store lock admits one running copy (FR-024).
-fn publish(partial: &Path, final_path: &Path) -> Result<Published, Error> {
-    match fs::hard_link(partial, final_path) {
-        Ok(()) => Ok(Published::Linked),
-        Err(e) if links_unsupported(&e) => {
-            if final_path.exists() {
-                return Err(io_failed(io::ErrorKind::AlreadyExists));
-            }
-            fs::rename(partial, final_path)
-                .map(|()| Published::Renamed)
-                .map_err(|e| io_failed(e.kind()))
-        }
-        // The name is taken, the partial vanished, permission, I/O: the backup did not finish.
-        Err(e) => Err(io_failed(e.kind())),
-    }
-}
-
-/// Whether a failed `hard_link` means this file system has no hard links (review S1), so the
-/// fallback may run, and nothing else: `ErrorKind::Unsupported`, or the operating system's own
-/// "not supported" code. Linux returns EPERM for a link on FAT (link(2)); a real permission
-/// problem then fails again at the rename, so the fallback never hides it.
-fn links_unsupported(e: &io::Error) -> bool {
-    if e.kind() == io::ErrorKind::Unsupported {
-        return true;
-    }
-    let Some(code) = e.raw_os_error() else {
-        return false;
-    };
-    // Windows: ERROR_INVALID_FUNCTION (1) and ERROR_NOT_SUPPORTED (50), as FAT and exFAT return.
-    #[cfg(windows)]
-    let unsupported = [1, 50];
-    // EPERM (1) and EOPNOTSUPP (95) on Linux; EPERM (1) and ENOTSUP (45) on macOS.
-    #[cfg(target_os = "linux")]
-    let unsupported = [1, 95];
-    #[cfg(target_os = "macos")]
-    let unsupported = [1, 45];
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let unsupported: [i32; 0] = [];
-    unsupported.contains(&code)
-}
-
-/// On POSIX, flush the folder so the new name survives a crash. Windows cannot open a folder to
-/// flush it, and NTFS makes the name durable once the call returns. A failure here leaves a
-/// verified file in place, so it is not an error.
-fn sync_folder(final_path: &Path) {
-    #[cfg(unix)]
-    if let Some(dir) = final_path.parent()
-        && let Ok(folder) = std::fs::File::open(dir)
-    {
-        let _ = folder.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = final_path;
+    // FR-043: the final name is never a replaced file. Where the folder has no hard links (a USB stick), the
+    // name is checked and the file renamed (owner decision D158). A flush that fails after the name exists
+    // leaves a verified file in place, so it is not an error.
+    // `backup.published` fires while the file has both names, as before (T8 kills there).
+    let moved =
+        meep_durable::rename_no_replace_with(partial, final_path, NoLinks::CheckThenRename, || {
+            let _ = point("backup.published");
+        })
+        .map_err(|e| io_failed(e.kind()))?;
+    owned.release();
+    Ok((manifest, moved))
 }
 
 /// Remove `meep-backup-<8 digits>T<6 digits>Z.zip.partial` files in `target_dir`, and nothing
@@ -459,7 +383,7 @@ mod tests {
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{Class, classify, count_unreadable, is_stale_partial, links_unsupported, publish};
+    use super::{Class, classify, count_unreadable, is_stale_partial};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
     use meep_core::detail::DetailKey;
@@ -468,7 +392,6 @@ mod tests {
     use meep_core::ids::{AccountId, RecordId};
     use meep_core::ports::{ChangeLog, Envelope, Provenance, Record, RecordStore};
     use meep_core::testing::{FakeSnapshot, FakeStore};
-    use std::io::ErrorKind;
     use std::sync::Arc;
 
     /// Review item 8: every error from building the archive has one place, and a new variant does
@@ -532,45 +455,6 @@ mod tests {
         ] {
             assert!(!is_stale_partial(name), "{name}");
         }
-    }
-
-    /// Review S1: only "this file system has no hard links" lets the fallback run.
-    #[test]
-    fn only_an_unsupported_link_takes_the_fallback() {
-        use std::io;
-        assert!(links_unsupported(&io::Error::from(
-            io::ErrorKind::Unsupported
-        )));
-        for kind in [
-            io::ErrorKind::NotFound,
-            io::ErrorKind::PermissionDenied,
-            io::ErrorKind::AlreadyExists,
-            io::ErrorKind::StorageFull,
-        ] {
-            assert!(!links_unsupported(&io::Error::from(kind)), "{kind:?}");
-        }
-        #[cfg(windows)]
-        {
-            assert!(links_unsupported(&io::Error::from_raw_os_error(50)));
-            // ERROR_ACCESS_DENIED: a real refusal, not a missing feature.
-            assert!(!links_unsupported(&io::Error::from_raw_os_error(5)));
-        }
-    }
-
-    /// Review S1: a partial that vanished before publishing fails the backup; the fallback rename
-    /// is not tried.
-    #[test]
-    fn a_vanished_partial_fails_publishing() {
-        let dir = tempfile::tempdir().unwrap();
-        let partial = dir.path().join("b.zip.partial");
-        let final_path = dir.path().join("b.zip");
-        assert_eq!(
-            publish(&partial, &final_path),
-            Err(Error::BackupFailed {
-                cause: Cause::Io(ErrorKind::NotFound)
-            })
-        );
-        assert!(!final_path.exists());
     }
 
     /// Review: the count is the distinct records that could not be read: the rows left out, every
@@ -642,34 +526,5 @@ mod tests {
         fn key_destroyed(&self) -> &[RecordId] {
             self.inner.key_destroyed()
         }
-    }
-
-    /// FR-043, Revision 1 item 3 (break: `rename` in place of `hard_link`): publishing never
-    /// replaces a file that already holds the final name, even when it appears after the early
-    /// check, and the file left there is untouched.
-    #[test]
-    fn publishing_never_replaces_an_existing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let partial = dir.path().join("b.zip.partial");
-        let final_path = dir.path().join("b.zip");
-        std::fs::write(&partial, b"new").unwrap();
-        std::fs::write(&final_path, b"earlier").unwrap();
-        assert_eq!(
-            publish(&partial, &final_path),
-            Err(Error::BackupFailed {
-                cause: Cause::Io(ErrorKind::AlreadyExists)
-            })
-        );
-        assert_eq!(std::fs::read(&final_path).unwrap(), b"earlier");
-    }
-
-    #[test]
-    fn publishing_to_a_free_name_gives_the_file_that_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let partial = dir.path().join("b.zip.partial");
-        let final_path = dir.path().join("b.zip");
-        std::fs::write(&partial, b"new").unwrap();
-        publish(&partial, &final_path).unwrap();
-        assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
     }
 }
