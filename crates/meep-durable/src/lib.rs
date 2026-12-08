@@ -77,6 +77,20 @@ pub fn remove_durably(dir: &Path, path: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
+/// Remove the folder `folder`, which must be in `dir`, only if it is empty, then flush `dir`
+/// (known issue DUR-01; restore's leftover-folder action, WDP-7c 7c2b1 item 5). The removal is never
+/// recursive: `std::fs::remove_dir` refuses a folder holding anything, a file or an empty folder,
+/// at any depth, and that refusal is returned, so nothing in it is ever deleted. A folder already
+/// gone is not an error; a parent that cannot be flushed is.
+pub fn remove_empty_dir_durably(dir: &Path, folder: &Path) -> io::Result<()> {
+    match fs::remove_dir(folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    sync_dir(dir)
+}
+
 /// What `rename_no_replace` does where the file system has no hard links (FAT32 and exFAT, for example a
 /// USB stick), where the no-replace link cannot be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
