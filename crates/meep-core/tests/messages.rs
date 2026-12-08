@@ -48,8 +48,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         assert!(seen.insert(id), "duplicate {id}");
     }
     // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
-    // comparison texts (T159, D153).
-    assert_eq!(MessageId::ALL.len(), 45);
+    // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
+    // (7c2b1; D167 B2 to B4, B6, B10).
+    assert_eq!(MessageId::ALL.len(), 50);
 }
 
 #[test]
@@ -221,5 +222,33 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
     assert_eq!(
         c["backup-records-unreadable-interim"],
         full[..full.len() - offer.len()]
+    );
+}
+
+/// Owner-confirmed wording (D167, 2026-12-08: B2 to B4, B6, B10 of the batch), for the start-up
+/// refusals of an interrupted restore (WDP-7c Revision 5; 7c2b1). B2's text keeps its meaning under
+/// its new ID, `restore-record-unreadable` (the record replaced the plan). Exact; do not reword.
+#[test]
+fn the_owner_confirmed_restore_start_texts_are_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["restore-record-unreadable"],
+        "A restore was interrupted, and Meep cannot read its notes, so it has not changed anything. Your earlier data is still in the folder. You can restore your latest backup, or follow the recovery guide."
+    );
+    assert_eq!(
+        c["restore-inconsistent"],
+        "A restore was interrupted and its files do not match what Meep recorded, so Meep has not changed anything, to avoid losing data. Restore your latest backup, or follow the recovery guide."
+    );
+    assert_eq!(
+        c["restore-old-stranded"],
+        "Meep found your earlier data set aside by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it. Follow the recovery guide to put it back."
+    );
+    assert_eq!(
+        c["restore-other-computer"],
+        "A restore was started on another computer and must be finished there. Open Meep on that computer to finish it. Meep has not changed this computer's copy of your data."
+    );
+    assert_eq!(
+        c["restore-plan-too-new"],
+        "A restore was started by a newer version of Meep. Nothing was changed. Update Meep to finish it."
     );
 }

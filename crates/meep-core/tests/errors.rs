@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::detail::DetailKey;
-use meep_core::errors::{AddressReason, Cause, Error};
+use meep_core::errors::{AddressReason, Cause, Error, RestoreFolder};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
 use std::collections::BTreeSet;
@@ -44,6 +44,11 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupFailed { .. } => 20,
         Error::BackupRecordsLeftOut { .. } => 21,
         Error::BackupRecordsUnclaimed { .. } => 22,
+        Error::RestoreRecordUnreadable => 24,
+        Error::RestoreTooNew => 25,
+        Error::RestoreOtherComputer => 26,
+        Error::RestoreInconsistent => 27,
+        Error::RestoreOldStranded { .. } => 28,
     }
 }
 
@@ -102,6 +107,11 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupFailed { .. } => "E-BACKUP-FAILED",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+        Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
+        Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
+        Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
+        Error::RestoreInconsistent => "E-RESTORE-INCONSISTENT",
+        Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
     }
 }
 
@@ -148,6 +158,13 @@ fn every_error() -> Vec<Error> {
         },
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
+        Error::RestoreRecordUnreadable,
+        Error::RestoreTooNew,
+        Error::RestoreOtherComputer,
+        Error::RestoreInconsistent,
+        Error::RestoreOldStranded {
+            folder: RestoreFolder::Old,
+        },
     ]
 }
 
@@ -250,6 +267,34 @@ fn writing_a_backup_maps_its_two_failures_to_their_messages() {
         id_of(&Error::BackupRecordsUnclaimed { count: 1 }),
         Some(MessageId::BackupFailed)
     );
+}
+
+/// WDP-7c Revision 5 sections 1 and 3 (7c2b1): each start-up refusal of an interrupted restore has
+/// its own message; the stranded one names its folder (R5), which is a fixed Meep name, not content.
+#[test]
+fn restore_start_refusals_map_to_their_messages() {
+    assert_eq!(
+        id_of(&Error::RestoreRecordUnreadable),
+        Some(MessageId::RestoreRecordUnreadable)
+    );
+    assert_eq!(id_of(&Error::RestoreTooNew), Some(MessageId::RestorePlanTooNew));
+    assert_eq!(
+        id_of(&Error::RestoreOtherComputer),
+        Some(MessageId::RestoreOtherComputer)
+    );
+    assert_eq!(
+        id_of(&Error::RestoreInconsistent),
+        Some(MessageId::RestoreInconsistent)
+    );
+    for (folder, name) in [
+        (RestoreFolder::Old, "restore.old"),
+        (RestoreFolder::Staging, "restore.staging"),
+    ] {
+        let m = Error::RestoreOldStranded { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreOldStranded);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        assert_eq!(folder.name(), name);
+    }
 }
 
 #[test]
