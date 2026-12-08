@@ -10,6 +10,7 @@ mod archive;
 mod fragment;
 mod ledger;
 pub mod manifest;
+pub mod readme;
 pub mod time_text;
 
 pub use archive::build_archive;
