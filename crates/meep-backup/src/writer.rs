@@ -88,23 +88,13 @@ pub fn write_backup(
         Class::Failed => Error::BackupFailed { cause: e.cause() },
     })?;
 
-    // Steps 3 to 5: write, close, verify from disk, publish. Any failure removes the partial.
+    // Steps 3 to 5: write, close, verify from disk, publish. Only the partial this call created is
+    // ever removed: `PartialFile` owns it (D150).
     let file_name = final_name(as_of);
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(format!("{file_name}.partial"));
-    let manifest = match write_verify_publish(&bytes, fragments, &partial, &final_path) {
-        Ok(manifest) => manifest,
-        Err(e) => {
-            // Best effort: the partial name never looks like a finished backup (FR-043), and the
-            // next backup removes it if this does not (D103-A).
-            let _ = fs::remove_file(&partial);
-            return Err(e);
-        }
-    };
-    if fs::remove_file(&partial).is_err()
-        && partial.exists()
-        && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT)
-    {
+    let (manifest, partial_kept) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
+    if partial_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
         diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
     }
     // From here the backup counts as made. Failpoints after publishing are for crash tests
@@ -152,29 +142,69 @@ pub fn write_backup(
     })
 }
 
+/// The `.partial` file this backup created, and nothing else (D150; Codex P2 on #134). Only a
+/// successful `create_new` makes one, so no path can remove a name this call did not create: a
+/// link, folder or file that already held the name is left alone. Dropped while armed (an error,
+/// an early return or a panic before publishing) it removes the file, best effort: the name never
+/// looks like a finished backup (FR-043), and the next backup removes it if this does not
+/// (D103-A).
+struct PartialFile<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl<'a> PartialFile<'a> {
+    /// Create `path` with `create_new` (mode 0600 on POSIX), returning the guard and the handle.
+    fn create(path: &'a Path) -> Result<(PartialFile<'a>, fs::File), Error> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // The backup is plain (FOUND-02): on POSIX only its owner may read it, whatever the
+        // umask allows (review round 2). The hard link shares these permissions.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path).map_err(|e| io_failed(e.kind()))?;
+        Ok((PartialFile { path, armed: true }, file))
+    }
+
+    /// After a hard-link publish the partial is a second name for the finished file: remove it
+    /// now. Returns whether it is still there (reported, never a failure).
+    fn release_linked(mut self) -> bool {
+        self.armed = false;
+        fs::remove_file(self.path).is_err() && self.path.exists()
+    }
+
+    /// After a rename publish the partial name no longer exists, so there is nothing to own.
+    fn release_renamed(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartialFile<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
-/// close; verify on a fresh open; publish by hard link.
+/// close; verify on a fresh open; publish by hard link. Returns the manifest and whether the
+/// partial could not be removed after publishing.
 fn write_verify_publish(
     bytes: &[u8],
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
-) -> Result<crate::manifest::Manifest, Error> {
+) -> Result<(crate::manifest::Manifest, bool), Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
     if final_path.exists() {
         return Err(io_failed(io::ErrorKind::AlreadyExists));
     }
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    // The backup is plain (FOUND-02): on POSIX only its owner may read it, whatever the umask
-    // allows (review round 2, the AI review's finding). The hard link shares these permissions.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(partial).map_err(|e| io_failed(e.kind()))?;
+    let (owned, mut file) = PartialFile::create(partial)?;
     for chunk in bytes.chunks(CHUNK) {
         point("backup.partial.write")?;
         file.write_all(chunk).map_err(|e| io_failed(e.kind()))?;
@@ -188,10 +218,26 @@ fn write_verify_publish(
     point("backup.verified")?;
 
     point("backup.publish")?;
-    publish(partial, final_path)?;
+    let published = publish(partial, final_path)?;
     sync_folder(final_path);
     let _ = point("backup.published");
-    Ok(manifest)
+    let kept = match published {
+        Published::Linked => owned.release_linked(),
+        Published::Renamed => {
+            owned.release_renamed();
+            false
+        }
+    };
+    Ok((manifest, kept))
+}
+
+/// How `publish` gave the file its final name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Published {
+    /// A hard link: the partial is a second name for the same file.
+    Linked,
+    /// A rename, where the file system has no hard links: the partial name is gone.
+    Renamed,
 }
 
 /// Give the verified file its final name without ever replacing a file (FR-043). A hard link
@@ -199,14 +245,16 @@ fn write_verify_publish(
 /// (FAT32 and exFAT, for example a USB stick), the name is checked and the file renamed; the
 /// window left is another program creating that exact name in between. Meep cannot race itself:
 /// the store lock admits one running copy (FR-024).
-fn publish(partial: &Path, final_path: &Path) -> Result<(), Error> {
+fn publish(partial: &Path, final_path: &Path) -> Result<Published, Error> {
     match fs::hard_link(partial, final_path) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Published::Linked),
         Err(e) if links_unsupported(&e) => {
             if final_path.exists() {
                 return Err(io_failed(io::ErrorKind::AlreadyExists));
             }
-            fs::rename(partial, final_path).map_err(|e| io_failed(e.kind()))
+            fs::rename(partial, final_path)
+                .map(|()| Published::Renamed)
+                .map_err(|e| io_failed(e.kind()))
         }
         // The name is taken, the partial vanished, permission, I/O: the backup did not finish.
         Err(e) => Err(io_failed(e.kind())),
@@ -252,7 +300,9 @@ fn sync_folder(final_path: &Path) {
 }
 
 /// Remove `meep-backup-<8 digits>T<6 digits>Z.zip.partial` files in `target_dir`, and nothing
-/// else (D103-A). A folder that cannot be read fails the backup before anything is written; a
+/// else (D103-A). This is the one place a backup deletes files it did not create, on purpose, and
+/// it is bounded (D150 sweep): the exact name pattern Meep makes, regular files only (never a link
+/// or folder), and only `target_dir` itself, never below it. A folder that cannot be read fails the backup before anything is written; a
 /// file that cannot be removed is kept and reported (Revision 1, item 7).
 fn remove_stale_partials(
     target_dir: &Path,
