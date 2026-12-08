@@ -144,10 +144,15 @@ pub fn write_backup(
 
 /// The `.partial` file this backup created, and nothing else (D150; Codex P2 on #134). Only a
 /// successful `create_new` makes one, so no path can remove a name this call did not create: a
-/// link, folder or file that already held the name is left alone. Dropped while armed (an error,
-/// an early return or a panic before publishing) it removes the file, best effort: the name never
-/// looks like a finished backup (FR-043), and the next backup removes it if this does not
-/// (D103-A).
+/// link, folder or file that already held the name is left alone. Dropped while armed (an error
+/// or an early return before publishing, or an unwinding panic in a test build) it removes the
+/// file, best effort: the name never looks like a finished backup (FR-043). A release build aborts
+/// on panic without running Drop, and a crash or kill does not run it either: there the next
+/// backup's D103-A sweep removes the stale partial.
+///
+/// Durability: these steps give process-crash ordering. Power-loss durability rests on the order
+/// `sync_all` on the partial, then the hard link, then the folder sync on POSIX, checked by
+/// review (WDP-7b 7b2c Revision 1, item 5).
 struct PartialFile<'a> {
     path: &'a Path,
     armed: bool,
@@ -210,6 +215,8 @@ fn write_verify_publish(
         file.write_all(chunk).map_err(|e| io_failed(e.kind()))?;
     }
     file.flush().map_err(|e| io_failed(e.kind()))?;
+    // An injected error here stands for a failed fsync (WDP-7b 7b2c Revision 1).
+    point("backup.partial.sync")?;
     file.sync_all().map_err(|e| io_failed(e.kind()))?;
     drop(file);
     point("backup.partial.written")?;

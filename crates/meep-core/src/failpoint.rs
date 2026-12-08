@@ -16,9 +16,15 @@ pub enum Action {
     Terminate,
     /// Return an I/O error of this kind (for example `StorageFull`, `PermissionDenied`).
     Error(io::ErrorKind),
+    /// `Terminate` on the N-th hit of the name only (N counts from 1); earlier and later hits pass.
+    /// Lets a crash test stop part-way through a loop, for example a torn write (WDP-7b 7b2c).
+    TerminateAt(u32),
+    /// `Error` on the N-th hit only.
+    ErrorAt(io::ErrorKind, u32),
 }
 
-/// Parse `name=action;name=action`; actions are `terminate`, `disk-full`, `permission-denied`.
+/// Parse `name=action;name=action`; actions are `terminate`, `disk-full`, `permission-denied`,
+/// each optionally followed by `@N` (N >= 1) to act on the N-th hit only.
 pub fn parse_spec(spec: &str) -> Result<Vec<(String, Action)>, String> {
     if spec.is_empty() {
         return Ok(Vec::new());
@@ -31,11 +37,23 @@ pub fn parse_spec(spec: &str) -> Result<Vec<(String, Action)>, String> {
             if name.is_empty() {
                 return Err(format!("failpoint entry {part:?} has no name"));
             }
-            let action = match action {
-                "terminate" => Action::Terminate,
-                "disk-full" => Action::Error(io::ErrorKind::StorageFull),
-                "permission-denied" => Action::Error(io::ErrorKind::PermissionDenied),
-                other => return Err(format!("unknown failpoint action {other:?}")),
+            let (kind, nth) = match action.split_once('@') {
+                None => (action, None),
+                Some((kind, n)) => match n.parse::<u32>() {
+                    Ok(n) if n >= 1 => (kind, Some(n)),
+                    _ => return Err(format!("failpoint entry {part:?} has a bad hit number")),
+                },
+            };
+            let action = match (kind, nth) {
+                ("terminate", None) => Action::Terminate,
+                ("terminate", Some(n)) => Action::TerminateAt(n),
+                ("disk-full", None) => Action::Error(io::ErrorKind::StorageFull),
+                ("disk-full", Some(n)) => Action::ErrorAt(io::ErrorKind::StorageFull, n),
+                ("permission-denied", None) => Action::Error(io::ErrorKind::PermissionDenied),
+                ("permission-denied", Some(n)) => {
+                    Action::ErrorAt(io::ErrorKind::PermissionDenied, n)
+                }
+                (other, _) => return Err(format!("unknown failpoint action {other:?}")),
             };
             Ok((name.to_string(), action))
         })
@@ -49,8 +67,9 @@ mod active {
     use std::io;
     use std::sync::{Mutex, OnceLock, PoisonError};
 
-    fn registry() -> &'static Mutex<HashMap<String, Action>> {
-        static REGISTRY: OnceLock<Mutex<HashMap<String, Action>>> = OnceLock::new();
+    /// Each armed name: its action and how many times it has been hit since it was set.
+    fn registry() -> &'static Mutex<HashMap<String, (Action, u32)>> {
+        static REGISTRY: OnceLock<Mutex<HashMap<String, (Action, u32)>>> = OnceLock::new();
         REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
@@ -59,7 +78,7 @@ mod active {
             .lock()
             // ERR-01: poison is ignored here only because this holds plain test data; storage never does this.
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_string(), action);
+            .insert(name.to_string(), (action, 0));
     }
 
     pub fn remove(name: &str) {
@@ -108,12 +127,24 @@ mod active {
     }
 
     pub fn hit(name: &str) -> io::Result<()> {
-        let action = registry()
-            .lock()
-            // ERR-01: poison is ignored here only because this holds plain test data; storage never does this.
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .copied();
+        let action = {
+            let mut registry = registry()
+                .lock()
+                // ERR-01: poison is ignored here only because this holds plain test data; storage never does this.
+                .unwrap_or_else(PoisonError::into_inner);
+            match registry.get_mut(name) {
+                None => None,
+                Some((action, hits)) => {
+                    *hits = hits.saturating_add(1);
+                    match *action {
+                        Action::TerminateAt(n) if *hits == n => Some(Action::Terminate),
+                        Action::ErrorAt(kind, n) if *hits == n => Some(Action::Error(kind)),
+                        Action::TerminateAt(_) | Action::ErrorAt(..) => None,
+                        other => Some(other),
+                    }
+                }
+            }
+        };
         match action {
             None => Ok(()),
             Some(Action::Error(kind)) => Err(io::Error::new(
@@ -121,6 +152,7 @@ mod active {
                 format!("injected failure at failpoint {name}"),
             )),
             Some(Action::Terminate) => std::process::exit(FAILPOINT_EXIT_CODE),
+            Some(Action::TerminateAt(_) | Action::ErrorAt(..)) => Ok(()),
         }
     }
 }
@@ -241,5 +273,35 @@ mod tests {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(FAILPOINT_EXIT_CODE));
+    }
+
+    /// WDP-7b 7b2c: `@N` acts on the N-th hit only; earlier and later hits pass.
+    #[test]
+    fn an_nth_hit_failpoint_acts_once_on_that_hit() {
+        set("test.nth", Action::ErrorAt(io::ErrorKind::StorageFull, 2));
+        assert!(hit("test.nth").is_ok());
+        assert_eq!(
+            hit("test.nth").unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert!(hit("test.nth").is_ok());
+        remove("test.nth");
+    }
+
+    #[test]
+    fn a_spec_string_parses_hit_numbers_and_refuses_bad_ones() {
+        assert_eq!(
+            parse_spec("a=terminate@2;b=disk-full@3").unwrap(),
+            vec![
+                ("a".to_string(), Action::TerminateAt(2)),
+                (
+                    "b".to_string(),
+                    Action::ErrorAt(io::ErrorKind::StorageFull, 3)
+                ),
+            ]
+        );
+        for bad in ["a=terminate@0", "a=terminate@x", "a=terminate@"] {
+            assert!(parse_spec(bad).is_err(), "{bad}");
+        }
     }
 }

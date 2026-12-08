@@ -29,6 +29,9 @@ tempfile = "3"
 serde_json = "1"
 serde_json_canonicalizer = "0.4.1"
 time = "0.3"
+# The backup writer, only for the crash-test child's `backup` command (owner decision D102-A):
+# reachable through the test-only `failpoints` feature, so a release build never has it.
+meep-backup = { path = "../meep-backup", version = "0.0.0", optional = true }
 
 # SQLCipher: vendored OpenSSL on Windows; bundled elsewhere, which uses the system OpenSSL on Linux
 # and Apple CommonCrypto on macOS (T038, PLAN-14; checked by tests/cipher_build.rs).
@@ -47,7 +50,9 @@ proptest = "1.12.0"
 plaintext-test-store = []
 in-memory-key-store = []
 # Crash hooks and the crash-test child process (PLAN-18, T031).
-failpoints = ["meep-core/failpoints"]
+# With it, the crash child can make a backup (D102-A): the writer, its failpoints, and the
+# synthetic sample fragments from meep-core's test fakes.
+failpoints = ["meep-core/failpoints", "dep:meep-backup", "meep-backup/failpoints", "meep-core/testing"]
 
 # The crash-test child process: built only with the test-only `failpoints` feature, so a release
 # build never contains it (FOUND-07, T031).

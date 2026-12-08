@@ -4,7 +4,10 @@
 //! Usage: `crash_child <create|open|hold|save> <absolute store dir> <key fill byte>`,
 //! `crash_child delete <absolute store dir> <key fill byte> <record id>`, or
 //! `crash_child apply <absolute store dir> <key fill byte> <record id to update> <record id to
-//! delete>`. Failpoints come from `MEEP_FAILPOINTS`. `crash_child.before` and `crash_child.after`
+//! delete>`, or `crash_child backup <absolute store dir> <key fill byte> <target dir> <as_of RFC
+//! 3339> [save]` (T086, D102-A): an owner backup of the two sample fragments into the target folder
+//! at a fixed `as_of`; with `save`, one record is saved after the snapshot and `saved` is printed
+//! as soon as that save returns, before the backup is written. Failpoints come from `MEEP_FAILPOINTS`. `crash_child.before` and `crash_child.after`
 //! wrap the operation; the store's own failpoints fire inside it. `hold` opens the store, writes
 //! `ready` on stdout and keeps it open until stdin closes (the two-process helper). `delete`, `save`
 //! and `apply` open the store under the data key of 32 fill bytes with the record store, where the
@@ -67,6 +70,16 @@ fn main() -> ExitCode {
             };
         }
         "save" => return exit(save(dir, fill)),
+        "backup" => {
+            let (Some(target), Some(as_of)) = (args.get(4), args.get(5)) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            let Ok(as_of) = meep_core::clock::parse_rfc3339(as_of) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            let with_save = args.get(6).is_some_and(|a| a == "save");
+            return backup(dir, fill, Path::new(target), as_of, with_save);
+        }
         "apply" => {
             let (Some(update), Some(delete)) = (id(4), id(5)) else {
                 return ExitCode::from(EXIT_USAGE);
@@ -126,6 +139,88 @@ fn save(dir: &Path, fill: u8) -> Result<(), Error> {
     records(dir, fill)?
         .save(NOTES, content, Provenance::Entered, Vec::new())
         .map(|_| ())
+}
+
+/// T086 (D102-A): an owner backup of the two sample fragments into `target` at a fixed `as_of`.
+/// It writes only inside `target`, which the test made (L11). Exit codes: OK; INJECTED for an
+/// injected I/O error (`BackupFailed { cause: Io }`); REFUSED for `BackupRecordsLeftOut`;
+/// STORE_ERROR for anything else. A `terminate` failpoint ends the process with its own code.
+fn backup(
+    dir: &Path,
+    fill: u8,
+    target: &Path,
+    as_of: time::OffsetDateTime,
+    with_save: bool,
+) -> ExitCode {
+    use meep_backup::write_backup;
+    use meep_core::errors::Cause;
+    use meep_core::testing::SampleFragment;
+    let clock = Arc::new(meep_core::clock::FixedClock::new(as_of));
+    let records = match sample_records(dir, fill, clock.clone()) {
+        Ok(records) => records,
+        Err(_) => return ExitCode::from(EXIT_STORE_ERROR),
+    };
+    let Ok(snapshot) = records.snapshot() else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    if with_save {
+        let saved = records.save(
+            SAMPLE_NOTES,
+            b"Synthetic record saved during the backup.".to_vec(),
+            Provenance::Entered,
+            Vec::new(),
+        );
+        if saved.is_err() {
+            return ExitCode::from(EXIT_STORE_ERROR);
+        }
+        let mut out = std::io::stdout();
+        if out
+            .write_all(b"saved\n")
+            .and_then(|()| out.flush())
+            .is_err()
+        {
+            return ExitCode::from(EXIT_STORE_ERROR);
+        }
+    }
+    let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
+    match write_backup(
+        &snapshot,
+        &[&notes, &tasks],
+        &records,
+        clock.as_ref(),
+        target,
+    ) {
+        Ok(_) => ExitCode::from(EXIT_OK),
+        Err(Error::BackupFailed {
+            cause: Cause::Io(_),
+        }) => ExitCode::from(EXIT_INJECTED),
+        Err(Error::BackupRecordsLeftOut { .. }) => ExitCode::from(EXIT_REFUSED),
+        Err(_) => ExitCode::from(EXIT_STORE_ERROR),
+    }
+}
+
+/// The sample fragments' note address and its task twin (meep-core's synthetic fragments).
+const SAMPLE_NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
+const SAMPLE_TASKS: &str = "Alpha.Meep.Sample.Tasks.Item";
+
+/// The record store with a snapshot source and the sample addresses registered, on `clock`.
+fn sample_records(
+    dir: &Path,
+    fill: u8,
+    clock: Arc<meep_core::clock::FixedClock>,
+) -> Result<Records, Error> {
+    let data_key = DataKey::from_bytes([fill; 32]);
+    let store = Store::open(dir, &data_key.db_key()?)?;
+    let records = Records::new(
+        store,
+        data_key.record_wrap_subkey()?,
+        clock,
+        Access::ReadWrite,
+    )?
+    .with_snapshot_source(dir, data_key.db_key()?);
+    records.register_address(Address::parse(SAMPLE_NOTES)?)?;
+    records.register_address(Address::parse(SAMPLE_TASKS)?)?;
+    Ok(records)
 }
 
 /// One batch: update `update`, delete `delete`, save a new record (T057).

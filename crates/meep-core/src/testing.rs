@@ -21,7 +21,7 @@ use crate::ports::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use time::{Duration, OffsetDateTime, Time, UtcOffset};
@@ -105,7 +105,8 @@ impl FakeStore {
         FakeSnapshot {
             as_of: self.clock.now(),
             state: guard.clone(),
-            left_out: 0,
+            left_out: BTreeSet::new(),
+            unreadable: BTreeSet::new(),
             // A record whose key alone was destroyed (`destroy_record_key`) keeps its row and loses
             // its key: the fake's model of D55-A. In id order, as the store gives them.
             key_destroyed: guard
@@ -465,15 +466,26 @@ impl KeyCustody for FakeStore {
 pub struct FakeSnapshot {
     as_of: OffsetDateTime,
     state: State,
-    left_out: u64,
+    /// Records this snapshot left out, as a real snapshot leaves out a row whose id or envelope
+    /// does not read (D51-C). Not listed; `left_out` is their number.
+    left_out: BTreeSet<RecordId>,
+    /// Listed records whose read fails, as for a damaged key or content.
+    unreadable: BTreeSet<RecordId>,
     key_destroyed: Vec<RecordId>,
 }
 
 impl FakeSnapshot {
-    /// Make the snapshot report `n` records it could not read, as a real store's snapshot does
-    /// for damaged rows (D51-C), so a writer's handling of a non-zero count can be tested (D145).
-    pub fn set_left_out(&mut self, n: u64) {
-        self.left_out = n;
+    /// Leave record `id` out, as a real snapshot does for a damaged row (D51-C): it is no longer
+    /// listed, it counts in `left_out`, and it is never a destroyed key. The partition holds by
+    /// construction: every record is either listed or left out (WDP-7b 7b2c Revision 1).
+    pub fn leave_out(&mut self, id: RecordId) {
+        self.left_out.insert(id);
+        self.key_destroyed.retain(|d| *d != id);
+    }
+
+    /// Make record `id` list but fail to read, as for a damaged key or content (D145-C).
+    pub fn set_unreadable(&mut self, id: RecordId) {
+        self.unreadable.insert(id);
     }
 }
 
@@ -487,13 +499,17 @@ impl Snapshot for FakeSnapshot {
             .records
             .values()
             .filter(|r| address_prefix.is_none_or(|p| r.envelope.address.has_prefix(p)))
+            .filter(|r| !self.left_out.contains(&r.envelope.id))
             .map(|r| r.envelope.clone())
             .collect()
     }
 
     fn read(&self, id: RecordId) -> Result<Record, Error> {
         let stored = self.state.records.get(&id).ok_or(Error::NotFound)?;
-        if !self.state.keys.contains_key(&id) {
+        if self.left_out.contains(&id)
+            || self.unreadable.contains(&id)
+            || !self.state.keys.contains_key(&id)
+        {
             return Err(Error::Unreadable { id });
         }
         Ok(Record {
@@ -520,9 +536,9 @@ impl Snapshot for FakeSnapshot {
         head
     }
 
-    /// Zero unless a test set a count with `set_left_out`.
+    /// How many records a test left out with `leave_out`.
     fn left_out(&self) -> u64 {
-        self.left_out
+        u64::try_from(self.left_out.len()).unwrap_or(u64::MAX)
     }
 
     fn key_destroyed(&self) -> &[RecordId] {
