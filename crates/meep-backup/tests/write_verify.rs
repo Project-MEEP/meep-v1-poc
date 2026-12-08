@@ -12,6 +12,7 @@ use meep_backup::verify::verify_file;
 use meep_backup::{BackupOutcome, write_backup};
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::{Cause, Error};
+use meep_core::fragment::Snapshot;
 use meep_core::messages::MessageId;
 use meep_core::ports::{BackupLedger, ChangeLog, KeyCustody, Provenance, RecordStore};
 use meep_core::testing::FakeStore;
@@ -275,7 +276,8 @@ fn a_snapshot_that_left_records_out_is_refused() {
     let (store, clock) = support::store(1);
     let (notes, tasks) = support::fragments();
     let mut snapshot = store.snapshot();
-    snapshot.set_left_out(1);
+    let id = snapshot.list(None)[0].id;
+    snapshot.leave_out(id);
     let result = write_backup(
         &snapshot,
         &[&notes, &tasks],
@@ -462,5 +464,47 @@ fn a_link_at_this_backups_partial_name_is_not_deleted_on_failure() {
     let result = backup(&store, clock.as_ref(), dir.path());
     assert!(matches!(result, Err(Error::BackupFailed { .. })));
     assert!(std::fs::symlink_metadata(&link).is_ok());
-    assert!(target.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"synthetic");
+}
+
+/// PL-81 N2: a dangling link at this backup's exact partial name is kept too, and the backup
+/// fails with the name taken.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_at_this_backups_partial_name_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(1);
+    let link = dir.path().join("meep-backup-20261122T080000Z.zip.partial");
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &link).unwrap();
+    let result = backup(&store, clock.as_ref(), dir.path());
+    assert_eq!(
+        result,
+        Err(Error::BackupFailed {
+            cause: Cause::Io(std::io::ErrorKind::AlreadyExists)
+        })
+    );
+    assert!(std::fs::symlink_metadata(&link).is_ok());
+}
+
+/// Partition N2: mixed damage counts each record once. One left out (1), one listed but unreadable
+/// (1), one whose key alone was destroyed (0, skipped by D147): the refusal names 2.
+#[test]
+fn mixed_damage_is_counted_once_per_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, clock) = support::store(3);
+    let (notes, tasks) = support::fragments();
+    let ids: Vec<_> = store.list(None).iter().map(|e| e.id).collect();
+    store.destroy_record_key(ids[2]).unwrap();
+    let mut snapshot = store.snapshot();
+    snapshot.leave_out(ids[0]);
+    snapshot.set_unreadable(ids[1]);
+    let result = write_backup(
+        &snapshot,
+        &[&notes, &tasks],
+        &store,
+        clock.as_ref(),
+        dir.path(),
+    );
+    assert_eq!(result, Err(Error::BackupRecordsLeftOut { count: 2 }));
+    assert!(names(dir.path()).is_empty());
 }

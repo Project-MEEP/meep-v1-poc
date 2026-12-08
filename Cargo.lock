@@ -1761,6 +1761,7 @@ dependencies = [
  "hmac",
  "keyring",
  "keyring-core",
+ "meep-backup",
  "meep-core",
  "proptest",
  "rand",

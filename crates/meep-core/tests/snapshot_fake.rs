@@ -32,14 +32,47 @@ fn a_fake_snapshot_leaves_nothing_out_by_default() {
     assert_eq!(snapshot.list(None).len(), 1);
 }
 
+/// A record a test leaves out is no longer listed and counts once, whatever is listed after
+/// (replaces the old `set_left_out` count test, WDP-7b 7b2c Revision 1).
 #[test]
-fn a_test_can_set_the_count_and_it_stays_the_same() {
-    let mut snapshot = store().snapshot();
-    snapshot.set_left_out(2);
-    assert_eq!(snapshot.left_out(), 2);
-    snapshot.list(None);
+fn a_test_can_leave_a_record_out_and_the_count_stays_the_same() {
+    let s = store();
+    let mut snapshot = s.snapshot();
+    let id = snapshot.list(None)[0].id;
+    snapshot.leave_out(id);
+    assert_eq!(snapshot.left_out(), 1);
+    assert!(snapshot.list(None).is_empty());
     snapshot.list(Some("Beta"));
-    assert_eq!(snapshot.left_out(), 2);
+    assert_eq!(snapshot.left_out(), 1);
+    assert_eq!(snapshot.read(id), Err(Error::Unreadable { id }));
+}
+
+/// Partition N3: the fake's rows partition exactly as a real snapshot's do. Every record is
+/// listed or left out, never both, and destroyed keys are a subset of the listed records,
+/// whatever a test leaves out, makes unreadable or destroys.
+#[test]
+fn the_fake_snapshot_partitions_its_rows() {
+    let s = store();
+    for text in ["b", "c", "d"] {
+        s.save(ADDR, text.as_bytes().to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+    }
+    let ids: Vec<_> = s.list(None).iter().map(|e| e.id).collect();
+    s.destroy_record_key(ids[2]).unwrap();
+    s.destroy_record_key(ids[3]).unwrap();
+    let mut snapshot = s.snapshot();
+    snapshot.leave_out(ids[0]);
+    snapshot.set_unreadable(ids[1]);
+    snapshot.leave_out(ids[3]);
+    let listed: Vec<_> = snapshot.list(None).iter().map(|e| e.id).collect();
+    assert_eq!(listed.len() as u64 + snapshot.left_out(), 4);
+    assert_eq!(snapshot.key_destroyed(), [ids[2]]);
+    assert!(
+        snapshot
+            .key_destroyed()
+            .iter()
+            .all(|id| listed.contains(id))
+    );
 }
 
 /// D147: the fake reports a record whose key alone was destroyed, and still reads it as
