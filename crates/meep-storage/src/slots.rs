@@ -259,8 +259,12 @@ pub(crate) fn replace(
     }
     std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))?;
     // The new name is flushed into the folder, so a power loss cannot bring back the old slot file
-    // after this returns (WDP-7c Revision 3, N1).
-    meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))
+    // (WDP-7c Revision 3, N1). The rewrap has happened once the rename returns, so a failed flush is not
+    // an error (review of #140, N4): if a power loss did bring the old slot back, its wrapping key no
+    // longer matches the keychain, and the next start asks for the recovery key, which rewraps again
+    // (D27-A). Reporting a failure for a rewrap that took effect would mislead the caller.
+    let _ = meep_durable::sync_dir(dir);
+    Ok(())
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data
@@ -441,6 +445,37 @@ mod tests {
         let last = flushes.last().expect("a flush after the rename");
         assert!(last.iter().any(|n| n == SLOTS_FILE), "{flushes:?}");
         assert!(!last.iter().any(|n| n == "store.keys.new"), "{flushes:?}");
+    }
+
+    /// Review of #140, N4 (break: the flush error returned): a rewrap that took effect is `Ok` even when
+    /// the folder flush fails, and the new slot is in place.
+    #[test]
+    fn a_rewrap_with_a_failed_flush_is_ok_and_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), &clock()).unwrap();
+        let store_id = store.header().unwrap().store_id;
+        drop(store);
+        let old = KeychainKey::from_bytes(rand::random());
+        let recovery = RecoveryKey::from_bytes(rand::random());
+        create(dir.path(), &store_id, &data_key, &old, &recovery, &clock()).unwrap();
+        let before = read(dir.path()).unwrap();
+        let new_bytes: [u8; 32] = rand::random();
+        meep_durable::probe::fail_next_sync(dir.path());
+        replace(
+            dir.path(),
+            &data_key,
+            Method::Keychain,
+            &new_bytes,
+            None,
+            &clock(),
+        )
+        .unwrap();
+        let after = read(dir.path()).unwrap();
+        assert_ne!(
+            after.slot(Method::Keychain).unwrap().wrap_nonce,
+            before.slot(Method::Keychain).unwrap().wrap_nonce
+        );
     }
 
     /// FR-055, FOUND-12: replacing a slot rewraps the data key only. The database file is byte for

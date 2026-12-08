@@ -94,9 +94,12 @@ pub fn write_backup(
     let file_name = final_name(as_of);
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(format!("{file_name}.partial"));
-    let (manifest, partial_kept) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
-    if partial_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
+    let (manifest, moved) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
+    if moved.source_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
         diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+    }
+    if !moved.flushed {
+        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
     }
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
@@ -185,14 +188,14 @@ impl Drop for PartialFile<'_> {
 }
 
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
-/// close; verify on a fresh open; publish by hard link. Returns the manifest and whether the
-/// partial could not be removed after publishing.
+/// close; verify on a fresh open; publish by `rename_no_replace`. Returns the manifest and what the publish
+/// reported: whether the partial name was kept, and whether every flush succeeded.
 fn write_verify_publish(
     bytes: &[u8],
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
-) -> Result<(crate::manifest::Manifest, bool), Error> {
+) -> Result<(crate::manifest::Manifest, meep_durable::Moved), Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
     if final_path.exists() {
@@ -224,7 +227,7 @@ fn write_verify_publish(
         })
         .map_err(|e| io_failed(e.kind()))?;
     owned.release();
-    Ok((manifest, moved.source_kept))
+    Ok((manifest, moved))
 }
 
 /// Remove `meep-backup-<8 digits>T<6 digits>Z.zip.partial` files in `target_dir`, and nothing

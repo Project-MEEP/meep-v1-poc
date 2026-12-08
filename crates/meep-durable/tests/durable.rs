@@ -164,6 +164,7 @@ fn only_an_unsupported_link_takes_the_fallback() {
         ErrorKind::AlreadyExists,
         ErrorKind::NotFound,
         ErrorKind::PermissionDenied,
+        ErrorKind::CrossesDevices,
         ErrorKind::Other,
     ] {
         assert!(!links_unsupported(&std::io::Error::from(kind)), "{kind:?}");
@@ -207,4 +208,82 @@ fn removing_a_missing_file_is_fine_and_a_folder_is_not_removed() {
     remove_if_present(&dir.path().join("missing")).unwrap();
     assert!(remove_if_present(dir.path()).is_err());
     assert!(dir.path().exists());
+}
+
+/// Review of #140, S1 (break: the old name removed though the new one was not flushed): when the target
+/// folder cannot be flushed, the old name is kept, so the file has a durable name at every point.
+#[cfg(feature = "probe")]
+#[test]
+fn a_failed_target_flush_keeps_the_old_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    fs::create_dir(&old).unwrap();
+    let from = dir.path().join("store.keys");
+    let to = old.join("store.keys");
+    fs::write(&from, b"synthetic").unwrap();
+    meep_durable::probe::fail_next_sync(&old);
+    let moved = rename_no_replace(&from, &to, NoLinks::Refuse).unwrap();
+    assert_eq!(
+        moved,
+        Moved {
+            linked: true,
+            source_kept: true,
+            flushed: false
+        }
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"synthetic");
+    assert_eq!(fs::read(&to).unwrap(), b"synthetic");
+}
+
+/// D158 option (a), review of #140 N2 (break: the fallback's own name check removed): where links are
+/// unsupported, `CheckThenRename` still never replaces an existing name.
+#[cfg(feature = "probe")]
+#[test]
+fn the_fallback_never_replaces_an_existing_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("from");
+    let to = dir.path().join("to");
+    fs::write(&from, b"new").unwrap();
+    fs::write(&to, b"earlier").unwrap();
+    meep_durable::probe::no_links_next();
+    assert_eq!(
+        rename_no_replace(&from, &to, NoLinks::CheckThenRename)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"new");
+    assert_eq!(fs::read(&to).unwrap(), b"earlier");
+}
+
+/// D158 option (a): where links are unsupported, `CheckThenRename` renames to a free name; `Refuse`
+/// changes nothing. A move across volumes (EXDEV) is an error that is not "unsupported", so it never takes
+/// the fallback (`only_an_unsupported_link_takes_the_fallback`); a real second volume is not tested here.
+#[cfg(feature = "probe")]
+#[test]
+fn the_fallback_renames_and_refuse_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("from");
+    let to = dir.path().join("to");
+    fs::write(&from, b"new").unwrap();
+    meep_durable::probe::no_links_next();
+    assert_eq!(
+        rename_no_replace(&from, &to, NoLinks::Refuse)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert!(from.exists() && !to.exists());
+    meep_durable::probe::no_links_next();
+    let moved = rename_no_replace(&from, &to, NoLinks::CheckThenRename).unwrap();
+    assert_eq!(
+        moved,
+        Moved {
+            linked: false,
+            source_kept: false,
+            flushed: true
+        }
+    );
+    assert!(!from.exists());
+    assert_eq!(fs::read(&to).unwrap(), b"new");
 }

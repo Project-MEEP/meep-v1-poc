@@ -36,6 +36,10 @@ pub fn compiled_test_features() -> Vec<&'static str> {
 /// platform allows. An error is returned, never swallowed: a folder that cannot be opened or
 /// flushed is not durable.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(feature = "probe")]
+    if probe::sync_should_fail(dir) {
+        return Err(io::Error::other("probe: injected folder-flush failure"));
+    }
     open_dir(dir)?.sync_all()?;
     #[cfg(feature = "probe")]
     probe::record(dir);
@@ -104,7 +108,8 @@ pub struct Moved {
 /// 4. flush `from`'s folder.
 ///
 /// The file has a durable name at every point (WDP-7c Revision 4, X3): without step 2, a power loss that kept
-/// the removal and lost the link would leave the file under neither name. A stop between steps 1 and 3 leaves
+/// the removal and lost the link would leave the file under neither name. So if step 2 fails, the old name is
+/// kept: the result says `source_kept` and not `flushed`, and steps 3 and 4 are not done (review of #140, S1). A stop between steps 1 and 3 leaves
 /// both names on one file, with equal content, which the caller resolves from what is on disk. One owner for
 /// this operation: the backup writer publishes with it, and restore moves files with it (review F35).
 pub fn rename_no_replace(from: &Path, to: &Path, no_links: NoLinks) -> io::Result<Moved> {
@@ -121,7 +126,7 @@ pub fn rename_no_replace_with(
     no_links: NoLinks,
     linked: impl FnOnce(),
 ) -> io::Result<Moved> {
-    match fs::hard_link(from, to) {
+    match hard_link(from, to) {
         Ok(()) => {}
         Err(e) if no_links == NoLinks::CheckThenRename && links_unsupported(&e) => {
             if fs::symlink_metadata(to).is_ok() {
@@ -139,6 +144,14 @@ pub fn rename_no_replace_with(
     }
     let target_flushed = sync_dir(parent(to)).is_ok();
     linked();
+    if !target_flushed {
+        // The new name may not be durable yet, so the old one must stay (review of #140, S1).
+        return Ok(Moved {
+            linked: true,
+            source_kept: true,
+            flushed: false,
+        });
+    }
     let source_kept = fs::remove_file(from).is_err() && fs::symlink_metadata(from).is_ok();
     let source_flushed = source_kept || sync_dir(parent(from)).is_ok();
     Ok(Moved {
@@ -146,6 +159,16 @@ pub fn rename_no_replace_with(
         source_kept,
         flushed: target_flushed && source_flushed,
     })
+}
+
+/// `std::fs::hard_link`, which the `probe` feature can make report "unsupported" once, to test the
+/// `CheckThenRename` path on a file system that has links.
+fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(feature = "probe")]
+    if probe::take_no_links() {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    fs::hard_link(from, to)
 }
 
 /// Whether a failed `hard_link` means this file system has no hard links, and nothing else:
@@ -222,6 +245,35 @@ pub mod probe {
 
     thread_local! {
         static FLUSHES: RefCell<Vec<Flush>> = const { RefCell::new(Vec::new()) };
+        static FAIL_SYNC: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Make the next flush of `dir` on this thread fail, once.
+    pub fn fail_next_sync(dir: &Path) {
+        FAIL_SYNC.with(|f| f.borrow_mut().push(dir.to_path_buf()));
+    }
+
+    /// Make the next hard link on this thread report "unsupported", once, as FAT or exFAT does.
+    pub fn no_links_next() {
+        NO_LINKS.with(|n| n.set(true));
+    }
+
+    pub(crate) fn sync_should_fail(dir: &Path) -> bool {
+        FAIL_SYNC.with(|f| {
+            let mut f = f.borrow_mut();
+            match f.iter().position(|d| d == dir) {
+                Some(i) => {
+                    f.remove(i);
+                    true
+                }
+                None => false,
+            }
+        })
+    }
+
+    pub(crate) fn take_no_links() -> bool {
+        NO_LINKS.with(|n| n.replace(false))
     }
 
     pub(crate) fn record(dir: &Path) {
