@@ -13,6 +13,7 @@ mod fragment;
 mod ledger;
 pub mod manifest;
 pub mod readme;
+pub mod restore_check;
 pub mod time_text;
 pub mod verify;
 pub mod writer;

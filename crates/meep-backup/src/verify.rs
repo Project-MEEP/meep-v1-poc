@@ -1,15 +1,38 @@
-//! Verifying a written owner backup by reading it back (spec 002 T091; FR-043, FOUND-06 item 3).
-//! The writer calls `verify_file` on the closed `.partial` file, opened again from disk, before
-//! the file gets its final name. Every failure is `BackupFailed`, never `BackupDamaged`: that one
-//! is for a restore (owner decision D91-B).
+//! Reading an owner backup back and checking it (spec 002 T091, T094, T097; FR-017, FR-039,
+//! FR-043, FOUND-06 item 3). One check, `check_archive`, serves two callers that report its
+//! faults differently:
+//! - the writer (`verify_file`, `verify_bytes`) calls every fault `BackupFailed`, because a file
+//!   it just wrote must be perfect;
+//! - a restore (`restore_check`) calls a broken archive `BackupDamaged` and a newer one
+//!   `BackupTooNew` (owner decision D91-B), and reports a fragment this Meep does not know as a
+//!   problem by name (FR-019) instead of failing.
 
-use crate::manifest::{Manifest, read_archive_manifest};
+use crate::manifest::{Manifest, check_fragment_versions, read_archive_manifest};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::BackupFragment;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use std::path::Path;
+
+/// What `check_archive` found wrong with an archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// The archive is damaged or incomplete: no readable manifest, a missing or unlisted entry, a
+    /// size or SHA-256 that does not match, an empty read-me, or data a fragment cannot count.
+    Damaged,
+    /// The format, or one of the fragments, has a greater major version (FR-039).
+    TooNew,
+}
+
+/// A checked archive: its manifest, each known fragment's data in manifest order, and the ids
+/// of fragments this Meep does not know (FR-019).
+pub(crate) struct Checked {
+    pub(crate) manifest: Manifest,
+    pub(crate) data: Vec<(String, Value)>,
+    pub(crate) unknown: Vec<String>,
+}
 
 /// Read the file at `path` from disk and verify it (`verify_bytes`).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
@@ -19,58 +42,93 @@ pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Man
     verify_bytes(&bytes, fragments)
 }
 
-/// Check an archive as the writer made it:
-/// - it opens as a zip, and its manifest reads (`read_archive_manifest`);
-/// - every entry the manifest lists is there, with the recorded size and SHA-256;
-/// - no entry is unlisted, except `manifest.json` itself;
-/// - each fragment's data, counted the fragment's own way, holds the manifest's record count;
-/// - `READ-ME-FIRST.txt` is there and not empty.
+/// Check an archive the writer made, as the writer must see it: any fault, an unknown fragment
+/// included, is `BackupFailed` (D91-B keeps `BackupDamaged` for a restore).
 pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
     let failed = || Error::BackupFailed { cause: Cause::None };
-    let manifest = read_archive_manifest(bytes).map_err(|_| failed())?;
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| failed())?;
+    let checked = check_archive(bytes, fragments).map_err(|_| failed())?;
+    if !checked.unknown.is_empty() {
+        return Err(failed());
+    }
+    Ok(checked.manifest)
+}
+
+/// The one archive check (T091, T097):
+/// - it opens as a zip, and its manifest reads (`read_archive_manifest`), with no newer format;
+/// - every entry the manifest lists is there, once, with the recorded size and SHA-256;
+/// - no entry is unlisted, except `manifest.json` itself;
+/// - `READ-ME-FIRST.txt` is there and not empty;
+/// - no known fragment has a newer major version (`check_fragment_versions`);
+/// - each known fragment's data reads as JSON and, counted the fragment's own way, holds the
+///   manifest's record count.
+///
+/// A fragment the manifest lists that no given fragment knows is returned in `unknown`, not a
+/// fault, so a restore can name it (FR-019).
+pub(crate) fn check_archive(
+    bytes: &[u8],
+    fragments: &[&dyn BackupFragment],
+) -> Result<Checked, Fault> {
+    let manifest = read_archive_manifest(bytes).map_err(|e| match e {
+        Error::BackupTooNew => Fault::TooNew,
+        _ => Fault::Damaged,
+    })?;
+    check_fragment_versions(&manifest, fragments).map_err(|e| match e {
+        Error::BackupTooNew => Fault::TooNew,
+        _ => Fault::Damaged,
+    })?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Fault::Damaged)?;
 
     let listed: BTreeSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     if listed.len() != manifest.files.len() {
-        return Err(failed());
+        return Err(Fault::Damaged);
     }
     for name in zip.file_names() {
-        let name = name.map_err(|_| failed())?;
+        let name = name.map_err(|_| Fault::Damaged)?;
         if name != "manifest.json" && !listed.contains(name.as_ref()) {
-            return Err(failed());
+            return Err(Fault::Damaged);
         }
     }
     for entry in &manifest.files {
-        let content = read_entry(&mut zip, &entry.path, entry.size).ok_or_else(failed)?;
+        let content = read_entry(&mut zip, &entry.path, entry.size).ok_or(Fault::Damaged)?;
         if u64::try_from(content.len()).ok() != Some(entry.size) || hex(&content) != entry.sha256 {
-            return Err(failed());
+            return Err(Fault::Damaged);
         }
         if entry.path == "READ-ME-FIRST.txt" && content.is_empty() {
-            return Err(failed());
+            return Err(Fault::Damaged);
         }
     }
     if !listed.contains("READ-ME-FIRST.txt") {
-        return Err(failed());
+        return Err(Fault::Damaged);
     }
+    let mut data = Vec::new();
+    let mut unknown = Vec::new();
     for feature in &manifest.features {
-        let fragment = fragments
+        let Some(fragment) = fragments
             .iter()
             .find(|f| f.fragment_id() == feature.fragment_id)
-            .ok_or_else(failed)?;
+        else {
+            unknown.push(feature.fragment_id.clone());
+            continue;
+        };
         let path = format!("data/{}.json", feature.fragment_id);
         let size = manifest
             .files
             .iter()
             .find(|f| f.path == path)
             .map(|f| f.size)
-            .ok_or_else(failed)?;
-        let content = read_entry(&mut zip, &path, size).ok_or_else(failed)?;
-        let data: serde_json::Value = serde_json::from_slice(&content).map_err(|_| failed())?;
-        if fragment.record_count(&data) != Some(feature.record_count) {
-            return Err(failed());
+            .ok_or(Fault::Damaged)?;
+        let content = read_entry(&mut zip, &path, size).ok_or(Fault::Damaged)?;
+        let value: Value = serde_json::from_slice(&content).map_err(|_| Fault::Damaged)?;
+        if fragment.record_count(&value) != Some(feature.record_count) {
+            return Err(Fault::Damaged);
         }
+        data.push((feature.fragment_id.clone(), value));
     }
-    Ok(manifest)
+    Ok(Checked {
+        manifest,
+        data,
+        unknown,
+    })
 }
 
 /// An entry's content, read up to one byte past `size`, so a longer entry shows as a mismatch
