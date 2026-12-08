@@ -34,7 +34,7 @@ fn ordinal(e: &Error) -> usize {
         Error::StoreKeyRejected => 11,
         Error::StoreMissing => 12,
         Error::StoreExists => 13,
-        Error::StoreFirstRunUnproven => 22,
+        Error::StoreFirstRunUnproven => 23,
         Error::StoreOpenFailed { .. } => 14,
         Error::TestBuildRefused => 15,
         Error::StoreTooNew => 16,
@@ -43,6 +43,7 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupBuildRefused => 19,
         Error::BackupFailed { .. } => 20,
         Error::BackupRecordsLeftOut { .. } => 21,
+        Error::BackupRecordsUnclaimed { .. } => 22,
     }
 }
 
@@ -100,6 +101,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
         Error::BackupFailed { .. } => "E-BACKUP-FAILED",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
+        Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
     }
 }
 
@@ -145,6 +147,7 @@ fn every_error() -> Vec<Error> {
             cause: Cause::Io(std::io::ErrorKind::StorageFull),
         },
         Error::BackupRecordsLeftOut { count: 2 },
+        Error::BackupRecordsUnclaimed { count: 1 },
     ]
 }
 
@@ -221,6 +224,7 @@ fn backup_failures_map_to_their_messages() {
         Error::BackupDamaged,
         Error::BackupBuildRefused,
         Error::BackupRecordsLeftOut { count: 2 },
+        Error::BackupRecordsUnclaimed { count: 1 },
     ] {
         assert_eq!(e.cause(), Cause::None);
     }
@@ -240,6 +244,12 @@ fn writing_a_backup_maps_its_two_failures_to_their_messages() {
     let m = left_out.message().unwrap();
     assert_eq!(m.id, MessageId::BackupRecordsUnreadableInterim);
     assert_eq!(m.args, vec![("count", "2".to_string())]);
+    // D152, DL27: records no fragment claimed are refused with the confirmed backup-failed text until
+    // their own text is confirmed (D162).
+    assert_eq!(
+        id_of(&Error::BackupRecordsUnclaimed { count: 1 }),
+        Some(MessageId::BackupFailed)
+    );
 }
 
 #[test]

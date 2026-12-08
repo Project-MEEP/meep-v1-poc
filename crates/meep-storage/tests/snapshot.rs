@@ -358,20 +358,22 @@ fn a_record_store_without_a_source_refuses_a_snapshot() {
     ));
 }
 
-/// D147 (as Executive Coordination reads it): a record whose key alone was destroyed (D55-A) is
-/// reported by `key_destroyed`, not counted in `left_out`; it still lists and still reads as
-/// `Unreadable`, as `ports.md` and `delete.rs` say.
+/// D152 B (owner: "A silent skip hides data loss and that is NOT ok"; break: `list_in` lists
+/// keyless rows again): a record whose key alone was destroyed (D55-A) is damage. It is left out and
+/// counted, so a backup refuses with it in the count (D145-C), and never reported as a destroyed key
+/// to be skipped. It still reads as `Unreadable`, as `ports.md` and `delete.rs` say. This replaces
+/// D147's skip on purpose.
 #[test]
-fn a_destroyed_key_is_reported_apart_from_left_out() {
+fn a_destroyed_key_is_damage_not_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let f = fixture(dir.path());
     let kept = save(&f.records, CONTENT);
     let destroyed = save(&f.records, CONTENT);
     f.records.destroy_record_key(destroyed.id).unwrap();
     let snapshot = f.records.snapshot().unwrap();
-    assert_eq!(snapshot.key_destroyed(), [destroyed.id]);
-    assert_eq!(snapshot.left_out(), 0);
-    assert_eq!(snapshot.list(None).len(), 2);
+    assert!(snapshot.key_destroyed().is_empty());
+    assert_eq!(snapshot.left_out(), 1);
+    assert_eq!(snapshot.list(None).len(), 1);
     assert_eq!(
         snapshot.read(destroyed.id),
         Err(Error::Unreadable { id: destroyed.id })
@@ -451,13 +453,15 @@ fn every_corruption_is_classified_once() {
             key_destroyed: 0,
             refusal_count: 1,
         },
+        // D152 B: a missing key row is damage, left out and counted, no longer a skipped "destroyed"
+        // key (D147).
         Case {
             name: "missing key row",
             damage: &[MISSING_KEY],
-            left_out: 0,
-            listed: 1,
-            key_destroyed: 1,
-            refusal_count: 0,
+            left_out: 1,
+            listed: 0,
+            key_destroyed: 0,
+            refusal_count: 1,
         },
         Case {
             name: "damaged key",

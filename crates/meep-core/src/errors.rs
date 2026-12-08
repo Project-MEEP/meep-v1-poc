@@ -104,6 +104,14 @@ pub enum Error {
     BackupRecordsLeftOut {
         count: u64,
     },
+    /// An owner backup was refused because the fragments together did not account for exactly the
+    /// records the snapshot lists: `count` records no fragment claimed (an address no fragment
+    /// owns, or a record a fragment left out), or claimed twice. No file is written; nothing is
+    /// skipped silently (owner decision D152; no-silent-skip audit, DL27). Shown with the
+    /// `backup-failed` text until its own text is confirmed (D162).
+    BackupRecordsUnclaimed {
+        count: u64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -157,6 +165,8 @@ impl Error {
                 vec![("count", count.to_string())],
             ),
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
+            // D162 pending: the confirmed backup-failed text, until this refusal has its own.
+            Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -208,6 +218,7 @@ impl Error {
             Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
             Error::BackupFailed { .. } => "E-BACKUP-FAILED",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
+            Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
         }
     }
 
@@ -236,7 +247,8 @@ impl Error {
             | Error::BackupDamaged
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
-            | Error::BackupRecordsLeftOut { .. } => None,
+            | Error::BackupRecordsLeftOut { .. }
+            | Error::BackupRecordsUnclaimed { .. } => None,
         }
     }
 
@@ -266,7 +278,8 @@ impl Error {
             | Error::BackupTooNew
             | Error::BackupDamaged
             | Error::BackupBuildRefused
-            | Error::BackupRecordsLeftOut { .. } => Cause::None,
+            | Error::BackupRecordsLeftOut { .. }
+            | Error::BackupRecordsUnclaimed { .. } => Cause::None,
         }
     }
 }
