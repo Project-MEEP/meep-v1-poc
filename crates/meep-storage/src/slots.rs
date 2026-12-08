@@ -136,7 +136,7 @@ pub fn create(
     };
     let bytes = encode(&slots)?;
     let path = dir.join(SLOTS_FILE);
-    let mut file = match owner_only_new_file().open(&path) {
+    let mut file = match meep_durable::create_owner_only(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::StoreExists),
         Err(e) => return Err(io_failed(&e)),
@@ -249,7 +249,7 @@ pub(crate) fn replace(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_failed(&e)),
     }
-    let written = owner_only_new_file().open(&staged).and_then(|mut file| {
+    let written = meep_durable::create_owner_only(&staged).and_then(|mut file| {
         file.write_all(&bytes)?;
         file.sync_all()
     });
@@ -257,21 +257,10 @@ pub(crate) fn replace(
         let _ = std::fs::remove_file(&staged);
         return Err(io_failed(&e));
     }
-    std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))
-}
-
-/// Options for a new key-slot file: it must not exist yet, and on Unix it is made with mode 0600, so
-/// only the owner can read it from its first byte (FR-003). Windows has no mode bits; there the file
-/// takes the protection of the store folder, as `store.db` does.
-fn owner_only_new_file() -> std::fs::OpenOptions {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options
+    std::fs::rename(&staged, &path).map_err(|e| io_failed(&e))?;
+    // The new name is flushed into the folder, so a power loss cannot bring back the old slot file
+    // after this returns (WDP-7c Revision 3, N1).
+    meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))
 }
 
 /// Seal the data key for one slot: XChaCha20-Poly1305, a fresh random nonce, and associated data

@@ -507,35 +507,29 @@ fn make_dir(dir: &Path) -> Result<(), Error> {
     builder.create(dir).map_err(|e| io_failed(&e))
 }
 
+/// Create the first-run marker, durably: its name is flushed into the folder before anything else
+/// is made, so a power loss cannot keep a new store and lose the marker (WDP-7c Revision 3, N1).
 fn write_marker(path: &Path) -> Result<(), Error> {
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| io_failed(&e))?;
-    file.sync_all().map_err(|e| io_failed(&e))
+    file.sync_all().map_err(|e| io_failed(&e))?;
+    match path.parent() {
+        Some(dir) => meep_durable::sync_dir(dir).map_err(|e| io_failed(&e)),
+        None => Ok(()),
+    }
 }
 
-/// Remove `path` and, where the platform allows it, make the removal durable before returning.
+/// Remove `path` and make the removal durable before returning, on every platform (WDP-7c
+/// Revision 3, N1: this was POSIX-only, and Windows skipped the flush).
 fn remove_durably(dir: &Path, path: &Path) -> Result<(), Error> {
-    remove_if_present(path)?;
-    #[cfg(unix)]
-    {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| io_failed(&e))?;
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
+    meep_durable::remove_durably(dir, path).map_err(|e| io_failed(&e))
 }
 
 fn remove_if_present(path: &Path) -> Result<(), Error> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_failed(&e)),
-    }
+    meep_durable::remove_if_present(path).map_err(|e| io_failed(&e))
 }
 
 /// Whether the database's log or shared-memory file is present in `dir`.

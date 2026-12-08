@@ -190,14 +190,7 @@ impl Store {
         }
         // The file is made here, owner-only from its first byte, so SQLite gives its `-wal` and
         // `-shm` files the same mode (1155 S2.2, FR-003). `create_new` is also the existence check.
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&path) {
+        match meep_durable::create_owner_only(&path) {
             Ok(file) => drop(file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(Error::StoreExists);

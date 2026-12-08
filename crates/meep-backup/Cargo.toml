@@ -16,6 +16,8 @@ failpoints = ["meep-core/failpoints"]
 
 [dependencies]
 meep-core = { path = "../meep-core", version = "0.0.0" }
+# Folder flushes and no-replace renames, one owner for both crates (WDP-7c Revision 3, N1).
+meep-durable = { path = "../meep-durable", version = "0.0.0" }
 serde = { version = "1", features = ["derive"] }
 zip = { version = "9.8.0", default-features = false, features = ["deflate"] }
 schemars = "1.2.3"

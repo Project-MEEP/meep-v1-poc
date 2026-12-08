@@ -25,25 +25,52 @@ static PROBE_MARKER: &str = "MEEP_TEST_FEATURE_DURABLE_PROBE";
 /// The test-only features of meep-durable compiled in, as `crate/feature`, for the start-up guard in
 /// meep-storage (FOUND-07 item 3, D13c; review F33). Empty in a product build.
 pub fn compiled_test_features() -> Vec<&'static str> {
-    // Stub until S2: reports nothing.
-    Vec::new()
+    if cfg!(feature = "probe") {
+        vec!["meep-durable/probe"]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Flush `dir`, so the names created, renamed or removed in it survive a power loss as far as the
 /// platform allows. An error is returned, never swallowed: a folder that cannot be opened or
 /// flushed is not durable.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    // Stub until S2: does nothing, as Windows did before.
-    let _ = dir;
+    open_dir(dir)?.sync_all()?;
+    #[cfg(feature = "probe")]
+    probe::record(dir);
     Ok(())
+}
+
+#[cfg(unix)]
+fn open_dir(dir: &Path) -> io::Result<fs::File> {
+    fs::File::open(dir)
+}
+
+#[cfg(windows)]
+fn open_dir(dir: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // winnt.h; `FlushFileBuffers` needs a handle with write access.
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    // winbase.h; without it, a folder cannot be opened at all.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | GENERIC_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_dir(_dir: &Path) -> io::Result<fs::File> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 /// Remove `path`, which must be in `dir`, if it is there, then flush `dir`. A file already gone
 /// is not an error; a folder that cannot be flushed is.
 pub fn remove_durably(dir: &Path, path: &Path) -> io::Result<()> {
-    // Stub until S2: removes, never flushes.
-    let _ = dir;
-    remove_if_present(path)
+    remove_if_present(path)?;
+    sync_dir(dir)
 }
 
 /// What `rename_no_replace` does where the file system has no hard links (FAT32 and exFAT, for example a
@@ -94,14 +121,30 @@ pub fn rename_no_replace_with(
     no_links: NoLinks,
     linked: impl FnOnce(),
 ) -> io::Result<Moved> {
-    // Stub until S2: replaces, as `std::fs::rename` does, and flushes nothing.
-    let _ = no_links;
-    fs::rename(from, to)?;
+    match fs::hard_link(from, to) {
+        Ok(()) => {}
+        Err(e) if no_links == NoLinks::CheckThenRename && links_unsupported(&e) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            fs::rename(from, to)?;
+            let flushed = sync_dir(parent(to)).is_ok() && sync_dir(parent(from)).is_ok();
+            return Ok(Moved {
+                linked: false,
+                source_kept: false,
+                flushed,
+            });
+        }
+        Err(e) => return Err(e),
+    }
+    let target_flushed = sync_dir(parent(to)).is_ok();
     linked();
+    let source_kept = fs::remove_file(from).is_err() && fs::symlink_metadata(from).is_ok();
+    let source_flushed = source_kept || sync_dir(parent(from)).is_ok();
     Ok(Moved {
         linked: true,
-        source_kept: false,
-        flushed: true,
+        source_kept,
+        flushed: target_flushed && source_flushed,
     })
 }
 
@@ -153,6 +196,14 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The folder a path's name lives in; a bare name lives in the current folder.
+fn parent(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
 /// Test-only: a record of every folder flush made on this thread, with the names the folder held
 /// at that moment, so a test can show a flush happened and what it made durable (WDP-7c
 /// Revision 3, N1). Behind the `probe` feature, which only dev-dependencies turn on, so a release
@@ -173,7 +224,6 @@ pub mod probe {
         static FLUSHES: RefCell<Vec<Flush>> = const { RefCell::new(Vec::new()) };
     }
 
-    #[allow(dead_code)] // called by `sync_dir` from S2
     pub(crate) fn record(dir: &Path) {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .map(|entries| {
