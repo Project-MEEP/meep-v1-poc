@@ -12,7 +12,7 @@ use meep_backup::restore_check::{
 };
 use meep_backup::verify::verify_bytes;
 use meep_core::errors::{Cause, Error};
-use meep_core::fragment::{BackupFragment, FormatVersion, Problem, Snapshot};
+use meep_core::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Snapshot};
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
 use meep_core::testing::SampleFragment;
@@ -56,6 +56,37 @@ impl BackupFragment for Strict {
     }
     fn apply(&self, data: &Value, store: &dyn RecordStore) -> Result<(), Error> {
         self.inner.apply(data, store)
+    }
+}
+
+/// A stand-in snapshot (WDP-7c N2): a fake snapshot whose log head is replaced by `head`, created
+/// directly in the test for a state that neither the fake nor the real store can reach.
+struct WithHead<'a> {
+    inner: &'a dyn Snapshot,
+    head: Option<LogHead>,
+}
+
+impl Snapshot for WithHead<'_> {
+    fn as_of(&self) -> time::OffsetDateTime {
+        self.inner.as_of()
+    }
+    fn list(&self, address_prefix: Option<&str>) -> Vec<meep_core::ports::Envelope> {
+        self.inner.list(address_prefix)
+    }
+    fn read(&self, id: meep_core::ids::RecordId) -> Result<meep_core::ports::Record, Error> {
+        self.inner.read(id)
+    }
+    fn account_id(&self) -> meep_core::ids::AccountId {
+        self.inner.account_id()
+    }
+    fn log_head(&self) -> Option<LogHead> {
+        self.head
+    }
+    fn left_out(&self) -> u64 {
+        self.inner.left_out()
+    }
+    fn key_destroyed(&self) -> &[meep_core::ids::RecordId] {
+        self.inner.key_destroyed()
     }
 }
 
@@ -253,21 +284,47 @@ fn empty_means_no_records_and_no_history_beyond_the_first_entry() {
 }
 
 /// T143 (break: left-out rows ignored): a store whose only record could not be read is not empty.
-/// The other two clauses are pinned to "empty" first, so only the left-out count can decide.
+/// The other two clauses are pinned to "empty" first, so only the left-out count can decide. A
+/// consistent store with a record saved has history beyond its first entry, so the head is pinned
+/// through a stand-in snapshot that reports a new store's genesis head (WDP-7c N2).
 #[test]
 fn a_store_with_a_record_left_out_is_not_empty() {
     let (store, _) = support::store(1);
-    let mut snapshot = store.snapshot();
-    let id = snapshot.list(None)[0].id;
-    snapshot.leave_out(id);
+    let mut inner = store.snapshot();
+    let id = inner.list(None)[0].id;
+    inner.leave_out(id);
+    let (new_store, _) = support::store(0);
+    let snapshot = WithHead {
+        inner: &inner,
+        head: new_store.snapshot().log_head(),
+    };
     assert!(snapshot.list(None).is_empty());
     assert_eq!(
         snapshot.log_head().map(|head| head.seq),
         Some(0),
-        "the fake's first save is seq 0, so the log head says empty"
+        "the stand-in reports the genesis head, so the log head says empty"
     );
     assert_eq!(snapshot.left_out(), 1);
     assert!(!store_is_empty(&snapshot));
+}
+
+/// WDP-7c N2, D152 (break: a missing head read as empty): a snapshot with no log head is a broken
+/// store, never an empty one, so the preview asks for "Replace everything". The stand-in has no
+/// records, none left out and no head, a state the fake, like the real store, cannot reach.
+#[test]
+fn a_store_with_no_log_head_is_not_empty() {
+    let (notes, tasks) = support::fragments();
+    let (store, _) = support::store(0);
+    let inner = store.snapshot();
+    let snapshot = WithHead {
+        inner: &inner,
+        head: None,
+    };
+    assert!(snapshot.list(None).is_empty());
+    assert_eq!(snapshot.left_out(), 0);
+    assert!(!store_is_empty(&snapshot));
+    let preview = restore_preview(&snapshot, &sample(), &[&notes, &tasks]).unwrap();
+    assert!(preview.needs_replace_everything);
 }
 
 /// FR-017 (break: unknown fragments listed first): problems follow manifest order whether the

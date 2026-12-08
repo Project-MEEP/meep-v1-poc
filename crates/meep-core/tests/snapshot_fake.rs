@@ -88,3 +88,11 @@ fn a_fake_snapshot_counts_a_destroyed_key_as_left_out() {
     assert_eq!(snapshot.left_out(), 1);
     assert_eq!(snapshot.read(id), Err(Error::Unreadable { id }));
 }
+
+/// N2, FOUND-10 (break: no genesis): a new store's snapshot has a head, the genesis at seq 0.
+/// A store with no head is a broken store, never an empty one.
+#[test]
+fn a_new_fake_snapshot_has_the_genesis_head() {
+    let s = FakeStore::new(Arc::new(FixedClock::new(datetime!(2026-12-07 14:00 UTC))));
+    assert_eq!(s.snapshot().log_head().map(|h| h.seq), Some(0));
+}

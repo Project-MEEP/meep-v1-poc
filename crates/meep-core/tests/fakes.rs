@@ -5,12 +5,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::address::Address;
+use meep_core::change_log::STORE_FORMAT_VERSION;
 use meep_core::clock::{Clock, FixedClock};
 use meep_core::detail::{DetailKey, DetailValue, PartRole};
 use meep_core::errors::{AddressReason, Error};
 use meep_core::ids::RecordId;
 use meep_core::ports::{
-    Change, ChangeLog, Envelope, Event, EventKind, FoundationLog, KeyCustody, Provenance,
+    Actor, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog, KeyCustody, Provenance,
     RecordStore,
 };
 use meep_core::testing::FakeStore;
@@ -72,7 +73,7 @@ fn a_bad_address_is_refused_and_nothing_is_stored() {
         }
     );
     assert!(s.list(None).is_empty());
-    assert_eq!(s.read_log(0..100).len(), 0);
+    assert_eq!(s.read_log(0..100).len(), 1);
 }
 
 #[test]
@@ -182,6 +183,32 @@ fn purpose_values_are_keyed_per_record_and_per_purpose() {
     );
 }
 
+/// N2 (WDP-7c; break: no genesis, or a genesis unlike the real store's): a new fake store's log is
+/// exactly the real store's genesis, `store_created` at seq 0 by the system with only the format
+/// version, so the first save is seq 1, as in the real store (BUILD-01).
+#[test]
+fn a_new_fake_store_starts_with_the_genesis_entry() {
+    let (s, clock) = store();
+    let log = s.read_log(0..100);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].seq, 0);
+    assert_eq!(
+        log[0].ts,
+        clock.now(),
+        "the clock's time at `FakeStore::new`"
+    );
+    assert_eq!(log[0].kind.as_str(), "store_created");
+    assert_eq!(log[0].actor, Actor::System);
+    assert_eq!(log[0].record_alias, None);
+    assert_eq!(
+        log[0].details,
+        [DetailValue::FormatVersion(STORE_FORMAT_VERSION)]
+    );
+    assert_eq!(s.verify(), Ok(1));
+    save(&s, b"x");
+    assert_eq!(s.read_log(0..100).last().unwrap().seq, 1);
+}
+
 #[test]
 fn the_log_is_append_only_and_holds_no_content() {
     let (s, _) = store();
@@ -193,15 +220,20 @@ fn the_log_is_append_only_and_holds_no_content() {
     let kinds: Vec<&str> = log.iter().map(|l| l.kind.as_str()).collect();
     assert_eq!(
         kinds,
-        ["record_created", "record_updated", "record_deleted"]
+        [
+            "store_created",
+            "record_created",
+            "record_updated",
+            "record_deleted"
+        ]
     );
-    assert_eq!(log.iter().map(|l| l.seq).collect::<Vec<_>>(), [0, 1, 2]);
-    assert_eq!(s.verify(), Ok(3));
+    assert_eq!(log.iter().map(|l| l.seq).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(s.verify(), Ok(4));
     assert!(!s.log_text().contains("never"));
     // Entries name the record by alias only, never by id.
-    let alias = log[0].record_alias.clone().unwrap();
+    let alias = log[1].record_alias.clone().unwrap();
     assert!(!s.log_text().contains(&e.id.to_string()));
-    assert_eq!(log[2].record_alias.as_deref(), Some(alias.as_str()));
+    assert_eq!(log[3].record_alias.as_deref(), Some(alias.as_str()));
 }
 
 #[test]
@@ -212,13 +244,13 @@ fn the_alias_and_the_update_entry_match_the_real_store() {
     let e = save(&s, b"x");
     s.update(e.id, e.updated_at, b"y".to_vec(), vec![]).unwrap();
     let log = s.read_log(0..100);
-    let alias = log[0].record_alias.clone().unwrap();
+    let alias = log[1].record_alias.clone().unwrap();
     assert!(
         meep_core::alias::Alias::from_stored(&alias).is_some(),
         "{alias}"
     );
-    assert_eq!(log[1].kind.as_str(), "record_updated");
-    assert_eq!(log[1].details, [DetailValue::Address(e.address.clone())]);
+    assert_eq!(log[2].kind.as_str(), "record_updated");
+    assert_eq!(log[2].details, [DetailValue::Address(e.address.clone())]);
 }
 
 #[test]
@@ -255,7 +287,15 @@ fn feature_events_land_with_the_record_change_in_the_given_order() {
         .iter()
         .map(|l| l.kind.as_str().to_string())
         .collect();
-    assert_eq!(kinds, ["record_created", "name_added", "name_noted"]);
+    assert_eq!(
+        kinds,
+        [
+            "store_created",
+            "record_created",
+            "name_added",
+            "name_noted"
+        ]
+    );
 }
 
 #[test]
