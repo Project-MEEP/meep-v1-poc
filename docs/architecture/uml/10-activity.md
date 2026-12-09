@@ -24,8 +24,6 @@ swimlane-beta TB
     investigate{ORC investigates: mismatch is a defect?}
     ready[Mark PR ready]
     resolve[Answer and resolve thread]
-    window{Outside 00:00 to 06:00 CT?}
-    wait[Wait until 06:00 CT]
     merge[Squash-merge at head SHA, no trailers]
     log[Record lessons as PL-NN]
     done([Merged])
@@ -66,9 +64,7 @@ swimlane-beta TB
   tree -->|yes| ready --> review
   review -->|yes, addendum prototyped and dry-run| fix
   fix --> ci
-  review -->|no| resolve --> audit --> go --> window
-  window -->|no| wait --> merge
-  window -->|yes| merge --> log --> done
+  review -->|no| resolve --> audit --> go --> merge --> log --> done
 ```
 
 **What to notice:** the flow starts with the TPM's wave design package, not with "draft X"; the ORC checks it for at most two rounds before the owner decides. After that, every loop back goes through the builder and then through CI again, so no change reaches the merge without a fresh `all-green`; and the owner's lane gates each stage: draft, prototype, build start and merge. The TPM's lane sits at the two gates the ORC does not judge alone: the order before the build starts (A5) and the build before the go (Part B audit, STD-02).
@@ -81,7 +77,6 @@ An update-only re-merge after the go (ENG-05 item 4) is left out; `11-state-mach
 - A tree mismatch is not automatically a defect. The ORC investigates first; for 4d2 the only difference was the D62-A status line recorded after the dry run, which was expected and accepted.
 - The owner's answers and a gate often come in one message, for example "D62-A, one PR, start 4d2".
 - `Answer and resolve thread` runs for every thread, before the merge go (CLAUDE.md rule 11).
-- `Wait until 06:00 CT` stands for a UML accept time event action. It is drawn as a plain action because `swimlane-beta` in Mermaid 12.3.0 fails to render a self-loop edge (checked 2026-12-05). ENG-04's incident exception (D5-A) is not drawn.
 
 ## What Mermaid loses
 
@@ -89,5 +84,4 @@ An update-only re-merge after the go (ENG-05 item 4) is left out; `11-state-mach
 |---|---|---|
 | Fork and join bars (parallel flows) | Not drawn | The workflow is drawn as sequential |
 | Object nodes (the directive file, the PR) | Named in action labels | Object flow edges |
-| Accept time event action (wait until 06:00) | Plain action `Wait until 06:00 CT` | The hourglass time event symbol |
 | Separate decision and merge nodes | Decision diamonds only | Merges are implied where arrows meet |
