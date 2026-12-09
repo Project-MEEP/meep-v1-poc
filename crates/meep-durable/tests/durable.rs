@@ -6,8 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_durable::{
-    Moved, NoLinks, create_owner_only, links_unsupported, remove_durably, remove_if_present,
-    rename_no_replace, sync_dir,
+    Moved, NoLinks, create_owner_only, links_unsupported, remove_durably, remove_empty_dir_durably,
+    remove_if_present, rename_no_replace, sync_dir,
 };
 use std::fs;
 use std::io::ErrorKind;
@@ -286,4 +286,50 @@ fn the_fallback_renames_and_refuse_changes_nothing() {
     );
     assert!(!from.exists());
     assert_eq!(fs::read(&to).unwrap(), b"new");
+}
+
+/// DUR-01 (break: a recursive removal): an empty folder is removed, and a folder that holds
+/// anything, at any depth, is refused and left exactly as it was. A folder already gone is fine.
+#[test]
+fn only_an_empty_folder_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    remove_empty_dir_durably(dir.path(), &empty).unwrap();
+    assert!(!empty.exists());
+    remove_empty_dir_durably(dir.path(), &empty).unwrap();
+
+    let full = dir.path().join("full");
+    fs::create_dir_all(full.join("inner")).unwrap();
+    fs::write(full.join("inner").join("kept"), b"synthetic").unwrap();
+    assert!(remove_empty_dir_durably(dir.path(), &full).is_err());
+    assert_eq!(
+        fs::read(full.join("inner").join("kept")).unwrap(),
+        b"synthetic"
+    );
+
+    let nested_empty = dir.path().join("nested");
+    fs::create_dir_all(nested_empty.join("inner")).unwrap();
+    assert!(
+        remove_empty_dir_durably(dir.path(), &nested_empty).is_err(),
+        "a folder holding an empty folder is not empty"
+    );
+    assert!(nested_empty.join("inner").is_dir());
+}
+
+/// DUR-01 (break: no flush after the removal): the removal is flushed in the parent folder, with
+/// the removed name gone from what the flush made durable.
+#[cfg(feature = "probe")]
+#[test]
+fn an_empty_folder_removal_is_flushed() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    fs::write(dir.path().join("other"), b"").unwrap();
+    meep_durable::probe::take();
+    remove_empty_dir_durably(dir.path(), &empty).unwrap();
+    assert_eq!(
+        meep_durable::probe::take_for(dir.path()),
+        [vec!["other".to_string()]]
+    );
 }
