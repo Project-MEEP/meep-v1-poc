@@ -206,14 +206,15 @@ fn the_owner_approved_backup_damaged_text_is_exact() {
     );
 }
 
-/// Owner-confirmed wording (D170: owner-text batch 2, item B3, option a; the streaming design, condition b):
-/// a backup that could not be read to the end. Exact; do not reword.
+/// Owner-confirmed wording (D170: owner-text batch 2, item B3, option a; the streaming design, condition b),
+/// with the sentence owner decision D185 adds for a backup another program saved again: a backup that could
+/// not be read to the end, or not as Meep wrote it. Exact; do not reword.
 #[test]
 fn the_owner_confirmed_backup_unreadable_text_is_exact() {
     let c = catalog();
     assert_eq!(
         c["restore-backup-unreadable"],
-        "Meep could not finish reading the backup file, so it did not restore it. Nothing was changed. Check that the drive holding the backup is still connected, then try again."
+        "Meep could not finish reading the backup file, so it did not restore it. Nothing was changed. Check that the drive holding the backup is still connected, then try again. If another program opened and saved the backup file again, restore the original backup file Meep wrote instead."
     );
 }
 

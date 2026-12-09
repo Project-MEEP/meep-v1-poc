@@ -114,7 +114,8 @@ pub enum Error {
     },
     /// A supplied backup could not be read to the end, for example because the drive holding it was
     /// removed: the source itself failed while the check read it, so nothing is restored and nothing read
-    /// from it is kept (owner decision D170, batch 2 B3 option a; the streaming design, condition b).
+    /// from it is kept (owner decision D170, batch 2 B3 option a; the streaming design, condition b). Also a
+    /// backup another program saved again, not in the shape Meep writes (owner decision D185).
     BackupUnreadable,
 }
 

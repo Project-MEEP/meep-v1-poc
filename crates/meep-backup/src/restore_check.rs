@@ -78,7 +78,7 @@ pub enum Checked {
 /// - a damaged or incomplete archive is `Err(BackupDamaged)` (D91-B);
 /// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039);
 /// - a source that fails while it is read, for example a removed drive, is `Err(BackupUnreadable)`
-///   (D170 B3 a);
+///   (D170 B3 a), and so is an archive another program saved again, not in the shape Meep writes (D185);
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
 /// - a fragment this Meep does not know is a problem named by its id (FR-019);
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
@@ -124,7 +124,7 @@ fn check_once(
         check_archive(source, fragments, &mut validated).map_err(|fault| match fault {
             Fault::Damaged => Error::BackupDamaged,
             Fault::TooNew => Error::BackupTooNew,
-            Fault::Unreadable(_) => Error::BackupUnreadable,
+            Fault::Unreadable(_) | Fault::Foreign => Error::BackupUnreadable,
         })?;
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).

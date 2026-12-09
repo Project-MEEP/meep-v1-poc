@@ -71,8 +71,18 @@ const END_SIGNATURE: [u8; 4] = *b"PK\x05\x06";
 /// The first four bytes of every central directory header (APPNOTE 4.3.12).
 const DIRECTORY_SIGNATURE: [u8; 4] = *b"PK\x01\x02";
 
+/// Why `open` refused a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Not a whole ZIP, or one over D168's entry limit: damaged or incomplete (D91-B).
+    Damaged,
+    /// A whole ZIP, but not in the shape Meep writes: another program saved it again, for example with a
+    /// comment, or as a split or a ZIP64 archive. Refused as not the original (owner decision D185).
+    Foreign,
+}
+
 /// Open `source`, `len` bytes long, as a ZIP, once its end record shows the central directory within D168's
-/// limit; `None` when it does not, or the ZIP reader refuses it.
+/// limit and in the shape Meep writes; otherwise say why not.
 ///
 /// D168 requires the count checked before the central directory is allocated. zip 9.9.0 sizes it from the end
 /// record it chooses (`zip_archive.rs` lines 346 to 363, `IndexMap::with_capacity`), and has no option to bound
@@ -85,44 +95,78 @@ const DIRECTORY_SIGNATURE: [u8; 4] = *b"PK\x01\x02";
 /// disk, the count within the limit, the directory ending where the record starts and beginning with a
 /// directory header. A ZIP64 record cannot arise: its markers need sizes or offsets of 4 GiB, past D168's
 /// length limit.
-pub(crate) fn open<'a>(mut source: Watched<'a>, len: u64, limits: &Limits) -> Option<Zip<'a>> {
-    let end_at = len.checked_sub(END_RECORD as u64)?;
+pub(crate) fn open<'a>(
+    mut source: Watched<'a>,
+    len: u64,
+    limits: &Limits,
+) -> Result<Zip<'a>, Refusal> {
+    let end_at = len.checked_sub(END_RECORD as u64).ok_or(Refusal::Damaged)?;
     let mut record = [0u8; END_RECORD];
-    source.seek(SeekFrom::Start(end_at)).ok()?;
-    source.read_exact(&mut record).ok()?;
+    read_at(&mut source, end_at, &mut record).ok_or(Refusal::Damaged)?;
+    if record[..4] != END_SIGNATURE {
+        return Err(commented_end(&mut source, len));
+    }
     let (start, count) = central_directory_at(&record, end_at, limits)?;
     if count > 0 {
         let mut signature = [0u8; 4];
-        source.seek(SeekFrom::Start(start)).ok()?;
-        source.read_exact(&mut signature).ok()?;
+        read_at(&mut source, start, &mut signature).ok_or(Refusal::Damaged)?;
         if signature != DIRECTORY_SIGNATURE {
-            return None;
+            return Err(Refusal::Damaged);
         }
     }
-    zip::ZipArchive::new(source).ok()
+    zip::ZipArchive::new(source).map_err(|_| Refusal::Damaged)
+}
+
+/// Fill `buf` from `at`; `None` when the file ends first or the read fails.
+fn read_at(source: &mut Watched<'_>, at: u64, buf: &mut [u8]) -> Option<()> {
+    source.seek(SeekFrom::Start(at)).ok()?;
+    source.read_exact(buf).ok()
+}
+
+/// A file whose last 22 bytes are not an end record: another program's ZIP when an end record followed by a
+/// comment runs exactly to the end of the file (APPNOTE 4.3.16; the comment is at most 65,535 bytes, so at most
+/// that window is read), and damage otherwise.
+fn commented_end(source: &mut Watched<'_>, len: u64) -> Refusal {
+    let window = len.min(END_RECORD as u64 + u64::from(u16::MAX));
+    let mut tail = vec![0u8; usize::try_from(window).unwrap_or(0)];
+    if read_at(source, len - window, &mut tail).is_none() {
+        return Refusal::Damaged;
+    }
+    let commented = (0..tail.len().saturating_sub(END_RECORD - 1)).any(|at| {
+        let comment = usize::from(u16::from_le_bytes([tail[at + 20], tail[at + 21]]));
+        tail[at..at + 4] == END_SIGNATURE && comment > 0 && at + END_RECORD + comment == tail.len()
+    });
+    if commented {
+        Refusal::Foreign
+    } else {
+        Refusal::Damaged
+    }
 }
 
 /// Where the central directory starts and how many entries it holds, from the end `record` read at `end_at`,
-/// when the record is the shape `open` requires.
+/// when the record is the shape `open` requires: damage when it is no end record or claims more than D168's
+/// entries, another program's ZIP when it is a whole record of another shape.
 pub(crate) fn central_directory_at(
     record: &[u8; END_RECORD],
     end_at: u64,
     limits: &Limits,
-) -> Option<(u64, u16)> {
+) -> Result<(u64, u16), Refusal> {
     let u16_at = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
     let u32_at = |at: usize| {
         u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]])
     };
     let (disk, directory_disk, on_disk, count) = (u16_at(4), u16_at(6), u16_at(8), u16_at(10));
     let (size, start, comment) = (u64::from(u32_at(12)), u64::from(u32_at(16)), u16_at(20));
-    let shaped = record[..4] == END_SIGNATURE
-        && disk == 0
-        && directory_disk == 0
-        && on_disk == count
-        && u64::from(count) <= limits.entries
-        && comment == 0
-        && start.checked_add(size) == Some(end_at);
-    shaped.then_some((start, count))
+    let whole = record[..4] == END_SIGNATURE && on_disk == count;
+    if !whole || u64::from(count) > limits.entries {
+        return Err(Refusal::Damaged);
+    }
+    let meeps =
+        disk == 0 && directory_disk == 0 && comment == 0 && start.checked_add(size) == Some(end_at);
+    if !meeps {
+        return Err(Refusal::Foreign);
+    }
+    Ok((start, count))
 }
 
 /// The manifest's bytes: within its limit, with the ZIP's own size for it equal to what is read. `None` when

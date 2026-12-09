@@ -13,10 +13,10 @@
 //! the manifest's, to a `FragmentVisitor`, which owns it from there: the check holds one fragment's
 //! parsed data at a time (accepted risk AR-01, revision 2).
 
-use crate::entry::{self, Drained, EntryReader, Limits, Zip};
+use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{Feature, FileEntry, Manifest, check_fragment_versions, read_zip_manifest};
-use crate::source::{ArchiveSource, Watch, Watched};
+use crate::source::{ArchiveSource, Watch, Watched, WholeFile};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
 use meep_core::ids::AccountId;
@@ -55,6 +55,9 @@ pub(crate) enum Fault {
     Damaged,
     /// The format, or one of the fragments, has a greater major version (FR-039).
     TooNew,
+    /// A whole archive, but not in the shape and order Meep writes: another program saved it again. A
+    /// restore names it with the unreadable outcome, whose text says to restore the original (D185).
+    Foreign,
     /// The source itself failed while it was read, for example a removed drive (D170 B3 a): nothing read
     /// from it is used. The kind is content-free, for the writer's `Cause`.
     Unreadable(io::ErrorKind),
@@ -126,7 +129,7 @@ fn verify_source(
         Fault::Unreadable(kind) => Error::BackupFailed {
             cause: Cause::Io(kind),
         },
-        Fault::Damaged | Fault::TooNew => failed(),
+        Fault::Damaged | Fault::TooNew | Fault::Foreign => failed(),
     })?;
     if checked
         .entries
@@ -200,7 +203,11 @@ fn check_watched(
     if len > limits.total.saturating_add(limits.envelope) {
         return Err(Fault::Damaged);
     }
-    let mut zip = entry::open(Watched::new(source, watch), len, limits).ok_or(Fault::Damaged)?;
+    let mut zip =
+        entry::open(Watched::new(source, watch), len, limits).map_err(|refusal| match refusal {
+            Refusal::Damaged => Fault::Damaged,
+            Refusal::Foreign => Fault::Foreign,
+        })?;
     let (manifest, manifest_read) = read_zip_manifest(&mut zip, limits).map_err(fault)?;
     check_fragment_versions(&manifest, fragments).map_err(fault)?;
     plan(&zip, &manifest, manifest_read.size, limits)?;
@@ -213,12 +220,11 @@ fn check_watched(
         limits,
         visitor,
     )?;
-    let file_sha256 = zip
-        .into_inner()
-        .file_sha256(len)
-        .ok()
-        .flatten()
-        .ok_or(Fault::Damaged)?;
+    let file_sha256 = match zip.into_inner().file_sha256(len) {
+        Ok(WholeFile::Sha256(sha256)) => sha256,
+        Ok(WholeFile::OutOfOrder) => return Err(Fault::Foreign),
+        Ok(WholeFile::WrongLength) | Err(_) => return Err(Fault::Damaged),
+    };
     let entries = entries(&manifest, fragments, &read.visited)?;
     let (store, warnings) = check_store_data(read.store, &manifest);
     Ok(Checked {
@@ -531,7 +537,7 @@ mod tests {
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
     use super::{Discard, Fault, check_archive_within, read_in_order};
     use crate::build_archive;
-    use crate::entry::{self, Limits, central_directory_at};
+    use crate::entry::{self, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
     use crate::manifest::{read_archive_manifest, read_zip_manifest};
     use crate::source::{Watch, Watched};
@@ -688,34 +694,36 @@ mod tests {
         assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
     }
 
-    /// D168, `entry::open` (one break per clause): the end record is read only in the shape Meep's writer
-    /// makes, which pins the ZIP reader to it; each field changed alone is refused.
+    /// D168 and D185, `entry::open` (one break per clause): the end record is read only in the shape Meep's
+    /// writer makes, which pins the ZIP reader to it; each field changed alone is refused, as damage when it is
+    /// no end record or claims too many entries, and as another program's ZIP when it is a whole record of
+    /// another shape.
     #[test]
     fn the_end_record_is_refused_unless_it_is_meeps_own_shape() {
         let (bytes, _) = archive();
         let end_at = bytes.len() - 22;
         let good: [u8; 22] = bytes[end_at..].try_into().unwrap();
         let at = end_at as u64;
-        assert!(central_directory_at(&good, at, &Limits::D159).is_some());
+        assert!(central_directory_at(&good, at, &Limits::D159).is_ok());
         let changed = |offset: usize, value: u8| {
             let mut record = good;
             record[offset] = value;
             record
         };
-        // The signature; the disk; the directory's disk; the count on this disk; the comment's length; the
-        // directory's size, so it no longer ends where the record starts.
+        // The signature and the count on this disk: damage. The disk, the directory's disk, the comment's
+        // length and the directory's size (so it no longer ends where the record starts): another shape.
         let cases = [
-            (3, 0x07),
-            (4, 1),
-            (6, 1),
-            (8, good[8] ^ 1),
-            (20, 1),
-            (12, good[12] ^ 1),
+            (3, 0x07, Refusal::Damaged),
+            (8, good[8] ^ 1, Refusal::Damaged),
+            (4, 1, Refusal::Foreign),
+            (6, 1, Refusal::Foreign),
+            (20, 1, Refusal::Foreign),
+            (12, good[12] ^ 1, Refusal::Foreign),
         ];
-        for (offset, value) in cases {
+        for (offset, value, refusal) in cases {
             assert_eq!(
                 central_directory_at(&changed(offset, value), at, &Limits::D159),
-                None,
+                Err(refusal),
                 "byte {offset}"
             );
         }
@@ -723,7 +731,11 @@ mod tests {
             entries: entries(&bytes) - 1,
             ..Limits::D159
         };
-        assert_eq!(central_directory_at(&good, at, &fewer), None, "the count");
+        assert_eq!(
+            central_directory_at(&good, at, &fewer),
+            Err(Refusal::Damaged),
+            "the count"
+        );
     }
 
     /// R6 as restated (break: the manifest's second read not compared with its first): the manifest, read once

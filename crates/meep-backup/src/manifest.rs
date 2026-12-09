@@ -133,7 +133,7 @@ pub fn read_archive_manifest(archive: &[u8]) -> Result<Manifest, Error> {
     let mut source = Cursor::new(archive);
     let len = u64::try_from(archive.len()).map_err(|_| Error::BackupDamaged)?;
     let mut zip = entry::open(Watched::new(&mut source, &watch), len, &Limits::D159)
-        .ok_or(Error::BackupDamaged)?;
+        .map_err(|_| Error::BackupDamaged)?;
     read_zip_manifest(&mut zip, &Limits::D159).map(|(manifest, _)| manifest)
 }
 

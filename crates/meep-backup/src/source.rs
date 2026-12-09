@@ -109,6 +109,18 @@ impl Watch {
     }
 }
 
+/// What the end of one read of a whole file shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WholeFile {
+    /// Its SHA-256, in `layout`'s hex form.
+    Sha256(String),
+    /// The read went back over bytes it had already hashed: the archive's directory lists its entries in
+    /// another order than the file holds them, as another program may write it (owner decision D185).
+    OutOfOrder,
+    /// The file is longer or shorter than its length said.
+    WrongLength,
+}
+
 /// A source, read through the watch: every failure is noted, and once the digest is on, every byte is
 /// hashed in file order.
 pub(crate) struct Watched<'a> {
@@ -153,8 +165,8 @@ impl<'a> Watched<'a> {
     }
 
     /// The SHA-256 of the whole file, `len` bytes, as `layout` writes it: the rest of the file is hashed
-    /// first. `None` when the read was out of file order, or the file is not exactly `len` bytes long.
-    pub(crate) fn file_sha256(mut self, len: u64) -> io::Result<Option<String>> {
+    /// first. Not taken when the read was out of file order, or the file is not exactly `len` bytes long.
+    pub(crate) fn file_sha256(mut self, len: u64) -> io::Result<WholeFile> {
         self.cover_to(len)?;
         let result = self.inner.seek(SeekFrom::Start(len));
         self.watch.note(result)?;
@@ -162,8 +174,14 @@ impl<'a> Watched<'a> {
         let result = self.inner.read(&mut past);
         let ends_at_len = self.watch.note(result)? == 0;
         let digest = self.watch.digest.take();
-        let whole = ends_at_len && !digest.out_of_order && digest.covered == len;
-        Ok(whole.then(|| layout::finish_hex(digest.sha)))
+        let whole = if digest.out_of_order {
+            WholeFile::OutOfOrder
+        } else if ends_at_len && digest.covered == len {
+            WholeFile::Sha256(layout::finish_hex(digest.sha))
+        } else {
+            WholeFile::WrongLength
+        };
+        Ok(whole)
     }
 }
 

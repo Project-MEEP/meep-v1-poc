@@ -12,6 +12,7 @@ mod support;
 use meep_backup::build_archive;
 use meep_backup::restore_check::{ArchiveSource, Checked, check_backup, restore_preview};
 use meep_core::errors::Error;
+use meep_core::messages::MessageId;
 use meep_core::testing::FakeStore;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -356,9 +357,35 @@ fn the_preview_records_the_whole_file_digest() {
     assert_eq!(preview_of(&mut file).unwrap().file_sha256, hex(&bytes));
 }
 
-/// R6 as restated (break: a read out of file order accepted): the check reads the archive once, in file
-/// order, so a central directory that lists its entries in another order, which would have the check read
-/// bytes it has already hashed, is refused.
+/// Owner decision D185: a backup another program saved again, not in the shape Meep writes, is refused with
+/// the named unreadable outcome, whose text tells the owner to restore the original file Meep wrote.
+fn refused_as_not_the_original(result: Result<Checked, Error>) {
+    assert_eq!(result, Err(Error::BackupUnreadable));
+    let message = Error::BackupUnreadable.message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreBackupUnreadable);
+}
+
+/// D185 (breaks: a comment after the end record read as damage; the end record's shape not checked): a Meep
+/// backup zipped again by another program, which adds an archive comment, every entry and SHA-256 as Meep
+/// wrote them, is refused as not the original, with the named outcome.
+#[test]
+fn a_backup_zipped_again_with_a_comment_is_refused_as_not_the_original() {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.set_comment("synthetic comment from another program")
+        .unwrap();
+    for (name, content) in support::entries(&sample()) {
+        zip.start_file(name.as_str(), SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&content).unwrap();
+    }
+    let rezipped = zip.finish().unwrap().into_inner();
+    refused_as_not_the_original(check(&rezipped));
+}
+
+/// R6 as restated and D185 (breaks: a read out of file order accepted; reordering read as damage): the check
+/// reads the archive once, in file order, so a central directory that lists its entries in another order,
+/// which would have the check read bytes it has already hashed, is refused as not the original, with the
+/// named outcome.
 #[test]
 fn entries_listed_out_of_file_order_are_refused() {
     let bytes = sample();
@@ -378,7 +405,7 @@ fn entries_listed_out_of_file_order_are_refused() {
     swapped.extend(records.concat());
     swapped.extend_from_slice(&bytes[end_at..]);
     assert_eq!(swapped.len(), bytes.len());
-    assert_eq!(check(&swapped), Err(Error::BackupDamaged));
+    refused_as_not_the_original(check(&swapped));
 }
 
 /// Streaming design, the end of the read (break: the file's end not checked): a source holding more bytes
