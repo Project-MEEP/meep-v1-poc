@@ -16,17 +16,18 @@ use meep_storage::restore::record::RecordRead;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The std adapter, except that each listing of `folder` plants a file in it just after it is read:
-/// something appearing between the action's check and its removal.
-struct PlantsAfterListing {
+/// The std adapter, except that each listing of `folder` runs `then` on it just after it is read:
+/// something happening to the folder between the action's check and its removal.
+struct AfterListing {
     folder: PathBuf,
+    then: fn(&Path),
 }
 
-impl RestoreFs for PlantsAfterListing {
+impl RestoreFs for AfterListing {
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
         let names = StdFs.list(dir)?;
         if dir == self.folder {
-            std::fs::write(self.folder.join("arrived.txt"), b"synthetic").unwrap();
+            (self.then)(&self.folder);
         }
         Ok(names)
     }
@@ -115,14 +116,38 @@ fn a_file_that_appears_after_observe_stops_the_removal() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("restore.old");
     std::fs::create_dir(&path).unwrap();
-    let racing = PlantsAfterListing {
+    // The test plants the file directly, as another program writing into the folder would.
+    let racing = AfterListing {
         folder: path.clone(),
+        then: |folder| std::fs::write(folder.join("arrived.txt"), b"synthetic").unwrap(),
     };
     assert!(remove_empty_leftover_with(&racing, temp.path(), RestoreFolder::Old).is_err());
     assert_eq!(
         std::fs::read(path.join("arrived.txt")).unwrap(),
         b"synthetic"
     );
+}
+
+/// Known issue DUR-01: the folder is removed through meep-durable's `remove_empty_dir_durably`, for
+/// which a folder already gone is not an error. A leftover folder that is gone by the time the
+/// action removes it (here the test removes it directly, as a person deleting it by hand would)
+/// leaves the action successful, as one gone before the check does, not a "could not be saved"
+/// failure.
+#[test]
+fn a_leftover_folder_gone_before_its_removal_is_not_an_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("restore.staging");
+    // Created directly: the folder an earlier restore left.
+    std::fs::create_dir(&path).unwrap();
+    let vanishing = AfterListing {
+        folder: path.clone(),
+        then: |folder| std::fs::remove_dir(folder).unwrap(),
+    };
+    assert_eq!(
+        remove_empty_leftover_with(&vanishing, temp.path(), RestoreFolder::Staging),
+        Ok(())
+    );
+    assert!(!path.exists());
 }
 
 #[cfg(feature = "in-memory-key-store")]

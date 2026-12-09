@@ -50,7 +50,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
     // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
     // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
-    // 5, Proposed).
+    // 5; D170 B9, B10).
     assert_eq!(MessageId::ALL.len(), 52);
 }
 
@@ -226,9 +226,12 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
     );
 }
 
-/// Owner-confirmed wording (D167, 2026-12-08: B2 to B4, B6, B10 of the batch), for the start-up
-/// refusals of an interrupted restore (WDP-7c Revision 5; 7c2b1). B2's text keeps its meaning under
-/// its new ID, `restore-record-unreadable` (the record replaced the plan). Exact; do not reword.
+/// Owner-confirmed wording for the start-up refusals of an interrupted restore and the leftover
+/// restore folder (WDP-7c Revision 5; 7c2b1). D167 (2026-12-08, batch 1 B2, B3, B6, B10) confirmed
+/// four texts; D170 (2026-12-08, batch 2) confirmed their IDs (C1 to C3), the stranded text naming
+/// its folder (B11, amending batch 1 B4), and the two leftover-folder texts (B9, B10). B2's text
+/// keeps its meaning under its new ID, `restore-record-unreadable` (the record replaced the plan).
+/// Exact; do not reword.
 #[test]
 fn the_owner_confirmed_restore_start_texts_are_exact() {
     let c = catalog();
@@ -242,7 +245,7 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     );
     assert_eq!(
         c["restore-old-stranded"],
-        "Meep found your earlier data set aside by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it. Follow the recovery guide to put it back."
+        "Meep found your earlier data set aside in the folder { $folder } by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it. Follow the recovery guide to put it back."
     );
     assert_eq!(
         c["restore-other-computer"],
@@ -251,5 +254,13 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     assert_eq!(
         c["restore-plan-too-new"],
         "A restore was started by a newer version of Meep. Nothing was changed. Update Meep to finish it."
+    );
+    assert_eq!(
+        c["restore-leftover-folder"],
+        "Meep found a folder named { $folder } left by an earlier restore, so it has not started a new store beside it. Nothing was changed. If the folder is empty, choose \"Remove the empty leftover restore folder\", then open Meep again."
+    );
+    assert_eq!(
+        c["restore-leftover-not-empty"],
+        "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide."
     );
 }
