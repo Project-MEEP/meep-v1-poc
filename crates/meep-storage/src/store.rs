@@ -9,7 +9,7 @@ use crate::records;
 use crate::sql;
 use data_encoding::HEXLOWER;
 use meep_core::clock::{Clock, to_rfc3339};
-use meep_core::errors::{Cause, Error};
+use meep_core::errors::{Cause, Error, OpenStep};
 use meep_core::ids::{AccountId, StoreId};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fmt;
@@ -281,7 +281,7 @@ impl Store {
         #[cfg(test)]
         trace("read-write-open");
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&path, flags).map_err(|e| open_failed(&e))?;
+        let conn = connect(&path, flags)?;
         start(&conn, key).map_err(|e| match e {
             Start::NotADatabase(_) => Error::StoreKeyRejected,
             Start::Failed(c) => Error::StoreOpenFailed { cause: c },
@@ -329,7 +329,7 @@ fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
 /// A read-only connection with the key proven, the header present and the format readable.
 fn read_only_connection(path: &Path, key: Option<&DbKey>) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags).map_err(|e| open_failed(&e))?;
+    let conn = connect(path, flags)?;
     prove(&conn, key).map_err(|e| match e {
         Start::NotADatabase(_) => Error::StoreKeyRejected,
         Start::Failed(c) => Error::StoreOpenFailed { cause: c },
@@ -375,14 +375,22 @@ enum Start {
 /// the first read, the remaining pragmas and the read-back.
 fn start(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     prove(conn, key)?;
-    let failed = |e: rusqlite::Error| Start::Failed(sqlite_cause(&e));
-    sql::execute_batch(conn, "PRAGMA journal_mode = WAL;").map_err(failed)?;
-    sql::execute_batch(conn, "PRAGMA synchronous = FULL;").map_err(failed)?;
-    sql::execute_batch(conn, "PRAGMA secure_delete = ON;").map_err(failed)?;
-    sql::execute_batch(conn, "PRAGMA foreign_keys = ON;").map_err(failed)?;
-    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
-        .map_err(failed)?;
-    let in_effect = read_settings(conn).map_err(failed)?;
+    run(OpenStep::JournalMode, || {
+        sql::execute_batch(conn, "PRAGMA journal_mode = WAL;")
+    })?;
+    run(OpenStep::Synchronous, || {
+        sql::execute_batch(conn, "PRAGMA synchronous = FULL;")
+    })?;
+    run(OpenStep::SecureDelete, || {
+        sql::execute_batch(conn, "PRAGMA secure_delete = ON;")
+    })?;
+    run(OpenStep::ForeignKeys, || {
+        sql::execute_batch(conn, "PRAGMA foreign_keys = ON;")
+    })?;
+    run(OpenStep::BusyTimeout, || {
+        conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
+    })?;
+    let in_effect = run(OpenStep::ReadSettings, || read_settings(conn))?;
     if in_effect != expected_settings() {
         return Err(Start::Failed(Cause::None));
     }
@@ -393,36 +401,43 @@ fn start(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
 /// the compatibility setting and the first read, which is where SQLCipher finds out whether the
 /// key fits the file. It changes nothing on disk, so it also runs on a read-only connection.
 fn prove(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
-    let failed = |e: rusqlite::Error| Start::Failed(sqlite_cause(&e));
     // SQLCipher writes a log line to standard error when a key is rejected; nothing may be written
     // outside the typed log API (LOG-01), so its log level is the first statement (1155 S4.1).
     #[cfg(test)]
     trace("cipher-log-level");
-    sql::execute_batch(conn, "PRAGMA cipher_log_level = NONE;").map_err(failed)?;
+    run(OpenStep::CipherLogLevel, || {
+        sql::execute_batch(conn, "PRAGMA cipher_log_level = NONE;")
+    })?;
     // SQLCipher's memory wipe is a process-wide switch that only turns on. It is set before the key
     // statement so that every allocation made for that statement is wiped when it is freed.
     #[cfg(test)]
     trace("memory-security");
-    sql::execute_batch(conn, "PRAGMA cipher_memory_security = ON;").map_err(failed)?;
+    run(OpenStep::MemorySecurity, || {
+        sql::execute_batch(conn, "PRAGMA cipher_memory_security = ON;")
+    })?;
     if let Some(key) = key {
         #[cfg(test)]
         trace("key");
-        apply_key(conn, key).map_err(failed)?;
+        run(OpenStep::Key, || apply_key(conn, key))?;
     }
     #[cfg(test)]
     trace("cipher-compatibility");
-    sql::execute_batch(conn, "PRAGMA cipher_compatibility = 4;").map_err(failed)?;
+    run(OpenStep::CipherCompatibility, || {
+        sql::execute_batch(conn, "PRAGMA cipher_compatibility = 4;")
+    })?;
     // The first read: this is where SQLCipher finds out whether the key fits the file.
     #[cfg(test)]
     trace("first-read");
-    sql::query_row(conn, "SELECT count(*) FROM sqlite_master", [], |r| {
-        r.get::<_, i64>(0)
+    step(OpenStep::FirstRead, || {
+        sql::query_row(conn, "SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
     })
     .map_err(|e| {
         if is_not_a_database(&e) {
             Start::NotADatabase(sqlite_cause(&e))
         } else {
-            failed(e)
+            Start::Failed(cause_at(OpenStep::FirstRead, &e))
         }
     })?;
     Ok(())
@@ -507,23 +522,28 @@ fn write_header(
 ) -> Result<(), Error> {
     let now = clock.now();
     let created_at = to_rfc3339(now).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
-    let tx = conn.transaction().map_err(|e| open_failed(&e))?;
-    sql::execute_batch(&tx, CREATE_STORE_HEADER).map_err(|e| open_failed(&e))?;
-    sql::execute(
-        &tx,
-        INSERT_STORE_HEADER,
-        params![
-            store_id.to_string(),
-            account_id.to_string(),
-            FORMAT_VERSION,
-            created_at
-        ],
-    )
-    .map_err(|e| open_failed(&e))?;
-    log_store::create(&tx).map_err(during_create)?;
-    records::create(&tx).map_err(during_create)?;
-    log_store::append(&tx, log_store::genesis(now, FORMAT_VERSION)).map_err(during_create)?;
-    tx.commit().map_err(|e| open_failed(&e))
+    let tx = create_step(OpenStep::HeaderBegin, || conn.transaction())?;
+    create_step(OpenStep::HeaderTable, || {
+        sql::execute_batch(&tx, CREATE_STORE_HEADER)
+    })?;
+    create_step(OpenStep::HeaderRow, || {
+        sql::execute(
+            &tx,
+            INSERT_STORE_HEADER,
+            params![
+                store_id.to_string(),
+                account_id.to_string(),
+                FORMAT_VERSION,
+                created_at
+            ],
+        )
+    })?;
+    store_step(OpenStep::ChangeLog, || log_store::create(&tx))?;
+    store_step(OpenStep::RecordTables, || records::create(&tx))?;
+    store_step(OpenStep::Genesis, || {
+        log_store::append(&tx, log_store::genesis(now, FORMAT_VERSION))
+    })?;
+    create_step(OpenStep::HeaderCommit, || tx.commit())
 }
 
 /// A store failure while the store is being created is reported as a failed create.
@@ -552,12 +572,78 @@ fn initialize(
     ids: (StoreId, AccountId),
 ) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let mut conn = Connection::open_with_flags(path, flags).map_err(|e| open_failed(&e))?;
+    let mut conn = connect(path, flags)?;
     start(&conn, key).map_err(|e| match e {
         Start::NotADatabase(c) | Start::Failed(c) => Error::StoreOpenFailed { cause: c },
     })?;
     write_header(&mut conn, clock, ids)?;
     Ok(conn)
+}
+
+/// Open a connection to the store file: the sequence's first step.
+fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
+    create_step(OpenStep::Connect, || {
+        Connection::open_with_flags(path, flags)
+    })
+}
+
+/// Run one step of the opening or creating sequence. A test build can make a chosen step fail with
+/// SQLITE_ERROR (`fail_at`), so each step's name is proven by a test; no other build has that seam.
+fn step<T>(at: OpenStep, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    // Outside tests the step is named only by the caller's error mapping.
+    #[cfg(not(test))]
+    let _ = at;
+    #[cfg(test)]
+    if fail_at::get() == Some(at) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            None,
+        ));
+    }
+    f()
+}
+
+/// A step of `start` or `prove`: its failure names the step (STORE-CREATE-01).
+fn run<T>(at: OpenStep, f: impl FnOnce() -> rusqlite::Result<T>) -> Result<T, Start> {
+    step(at, f).map_err(|e| Start::Failed(cause_at(at, &e)))
+}
+
+/// A step of the connection or the header: a failed open or create that names the step.
+fn create_step<T>(at: OpenStep, f: impl FnOnce() -> rusqlite::Result<T>) -> Result<T, Error> {
+    step(at, f).map_err(|e| Error::StoreOpenFailed {
+        cause: cause_at(at, &e),
+    })
+}
+
+/// A header step done by another module, which reports a store failure: reported as a failed
+/// create that names the step.
+fn store_step<T>(at: OpenStep, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    #[cfg(test)]
+    let result = if fail_at::get() == Some(at) {
+        Err(Error::StoreFailed {
+            cause: Cause::Sqlite(1),
+        })
+    } else {
+        f()
+    };
+    #[cfg(not(test))]
+    let result = f();
+    result.map_err(|e| match during_create(e) {
+        Error::StoreOpenFailed {
+            cause: Cause::Sqlite(code),
+        } => Error::StoreOpenFailed {
+            cause: Cause::SqliteAt { step: at, code },
+        },
+        other => other,
+    })
+}
+
+/// A SQLite failure at `at`, as the content-free cause the diagnostic log gets (STORE-CREATE-01).
+fn cause_at(at: OpenStep, e: &rusqlite::Error) -> Cause {
+    match sqlite_cause(e) {
+        Cause::Sqlite(code) => Cause::SqliteAt { step: at, code },
+        other => other,
+    }
 }
 
 fn exists(path: &Path) -> Result<bool, Error> {
@@ -601,6 +687,25 @@ static PLAINTEXT_TEST_STORE_MARKER: &str = "MEEP_TEST_FEATURE_PLAINTEXT_STORE";
 #[cfg(test)]
 thread_local! {
     static TRACE: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// Test-only seam: the step of the opening sequence that fails next on this thread (STORE-CREATE-01).
+#[cfg(test)]
+pub(crate) mod fail_at {
+    use meep_core::errors::OpenStep;
+    use std::cell::Cell;
+
+    thread_local! {
+        static AT: Cell<Option<OpenStep>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn set(step: Option<OpenStep>) {
+        AT.with(|a| a.set(step));
+    }
+
+    pub(crate) fn get() -> Option<OpenStep> {
+        AT.with(Cell::get)
+    }
 }
 
 #[cfg(test)]
@@ -667,6 +772,73 @@ mod tests {
             drop(Store::open_plaintext(dir.path()).unwrap());
             assert_eq!(take_trace(), proven_then_opened(&plain), "open_plaintext");
         }
+    }
+
+    /// The step's injected failure, cleared again even if the call panics.
+    fn failing_at<T>(step: OpenStep, f: impl FnOnce() -> T) -> T {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                fail_at::set(None);
+            }
+        }
+        let _clear = Clear;
+        fail_at::set(Some(step));
+        f()
+    }
+
+    /// STORE-CREATE-01 (the desk's ruling, 2026-12-09; break ST1): a SQLite failure while a store is
+    /// created names the step it came from, so a failure seen once can be traced. Diagnostic only:
+    /// the error is still `StoreOpenFailed`, and the create removes what it made.
+    #[test]
+    fn a_failed_create_names_the_step_that_failed() {
+        let key = DbKey::from_bytes([0x11; 32]);
+        for step in OpenStep::ALL {
+            let dir = tempfile::tempdir().unwrap();
+            let result = failing_at(step, || Store::create(dir.path(), &key, &clock()));
+            match result {
+                Err(e) => assert_eq!(
+                    e,
+                    Error::StoreOpenFailed {
+                        cause: Cause::SqliteAt { step, code: 1 }
+                    },
+                    "{step:?}"
+                ),
+                Ok(_) => panic!("{step:?}: the create did not fail"),
+            }
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                0,
+                "{step:?}: the create left a file"
+            );
+        }
+    }
+
+    /// STORE-CREATE-01 (break ST2): an open that fails after the key is proven names its step too,
+    /// and a key that does not fit is still the key's refusal, not a failed step.
+    #[test]
+    fn a_failed_open_names_the_step_that_failed() {
+        let key = DbKey::from_bytes([0x11; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::create(dir.path(), &key, &clock()).unwrap());
+        for step in [OpenStep::Synchronous, OpenStep::FirstRead] {
+            let result = failing_at(step, || Store::open(dir.path(), &key));
+            match result {
+                Err(e) => assert_eq!(
+                    e,
+                    Error::StoreOpenFailed {
+                        cause: Cause::SqliteAt { step, code: 1 }
+                    },
+                    "{step:?}"
+                ),
+                Ok(_) => panic!("{step:?}: the open did not fail"),
+            }
+        }
+        let wrong = DbKey::from_bytes([0x22; 32]);
+        assert!(matches!(
+            Store::open(dir.path(), &wrong),
+            Err(Error::StoreKeyRejected)
+        ));
     }
 }
 

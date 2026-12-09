@@ -50,6 +50,68 @@ pub enum Cause {
     Io(std::io::ErrorKind),
     /// The extended result code of a SQLite failure.
     Sqlite(i32),
+    /// The extended result code of a SQLite failure while a store was opened or created, with the
+    /// step it came from (known issue STORE-CREATE-01). Diagnostic only: it changes no outcome.
+    SqliteAt {
+        step: OpenStep,
+        code: i32,
+    },
+}
+
+/// The steps of a store's opening and creating sequence, in order, named for the diagnostic log
+/// (known issue STORE-CREATE-01; the desk's ruling of 2026-12-09). No step changes what the owner
+/// sees; the name only says where a SQLite failure came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenStep {
+    /// Opening the database connection.
+    Connect,
+    CipherLogLevel,
+    MemorySecurity,
+    /// Applying the store key (keyed stores only).
+    Key,
+    CipherCompatibility,
+    /// The first read, where SQLCipher finds out whether the key fits.
+    FirstRead,
+    JournalMode,
+    Synchronous,
+    SecureDelete,
+    ForeignKeys,
+    BusyTimeout,
+    /// Reading the settings back.
+    ReadSettings,
+    /// Creating only: beginning the header transaction.
+    HeaderBegin,
+    HeaderTable,
+    HeaderRow,
+    ChangeLog,
+    RecordTables,
+    Genesis,
+    HeaderCommit,
+}
+
+impl OpenStep {
+    /// Every step a keyed create runs, in order.
+    pub const ALL: [OpenStep; 19] = [
+        OpenStep::Connect,
+        OpenStep::CipherLogLevel,
+        OpenStep::MemorySecurity,
+        OpenStep::Key,
+        OpenStep::CipherCompatibility,
+        OpenStep::FirstRead,
+        OpenStep::JournalMode,
+        OpenStep::Synchronous,
+        OpenStep::SecureDelete,
+        OpenStep::ForeignKeys,
+        OpenStep::BusyTimeout,
+        OpenStep::ReadSettings,
+        OpenStep::HeaderBegin,
+        OpenStep::HeaderTable,
+        OpenStep::HeaderRow,
+        OpenStep::ChangeLog,
+        OpenStep::RecordTables,
+        OpenStep::Genesis,
+        OpenStep::HeaderCommit,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

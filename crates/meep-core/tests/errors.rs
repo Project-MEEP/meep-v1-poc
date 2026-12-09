@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::detail::DetailKey;
-use meep_core::errors::{AddressReason, Cause, Error, RestoreFolder};
+use meep_core::errors::{AddressReason, Cause, Error, OpenStep, RestoreFolder};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
 use std::collections::BTreeSet;
@@ -272,6 +272,22 @@ fn store_open_failures_map_to_their_messages() {
     };
     assert_eq!(id_of(&failed), Some(MessageId::StoreUnreadable));
     assert_eq!(failed.cause(), Cause::Sqlite(14));
+    // STORE-CREATE-01: the step a store's open or create failed at is diagnostic only; the owner's
+    // message is the same.
+    let at_step = Error::StoreOpenFailed {
+        cause: Cause::SqliteAt {
+            step: OpenStep::HeaderRow,
+            code: 1,
+        },
+    };
+    assert_eq!(id_of(&at_step), Some(MessageId::StoreUnreadable));
+    assert_eq!(
+        at_step.cause(),
+        Cause::SqliteAt {
+            step: OpenStep::HeaderRow,
+            code: 1
+        }
+    );
     // T051, owner decision D24: a store made by a newer Meep has its own message.
     assert_eq!(
         id_of(&Error::StoreTooNew),
