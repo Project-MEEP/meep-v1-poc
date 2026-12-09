@@ -42,14 +42,16 @@ Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data
 
 A restore reads `data/store.json` only after checking it against Meep's own store data, not against the archive's `schema/store.schema.json`, which is input, never the authority. A failure is a named problem in the restore's problem list, under `store`, before the fragments' problems; it refuses the restore whole and nothing is written (FR-017). An archive that is unreadable, or whose `data/store.json` is listed but missing or does not match its size and SHA-256, stays `restore-backup-damaged` (D91-B). The writer's own verification runs the same checks, and any problem or warning fails it, so Meep never writes a backup it would refuse.
 
-| Rule | Check | Kind | Location | Text (**Proposed, interim**: for the owner's next text batch, after D167) |
+| Rule | Check | Kind | Location | Text (**Confirmed (D170)**: the owner's text batch 2, items A1 to A6, A6 option (a)) |
 |---|---|---|---|---|
-| `STORE-01` | `data/store.json` is listed in the manifest | Problem | `data/store.json` | "This backup is missing its store information." |
-| `STORE-02` | It is a JSON object holding `account_id` and `format_version` as text | Problem | `data/store.json` | "This backup's store information is not in the form Meep expects." |
-| `STORE-03` | `account_id` is an account ID | Problem | `account_id` | "This backup's account ID is not valid." |
-| `STORE-04` | `account_id` is the manifest's | Problem | `account_id` | "This backup's store information names a different account than the rest of the backup." |
-| `STORE-05` | `format_version` reads and is the manifest's | Problem | `format_version` | "This backup's store information names a different format than the rest of the backup." |
-| `STORE-06` | No other member: members this Meep does not know, which a newer version may have written, are never ignored silently (D152, XDL11) | **Warning**: the restore is not refused and still needs the typed confirmation | the member names, sorted, separated by ", " | "This backup holds information this version of Meep can't restore: {members}" |
+| `STOREVAL-01` | `data/store.json` is listed in the manifest | Problem | `data/store.json` | "This backup is missing its store information." |
+| `STOREVAL-02` | It is a JSON object holding `account_id` and `format_version` as text | Problem | `data/store.json` | "This backup's store information is not in the form Meep expects." |
+| `STOREVAL-03` | `account_id` is an account ID | Problem | `account_id` | "This backup's account ID is not valid." |
+| `STOREVAL-04` | `account_id` is the manifest's | Problem | `account_id` | "This backup's store information names a different account than the rest of the backup." |
+| `STOREVAL-05` | `format_version` reads and is the manifest's | Problem | `format_version` | "This backup's store information names a different format than the rest of the backup." |
+| `STOREVAL-06` | No other member: members this Meep does not know, which a newer version may have written, are never ignored silently (D152, XDL11) | **Warning**: the restore is not refused and still needs the typed confirmation | the member names, sorted, separated by ", " | "This backup holds information this version of Meep can't restore: { $members }. If you continue, that information is left out. To keep it, update Meep first." |
+
+In `STOREVAL-06`'s text, `{ $members }` is its location: the member names, never their values.
 
 The manifest keeps FR-039's tolerance of members it does not know: it describes the archive, not the owner's data. The id `store` is the store data's, never a fragment's: a manifest that lists a fragment `store` has it reported as unknown (`RESTORE-FRAGMENT-UNKNOWN`, WDP-7c N3), and `data/store.json` is never read as a fragment's data.
 

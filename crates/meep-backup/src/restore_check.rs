@@ -226,7 +226,7 @@ pub struct Preview {
     /// How the backup's history compares with the live store's (T159); `None` when the check
     /// refused the backup, which is never compared (7c2a Q2).
     pub history: Option<History>,
-    /// What the backup holds that this Meep cannot restore, each a named warning (`STORE-06`,
+    /// What the backup holds that this Meep cannot restore, each a named warning (`STOREVAL-06`,
     /// WDP-7c N1f). They do not refuse the restore, which still needs the typed confirmation; empty
     /// when there are none.
     pub warnings: Vec<Problem>,
@@ -277,9 +277,14 @@ impl ArchiveSource for Cursor<Vec<u8>> {
 }
 
 /// The whole source from its start: exactly its length, the read stopping one byte past it. A source
-/// that cannot be read, or reads longer or shorter than its length, is `BackupDamaged` (D91-B).
+/// that cannot be read, or reads longer or shorter than its length, is `BackupDamaged` (D91-B). The
+/// whole source is held in memory, so a length over D159's archive total is refused before a byte is
+/// read, as the check refuses entries over that total (`BackupDamaged`; 7c2a prototype ruling).
 fn read_whole(source: &mut dyn ArchiveSource) -> Result<Vec<u8>, Error> {
     let len = source.byte_len().map_err(|_| Error::BackupDamaged)?;
+    if len > crate::entry::Limits::D159.total {
+        return Err(Error::BackupDamaged);
+    }
     source
         .seek(SeekFrom::Start(0))
         .map_err(|_| Error::BackupDamaged)?;

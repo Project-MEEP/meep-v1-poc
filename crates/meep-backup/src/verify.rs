@@ -28,15 +28,16 @@ const STORE_DATA_PATH: &str = "data/store.json";
 /// The members `data/store.json` holds in this format (`StoreData`).
 const STORE_MEMBERS: [&str; 2] = ["account_id", "format_version"];
 
-/// The rules for `data/store.json` (WDP-7c N1; directive 7c2a Q1). Their texts are Proposed, for
-/// the owner's next text batch (D167), and are in contracts/backup-archive-format.md.
-const STORE_MISSING: &str = "STORE-01";
-const STORE_SHAPE: &str = "STORE-02";
-const STORE_ACCOUNT_MALFORMED: &str = "STORE-03";
-const STORE_ACCOUNT_OTHER: &str = "STORE-04";
-const STORE_FORMAT_OTHER: &str = "STORE-05";
+/// The rules for `data/store.json` (WDP-7c N1; directive 7c2a Q1), named as NAMING.md names
+/// validation rules (`<DOMAIN>VAL-NN`). Their texts are the owner's, Confirmed (D170), and are in
+/// contracts/backup-archive-format.md.
+const STORE_MISSING: &str = "STOREVAL-01";
+const STORE_SHAPE: &str = "STOREVAL-02";
+const STORE_ACCOUNT_MALFORMED: &str = "STOREVAL-03";
+const STORE_ACCOUNT_OTHER: &str = "STOREVAL-04";
+const STORE_FORMAT_OTHER: &str = "STOREVAL-05";
 /// A warning, not a refusal: members this Meep does not know (N1f; D152, XDL11).
-const STORE_UNKNOWN_MEMBERS: &str = "STORE-06";
+const STORE_UNKNOWN_MEMBERS: &str = "STOREVAL-06";
 
 /// `data/store.json`, read and checked (WDP-7c N1, DL21).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +70,9 @@ pub(crate) struct Checked {
     pub(crate) manifest: Manifest,
     pub(crate) entries: Vec<Entry>,
     /// `data/store.json` when it passes N1a to N1e, otherwise every problem found in it
-    /// (`STORE-01` to `STORE-05`), which a restore lists (FR-017).
+    /// (`STOREVAL-01` to `STOREVAL-05`), which a restore lists (FR-017).
     pub(crate) store: Result<StoreData, Vec<Problem>>,
-    /// The store data's members this Meep does not know, as one named warning (`STORE-06`, N1f);
+    /// The store data's members this Meep does not know, as one named warning (`STOREVAL-06`, N1f);
     /// empty when there are none.
     pub(crate) warnings: Vec<Problem>,
 }
@@ -236,12 +237,12 @@ pub(crate) fn check_archive_within(
 
 /// WDP-7c N1 (DL21): `data/store.json`, `None` when the manifest does not list it, checked against
 /// Meep's own `StoreData` (the archive's schema is input, never the authority) and the manifest:
-/// - N1a, `STORE-01`: it is listed (an entry listed but missing is already damage);
-/// - N1b, `STORE-02`: it reads as a JSON object holding `account_id` and `format_version` as text;
-/// - N1c, `STORE-03`: `account_id` is an account id;
-/// - N1d, `STORE-04`: it is the manifest's account;
-/// - N1e, `STORE-05`: `format_version` reads and is the manifest's;
-/// - N1f, `STORE-06`: any other member is a warning naming them all, never dropped silently (D152,
+/// - N1a, `STOREVAL-01`: it is listed (an entry listed but missing is already damage);
+/// - N1b, `STOREVAL-02`: it reads as a JSON object holding `account_id` and `format_version` as text;
+/// - N1c, `STOREVAL-03`: `account_id` is an account id;
+/// - N1d, `STOREVAL-04`: it is the manifest's account;
+/// - N1e, `STOREVAL-05`: `format_version` reads and is the manifest's;
+/// - N1f, `STOREVAL-06`: any other member is a warning naming them all, never dropped silently (D152,
 ///   XDL11). Unlike the manifest's (FR-039), these members may hold owner data.
 fn check_store_data(
     content: Option<&[u8]>,
