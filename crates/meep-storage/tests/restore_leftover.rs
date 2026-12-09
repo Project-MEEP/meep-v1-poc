@@ -42,6 +42,9 @@ impl RestoreFs for ScriptedFs {
     fn sha256(&self, path: &Path) -> io::Result<[u8; 32]> {
         StdFs.sha256(path)
     }
+    fn len(&self, path: &Path) -> io::Result<u64> {
+        StdFs.len(path)
+    }
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         StdFs.write_new(path, bytes)
     }

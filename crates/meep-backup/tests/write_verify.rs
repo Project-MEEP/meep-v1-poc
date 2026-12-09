@@ -590,6 +590,9 @@ impl meep_core::fragment::BackupFragment for Twice {
     fn validate(&self, data: &serde_json::Value) -> Vec<meep_core::fragment::Problem> {
         self.0.validate(data)
     }
+    fn unknown_members(&self, data: &serde_json::Value) -> Vec<meep_core::fragment::Problem> {
+        self.0.unknown_members(data)
+    }
     fn apply(
         &self,
         data: &serde_json::Value,

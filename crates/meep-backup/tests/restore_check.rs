@@ -60,6 +60,9 @@ impl BackupFragment for Strict {
             })
             .collect()
     }
+    fn unknown_members(&self, data: &Value) -> Vec<Problem> {
+        self.inner.unknown_members(data)
+    }
     fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
         self.inner.apply(data, sink)
     }
@@ -99,6 +102,9 @@ impl BackupFragment for Counted {
     fn validate(&self, data: &Value) -> Vec<Problem> {
         self.validated.set(self.validated.get() + 1);
         self.inner.validate(data)
+    }
+    fn unknown_members(&self, data: &Value) -> Vec<Problem> {
+        self.inner.unknown_members(data)
     }
     fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
         self.inner.apply(data, sink)
@@ -883,6 +889,71 @@ fn store_data_with_unknown_members_is_a_named_warning() {
             location: "alpha_member, zeta_member".to_string(),
         }]
     );
+}
+
+/// XDL11's second half (EXE review of R7; break XW1: the preview drops a fragment's warnings): members
+/// of a known fragment's data this Meep does not read are a named warning in the preview, after the
+/// store data's, and never refuse it: the restore still needs the typed confirmation.
+#[test]
+fn a_fragments_unknown_members_are_a_preview_warning() {
+    let base = sample();
+    let mut data = support::json(&base, "data/sample-notes.json");
+    data["records"][0]["mood"] = Value::from("synthetic");
+    let bytes = rewrite_entry(
+        &base,
+        "data/sample-notes.json",
+        &serde_json::to_vec(&data).unwrap(),
+    );
+    let (empty, _) = support::store(0);
+    let warned = preview(&empty, &bytes);
+    assert_eq!(warned.checked, Checked::Ready);
+    assert_eq!(
+        warned.warnings,
+        vec![Problem {
+            rule_id: "SAMPLE-07".to_string(),
+            location: "records[0].mood".to_string(),
+        }]
+    );
+}
+
+/// N11, D168 (break PIN1: the pin's head taken from the backup, not the live store): a ready preview
+/// pins what prepare must find again: the file's SHA-256 (the preview's own `file_sha256`), the live
+/// store's head seq, the backup's account, and the known fragments' data size, D168's estimate. A
+/// refused backup is pinned to nothing.
+#[test]
+fn the_preview_pins_the_file_the_live_head_and_the_account() {
+    use sha2::{Digest, Sha256};
+    let bytes = sample();
+    let (live, _) = support::store(3);
+    let found = preview(&live, &bytes);
+    let pin = found.pin.expect("a ready backup is pinned");
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    assert_eq!(pin.archive_sha256, digest);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(found.file_sha256, hex);
+    assert_eq!(pin.head_seq, live.snapshot().log_head().map(|h| h.seq));
+    assert_eq!(pin.head_seq, Some(3));
+    let manifest = support::json(&bytes, "manifest.json");
+    assert_eq!(
+        pin.account_id.to_string(),
+        manifest["account_id"].as_str().unwrap()
+    );
+    let data_sizes: u64 = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            let path = f["path"].as_str().unwrap();
+            path == "data/sample-notes.json" || path == "data/sample-tasks.json"
+        })
+        .map(|f| f["size"].as_u64().unwrap())
+        .sum();
+    assert_eq!(pin.known_data_bytes, data_sizes);
+    assert!(data_sizes > 0);
+
+    let refused = preview(&live, &with_store_data(&bytes, b"[]"));
+    assert!(matches!(refused.checked, Checked::Refused(_)));
+    assert_eq!(refused.pin, None);
 }
 
 /// N1, D91-B (break: the writer's verify skips the store data): a file the writer made must be
