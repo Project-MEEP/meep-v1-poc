@@ -50,6 +50,7 @@ messages! {
     RestoreRefused => "restore-refused",
     RestoreVersionTooNew => "restore-version-too-new",
     RestoreBackupDamaged => "restore-backup-damaged",
+    RestoreBackupUnreadable => "restore-backup-unreadable",
     RestoreRescueWarning => "restore-rescue-warning",
     RestoreNewRecoveryKey => "restore-new-recovery-key",
     AddressInvalidSegments => "address-invalid-segments",

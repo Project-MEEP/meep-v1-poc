@@ -1,21 +1,28 @@
 //! Reading an owner backup back and checking it (spec 002 T091, T094, T097; FR-017, FR-039,
-//! FR-043, FOUND-06 item 3). One check, `check_archive`, serves two callers that report its
-//! faults differently:
+//! FR-043, FOUND-06 item 3; the streaming design). One check, `check_archive`, serves two callers
+//! that report its faults differently:
 //! - the writer (`verify_file`, `verify_bytes`) calls every fault `BackupFailed`, because a file
 //!   it just wrote must be perfect;
-//! - a restore (`restore_check`) calls a broken archive `BackupDamaged` and a newer one
-//!   `BackupTooNew` (owner decision D91-B), and reports a fragment this Meep does not know as a
-//!   problem by name (FR-019) instead of failing.
+//! - a restore (`restore_check`) calls a broken archive `BackupDamaged`, a newer one `BackupTooNew`
+//!   (owner decision D91-B) and one whose source failed `BackupUnreadable` (D170 B3 a), and reports a
+//!   fragment this Meep does not know as a problem by name (FR-019) instead of failing.
+//!
+//! The archive is read from its source, never from memory, once and in file order (`source`); each
+//! entry goes through an `EntryReader` that hashes and counts it, and nothing is held whole. A known
+//! fragment's data is parsed from that reader and handed, once its size, SHA-256 and record count are
+//! the manifest's, to a `FragmentVisitor`, which owns it from there: the check holds one fragment's
+//! parsed data at a time (accepted risk AR-01, revision 2).
 
-use crate::entry::{self, Limits};
+use crate::entry::{self, Drained, EntryReader, Limits, Zip};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
-use crate::manifest::{Manifest, check_fragment_versions, read_archive_manifest_within};
+use crate::manifest::{Feature, FileEntry, Manifest, check_fragment_versions, read_zip_manifest};
+use crate::source::{ArchiveSource, Watch, Watched};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
 use meep_core::ids::AccountId;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Cursor;
+use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 /// The members `data/store.json` holds in this format (`StoreData`).
@@ -43,22 +50,43 @@ pub struct StoreData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Fault {
     /// The archive is damaged or incomplete: no readable manifest, a missing or unlisted entry, a
-    /// size or SHA-256 that does not match, an empty read-me, or data a fragment cannot count.
+    /// size or SHA-256 that does not match, an empty read-me, data a fragment cannot count, or a
+    /// file that is not in the shape and order Meep writes.
     Damaged,
     /// The format, or one of the fragments, has a greater major version (FR-039).
     TooNew,
+    /// The source itself failed while it was read, for example a removed drive (D170 B3 a): nothing read
+    /// from it is used. The kind is content-free, for the writer's `Cause`.
+    Unreadable(io::ErrorKind),
 }
 
 /// One fragment the manifest lists, in manifest order.
 pub(crate) enum Entry {
-    /// A fragment this Meep knows, with its data read and counted.
-    Known { id: String, data: Value },
-    /// A fragment this Meep does not know, named by its id (FR-019).
+    /// A fragment this Meep knows, its data read, counted and handed to the visitor.
+    Known { id: String },
+    /// A fragment this Meep does not know, named by its id (FR-019); its data was read and checked,
+    /// and kept nowhere.
     Unknown(String),
 }
 
-/// A checked archive: its manifest, each fragment it lists, known or not, in manifest order, and its
-/// store data (WDP-7c N1).
+/// What receives each known fragment's data during the check (the streaming design, 4.1 step 7; the
+/// Strategy pattern): the restore preview validates it, and prepare (7c2b) will apply it to staging. The
+/// data comes only after its entry's size, SHA-256 and record count are the manifest's, and the visitor
+/// owns it from there, so the check holds no fragment's data past this call.
+pub(crate) trait FragmentVisitor {
+    fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value);
+}
+
+/// The writer's visitor: it keeps nothing, because the writer checks the archive, not the fragments' own
+/// rules.
+struct Discard;
+
+impl FragmentVisitor for Discard {
+    fn fragment(&mut self, _: &dyn BackupFragment, _: Value) {}
+}
+
+/// A checked archive: its manifest, each fragment it lists, known or not, in manifest order, its
+/// store data (WDP-7c N1), and the SHA-256 of the whole file, taken in the same read (R6 as restated).
 pub(crate) struct Checked {
     pub(crate) manifest: Manifest,
     pub(crate) entries: Vec<Entry>,
@@ -68,23 +96,38 @@ pub(crate) struct Checked {
     /// The store data's members this Meep does not know, as one named warning (`STOREVAL-06`, N1f);
     /// empty when there are none.
     pub(crate) warnings: Vec<Problem>,
+    /// The SHA-256 of the whole file, in `layout`'s hex form.
+    pub(crate) file_sha256: String,
 }
 
-/// Read the file at `path` from disk and verify it (`verify_bytes`).
+/// Verify the file at `path`, read from disk as a stream, never whole (the streaming design, 4.1 step 8).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    let bytes = std::fs::read(path).map_err(|e| Error::BackupFailed {
+    let mut file = std::fs::File::open(path).map_err(|e| Error::BackupFailed {
         cause: Cause::Io(e.kind()),
     })?;
-    verify_bytes(&bytes, fragments)
+    verify_source(&mut file, fragments)
+}
+
+/// Verify an archive held in memory, as `verify_file` does a file (tests).
+pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
+    verify_source(&mut Cursor::new(bytes), fragments)
 }
 
 /// Check an archive the writer made, as the writer must see it: any fault, an unknown fragment
-/// included, is `BackupFailed` (D91-B keeps `BackupDamaged` for a restore). Store data that a
-/// restore would refuse or warn about fails it too, so a writer bug that wrote a bad
-/// `data/store.json` never makes a backup (WDP-7c N1).
-pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
+/// included, is `BackupFailed` (D91-B keeps `BackupDamaged` for a restore), with the kind of a source
+/// failure as its cause. Store data that a restore would refuse or warn about fails it too, so a writer
+/// bug that wrote a bad `data/store.json` never makes a backup (WDP-7c N1).
+fn verify_source(
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Manifest, Error> {
     let failed = || Error::BackupFailed { cause: Cause::None };
-    let checked = check_archive(bytes, fragments).map_err(|_| failed())?;
+    let checked = check_archive(source, fragments, &mut Discard).map_err(|fault| match fault {
+        Fault::Unreadable(kind) => Error::BackupFailed {
+            cause: Cause::Io(kind),
+        },
+        Fault::Damaged | Fault::TooNew => failed(),
+    })?;
     if checked
         .entries
         .iter()
@@ -99,49 +142,110 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
 }
 
 /// The one archive check (T091, T097):
-/// - it opens as a zip, and its manifest reads (`read_archive_manifest`), with no newer format;
-/// - every entry the manifest lists is there, once, with the recorded size and SHA-256;
-/// - no entry is unlisted, except `manifest.json` itself;
-/// - `READ-ME-FIRST.txt` is there and not empty;
+/// - its length is within D159's total plus D168's archive overhead, and its end record within D168's entry
+///   count, before the ZIP reader opens it (`entry::open`);
+/// - its manifest reads (`read_zip_manifest`), with no newer format, and no known fragment has a newer
+///   major version (`check_fragment_versions`);
+/// - every entry the manifest lists is there, once; no entry is unlisted, except `manifest.json` itself;
+/// - `READ-ME-FIRST.txt` is listed and not empty;
 /// - each fragment is listed once in `features`, and every fragment data file (`data/<id>.json`, other than the
 ///   store's own `data/store.json`) belongs to a listed fragment, so no data is carried that nothing checks;
-/// - no known fragment has a newer major version (`check_fragment_versions`);
-/// - each known fragment's data reads as JSON and, counted the fragment's own way, holds the
-///   manifest's record count;
-/// - `data/store.json` is checked against Meep's own store data and the manifest
-///   (`check_store_data`, WDP-7c N1).
+/// - then every entry is read once, in file order, with the recorded size and SHA-256 (`read_in_order`); each
+///   known fragment's data reads as JSON and, counted the fragment's own way, holds the manifest's record
+///   count, and goes to `visitor`;
+/// - `data/store.json` is checked against Meep's own store data and the manifest (`check_store_data`, WDP-7c N1);
+/// - the file is read to its end and its SHA-256 recorded.
 ///
 /// A fragment the manifest lists that no given fragment knows is returned as `Entry::Unknown`, in
 /// its manifest place, not as a fault, so a restore can name it (FR-019). The id `store` is the
 /// store data's, never a fragment's, so a fragment listed as `store` is unknown too (N3). Store
 /// data that fails N1 is a named problem, not a fault, so a restore lists it (FR-017).
 ///
-/// Sizes are claims made by the archive, so nothing is allocated on them (D159, `entry`): every entry and
+/// Sizes are claims made by the archive, so nothing is allocated on them (D159, D168, `entry`): every entry and
 /// the total are within `Limits::D159` before anything is read, and each read stops one byte past its size.
 pub(crate) fn check_archive(
-    bytes: &[u8],
+    source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
+    visitor: &mut dyn FragmentVisitor,
 ) -> Result<Checked, Fault> {
-    check_archive_within(bytes, fragments, &Limits::D159)
+    check_archive_within(source, fragments, &Limits::D159, visitor)
 }
 
 /// `check_archive` under `limits`; tests use small ones, so each limit can be shown to decide on its own.
 pub(crate) fn check_archive_within(
-    bytes: &[u8],
+    source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
+    visitor: &mut dyn FragmentVisitor,
 ) -> Result<Checked, Fault> {
-    let (manifest, manifest_size) =
-        read_archive_manifest_within(bytes, limits).map_err(|e| match e {
-            Error::BackupTooNew => Fault::TooNew,
-            _ => Fault::Damaged,
-        })?;
-    check_fragment_versions(&manifest, fragments).map_err(|e| match e {
+    let watch = Watch::default();
+    let checked = check_watched(source, &watch, fragments, limits, visitor);
+    // Condition b: once the source itself has failed, nothing read from it is used, whatever the ZIP
+    // reader made of the failure.
+    match watch.failed() {
+        Some(kind) => Err(Fault::Unreadable(kind)),
+        None => checked,
+    }
+}
+
+fn check_watched(
+    source: &mut dyn ArchiveSource,
+    watch: &Watch,
+    fragments: &[&dyn BackupFragment],
+    limits: &Limits,
+    visitor: &mut dyn FragmentVisitor,
+) -> Result<Checked, Fault> {
+    let len = source.byte_len().map_err(|e| Fault::Unreadable(e.kind()))?;
+    // D168, before a byte is read: the file's length bounds its central directory.
+    if len > limits.total.saturating_add(limits.envelope) {
+        return Err(Fault::Damaged);
+    }
+    let mut zip = entry::open(Watched::new(source, watch), len, limits).ok_or(Fault::Damaged)?;
+    let (manifest, manifest_read) = read_zip_manifest(&mut zip, limits).map_err(fault)?;
+    check_fragment_versions(&manifest, fragments).map_err(fault)?;
+    plan(&zip, &manifest, manifest_read.size, limits)?;
+    watch.start_digest();
+    let read = read_in_order(
+        &mut zip,
+        &manifest,
+        &manifest_read,
+        fragments,
+        limits,
+        visitor,
+    )?;
+    let file_sha256 = zip
+        .into_inner()
+        .file_sha256(len)
+        .ok()
+        .flatten()
+        .ok_or(Fault::Damaged)?;
+    let entries = entries(&manifest, fragments, &read.visited)?;
+    let (store, warnings) = check_store_data(read.store, &manifest);
+    Ok(Checked {
+        manifest,
+        entries,
+        store,
+        warnings,
+        file_sha256,
+    })
+}
+
+/// A restore's reading of a manifest error: a newer major version, or damage.
+fn fault(e: Error) -> Fault {
+    match e {
         Error::BackupTooNew => Fault::TooNew,
         _ => Fault::Damaged,
-    })?;
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Fault::Damaged)?;
+    }
+}
 
+/// The checks that need only the manifest and the ZIP's own directory, made before any entry is read (the
+/// streaming design, 4.1 step 4).
+fn plan(
+    zip: &Zip<'_>,
+    manifest: &Manifest,
+    manifest_size: u64,
+    limits: &Limits,
+) -> Result<(), Fault> {
     let listed: BTreeSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     if listed.len() != manifest.files.len() {
         return Err(Fault::Damaged);
@@ -151,6 +255,9 @@ pub(crate) fn check_archive_within(
         if name != layout::MANIFEST && !listed.contains(name.as_ref()) {
             return Err(Fault::Damaged);
         }
+    }
+    if listed.iter().any(|path| zip.index_for_name(path).is_none()) {
+        return Err(Fault::Damaged);
     }
     // D159: the declared sizes together, the manifest's included, fit the total before anything is read.
     if !entry::within_total(
@@ -163,26 +270,11 @@ pub(crate) fn check_archive_within(
     ) {
         return Err(Fault::Damaged);
     }
-    // Each entry is read once. Fragment data is kept from this pass, so it is never read again.
-    let mut kept: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
-    for file in &manifest.files {
-        let content =
-            entry::read_listed(&mut zip, &file.path, file.size, limits).ok_or(Fault::Damaged)?;
-        if layout::sha256_hex(&content) != file.sha256 {
-            return Err(Fault::Damaged);
-        }
-        if file.path == layout::README && content.is_empty() {
-            return Err(Fault::Damaged);
-        }
-        if layout::is_data(&file.path) {
-            kept.insert(file.path.as_str(), content);
-        }
-    }
     if !listed.contains(layout::README) {
         return Err(Fault::Damaged);
     }
-    // Before any data is loaded: a repeated fragment would be read and kept again for each listing, and a data
-    // file with no fragment listed would be carried but never checked (review of #139).
+    // A repeated fragment would be read and checked again for each listing, and a data file with no fragment
+    // listed would be carried but never checked (review of #139).
     let mut ids = BTreeSet::new();
     for feature in &manifest.features {
         if !ids.insert(feature.fragment_id.as_str()) {
@@ -197,36 +289,162 @@ pub(crate) fn check_archive_within(
             return Err(Fault::Damaged);
         }
     }
-    let (store, warnings) = check_store_data(kept.remove(STORE_DATA_PATH).as_deref(), &manifest);
+    Ok(())
+}
+
+/// What the one in-order read found beyond each entry's own checks.
+struct InOrder {
+    /// `data/store.json`: `None` when it is not listed, `Some(None)` when it does not parse as JSON.
+    store: Option<Option<Value>>,
+    /// The known fragments whose data was read, checked and handed to the visitor.
+    visited: BTreeSet<String>,
+}
+
+/// What an entry is, for reading it.
+enum Kind<'f> {
+    ReadMe,
+    Manifest,
+    Store,
+    /// A known fragment's data, and its listing.
+    Fragment(&'f dyn BackupFragment, &'f Feature),
+    /// A schema, or a fragment's data this Meep does not know: read, checked and kept nowhere.
+    Other,
+}
+
+fn kind_of<'f>(
+    path: &str,
+    manifest: &'f Manifest,
+    fragments: &'f [&'f dyn BackupFragment],
+) -> Kind<'f> {
+    match path {
+        layout::README => Kind::ReadMe,
+        layout::MANIFEST => Kind::Manifest,
+        STORE_DATA_PATH => Kind::Store,
+        _ => {
+            let known = layout::data_id(path).and_then(|id| {
+                let feature = manifest.features.iter().find(|f| f.fragment_id == id)?;
+                let fragment = fragments.iter().find(|f| f.fragment_id() == id)?;
+                Some(Kind::Fragment(*fragment, feature))
+            });
+            known.unwrap_or(Kind::Other)
+        }
+    }
+}
+
+/// Every entry, once, in the ZIP directory's order, which must be file order (the streaming design, 4.1
+/// step 5): each through an `EntryReader`, checked against the manifest before what was parsed from it is
+/// used. The manifest, read once to plan, is read again in its place and must give the same bytes.
+fn read_in_order(
+    zip: &mut Zip<'_>,
+    manifest: &Manifest,
+    manifest_read: &Drained,
+    fragments: &[&dyn BackupFragment],
+    limits: &Limits,
+    visitor: &mut dyn FragmentVisitor,
+) -> Result<InOrder, Fault> {
+    let listed: BTreeMap<&str, &FileEntry> = manifest
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+    let mut found = InOrder {
+        store: None,
+        visited: BTreeSet::new(),
+    };
+    for index in 0..zip.len() {
+        let path = match zip.name_for_index(index) {
+            Some(Ok(name)) => name.into_owned(),
+            _ => return Err(Fault::Damaged),
+        };
+        let kind = kind_of(&path, manifest, fragments);
+        let (size, sha256) = match kind {
+            Kind::Manifest => (manifest_read.size, manifest_read.sha256.as_str()),
+            _ => {
+                let file = listed.get(path.as_str()).ok_or(Fault::Damaged)?;
+                (file.size, file.sha256.as_str())
+            }
+        };
+        let reader = entry::open_listed(zip, index, &path, size, limits).ok_or(Fault::Damaged)?;
+        read_entry(kind, reader, size, sha256, &mut found, visitor)?;
+    }
+    Ok(found)
+}
+
+/// One entry, read through `reader` and checked against its `size` and `sha256`; what it holds is used only
+/// after that.
+fn read_entry(
+    kind: Kind<'_>,
+    mut reader: EntryReader<impl Read>,
+    size: u64,
+    sha256: &str,
+    found: &mut InOrder,
+    visitor: &mut dyn FragmentVisitor,
+) -> Result<(), Fault> {
+    match kind {
+        Kind::ReadMe | Kind::Manifest | Kind::Other => {
+            let empty_readme = matches!(kind, Kind::ReadMe) && size == 0;
+            if empty_readme || !reader.matches(size, sha256) {
+                return Err(Fault::Damaged);
+            }
+        }
+        Kind::Store => {
+            let parsed = parse(&mut reader).ok();
+            if !reader.matches(size, sha256) {
+                return Err(Fault::Damaged);
+            }
+            found.store = Some(parsed);
+        }
+        Kind::Fragment(fragment, feature) => {
+            let value = parse(&mut reader).map_err(|_| Fault::Damaged)?;
+            if !reader.matches(size, sha256) {
+                return Err(Fault::Damaged);
+            }
+            if fragment.record_count(&value) != Some(feature.record_count) {
+                return Err(Fault::Damaged);
+            }
+            found.visited.insert(feature.fragment_id.clone());
+            visitor.fragment(fragment, value);
+        }
+    }
+    Ok(())
+}
+
+/// A JSON value parsed from `reader` to the end of its input (`from_reader`, which consumes the rest and
+/// refuses anything but whitespace after the value: serde_json 1.0.157 `de.rs` lines 2627 to 2637). Buffered,
+/// because serde_json reads a reader one byte at a time.
+fn parse(reader: &mut impl Read) -> serde_json::Result<Value> {
+    serde_json::from_reader(io::BufReader::new(reader))
+}
+
+/// Each fragment the manifest lists, in manifest order: known, when its data was read and checked, or
+/// unknown. A known fragment whose data was not read as its own is damage (a fragment given as `store`,
+/// whose data path is the store data's, included).
+fn entries(
+    manifest: &Manifest,
+    fragments: &[&dyn BackupFragment],
+    visited: &BTreeSet<String>,
+) -> Result<Vec<Entry>, Fault> {
     let mut entries = Vec::new();
     for feature in &manifest.features {
-        let Some(fragment) = fragments
+        if !fragments
             .iter()
-            .find(|f| f.fragment_id() == feature.fragment_id)
-        else {
+            .any(|f| f.fragment_id() == feature.fragment_id)
+        {
             entries.push(Entry::Unknown(feature.fragment_id.clone()));
             continue;
-        };
-        let path = layout::data_path(&feature.fragment_id);
-        let content = kept.remove(path.as_str()).ok_or(Fault::Damaged)?;
-        let value: Value = serde_json::from_slice(&content).map_err(|_| Fault::Damaged)?;
-        if fragment.record_count(&value) != Some(feature.record_count) {
+        }
+        if !visited.contains(&feature.fragment_id) {
             return Err(Fault::Damaged);
         }
         entries.push(Entry::Known {
             id: feature.fragment_id.clone(),
-            data: value,
         });
     }
-    Ok(Checked {
-        manifest,
-        entries,
-        store,
-        warnings,
-    })
+    Ok(entries)
 }
 
-/// WDP-7c N1 (DL21): `data/store.json`, `None` when the manifest does not list it, checked against
+/// WDP-7c N1 (DL21): `data/store.json` as parsed, `None` when the manifest does not list it and `Some(None)`
+/// when it does not parse as JSON, checked against
 /// Meep's own `StoreData` (the archive's schema is input, never the authority) and the manifest:
 /// - N1a, `STOREVAL-01`: it is listed (an entry listed but missing is already damage);
 /// - N1b, `STOREVAL-02`: it reads as a JSON object holding `account_id` and `format_version` as text;
@@ -236,17 +454,17 @@ pub(crate) fn check_archive_within(
 /// - N1f, `STOREVAL-06`: any other member is a warning naming them all, never dropped silently (D152,
 ///   XDL11). Unlike the manifest's (FR-039), these members may hold owner data.
 fn check_store_data(
-    content: Option<&[u8]>,
+    parsed: Option<Option<Value>>,
     manifest: &Manifest,
 ) -> (Result<StoreData, Vec<Problem>>, Vec<Problem>) {
-    let Some(content) = content else {
+    let Some(parsed) = parsed else {
         return (
             Err(vec![problem(STORE_MISSING, STORE_DATA_PATH)]),
             Vec::new(),
         );
     };
-    match serde_json::from_slice::<Value>(content) {
-        Ok(Value::Object(members)) => (store_data(&members, manifest), unknown_members(&members)),
+    match parsed {
+        Some(Value::Object(members)) => (store_data(&members, manifest), unknown_members(&members)),
         _ => (Err(vec![problem(STORE_SHAPE, STORE_DATA_PATH)]), Vec::new()),
     }
 }
@@ -309,11 +527,11 @@ fn problem(rule_id: &str, location: &str) -> Problem {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    //! D159: each limit decides on its own. The limits are set one byte under a real archive's sizes, so
+    //! D159 and D168: each limit decides on its own. The limits are set one under a real archive's sizes, so
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
-    use super::{Fault, check_archive_within};
+    use super::{Discard, Fault, check_archive_within};
     use crate::build_archive;
-    use crate::entry::Limits;
+    use crate::entry::{Limits, central_directory_at};
     use crate::manifest::read_archive_manifest;
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -369,9 +587,22 @@ mod tests {
         (readme, data, manifest_size, total)
     }
 
+    /// The archive's entry count.
+    fn entries(bytes: &[u8]) -> u64 {
+        zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .unwrap()
+            .len() as u64
+    }
+
     fn check(bytes: &[u8], fragments: &[SampleFragment; 2], limits: &Limits) -> Result<(), Fault> {
         let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
-        check_archive_within(bytes, &refs, limits).map(|_| ())
+        check_archive_within(
+            &mut std::io::Cursor::new(bytes),
+            &refs,
+            limits,
+            &mut Discard,
+        )
+        .map(|_| ())
     }
 
     /// Exact sizes as limits pass: every limit is "at most", not "below".
@@ -379,12 +610,17 @@ mod tests {
     fn an_archive_exactly_at_every_limit_passes() {
         let (bytes, fragments) = archive();
         let (readme, data, manifest, total) = sizes(&bytes);
+        // The file is deflated, so shorter than its entries' total: no archive overhead is needed. The length
+        // limit is shown on its own by `a_file_larger_than_the_total_and_envelope_is_refused_before_opening`.
+        assert!((bytes.len() as u64) < total);
         let exact = Limits {
             readme,
             schema: Limits::D159.schema,
             manifest,
             data,
             total,
+            envelope: 0,
+            entries: entries(&bytes),
         };
         assert_eq!(check(&bytes, &fragments, &exact), Ok(()));
         assert_eq!(check(&bytes, &fragments, &Limits::D159), Ok(()));
@@ -437,5 +673,54 @@ mod tests {
             ..Limits::D159
         };
         assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+
+    /// D168 (break: the entry count not checked): an archive with one entry more than the limit is refused.
+    #[test]
+    fn more_entries_than_the_limit_are_refused() {
+        let (bytes, fragments) = archive();
+        let limits = Limits {
+            entries: entries(&bytes) - 1,
+            ..Limits::D159
+        };
+        assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+
+    /// D168, `entry::open` (one break per clause): the end record is read only in the shape Meep's writer
+    /// makes, which pins the ZIP reader to it; each field changed alone is refused.
+    #[test]
+    fn the_end_record_is_refused_unless_it_is_meeps_own_shape() {
+        let (bytes, _) = archive();
+        let end_at = bytes.len() - 22;
+        let good: [u8; 22] = bytes[end_at..].try_into().unwrap();
+        let at = end_at as u64;
+        assert!(central_directory_at(&good, at, &Limits::D159).is_some());
+        let changed = |offset: usize, value: u8| {
+            let mut record = good;
+            record[offset] = value;
+            record
+        };
+        // The signature; the disk; the directory's disk; the count on this disk; the comment's length; the
+        // directory's size, so it no longer ends where the record starts.
+        let cases = [
+            (3, 0x07),
+            (4, 1),
+            (6, 1),
+            (8, good[8] ^ 1),
+            (20, 1),
+            (12, good[12] ^ 1),
+        ];
+        for (offset, value) in cases {
+            assert_eq!(
+                central_directory_at(&changed(offset, value), at, &Limits::D159),
+                None,
+                "byte {offset}"
+            );
+        }
+        let fewer = Limits {
+            entries: entries(&bytes) - 1,
+            ..Limits::D159
+        };
+        assert_eq!(central_directory_at(&good, at, &fewer), None, "the count");
     }
 }

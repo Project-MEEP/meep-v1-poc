@@ -4,8 +4,9 @@
 //! not know are ignored (owner decision D127-A for fragments). A manifest that does not read is
 //! damaged (owner decision D91-B).
 
-use crate::entry::{self, Limits};
+use crate::entry::{self, Drained, Limits, Zip};
 use crate::layout;
+use crate::source::{Watch, Watched};
 use meep_core::change_log::ChainHash;
 use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
@@ -123,24 +124,33 @@ pub fn check_fragment_versions(
     Ok(())
 }
 
-/// The manifest of a whole archive, read with `read_manifest`. An archive that does not open as a
-/// zip, has no `manifest.json`, or has one over `MANIFEST_LIMIT`, is damaged. Checking every entry against its recorded size and
-/// SHA-256 is the writer's verification (7b, T084) and the restore's first step (7c, T097).
+/// The manifest of a whole archive the caller holds, read with `read_manifest`. An archive that does not open
+/// as a zip (`entry::open`, D159 and D168), has no `manifest.json`, or has one over its limit, is damaged.
+/// Checking every entry against its recorded size and SHA-256 is the writer's verification (7b, T084) and
+/// the restore's first step (7c, T097), both in `verify`.
 pub fn read_archive_manifest(archive: &[u8]) -> Result<Manifest, Error> {
-    read_archive_manifest_within(archive, &Limits::D159).map(|(manifest, _)| manifest)
+    let watch = Watch::default();
+    let mut source = Cursor::new(archive);
+    let len = u64::try_from(archive.len()).map_err(|_| Error::BackupDamaged)?;
+    let mut zip = entry::open(Watched::new(&mut source, &watch), len, &Limits::D159)
+        .ok_or(Error::BackupDamaged)?;
+    read_zip_manifest(&mut zip, &Limits::D159).map(|(manifest, _)| manifest)
 }
 
-/// `read_archive_manifest` under `limits`, also giving the manifest's size in bytes. Reading goes through
-/// `entry`, so the manifest is refused whole when it is over its limit or longer than the ZIP says, never
-/// parsed from a prefix that happens to be valid JSON (Codex P2 on #119; D159).
-pub(crate) fn read_archive_manifest_within(
-    archive: &[u8],
+/// The manifest of an opened archive under `limits`, and what was read: its size and SHA-256, so the check
+/// can prove its one in-order read of the same entry gives the same bytes (R6 as restated). Reading goes
+/// through `entry`, so the manifest is refused whole when it is over its limit or longer than the ZIP says,
+/// never parsed from a prefix that happens to be valid JSON (Codex P2 on #119; D159).
+pub(crate) fn read_zip_manifest(
+    zip: &mut Zip<'_>,
     limits: &Limits,
-) -> Result<(Manifest, u64), Error> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|_| Error::BackupDamaged)?;
-    let bytes = entry::read_manifest(&mut zip, limits).ok_or(Error::BackupDamaged)?;
-    let size = u64::try_from(bytes.len()).map_err(|_| Error::BackupDamaged)?;
-    read_manifest(&bytes).map(|manifest| (manifest, size))
+) -> Result<(Manifest, Drained), Error> {
+    let bytes = entry::read_manifest(zip, limits).ok_or(Error::BackupDamaged)?;
+    let read = Drained {
+        size: u64::try_from(bytes.len()).map_err(|_| Error::BackupDamaged)?,
+        sha256: layout::sha256_hex(&bytes),
+    };
+    read_manifest(&bytes).map(|manifest| (manifest, read))
 }
 
 fn check_members(manifest: &Manifest) -> Result<(), Error> {

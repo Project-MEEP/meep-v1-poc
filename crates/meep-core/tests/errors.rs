@@ -44,6 +44,7 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupFailed { .. } => 20,
         Error::BackupRecordsLeftOut { .. } => 21,
         Error::BackupRecordsUnclaimed { .. } => 22,
+        Error::BackupUnreadable => 24,
     }
 }
 
@@ -102,6 +103,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupFailed { .. } => "E-BACKUP-FAILED",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+        Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
     }
 }
 
@@ -148,6 +150,7 @@ fn every_error() -> Vec<Error> {
         },
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
+        Error::BackupUnreadable,
     ]
 }
 
@@ -228,6 +231,22 @@ fn backup_failures_map_to_their_messages() {
     ] {
         assert_eq!(e.cause(), Cause::None);
     }
+}
+
+/// Owner decision D170 (batch 2, B3 option a; the streaming design, condition b): a backup that could not
+/// be read to the end, for example because its drive was unplugged, has its own code and message, not the
+/// damaged one, and no underlying cause reaches the owner.
+#[test]
+fn an_unreadable_backup_has_its_own_code_and_message() {
+    assert_eq!(
+        id_of(&Error::BackupUnreadable),
+        Some(MessageId::RestoreBackupUnreadable)
+    );
+    assert_eq!(
+        Error::BackupUnreadable.diagnostic_code(),
+        "E-RESTORE-BACKUP-UNREADABLE"
+    );
+    assert_eq!(Error::BackupUnreadable.cause(), Cause::None);
 }
 
 /// FR-043, T091; owner decisions D145-C, D146-A: a backup that did not finish shows

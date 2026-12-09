@@ -74,12 +74,13 @@ Where a fragment's `apply` puts restored records. One method, `restore(record)`,
 
 ## Restore preview (meep-backup)
 
-`restore_preview(snapshot, source, fragments)` reads the archive from an `ArchiveSource` (a file, or an in-memory test double), checks it once and builds everything from that one check (WDP-7c R6); it writes nothing. Until reading streams, the source is read whole, so no product code calls it (build criterion R8), and a source whose length is over D159's 2 GiB archive total is refused as damaged (`BackupDamaged`, the total limit's refusal) before a byte is read. Its `Preview` holds:
+`restore_preview(snapshot, source, fragments)` reads the archive from an `ArchiveSource` (a file, or an in-memory test double), checks it once and builds everything from that one check (WDP-7c R6); it writes nothing. It reads the source as a stream, once and in file order, as "Reading a supplied archive" in backup-archive-format.md says: nothing is held whole, and each fragment's data is validated and dropped before the next is read, so it holds one fragment's parsed data at a time (accepted risk AR-01, revision 2). A source whose length is over D159's 2 GiB total plus D168's 64 MiB archive overhead, or whose end record claims more than D168's 4,096 entries, is refused as damaged (`BackupDamaged`) before its central directory is read. A source that fails while it is read, for example a removed drive, is refused with `BackupUnreadable` (`restore-backup-unreadable`, D170 B3 a). Build criterion R8 is retired (D164, D166). Its `Preview` holds:
 
 - `checked`: `Ready`, or `Refused` with every problem, the store data's (`STOREVAL-01` to `STOREVAL-05`, under `store`) before the fragments' in manifest order (FR-017, WDP-7c N1);
 - `needs_replace_everything`: the live store is not empty (FR-017, T143);
 - `history`: `None` when the check refused the backup, which is never compared (7c2a Q2); otherwise `History`: `Empty` (the live store is empty; no text is shown), `Same` (`restore-same-history`), `Back(n)` (`restore-goes-back` with `count`), or `CannotCompare` (`restore-cannot-compare`: another account, another entry at the backup's head, a head past the live one, or a rescue backup with no head) (FOUND-10, T159; D153; WDP-7c R5, item 12);
-- `warnings`: named warnings that do not refuse the restore, which still needs the typed confirmation: `STOREVAL-06` names the store data's members this Meep does not know (N1f; D152, XDL11).
+- `warnings`: named warnings that do not refuse the restore, which still needs the typed confirmation: `STOREVAL-06` names the store data's members this Meep does not know (N1f; D152, XDL11);
+- `file_sha256`: the SHA-256 of the whole backup file, 64 lowercase hex characters, taken in the same read as the check. Prepare (7c2b) takes it again in its own one read and refuses the restore when it differs (WDP-7c R6 as restated; DL32).
 
 ## Test doubles
 
