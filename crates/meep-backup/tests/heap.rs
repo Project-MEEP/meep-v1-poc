@@ -116,6 +116,89 @@ fn the_peak_is_bounded_by_one_fragment() {
     assert!(peak < one + FIXED, "peak {peak}, one parsed fragment {one}");
 }
 
+/// The store data, `data/store.json`, as `content`, its size and SHA-256 resealed in the manifest, written to
+/// a new file in `dir`.
+fn with_store_data(path: &Path, content: &[u8], dir: &Path) -> PathBuf {
+    let mut entries = support::entries(&std::fs::read(path).unwrap());
+    let manifest = entries
+        .iter_mut()
+        .find(|(n, _)| n == "manifest.json")
+        .unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&manifest.1).unwrap();
+    for file in value["files"].as_array_mut().unwrap() {
+        if file["path"] == "data/store.json" {
+            file["size"] = serde_json::Value::from(content.len() as u64);
+            file["sha256"] = serde_json::Value::from(
+                Sha256::digest(content)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+            );
+        }
+    }
+    manifest.1 = serde_json::to_vec(&value).unwrap();
+    entries
+        .iter_mut()
+        .find(|(n, _)| n == "data/store.json")
+        .unwrap()
+        .1 = content.to_vec();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in &entries {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, content).unwrap();
+    }
+    let rezipped = dir.join("synthetic-backup-store.zip");
+    std::fs::write(&rezipped, zip.finish().unwrap().into_inner()).unwrap();
+    rezipped
+}
+
+/// S6 for the store data (Codex P2 on #155; break: the parsed store data kept until every entry is read): a
+/// store data file with a large member this Meep does not know (allowed, with a warning, up to the data limit)
+/// is checked as soon as its size and SHA-256 pass, and only the typed result and its warning are kept, so its
+/// parsed JSON is never live beside the next fragment's.
+#[test]
+fn the_store_data_is_dropped_before_the_next_fragment() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (path, data) = backup_file(&store_of(RECORDS, 0), dir.path());
+    let mut store_data: serde_json::Value = {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut raw = Vec::new();
+        zip.by_name("data/store.json")
+            .unwrap()
+            .read_to_end(&mut raw)
+            .unwrap();
+        serde_json::from_slice(&raw).unwrap()
+    };
+    store_data["synthetic_newer_member"] = serde_json::Value::from(
+        (0..RECORDS)
+            .map(|i| hex_text(2 * RECORDS + i))
+            .collect::<Vec<_>>(),
+    );
+    let content = serde_json::to_vec(&store_data).unwrap();
+    assert!(content.len() > 7 * MIB, "a store data file of about 8 MiB");
+    let path = with_store_data(&path, &content, dir.path());
+    let one = parsed_alone(&data).max(parsed_alone(&content));
+    let (notes, tasks) = support::fragments();
+    let (empty, _) = support::store(0);
+    let (preview, peak) = peak_of(|| {
+        let mut file = std::fs::File::open(&path).unwrap();
+        restore_preview(&empty.snapshot(), &mut file, &[&notes, &tasks]).unwrap()
+    });
+    eprintln!("store data: peak {peak}, the larger parsed alone {one}");
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(
+        preview.warnings.len(),
+        1,
+        "the unknown member is a named warning"
+    );
+    assert!(
+        peak < one + FIXED,
+        "peak {peak}, the larger parsed alone {one}"
+    );
+}
+
 /// S7, FR-019 (break: an unknown fragment's data kept as raw bytes): data this Meep does not know is drained
 /// through the hashing reader and kept nowhere. With both fragments unknown, nothing is parsed, so the peak is
 /// the fixed terms alone, though the file holds about 16 MiB of data; each fragment is still named.

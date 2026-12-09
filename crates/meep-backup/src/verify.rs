@@ -226,7 +226,9 @@ fn check_watched(
         Ok(WholeFile::WrongLength) | Err(_) => return Err(Fault::Damaged),
     };
     let entries = entries(&manifest, fragments, &read.visited)?;
-    let (store, warnings) = check_store_data(read.store, &manifest);
+    let (store, warnings) = read
+        .store
+        .unwrap_or_else(|| check_store_data(None, &manifest));
     Ok(Checked {
         manifest,
         entries,
@@ -310,10 +312,14 @@ fn plan(
     Ok(())
 }
 
+/// The store data checked: the store data or every problem found in it, and its warnings (WDP-7c N1).
+type StoreChecked = (Result<StoreData, Vec<Problem>>, Vec<Problem>);
+
 /// What the one in-order read found beyond each entry's own checks.
 struct InOrder {
-    /// `data/store.json`: `None` when it is not listed, `Some(None)` when it does not parse as JSON.
-    store: Option<Option<Value>>,
+    /// `data/store.json`, checked as soon as its size and SHA-256 passed, so only the typed result and its
+    /// warnings are kept, never its JSON (Codex P2 on #155); `None` when it is not listed.
+    store: Option<StoreChecked>,
     /// The known fragments whose data was read, checked and handed to the visitor.
     visited: BTreeSet<String>,
 }
@@ -322,7 +328,8 @@ struct InOrder {
 enum Kind<'f> {
     ReadMe,
     Manifest,
-    Store,
+    /// The store data, checked against this manifest (WDP-7c N1).
+    Store(&'f Manifest),
     /// A known fragment's data, and its listing.
     Fragment(&'f dyn BackupFragment, &'f Feature),
     /// A schema, or a fragment's data this Meep does not know: read, checked and kept nowhere.
@@ -337,7 +344,7 @@ fn kind_of<'f>(
     match path {
         layout::README => Kind::ReadMe,
         layout::MANIFEST => Kind::Manifest,
-        STORE_DATA_PATH => Kind::Store,
+        STORE_DATA_PATH => Kind::Store(manifest),
         _ => {
             let known = layout::data_id(path).and_then(|id| {
                 let feature = manifest.features.iter().find(|f| f.fragment_id == id)?;
@@ -405,12 +412,12 @@ fn read_entry(
                 return Err(Fault::Damaged);
             }
         }
-        Kind::Store => {
+        Kind::Store(manifest) => {
             let parsed = parse(&mut reader).ok();
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
             }
-            found.store = Some(parsed);
+            found.store = Some(check_store_data(Some(parsed), manifest));
         }
         Kind::Fragment(fragment, feature) => {
             let value = parse(&mut reader).map_err(|_| Fault::Damaged)?;
@@ -471,10 +478,7 @@ fn entries(
 /// - N1e, `STOREVAL-05`: `format_version` reads and is the manifest's;
 /// - N1f, `STOREVAL-06`: any other member is a warning naming them all, never dropped silently (D152,
 ///   XDL11). Unlike the manifest's (FR-039), these members may hold owner data.
-fn check_store_data(
-    parsed: Option<Option<Value>>,
-    manifest: &Manifest,
-) -> (Result<StoreData, Vec<Problem>>, Vec<Problem>) {
+fn check_store_data(parsed: Option<Option<Value>>, manifest: &Manifest) -> StoreChecked {
     let Some(parsed) = parsed else {
         return (
             Err(vec![problem(STORE_MISSING, STORE_DATA_PATH)]),

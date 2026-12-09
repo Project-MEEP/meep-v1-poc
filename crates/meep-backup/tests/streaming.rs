@@ -115,7 +115,7 @@ struct Scripted {
     inner: Cursor<Vec<u8>>,
     reads: Vec<(u64, usize)>,
     fail_at: Option<usize>,
-    interrupt_at: Option<usize>,
+    interrupt_at: Vec<usize>,
     cut_from: Option<usize>,
     failed_at: Option<u64>,
 }
@@ -126,7 +126,7 @@ impl Scripted {
             inner: Cursor::new(bytes.to_vec()),
             reads: Vec::new(),
             fail_at: None,
-            interrupt_at: None,
+            interrupt_at: Vec::new(),
             cut_from: None,
             failed_at: None,
         }
@@ -146,7 +146,7 @@ impl Read for Scripted {
             self.reads.push((at, 0));
             return Err(std::io::Error::other("synthetic: the drive was removed"));
         }
-        if self.interrupt_at == Some(index) {
+        if self.interrupt_at.contains(&index) {
             self.reads.push((at, 0));
             return Err(std::io::ErrorKind::Interrupted.into());
         }
@@ -561,9 +561,40 @@ fn an_interrupted_read_is_retried_not_refused() {
     let bytes = sample();
     let index = clean_read(&bytes, |reads| reads.len() / 2);
     let mut source = Scripted::new(&bytes);
-    source.interrupt_at = Some(index);
+    source.interrupt_at = vec![index];
     let preview = preview_of(&mut source).unwrap();
     assert_eq!(preview.checked, Checked::Ready);
+}
+
+/// `std::io::ErrorKind::Interrupted` at the end of the read (Codex P2 on #155; break: the finishing reads not
+/// retried): a read interrupted by a signal while the whole-file digest covers the central directory, and again
+/// at the final end-of-file probe, is retried as `read_to_end` retries it, so the preview is whole and records
+/// the same whole-file SHA-256.
+#[test]
+fn an_interrupted_read_while_the_digest_finishes_is_retried() {
+    let bytes = sample();
+    let start = directory_start(&bytes) as u64;
+    let mut clean = Scripted::new(&bytes);
+    preview_of(&mut clean).unwrap();
+    let directory = clean
+        .reads
+        .iter()
+        .rposition(|(at, _)| *at == start)
+        .unwrap();
+    let probe = clean.reads.len() - 1;
+    assert_eq!(
+        clean.reads[probe].0,
+        bytes.len() as u64,
+        "the last read is the end-of-file probe"
+    );
+    let mut source = Scripted::new(&bytes);
+    // Each interruption is recorded as a read of its own, so the probe comes one read later.
+    source.interrupt_at = vec![directory, probe + 1];
+    let preview = preview_of(&mut source).unwrap();
+    assert_eq!(preview.checked, Checked::Ready);
+    assert_eq!(preview.file_sha256, hex(&bytes));
+    assert_eq!(source.reads[directory].0, start);
+    assert_eq!(source.reads[probe + 1].0, bytes.len() as u64);
 }
 
 /// R8 retired with streaming (owner decisions D164, D166; the streaming design, S12): the guard constant

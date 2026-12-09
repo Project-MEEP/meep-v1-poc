@@ -152,8 +152,7 @@ impl<'a> Watched<'a> {
         let mut covered = from;
         while covered < end {
             let want = usize::try_from(end - covered).map_or(PIECE, |n| n.min(PIECE));
-            let result = self.inner.read(&mut piece[..want]);
-            let n = self.watch.note(result)?;
+            let n = self.read_retrying(&mut piece[..want])?;
             if n == 0 {
                 break;
             }
@@ -164,6 +163,17 @@ impl<'a> Watched<'a> {
         self.watch.note(result).map(|_| ())
     }
 
+    /// One read of the source, retried while it is interrupted, as `read_to_end` retries it: the reads that
+    /// finish the digest have no caller of their own to retry them (Codex P2 on #155).
+    fn read_retrying(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.inner.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => return self.watch.note(result),
+            }
+        }
+    }
+
     /// The SHA-256 of the whole file, `len` bytes, as `layout` writes it: the rest of the file is hashed
     /// first. Not taken when the read was out of file order, or the file is not exactly `len` bytes long.
     pub(crate) fn file_sha256(mut self, len: u64) -> io::Result<WholeFile> {
@@ -171,8 +181,7 @@ impl<'a> Watched<'a> {
         let result = self.inner.seek(SeekFrom::Start(len));
         self.watch.note(result)?;
         let mut past = [0u8; 1];
-        let result = self.inner.read(&mut past);
-        let ends_at_len = self.watch.note(result)? == 0;
+        let ends_at_len = self.read_retrying(&mut past)? == 0;
         let digest = self.watch.digest.take();
         let whole = if digest.out_of_order {
             WholeFile::OutOfOrder
