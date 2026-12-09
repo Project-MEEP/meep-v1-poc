@@ -342,8 +342,81 @@ fn undo(dir: &Path, key_store: &dyn KeyStore, entry: Option<&StoreId>) {
     }
 }
 
-/// A first run stopped before the owner saw the recovery key: remove what it made (D26).
+/// A first run stopped before the owner saw the recovery key: remove what it made (D26), but only
+/// a store PROVEN to be that unfinished first run (`proven_first_run`). Anything less, for example
+/// a marker copied or synced back beside a live store, is `StoreFirstRunUnproven`, and nothing is
+/// opened or deleted (no-data-loss review XDL8). The owner may then discard it explicitly
+/// (`discard_unfinished_first_run`).
 fn clean_up_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    if !proven_first_run(dir, key_store) {
+        return Err(Error::StoreFirstRunUnproven);
+    }
+    remove_first_run(dir, key_store)
+}
+
+/// Whether the store beside a first-run marker is provably an unfinished first run, with nothing an
+/// owner could have saved: either nothing was made yet (no store file, no slot file and no side
+/// files), or this computer's keychain key opens it, read-only, and it holds no records and no log
+/// entry past its first. Any doubt (no key here, a slot file or store that does not read, records,
+/// history) is "not proven", because deleting is the one thing that cannot be undone.
+fn proven_first_run(dir: &Path, key_store: &dyn KeyStore) -> bool {
+    let present = |name: &str| dir.join(name).try_exists().unwrap_or(true);
+    if MADE_BY_A_FIRST_RUN.iter().all(|name| !present(name)) {
+        return true;
+    }
+    let Ok(Some(data_key)) = slots::unwrap_with_keychain(dir, key_store) else {
+        return false;
+    };
+    let Ok(db_key) = data_key.db_key() else {
+        return false;
+    };
+    let Ok(store) = Store::open_read_only(dir, &db_key) else {
+        return false;
+    };
+    let records = sql::query_row(store.conn(), "SELECT count(*) FROM records", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    let head = log_store::head(store.conn()).map(|h| h.map(|h| h.seq));
+    // Every saved record also adds a log entry, so "no records" alone is backed by "no history".
+    let no_records = matches!(records, Ok(0));
+    let at_first_entry = matches!(head, Ok(None | Some(0)));
+    no_records && at_first_entry
+}
+
+/// The owner's explicit "start over" for a first-run marker that start-up could not prove was an
+/// unfinished first run (XDL8): remove the store, its side files, its slot file and its keychain
+/// entry, then the marker. It takes the store's lock, and it refuses unless the marker is there, so
+/// it never deletes a store that is not marked as a first run. Only the shell calls it, after the
+/// owner confirms. Like `start`, it runs the test-feature guard first (FOUND-07 item 3, D13a): a
+/// build with a test-only feature changes nothing outside tests (Codex P1 on #141).
+pub fn discard_unfinished_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    discard_unfinished_first_run_under(
+        dir,
+        key_store,
+        &crate::test_features::BuildProfile::current(),
+    )
+}
+
+/// `discard_unfinished_first_run` under `profile`: tests inject the build profile, as they do for
+/// `test_features::check`, because they cannot unset the test variable in-process.
+pub fn discard_unfinished_first_run_under(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    profile: &crate::test_features::BuildProfile,
+) -> Result<(), Error> {
+    crate::test_features::check(profile)?;
+    let _lock = match lock::acquire(dir) {
+        LockOutcome::Acquired(lock) => lock,
+        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Error::StoreReadOnly),
+    };
+    if !exists(&dir.join(CREATING_FILE))? {
+        return Err(Error::NotFound);
+    }
+    remove_first_run(dir, key_store)
+}
+
+/// Remove what a first run made, keychain entry included, then the marker (D26).
+fn remove_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     // The keychain entry is named by the store id, which only the slot file holds in the clear.
     if let Ok(found) = slots::read(dir) {
         key_store.delete(&found.store_id)?;
