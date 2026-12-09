@@ -38,12 +38,14 @@ pub const STAGING_FILES: [&str; 6] = [
 ];
 
 /// What a rollback left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Undone {
     /// Nothing of the restore is left: no record, no staging.
     Clean,
-    /// A Done record keeps keychain entries still to delete; each start retries them (N6).
-    KeychainPending,
+    /// A Done record keeps keychain entries still to delete; each start retries them (N6). It names
+    /// the generation the Done record is left at and the ids still pending, so a restore that follows
+    /// writes its own record above it and carries only those (Codex on #159).
+    KeychainPending { generation: u64, left: Vec<StoreId> },
 }
 
 fn failed(e: &io::Error) -> Error {
@@ -82,7 +84,10 @@ pub fn finish_done(
     }
     let left = delete_entries(fs, dir, keys, record, &record.keychain_pending);
     if left == record.keychain_pending && !left.is_empty() {
-        return Ok(Undone::KeychainPending);
+        return Ok(Undone::KeychainPending {
+            generation: record.generation,
+            left,
+        });
     }
     settle(fs, dir, record, left)
 }
@@ -162,9 +167,12 @@ fn settle(
     let done = RestoreRecord {
         generation: next,
         phase: Phase::Done,
-        keychain_pending: left,
+        keychain_pending: left.clone(),
         ..record.clone()
     };
     record::write_next(fs, dir, &done)?;
-    Ok(Undone::KeychainPending)
+    Ok(Undone::KeychainPending {
+        generation: next,
+        left,
+    })
 }

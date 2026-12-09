@@ -116,6 +116,6 @@ fn roll_back(
 fn proceed(undone: Undone) -> Result<Proceed, Error> {
     Ok(match undone {
         Undone::Clean => Proceed::Normally,
-        Undone::KeychainPending => Proceed::BesideRecord,
+        Undone::KeychainPending { .. } => Proceed::BesideRecord,
     })
 }

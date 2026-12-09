@@ -259,14 +259,16 @@ fn preflight(
     if let Some(folder) = leftover(&observed) {
         return Err(Error::RestoreLeftovers { folder });
     }
-    let next_generation = match done {
+    // The generation the Done record may be rewritten at (one up) is checked now, before anything is
+    // written; the restore's own record goes above wherever the cleanup leaves it.
+    let after_done = match done {
         Some(r) => r
             .generation
             .checked_add(1)
             .ok_or(Error::RestoreInconsistent)?,
         None => 1,
     };
-    if !path_fits(dir, next_generation) {
+    if !path_fits(dir, after_done) {
         return Err(Error::RestorePathTooLong);
     }
     if !store.live_is_empty()? && !confirm.replaces_everything() {
@@ -275,13 +277,21 @@ fn preflight(
     let free_before = space::free(ports.space, dir)?;
     let margin = D168_MARGIN.bytes(free_before);
     space::ensure(free_before, 0, pin.known_data_bytes, margin)?;
-    let carried = match done {
+    let (next_generation, carried) = match done {
         Some(r) => match rollback::finish_done(ports.fs, dir, ports.keys, r)? {
-            Undone::Clean => Vec::new(),
-            Undone::KeychainPending => r.keychain_pending.clone(),
+            Undone::Clean => (after_done, Vec::new()),
+            Undone::KeychainPending { generation, left } => (
+                generation
+                    .checked_add(1)
+                    .ok_or(Error::RestoreInconsistent)?,
+                left,
+            ),
         },
-        None => Vec::new(),
+        None => (after_done, Vec::new()),
     };
+    if !path_fits(dir, next_generation) {
+        return Err(Error::RestorePathTooLong);
+    }
     Ok(Preflight {
         next_generation,
         carried,

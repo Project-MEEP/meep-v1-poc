@@ -23,6 +23,8 @@ pub struct ModelKeys<'a> {
     calls: RefCell<Vec<(StoreId, bool)>>,
     pub refuse_set: Cell<bool>,
     pub refuse_delete: Cell<bool>,
+    /// Deletes of these ids fail; the others succeed.
+    pub refuse_delete_of: RefCell<BTreeSet<StoreId>>,
 }
 
 fn failed() -> Error {
@@ -45,6 +47,7 @@ impl<'a> ModelKeys<'a> {
             calls: RefCell::new(Vec::new()),
             refuse_set: Cell::new(false),
             refuse_delete: Cell::new(false),
+            refuse_delete_of: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -116,7 +119,7 @@ impl KeyStore for ModelKeys<'_> {
 
     fn delete(&self, store_id: &StoreId) -> Result<(), Error> {
         self.alive()?;
-        if self.refuse_delete.get() {
+        if self.refuse_delete.get() || self.refuse_delete_of.borrow().contains(store_id) {
             return Err(failed());
         }
         self.entries.borrow_mut().remove(store_id);

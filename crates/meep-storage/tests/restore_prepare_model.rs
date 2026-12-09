@@ -28,8 +28,10 @@ use meep_core::restore::{
 };
 use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
-use meep_storage::restore::prepare::{Failed, NewKeys, Ports, PrepareStore, prepare_staged};
-use meep_storage::restore::record::{Phase, RecordRead, read_highest};
+use meep_storage::restore::prepare::{
+    Failed, NewKeys, Ports, PrepareStore, Staged, prepare_staged,
+};
+use meep_storage::restore::record::{Phase, RecordRead, encode, file_name, read_highest};
 use meep_storage::restore::space::{D168_MARGIN, FreeSpace};
 use model_fs::ModelFs;
 use model_keys::ModelKeys;
@@ -177,6 +179,27 @@ fn prepare(fs: &ModelFs, keys: &ModelKeys<'_>, old: StoreId, mismatch: bool) -> 
     let result = prepare_staged(&ports, &mut store, &mut import, root(), &pin, &confirm).map(drop);
     assert!(import.passes.get() <= 1, "one pass over the archive");
     result
+}
+
+/// Prepare over `fs` and `keys`, keeping what it staged.
+fn prepare_kept(fs: &ModelFs, keys: &ModelKeys<'_>, old: StoreId) -> Result<Staged, Failed> {
+    let ports = Ports {
+        fs,
+        keys,
+        space: &Room,
+    };
+    let mut store = ModelStore {
+        fs,
+        old,
+        mismatch: false,
+    };
+    let pin = pin();
+    let mut import = ModelImport {
+        pin,
+        passes: Cell::new(0),
+    };
+    let confirm = ReplaceConfirmation::Typed(REPLACE_EVERYTHING.to_string());
+    prepare_staged(&ports, &mut store, &mut import, root(), &pin, &confirm)
 }
 
 /// What every outcome must leave, after its start: the live store's files as they were (M8); nothing of
@@ -353,6 +376,43 @@ fn a_keychain_that_refuses_is_rolled_back_or_left_pending() {
     assert_eq!(at_start(&fs, root(), &keys), Ok(Proceed::Normally));
     assert_eq!(read_highest(&fs, root()).unwrap(), RecordRead::None);
     assert_eq!(keys.entries().into_iter().collect::<Vec<_>>(), vec![old]);
+}
+
+/// Codex on #159 (breaks FD1, FD2): a Done record whose keychain work only partly succeeds is
+/// rewritten one generation up with what is left. Prepare then writes its own record above that
+/// rewrite, so it proceeds, and carries only what is still pending, never an id it just deleted.
+#[test]
+fn a_partly_finished_done_record_is_carried_above_its_rewrite() {
+    let fs = live_folder();
+    let old = StoreId::new();
+    let (gone, stays) = (StoreId::new(), StoreId::new());
+    let mut done = restore_kit::record(3, Phase::Done, THIS);
+    done.keychain_pending = vec![gone, stays];
+    fs.put(&file_name(3), &encode(&done).unwrap());
+    let keys = ModelKeys::new(Some(&fs), Some(THIS), &[old, gone, stays]);
+    keys.refuse_delete_of.borrow_mut().insert(stays);
+    let staged = prepare_kept(&fs, &keys, old).expect("prepare proceeds past a partial cleanup");
+    assert!(staged.record.generation > 4, "{}", staged.record.generation);
+    assert!(staged.record.keychain_pending.contains(&stays));
+    assert!(!staged.record.keychain_pending.contains(&gone));
+    assert!(!keys.entries().contains(&gone));
+}
+
+/// The other side (break FD2): when every delete fails, nothing is rewritten, so prepare writes at the
+/// next generation and carries the whole list, as before.
+#[test]
+fn a_done_record_whose_cleanup_all_fails_is_carried_whole() {
+    let fs = live_folder();
+    let old = StoreId::new();
+    let (first, second) = (StoreId::new(), StoreId::new());
+    let mut done = restore_kit::record(3, Phase::Done, THIS);
+    done.keychain_pending = vec![first, second];
+    fs.put(&file_name(3), &encode(&done).unwrap());
+    let keys = ModelKeys::new(Some(&fs), Some(THIS), &[old, first, second]);
+    keys.refuse_delete_of.borrow_mut().extend([first, second]);
+    let staged = prepare_kept(&fs, &keys, old).expect("prepare proceeds beside the pending work");
+    assert!(staged.record.keychain_pending.contains(&first));
+    assert!(staged.record.keychain_pending.contains(&second));
 }
 
 /// D168 (Confirmed; break MG1: the share of the free space not taken): the margin is the larger of
