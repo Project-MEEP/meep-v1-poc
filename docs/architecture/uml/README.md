@@ -28,7 +28,7 @@ These build on [`../v1-poc-diagrams.md`](../v1-poc-diagrams.md), which already h
 | [08-use-case.md](08-use-case.md) | Use case | Workflow and system | Who takes part in each workflow step; the owner's goals for the foundation (spec 002 US1 to US6) |
 | [09-sequence.md](09-sequence.md) | Sequence | Workflow and system | One directive from draft to merge, with the findings loop; one `RecordStore::save` in one transaction |
 | [10-activity.md](10-activity.md) | Activity | Workflow | The workflow in partitions by owner of each step, with every loop back through CI |
-| [11-state-machine.md](11-state-machine.md) | State machine | Workflow | The life of a PR from draft to merged, including the window hold |
+| [11-state-machine.md](11-state-machine.md) | State machine | Workflow | The life of a PR from draft to merged |
 | [12-communication.md](12-communication.md) | Communication | Workflow | The same cycle as the sequence, arranged by link, with UML message numbers |
 | [13-interaction-overview.md](13-interaction-overview.md) | Interaction overview | Workflow | The cycle as linked interactions, with the addendum as the only repeatable one |
 | [14-timing.md](14-timing.md) | Timing | Workflow | Historical: one PR held by the former 00:00 to 06:00 CT no-merge window (ENG-04, D35; lifted 2026-12-08, D179); times are illustrative |
@@ -56,7 +56,7 @@ UML 2.5.1 is the standard for every element. Mermaid is the drawing tool, chosen
 | PR life | State machine | `stateDiagram-v2` | Adopt | Native states, composite states, choice, notes |
 | Directive cycle by link | Communication | `flowchart` with numbered messages on links | Adapt | No per-message arrows beside links |
 | Cycle overview | Interaction overview | `flowchart` with `ref:` nodes and one inline subgraph | Adapt | Interaction uses are named, not drawn as frames |
-| Merge window | Timing | `gantt` | Deviate | No state axis and no messages; durations and overlap only |
+| Merge window (historical, lifted 2026-12-08, D179) | Timing | `gantt` | Deviate | No state axis and no messages; durations and overlap only |
 
 Totals: Adopt 4, Adapt 7, Deviate 3.
 

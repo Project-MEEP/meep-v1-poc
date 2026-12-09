@@ -37,7 +37,7 @@ stateDiagram-v2
     end note
 ```
 
-**What to notice:** an addendum never skips a state: a pushed fix always returns to checking, and the merge needs the TPM's audit, the owner's go and the time window (ENG-04, D35). A go survives only an update that changes no line of the PR's own diff (same patch-id; ENG-05 item 4 as amended 2026-12-06, D114-A); any other head move needs a new go. The window still applies after such an update.
+**What to notice:** an addendum never skips a state: a pushed fix always returns to checking, and the merge needs the TPM's audit and the owner's go, at any hour (the ENG-04 window was lifted, D179). A go survives only an update that changes no line of the PR's own diff (same patch-id; ENG-05 item 4 as amended 2026-12-06, D114-A); any other head move needs a new go.
 
 ## Notes
 
