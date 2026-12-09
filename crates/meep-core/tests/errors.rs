@@ -44,15 +44,16 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupFailed { .. } => 20,
         Error::BackupRecordsLeftOut { .. } => 21,
         Error::BackupRecordsUnclaimed { .. } => 22,
-        Error::RestoreRecordUnreadable => 24,
-        Error::RestoreTooNew => 25,
-        Error::RestoreOtherComputer => 26,
-        Error::RestoreInconsistent => 27,
-        Error::RestoreOldStranded { .. } => 28,
-        Error::RestoreLeftoverFolder { .. } => 29,
-        Error::RestoreLeftoverNotEmpty { .. } => 30,
-        Error::RestoreLeftoverStoreOpen { .. } => 31,
-        Error::RestoreLeftoverRemoveFailed { .. } => 32,
+        Error::BackupUnreadable => 24,
+        Error::RestoreRecordUnreadable => 25,
+        Error::RestoreTooNew => 26,
+        Error::RestoreOtherComputer => 27,
+        Error::RestoreInconsistent => 28,
+        Error::RestoreOldStranded { .. } => 29,
+        Error::RestoreLeftoverFolder { .. } => 30,
+        Error::RestoreLeftoverNotEmpty { .. } => 31,
+        Error::RestoreLeftoverStoreOpen { .. } => 32,
+        Error::RestoreLeftoverRemoveFailed { .. } => 33,
     }
 }
 
@@ -111,6 +112,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupFailed { .. } => "E-BACKUP-FAILED",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+        Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
         Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
         Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
         Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
@@ -166,6 +168,7 @@ fn every_error() -> Vec<Error> {
         },
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
+        Error::BackupUnreadable,
         Error::RestoreRecordUnreadable,
         Error::RestoreTooNew,
         Error::RestoreOtherComputer,
@@ -266,6 +269,22 @@ fn backup_failures_map_to_their_messages() {
     ] {
         assert_eq!(e.cause(), Cause::None);
     }
+}
+
+/// Owner decision D170 (batch 2, B3 option a; the streaming design, condition b): a backup that could not
+/// be read to the end, for example because its drive was unplugged, has its own code and message, not the
+/// damaged one, and no underlying cause reaches the owner.
+#[test]
+fn an_unreadable_backup_has_its_own_code_and_message() {
+    assert_eq!(
+        id_of(&Error::BackupUnreadable),
+        Some(MessageId::RestoreBackupUnreadable)
+    );
+    assert_eq!(
+        Error::BackupUnreadable.diagnostic_code(),
+        "E-RESTORE-BACKUP-UNREADABLE"
+    );
+    assert_eq!(Error::BackupUnreadable.cause(), Cause::None);
 }
 
 /// FR-043, T091; owner decisions D145-C, D146-A: a backup that did not finish shows

@@ -132,6 +132,11 @@ pub enum Error {
     BackupRecordsUnclaimed {
         count: u64,
     },
+    /// A supplied backup could not be read to the end, for example because the drive holding it was
+    /// removed: the source itself failed while the check read it, so nothing is restored and nothing read
+    /// from it is kept (owner decision D170, batch 2 B3 option a; the streaming design, condition b). Also a
+    /// backup another program saved again, not in the shape Meep writes (owner decision D185).
+    BackupUnreadable,
     /// Start-up found a restore record that cannot be read: a torn or tampered generation, a
     /// generation file above the highest valid one, or record files of which none is valid
     /// (WDP-7c Revision 5.1 V3 a, 5.2 D1). Nothing is opened, changed or deleted. Owner text D167 B2,
@@ -225,6 +230,7 @@ impl Error {
             Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
             Error::BackupTooNew => (MessageId::RestoreVersionTooNew, Vec::new()),
             Error::BackupDamaged => (MessageId::RestoreBackupDamaged, Vec::new()),
+            Error::BackupUnreadable => (MessageId::RestoreBackupUnreadable, Vec::new()),
             Error::BackupFailed { .. } => (MessageId::BackupFailed, Vec::new()),
             // D148-A: the refusal names how many records could not be read.
             Error::BackupRecordsLeftOut { count } => (
@@ -311,6 +317,7 @@ impl Error {
             Error::BackupFailed { .. } => "E-BACKUP-FAILED",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+            Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
             Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
             Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
             Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
@@ -350,6 +357,7 @@ impl Error {
             | Error::BackupFailed { .. }
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
+            | Error::BackupUnreadable
             | Error::RestoreRecordUnreadable
             | Error::RestoreTooNew
             | Error::RestoreOtherComputer
@@ -391,6 +399,7 @@ impl Error {
             | Error::BackupBuildRefused
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
+            | Error::BackupUnreadable
             | Error::RestoreRecordUnreadable
             | Error::RestoreTooNew
             | Error::RestoreOtherComputer

@@ -309,6 +309,7 @@ fn classify(e: &Error) -> Class {
         | Error::StoreTooNew
         | Error::BackupTooNew
         | Error::BackupDamaged
+        | Error::BackupUnreadable
         // A restore's start-up refusals never come from building a backup; if one did, it did not
         // finish.
         | Error::RestoreRecordUnreadable
@@ -423,6 +424,7 @@ mod tests {
             Error::StoreTooNew,
             Error::BackupTooNew,
             Error::BackupDamaged,
+            Error::BackupUnreadable,
         ];
         for e in left_out {
             assert_eq!(classify(&e), Class::LeftOut, "{e}");

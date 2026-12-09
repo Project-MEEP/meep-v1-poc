@@ -51,8 +51,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
     // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
     // 5; D170 B9, B10); 53 with the leftover action refused while the store is open (D186); 54 with its failed
-    // removal (the desk's ruling on #157).
-    assert_eq!(MessageId::ALL.len(), 54);
+    // removal (the desk's ruling on #157); 55 with `restore-backup-unreadable` (D170 B3 a).
+    assert_eq!(MessageId::ALL.len(), 55);
 }
 
 #[test]
@@ -206,6 +206,18 @@ fn the_owner_approved_backup_damaged_text_is_exact() {
     assert_eq!(
         c["restore-version-too-new"],
         "This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again."
+    );
+}
+
+/// Owner-confirmed wording (D170: owner-text batch 2, item B3, option a; the streaming design, condition b),
+/// with the sentence owner decision D185 adds for a backup another program saved again: a backup that could
+/// not be read to the end, or not as Meep wrote it. Exact; do not reword.
+#[test]
+fn the_owner_confirmed_backup_unreadable_text_is_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["restore-backup-unreadable"],
+        "Meep could not finish reading the backup file, so it did not restore it. Nothing was changed. Check that the drive holding the backup is still connected, then try again. If another program opened and saved the backup file again, restore the original backup file Meep wrote instead."
     );
 }
 

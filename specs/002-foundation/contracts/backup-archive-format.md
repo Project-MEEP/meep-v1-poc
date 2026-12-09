@@ -79,6 +79,18 @@ The same full description is published at `docs/format/` (see PLAN-22); a check 
 
 Changes saved during steps 1 to 4 are written to the store normally and are not held up (FR-041); after the rename, if any change is newer than `as_of`, the owner is told which time the backup reflects (FR-042).
 
+## Reading a supplied archive (D159, D168; the streaming design)
+
+A restore, and the writer's own verification, read the archive from its file as a stream, never whole:
+
+1. **Before anything is read:** the file is at most D159's 2 GiB total plus D168's 64 MiB archive overhead. Longer is damaged.
+2. **Before the central directory is read:** the last 22 bytes are the ZIP end record in the shape Meep writes: no comment, one disk, at most D168's 4,096 entries, and a central directory that ends where the record starts and begins with a directory header. This pins the ZIP reader to that record, so nothing is allocated on a larger count. No end record, a count that disagrees or is over the limit, or no directory header is damage. A whole end record of another shape (a comment, another disk, a directory that does not end at the record) is a ZIP another program saved again, refused as not the original (owner decision D185).
+3. **The plan:** the manifest is read (at most 16 MiB) and every check that needs only the manifest and the directory is made: each listed entry is there once, nothing is unlisted, the sizes fit, the read-me is listed, each fragment is listed once and owns its data file. Unlisted entries that are all empty folder entries (a name ending in "/"), which Meep never writes, are a ZIP another program saved again (D185); any other unlisted entry is damage.
+4. **One read, in file order:** every entry is read once, in the directory's order, which must be file order. Each goes through a reader that stops one byte past its declared size and hashes and counts what passes. A known fragment's data is parsed from that reader to the end of its input; its size and SHA-256 are compared with the manifest's before anything parsed from it is used, and its record count after. Then it is handed on (validated by the preview, applied to staging by prepare) and dropped. Everything else is read into nothing. The manifest is read again in its place and must give the same bytes.
+5. **The end:** the rest of the file is read, so the SHA-256 of the whole file, taken in file order during that one read, is recorded (WDP-7c R6 as restated). A file longer or shorter than its stated length is damaged. A directory that lists the entries in another order than the file holds them is a ZIP another program saved again (D185).
+
+If the file itself fails while it is read, for example because its drive was unplugged, the restore is refused with `restore-backup-unreadable` (`E-RESTORE-BACKUP-UNREADABLE`, D170 B3 a), whatever was read so far, and nothing read is kept. A backup another program saved again (steps 2 and 5) is refused with the same outcome, whose text tells the owner to restore the original file Meep wrote (D185).
+
 ## Restoring (FR-017, FR-029 to FR-032)
 
 1. Read `manifest.json`; refuse a newer major version (FR-039).

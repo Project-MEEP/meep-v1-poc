@@ -262,7 +262,7 @@ fn store_data_of(bytes: &[u8]) -> Value {
 /// What a restore's check of `bytes` finds, with both sample fragments.
 fn check_of(bytes: &[u8]) -> Result<Checked, Error> {
     let (notes, tasks) = support::fragments();
-    check_backup(bytes, &[&notes, &tasks])
+    check_backup(&mut source(bytes), &[&notes, &tasks])
 }
 
 /// A refusal naming one problem with the store's own data, and nothing else.
@@ -283,7 +283,7 @@ fn refused_for_store(rule_id: &str, location: &str) -> Result<Checked, Error> {
 fn a_good_backup_is_ready() {
     let (notes, tasks) = support::fragments();
     assert_eq!(
-        check_backup(&sample(), &[&notes, &tasks]),
+        check_backup(&mut source(&sample()), &[&notes, &tasks]),
         Ok(Checked::Ready)
     );
 }
@@ -293,7 +293,7 @@ fn a_good_backup_is_ready() {
 #[test]
 fn an_unknown_fragment_is_reported_by_name() {
     let (notes, _) = support::fragments();
-    let Ok(Checked::Refused(report)) = check_backup(&sample(), &[&notes]) else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&sample()), &[&notes]) else {
         panic!("an unknown fragment must refuse the restore");
     };
     assert_eq!(
@@ -330,7 +330,7 @@ fn at_most_100_problems_are_listed_and_the_rest_counted() {
     let tasks = SampleFragment::tasks();
     let fragments: [&dyn BackupFragment; 2] = [&strict, &tasks];
     let bytes = archive(&fragments);
-    let Ok(Checked::Refused(report)) = check_backup(&bytes, &fragments) else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &fragments) else {
         panic!("problems must refuse the restore");
     };
     let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
@@ -359,7 +359,7 @@ fn problems_are_grouped_by_fragment_in_manifest_order() {
         n: 2,
     };
     let bytes = archive(&[&notes, &tasks]);
-    let Ok(Checked::Refused(report)) = check_backup(&bytes, &[&notes, &tasks]) else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &[&notes, &tasks]) else {
         panic!("problems must refuse the restore");
     };
     let shape: Vec<(String, usize)> = report
@@ -386,7 +386,7 @@ fn a_damaged_backup_is_backup_damaged() {
     let at = bytes.len() / 2;
     bytes[at] ^= 0x01;
     assert_eq!(
-        check_backup(&bytes, &[&notes, &tasks]),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -490,7 +490,7 @@ fn unknown_and_known_fragments_keep_manifest_order() {
     let writer: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive(&writer);
     let order = |reader: &[&dyn BackupFragment]| -> Vec<(String, String)> {
-        let Ok(Checked::Refused(report)) = check_backup(&bytes, reader) else {
+        let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), reader) else {
             panic!("problems must refuse the restore");
         };
         report
@@ -521,7 +521,7 @@ fn a_newer_format_major_is_backup_too_new() {
     let (notes, tasks) = support::fragments();
     let newer = rewrite_manifest(&sample(), |m| m["format_version"] = Value::from("2.0"));
     assert_eq!(
-        check_backup(&newer, &[&notes, &tasks]),
+        check_backup(&mut source(&newer), &[&notes, &tasks]),
         Err(Error::BackupTooNew)
     );
 }
@@ -536,7 +536,7 @@ fn a_data_file_with_no_fragment_listed_is_damaged() {
         features.retain(|f| f["fragment_id"] != "sample-tasks");
     });
     assert_eq!(
-        check_backup(&unlisted, &[&notes, &tasks]),
+        check_backup(&mut source(&unlisted), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert_eq!(
@@ -556,7 +556,7 @@ fn a_fragment_listed_twice_is_damaged() {
         features.push(first);
     });
     assert_eq!(
-        check_backup(&repeated, &[&notes, &tasks]),
+        check_backup(&mut source(&repeated), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -569,7 +569,7 @@ fn an_oversized_readme_is_refused_on_both_sides() {
     let big = vec![b' '; 1024 * 1024 + 1];
     let bytes = rewrite_entry(&sample(), "READ-ME-FIRST.txt", &big);
     assert_eq!(
-        check_backup(&bytes, &[&notes, &tasks]),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert_eq!(
@@ -590,7 +590,7 @@ fn an_oversized_data_entry_is_refused_before_reading() {
         }
     });
     assert_eq!(
-        check_backup(&bytes, &[&notes, &tasks]),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -607,7 +607,7 @@ fn sizes_together_over_2_gib_are_refused_before_reading() {
         }
     });
     assert_eq!(
-        check_backup(&bytes, &[&notes, &tasks]),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -626,7 +626,7 @@ fn a_declared_size_that_disagrees_is_refused() {
         }
     });
     assert_eq!(
-        check_backup(&bytes, &[&notes, &tasks]),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -669,7 +669,7 @@ fn a_newer_fragment_major_is_backup_too_new() {
     let bytes = archive(&[&newer, &tasks]);
     let (notes, tasks) = support::fragments();
     assert_eq!(
-        check_backup(&bytes, &[&notes, &tasks]),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupTooNew)
     );
 }
@@ -772,7 +772,7 @@ fn a_manifest_fragment_named_store_is_reported_unknown() {
             "record_count": 0,
         }));
     });
-    let Ok(Checked::Refused(report)) = check_backup(&bytes, &[&notes, &tasks]) else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &[&notes, &tasks]) else {
         panic!("a fragment named store must refuse the restore");
     };
     assert_eq!(
@@ -944,8 +944,8 @@ fn a_refused_backup_has_no_history() {
     assert_eq!(preview.history, None);
 }
 
-/// The streaming review's amendment: the preview reads a backup file through the same source, read
-/// whole inside the check until streaming lands (R8 still guards it).
+/// The streaming review's amendment: the preview reads a backup file through the same source, which the
+/// check streams (the streaming design, 4.1).
 #[test]
 fn the_preview_reads_a_backup_file() {
     let (store, _) = support::store(2);
@@ -1021,36 +1021,77 @@ impl ArchiveSource for Stated {
     }
 }
 
-/// D159, the 7c2a prototype ruling on the limit before reading (breaks: the length not checked
-/// before reading; the limit read as "below"): the source is read whole, so a source longer than
-/// D159's 2 GiB total is refused with the total limit's refusal, `BackupDamaged`, before a byte is
-/// read. One at exactly the limit is read (and then refused, being shorter than it states).
+/// D159 and D168, the streaming design step 1 (breaks: the length not checked before opening; the limit
+/// read as "below"; the archive-overhead allowance dropped): a source longer than D159's 2 GiB total plus
+/// D168's 64 MiB archive overhead is refused, `BackupDamaged`, before a byte is read, so the central
+/// directory is bounded before anything is allocated on it. One at exactly that length is read (and then
+/// refused, being shorter than it states).
 #[test]
-fn a_source_over_the_total_limit_is_refused_before_reading() {
-    const D159_TOTAL: u64 = 2048 * 1024 * 1024;
+fn a_file_larger_than_the_total_and_envelope_is_refused_before_opening() {
+    const D168_LIMIT: u64 = (2048 + 64) * 1024 * 1024;
     let (store, _) = support::store(2);
     let (notes, tasks) = support::fragments();
     let bytes = backup_of(&store);
     let mut over = Stated {
         inner: source(&bytes),
-        len: D159_TOTAL + 1,
+        len: D168_LIMIT + 1,
         reads: 0,
     };
     assert_eq!(
         restore_preview(&store.snapshot(), &mut over, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
-    assert_eq!(over.reads, 0, "over the total: refused before reading");
+    assert_eq!(over.reads, 0, "over the limit: refused before reading");
     let mut at = Stated {
         inner: source(&bytes),
-        len: D159_TOTAL,
+        len: D168_LIMIT,
         reads: 0,
     };
     assert_eq!(
         restore_preview(&store.snapshot(), &mut at, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
-    assert!(at.reads > 0, "at the total: the source is read");
+    assert!(at.reads > 0, "at the limit: the source is read");
+}
+
+/// The streaming design, step 5 (break: the digest comparison dropped): a fragment's data with one
+/// character changed, its length, record count and ZIP CRC all still right, is refused by its SHA-256,
+/// and what was parsed from it is never checked or used.
+#[test]
+fn an_entry_whose_digest_differs_is_refused_and_its_parse_unused() {
+    let (store, _) = support::store(2);
+    let bytes = backup_of(&store);
+    let path = "data/sample-notes.json";
+    let mut changed = support::entries(&bytes);
+    let slot = changed.iter_mut().find(|(n, _)| n == path).unwrap();
+    let text = String::from_utf8(slot.1.clone()).unwrap();
+    slot.1 = text
+        .replacen("synthetic note 0", "synthetic note 9", 1)
+        .into_bytes();
+    assert_eq!(slot.1.len(), text.len());
+    let mut rebuilt = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in &changed {
+        rebuilt
+            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut rebuilt, content).unwrap();
+    }
+    let tampered = rebuilt.finish().unwrap().into_inner();
+    let notes = Counted {
+        inner: SampleFragment::notes(),
+        counted: Cell::new(0),
+        validated: Cell::new(0),
+    };
+    let tasks = SampleFragment::tasks();
+    assert_eq!(
+        check_backup(&mut source(&tampered), &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+    assert_eq!(
+        (notes.counted.get(), notes.validated.get()),
+        (0, 0),
+        "the parse is never counted or checked"
+    );
 }
 
 /// The owner's texts for the store data's rules, word for word (owner decision D170: owner-text
