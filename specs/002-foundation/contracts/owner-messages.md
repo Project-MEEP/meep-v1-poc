@@ -25,6 +25,9 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `last-successful-backup` | Shown by the Settings screen (FR-044) | "Last successful backup: {time}" |
 | `last-successful-backup-none` | No backup yet | "You have not made a backup yet." |
 | `restore-needs-replace-everything` | Restoring into a store that holds data (FR-017) | "This store already holds data. Restoring will replace everything in it. Choose \"Replace everything\" to continue." |
+| `restore-goes-back` | Before the owner confirms a restore: the live store has `count` entries after the backup's head, in the same account and history (FOUND-10, T159; owner decision D153) | "This backup is {count} changes older than your current data. Restoring it loses those changes." |
+| `restore-same-history` | Before the owner confirms a restore: the backup's head is the live store's head (FOUND-10, T159; D153; its id per directive 7c2a Q6) | "This backup holds the same history as your current data." |
+| `restore-cannot-compare` | Before the owner confirms a restore: another account, another entry at the backup's head, or a head past the live store's, so no count can be given (FOUND-10, T159; D153; WDP-7c item 12) | "This backup is from a different history than your current data, so Meep cannot say how much would change." |
 | `restore-refused` | Any problem found in a backup (FR-017) | "This backup cannot be restored, and nothing was changed. These problems were found: {problems}" |
 | `restore-version-too-new` | Newer incompatible format version (FR-039) | "This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again." |
 | `restore-backup-damaged` | A backup file that is damaged or incomplete (owner decision D91-B) | "This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup." |

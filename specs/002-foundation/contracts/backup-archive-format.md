@@ -38,6 +38,23 @@ Every hash, here and in `change_log_head`, is 64 lowercase hexadecimal character
 
 Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
 
+### Checking `data/store.json` (WDP-7c N1, DL21)
+
+A restore reads `data/store.json` only after checking it against Meep's own store data, not against the archive's `schema/store.schema.json`, which is input, never the authority. A failure is a named problem in the restore's problem list, under `store`, before the fragments' problems; it refuses the restore whole and nothing is written (FR-017). An archive that is unreadable, or whose `data/store.json` is listed but missing or does not match its size and SHA-256, stays `restore-backup-damaged` (D91-B). The writer's own verification runs the same checks, and any problem or warning fails it, so Meep never writes a backup it would refuse.
+
+| Rule | Check | Kind | Location | Text (**Confirmed (D170)**: the owner's text batch 2, items A1 to A6, A6 option (a)) |
+|---|---|---|---|---|
+| `STOREVAL-01` | `data/store.json` is listed in the manifest | Problem | `data/store.json` | "This backup is missing its store information." |
+| `STOREVAL-02` | It is a JSON object holding `account_id` and `format_version` as text | Problem | `data/store.json` | "This backup's store information is not in the form Meep expects." |
+| `STOREVAL-03` | `account_id` is an account ID | Problem | `account_id` | "This backup's account ID is not valid." |
+| `STOREVAL-04` | `account_id` is the manifest's | Problem | `account_id` | "This backup's store information names a different account than the rest of the backup." |
+| `STOREVAL-05` | `format_version` reads and is the manifest's | Problem | `format_version` | "This backup's store information names a different format than the rest of the backup." |
+| `STOREVAL-06` | No other member: members this Meep does not know, which a newer version may have written, are never ignored silently (D152, XDL11) | **Warning**: the restore is not refused and still needs the typed confirmation | the member names, sorted, separated by ", " | "This backup holds information this version of Meep can't restore: { $members }. If you continue, that information is left out. To keep it, update Meep first." |
+
+In `STOREVAL-06`'s text, `{ $members }` is its location: the member names, never their values.
+
+The manifest keeps FR-039's tolerance of members it does not know: it describes the archive, not the owner's data. The id `store` is the store data's, never a fragment's: a manifest that lists a fragment `store` has it reported as unknown (`RESTORE-FRAGMENT-UNKNOWN`, WDP-7c N3), and `data/store.json` is never read as a fragment's data.
+
 ## READ-ME-FIRST.txt
 
 Rendered from `crates/meep-backup/templates/READ-ME-FIRST.txt` with placeholders for the format version, the as-of time, the feature sections and (for rescue backups) the unread-items list; the explanation of the unverified history is fixed text (owner, D104-A). It must say, in plain language and with no jargon:
@@ -65,7 +82,7 @@ Changes saved during steps 1 to 4 are written to the store normally and are not 
 ## Restoring (FR-017, FR-029 to FR-032)
 
 1. Read `manifest.json`; refuse a newer major version (FR-039).
-2. Check the store: restore into an empty store, or require the owner to choose "Replace everything" (FR-017).
+2. Check the store: restore into an empty store, or require the owner to choose "Replace everything" (FR-017). Before the owner confirms, say how the backup's history compares with the live store's: the same history, how many changes back, or that it cannot be compared; an empty store shows no comparison (FOUND-10, T159; D153).
 3. Validate **everything first** without writing: each fragment through `BackupFragment::validate`, every address through the shared checker, every limit; collect every problem.
 4. If any problem exists, refuse the whole restore and list every problem; nothing is written (FR-017).
 5. Otherwise apply all fragments in one transaction, adopt the backup's `account_id`, create a new store key and a **new recovery key** shown once, and tell the owner plainly that the old recovery key does not open the new store (FR-032).

@@ -13,15 +13,21 @@
 //! (D56-A, D101-A). Nothing here logs.
 
 use crate::keys::Subkey;
+use crate::log_store::store_failed;
 use crate::records::{Records, list_in, read_in};
 use crate::sql;
 use crate::store::Store;
+use meep_core::change_log::ChainHash;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{Envelope, Record};
+use rusqlite::OptionalExtension;
 use std::sync::atomic::AtomicU64;
 use time::OffsetDateTime;
+
+/// The hash of one change-log entry, in the snapshot's own read transaction (R5).
+const SELECT_HASH_AT: &str = "SELECT hash FROM change_log WHERE seq = ?1";
 
 /// What `Records::snapshot` reads at the snapshot's moment, in its transaction.
 pub(crate) struct Fixed {
@@ -102,6 +108,23 @@ impl Snapshot for StoreSnapshot<'_> {
 
     fn log_head(&self) -> Option<LogHead> {
         self.head
+    }
+
+    /// The stored hash at `seq`, read on the snapshot's connection, so a later save is not seen
+    /// (WDP-7c R5). A seq past `i64::MAX` is past every entry. A failed query, or a stored hash that
+    /// is not what the store writes, is `StoreFailed`, never "no entry" (D152; 7c2a Q4). The stored
+    /// hash is trusted here: the chain is verified when the store opens and at every write's head
+    /// check, and an emptied log no longer verifies (DL35; 7c2a Q5). Nothing here logs.
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+        let Ok(seq) = i64::try_from(seq) else {
+            return Ok(None);
+        };
+        let hash: Option<String> =
+            sql::query_row(self.store()?.conn(), SELECT_HASH_AT, [seq], |r| r.get(0))
+                .optional()
+                .map_err(|e| store_failed(&e))?;
+        hash.map(|text| ChainHash::from_hex(&text).ok_or(Error::StoreFailed { cause: Cause::None }))
+            .transpose()
     }
 
     fn left_out(&self) -> u64 {

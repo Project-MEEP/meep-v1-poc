@@ -1,12 +1,16 @@
-//! Checking an owner backup before a restore, writing nothing (spec 002 T094, T097, T143; FR-017,
-//! FR-019, FR-039; PLAN-23; WDP-7c, Revision 2, wave 7c1). Every problem is collected first; a
-//! restore that finds any is refused whole and nothing is written. The store-changing half of
-//! the restore is wave 7c2.
+//! Checking an owner backup before a restore, writing nothing (spec 002 T094, T097, T143, T159;
+//! FR-017, FR-019, FR-039; PLAN-23; WDP-7c, Revision 2, waves 7c1 and 7c2a). Every problem is
+//! collected first; a restore that finds any is refused whole and nothing is written. The preview
+//! also compares the backup's history with the live store's (FOUND-10, D153). The store-changing
+//! half of the restore is wave 7c2b.
 
-use crate::verify::{Entry, Fault, check_archive};
+use crate::manifest::Manifest;
+use crate::verify::{Entry, Fault, STORE_DATA, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
+use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 /// Whether reading a supplied archive streams its entries (verify while streaming, keep only known
 /// data, parse per entry). Until it does, the check holds entries in memory up to the D159 limits
@@ -73,16 +77,34 @@ pub enum Checked {
 /// Check a backup for a restore, reading everything and writing nothing:
 /// - a damaged or incomplete archive is `Err(BackupDamaged)` (D91-B);
 /// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039);
+/// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
 /// - a fragment this Meep does not know is a problem named by its id (FR-019);
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
 ///   shared address checker for every address it holds.
 pub fn check_backup(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Checked, Error> {
+    check_once(bytes, fragments).map(|found| found.checked)
+}
+
+/// What one archive check found, read for a restore (R6): the result, and the manifest and warnings
+/// of that same check, so nothing reads or parses the archive again.
+struct Found {
+    checked: Checked,
+    manifest: Manifest,
+    warnings: Vec<Problem>,
+}
+
+/// The archive check, once, read as a restore reads it (`check_backup`).
+fn check_once(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Found, Error> {
     let checked = check_archive(bytes, fragments).map_err(|fault| match fault {
         Fault::Damaged => Error::BackupDamaged,
         Fault::TooNew => Error::BackupTooNew,
     })?;
-    // One pass in manifest order, known and unknown fragments together (FR-017).
+    // The store's own data first, where the archive holds it, then one pass in manifest order,
+    // known and unknown fragments together (FR-017).
     let mut all: Vec<(String, Vec<Problem>)> = Vec::new();
+    if let Err(store_problems) = &checked.store {
+        all.push((STORE_DATA.to_string(), store_problems.clone()));
+    }
     for entry in &checked.entries {
         let (id, problems) = match entry {
             Entry::Unknown(id) => (
@@ -103,10 +125,15 @@ pub fn check_backup(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<C
             all.push((id.clone(), problems));
         }
     }
-    if all.is_empty() {
-        return Ok(Checked::Ready);
-    }
-    Ok(Checked::Refused(limit(all)))
+    Ok(Found {
+        checked: if all.is_empty() {
+            Checked::Ready
+        } else {
+            Checked::Refused(limit(all))
+        },
+        manifest: checked.manifest,
+        warnings: checked.warnings,
+    })
 }
 
 /// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest.
@@ -134,24 +161,139 @@ pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
         && snapshot.log_head().is_some_and(|head| head.seq == 0)
 }
 
+/// How a backup's history compares with the live store's, shown before the owner confirms (FOUND-10,
+/// T159; owner decision D153).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum History {
+    /// The live store is empty, so nothing would be lost: no comparison is shown.
+    Empty,
+    /// The backup holds the live store's history up to its head.
+    Same,
+    /// The live store has this many entries after the backup's head.
+    Back(u64),
+    /// A different account, a different entry at the backup's head, or a backup head past the live
+    /// one. A rescue backup, which records no head, reads this way too (7c2a Q9).
+    CannotCompare,
+}
+
+impl History {
+    /// The comparison's text (D153), or `None` for an empty store, which shows none.
+    pub fn message(&self) -> Option<OwnerMessage> {
+        let (id, args) = match self {
+            History::Empty => return None,
+            History::Same => (MessageId::RestoreSameHistory, Vec::new()),
+            History::Back(count) => (
+                MessageId::RestoreGoesBack,
+                vec![("count", count.to_string())],
+            ),
+            History::CannotCompare => (MessageId::RestoreCannotCompare, Vec::new()),
+        };
+        Some(OwnerMessage { id, args })
+    }
+}
+
+/// Compare `manifest`'s recorded head with the live store (WDP-7c R5, item 12): "back" and "same"
+/// need the same account and the backup's head entry in the live log. The live log's stored hash
+/// is trusted, as verified at open and checked at every write (DL35; 7c2a Q5). A read that fails is
+/// its error, so the preview is refused, never shown as "cannot compare" (D152; 7c2a Q4).
+pub fn history(snapshot: &dyn Snapshot, manifest: &Manifest) -> Result<History, Error> {
+    if store_is_empty(snapshot) {
+        return Ok(History::Empty);
+    }
+    let (Some(backup), Some(live)) = (&manifest.change_log_head, snapshot.log_head()) else {
+        return Ok(History::CannotCompare);
+    };
+    let same_account = manifest.account_id.parse::<AccountId>().ok() == Some(snapshot.account_id());
+    let same_entry =
+        snapshot.log_hash_at(backup.seq)?.map(|h| h.to_hex()) == Some(backup.hash.clone());
+    if !same_account || !same_entry {
+        return Ok(History::CannotCompare);
+    }
+    Ok(match live.seq.saturating_sub(backup.seq) {
+        0 => History::Same,
+        n => History::Back(n),
+    })
+}
+
 /// What a restore of this backup into this store would do, before anything is confirmed or
-/// written. The history comparison (FOUND-10, T159) comes with wave 7c2a.
+/// written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     /// The backup checked out, or the problems that refuse it.
     pub checked: Checked,
     /// The store holds data, so the restore needs "Replace everything" (FR-017).
     pub needs_replace_everything: bool,
+    /// How the backup's history compares with the live store's (T159); `None` when the check
+    /// refused the backup, which is never compared (7c2a Q2).
+    pub history: Option<History>,
+    /// What the backup holds that this Meep cannot restore, each a named warning (`STOREVAL-06`,
+    /// WDP-7c N1f). They do not refuse the restore, which still needs the typed confirmation; empty
+    /// when there are none.
+    pub warnings: Vec<Problem>,
 }
 
-/// Preview a restore: check the backup and whether the live store is empty. Writes nothing.
+/// Preview a restore: read `source` once, check it once, and from that one check say whether it
+/// can be restored, how its history compares, and whether the live store is empty (R6). Writes
+/// nothing.
 pub fn restore_preview(
     snapshot: &dyn Snapshot,
-    bytes: &[u8],
+    source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Preview, Error> {
+    let bytes = read_whole(source)?;
+    let found = check_once(&bytes, fragments)?;
+    let history = match &found.checked {
+        Checked::Ready => Some(history(snapshot, &found.manifest)?),
+        Checked::Refused(_) => None,
+    };
     Ok(Preview {
-        checked: check_backup(bytes, fragments)?,
+        checked: found.checked,
         needs_replace_everything: !store_is_empty(snapshot),
+        history,
+        warnings: found.warnings,
     })
+}
+
+/// Where a supplied archive is read from (Executive Coordination's streaming review, 2026-12-08): a
+/// file, which knows its length, or an in-memory test double. `restore_preview` takes one now, so its
+/// signature does not change again when reading streams; until then the source is read whole
+/// (`read_whole`), held in memory up to the D159 limits under R8 (`STREAMING`).
+pub trait ArchiveSource: Read + Seek {
+    /// The source's length in bytes.
+    fn byte_len(&self) -> std::io::Result<u64>;
+}
+
+impl ArchiveSource for std::fs::File {
+    fn byte_len(&self) -> std::io::Result<u64> {
+        self.metadata().map(|m| m.len())
+    }
+}
+
+/// The in-memory test double.
+impl ArchiveSource for Cursor<Vec<u8>> {
+    fn byte_len(&self) -> std::io::Result<u64> {
+        u64::try_from(self.get_ref().len()).map_err(std::io::Error::other)
+    }
+}
+
+/// The whole source from its start: exactly its length, the read stopping one byte past it. A source
+/// that cannot be read, or reads longer or shorter than its length, is `BackupDamaged` (D91-B). The
+/// whole source is held in memory, so a length over D159's archive total is refused before a byte is
+/// read, as the check refuses entries over that total (`BackupDamaged`; 7c2a prototype ruling).
+fn read_whole(source: &mut dyn ArchiveSource) -> Result<Vec<u8>, Error> {
+    let len = source.byte_len().map_err(|_| Error::BackupDamaged)?;
+    if len > crate::entry::Limits::D159.total {
+        return Err(Error::BackupDamaged);
+    }
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| Error::BackupDamaged)?;
+    let mut bytes = Vec::new();
+    Read::take(&mut *source, len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::BackupDamaged)?;
+    if u64::try_from(bytes.len()).ok() != Some(len) {
+        return Err(Error::BackupDamaged);
+    }
+    Ok(bytes)
 }

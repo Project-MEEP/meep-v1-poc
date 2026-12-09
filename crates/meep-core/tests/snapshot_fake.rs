@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::address::Address;
+use meep_core::change_log::{ChainHash, ChainedEntry};
 use meep_core::clock::FixedClock;
 use meep_core::errors::Error;
 use meep_core::fragment::Snapshot;
@@ -95,4 +96,28 @@ fn a_fake_snapshot_counts_a_destroyed_key_as_left_out() {
 fn a_new_fake_snapshot_has_the_genesis_head() {
     let s = FakeStore::new(Arc::new(FixedClock::new(datetime!(2026-12-07 14:00 UTC))));
     assert_eq!(s.snapshot().log_head().map(|h| h.seq), Some(0));
+}
+
+/// R5, FOUND-10 (break: the hash at any seq read as the last one): the fake's `log_hash_at` is its
+/// chain at that seq, computed as its head is. With the genesis entry and three saves, the head's
+/// seq gives the head's hash; seq 0 gives the genesis entry sealed from the genesis hash, which is
+/// not the head's; one past the head is no entry.
+#[test]
+fn the_fake_log_hash_at_is_the_chain_at_that_seq() {
+    let s = store();
+    for text in ["second", "third"] {
+        s.save(ADDR, text.as_bytes().to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+    }
+    let snapshot = s.snapshot();
+    let head = snapshot.log_head().unwrap();
+    assert_eq!(head.seq, 3);
+    assert_eq!(snapshot.log_hash_at(head.seq), Ok(Some(head.hash)));
+    let genesis = s.read_log(0..1).remove(0);
+    let first = ChainedEntry::seal(genesis, ChainHash::GENESIS)
+        .unwrap()
+        .hash();
+    assert_eq!(snapshot.log_hash_at(0), Ok(Some(first)));
+    assert_ne!(first, head.hash);
+    assert_eq!(snapshot.log_hash_at(head.seq + 1), Ok(None));
 }
