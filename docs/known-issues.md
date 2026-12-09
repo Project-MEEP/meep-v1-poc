@@ -44,15 +44,15 @@ From the clean-code and maintainability review of main at d5c71d6 plus proto/dur
 
 | ID | Debt | Severity | Status |
 |---|---|---|---|
-| F1 | `StoreFailed { cause: None }` covers at least 10 different conditions, all shown as "Your change could not be saved", including on read paths. Typed, content-free causes; read damage gets its own error. | High | Open, alongside 7c |
+| F1 | `StoreFailed { cause: None }` covers at least 10 different conditions, all shown as "Your change could not be saved", including on read paths. Typed, content-free causes; read damage gets its own error. | High | Scheduled (D176 step 2): rides along with 7c; closed by the 7c PR that types the causes |
 | F33, F34 | The meep-durable `probe` feature wasn't in the release-build guard, and its tests were silently skipped. | — | Closed in #140 |
 | F35 | Two owners for no-replace renames, with two FAT behaviours. | Medium | Closed in #140: one `rename_no_replace` in meep-durable, which the writer publishes through; FAT policy D158 (a) |
 | F7, F25 | Owner-only file creation and remove-if-present had several owners; a stale comment said Windows cannot flush a folder. | Low | Closed in #140 |
-| F10-F12 | Archive entry names, file-system helpers and sha256 hex each have several owners. Extract `layout.rs` before restore reads archives. | Medium | Open, before 7c reads archives |
-| F2-F4, F13 | Log encoding and rusqlite error mapping each have two owners that already disagree. | Medium | Open |
+| F10-F12 | Archive entry names, file-system helpers and sha256 hex each have several owners. Extract `layout.rs` before restore reads archives. | Medium | Scheduled (D176 step 1, next): `layout.rs`, moving #139's reader onto it with no behaviour change, before restore's write half; closed by that PR |
+| F2-F4, F13 | Log encoding and rusqlite error mapping each have two owners that already disagree. | Medium | Scheduled (D176 step 3), after 7c; closed by its PR |
 | F5 | XChaCha20 key wrapping is written twice. | Medium | Open |
 | F6, F8 | Store file names and message mapping have several owners. | Medium | Open |
-| F14-F18 | Module cycles in meep-storage; `records.rs` (1233 lines, 7 responsibilities) and `startup.rs` (554 lines) need splitting; flag and output arguments. | Medium | Open, after 7c merges |
+| F14-F18 | Module cycles in meep-storage; `records.rs` (1233 lines, 7 responsibilities) and `startup.rs` (554 lines) need splitting; flag and output arguments. | Medium | Scheduled (D176 step 4), after 7c merges; closed by the split PRs |
 | F20 | Under failpoints, storage depends sideways on backup and the test fakes. | Medium | Open |
 | F27 | The Records set-up is repeated in 15+ test files. | Medium | Open |
 | Low | 22 low findings (F9, F11-F13, F19, F21-F26, F28-F32, F36-F42): stale docs, parameter counts, wall-clock test assertions, a swallowed slot error at first-run cleanup, a double keychain read, a 25-variant error enum, and similar. | Low | Open |
