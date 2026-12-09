@@ -1,5 +1,7 @@
 # UML timing diagram: one PR across a night and the merge window
 
+> **Historical (superseded 2026-12-08, D179).** The owner lifted the no-change window: "I'm also lifting the hours for changing because I now have an accountable system." This diagram shows the rule as it stood under ENG-04 (D35, D5-A); merges now happen at any hour under the normal gates.
+
 - **UML 2.5.1 type:** timing diagram (behavioural), chapter "Interactions", section "Timing Diagrams".
 - **Mermaid form:** `gantt`. Each section is a lifeline; each bar is the time that lifeline spends in one state; the `crit` bar is the no-merge window. Disposition: **Deviate**. A UML timing diagram plots state (on a vertical axis) against time for each lifeline, with state changes as steps and messages between lifelines. `gantt` has no state axis and no messages, so it can show durations and overlap but not the step shape or the cause of each change.
 - **Subject:** the delivery workflow and the merge window: no merge or push to `main` between 00:00 and 06:00 US Central time (ENG-04, owner decision D35; the incident exception D5-A is not drawn).

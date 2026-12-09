@@ -78,7 +78,7 @@ Naming rules for IDs, files and statuses: [STD-01](STD-01.md) (Confirmed) and [N
 | [STD-02](STD-02.md) | Directive and conformance SOP (docs/standards/SOP-DIRECTIVES.md) | Confirmed | 2026-11-22 |
 | [LANG-01](LANG-01.md) | Implementation language is Rust | Confirmed | not stated in the master spec |
 | [ENG-03](ENG-03.md) | Pull requests only, enforced by branch protection on main | Confirmed | 2026-11-19 |
-| [ENG-04](ENG-04.md) | No-change window 00:00-06:00 CT; incident stabilization only with the owner's explicit go | Confirmed | 2026-11-30 |
+| [ENG-04](ENG-04.md) | No-change window 00:00-06:00 CT; incident stabilization only with the owner's explicit go | Superseded (D179, window lifted) | 2026-12-08 |
 | [ENG-05](ENG-05.md) | Orchestrator is the primary driver; builders stop at draft plus all-green; model policy; one owner go per merge | Confirmed | 2026-11-27 |
 | [ENG-06](ENG-06.md) | History rewrite of 2026-11-28 to remove personal data; never push a pre-rewrite branch | Confirmed | 2026-11-28 |
 | [ARCH-02](ARCH-02.md) | Domain list and namespace boundaries (open question in the master spec) | Proposed | 2026-11-21 |
