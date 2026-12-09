@@ -133,13 +133,14 @@ pub enum RecordRead {
     TooNew,
 }
 
-/// The file name of generation `generation`.
+/// The file name of generation `generation`. Joined, not formatted: SEC-05 check 5 allows no
+/// formatting macro in this crate outside the one D11 statement (as `RecoveryKey::stored`).
 pub fn file_name(generation: u64) -> String {
-    format!("{RECORD_PREFIX}{generation}")
+    [RECORD_PREFIX, &generation.to_string()].concat()
 }
 
 fn tmp_name(generation: u64) -> String {
-    format!("{RECORD_PREFIX}{generation}{TMP_SUFFIX}")
+    [RECORD_PREFIX, &generation.to_string(), TMP_SUFFIX].concat()
 }
 
 /// What a name in the store folder is to the record.
