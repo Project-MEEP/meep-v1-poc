@@ -256,11 +256,23 @@ fn plan(
     if listed.len() != manifest.files.len() {
         return Err(Fault::Damaged);
     }
-    for name in zip.file_names() {
-        let name = name.map_err(|_| Fault::Damaged)?;
-        if name != layout::MANIFEST && !listed.contains(name.as_ref()) {
+    let mut folders = false;
+    for index in 0..zip.len() {
+        let entry = zip.by_index_data(index).map_err(|_| Fault::Damaged)?;
+        let name = entry.name().map_err(|_| Fault::Damaged)?;
+        if name == layout::MANIFEST || listed.contains(name.as_ref()) {
+            continue;
+        }
+        // D185: an empty folder entry, which Meep never writes, is another program's re-zip; any other
+        // unlisted entry is damage.
+        if name.ends_with('/') && entry.size() == 0 {
+            folders = true;
+        } else {
             return Err(Fault::Damaged);
         }
+    }
+    if folders {
+        return Err(Fault::Foreign);
     }
     if listed.iter().any(|path| zip.index_for_name(path).is_none()) {
         return Err(Fault::Damaged);

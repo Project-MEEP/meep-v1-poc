@@ -382,6 +382,39 @@ fn a_backup_zipped_again_with_a_comment_is_refused_as_not_the_original() {
     refused_as_not_the_original(check(&rezipped));
 }
 
+/// `sample()`'s entries zipped again, with `extra` entries (name, content) added before them.
+fn zipped_again_with(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut entries: Vec<(String, Vec<u8>)> = extra
+        .iter()
+        .map(|(name, content)| (name.to_string(), content.to_vec()))
+        .collect();
+    entries.extend(support::entries(&sample()));
+    zip_of(&entries)
+}
+
+/// D185 (breaks: a folder entry read as damage; a folder entry with content taken as a folder; folder entries
+/// accepted): a Meep backup zipped again by a program that adds folder entries (a name ending in "/", empty),
+/// which Meep never writes, is refused as not the original, with the named outcome. Any other unlisted entry,
+/// a "folder" with content among them, stays damage.
+#[test]
+fn a_backup_zipped_again_with_folder_entries_is_refused_as_not_the_original() {
+    refused_as_not_the_original(check(&zipped_again_with(&[
+        ("data/", b""),
+        ("schema/", b""),
+    ])));
+    assert_eq!(
+        check(&zipped_again_with(&[
+            ("data/", b""),
+            ("extra.txt", b"synthetic")
+        ])),
+        Err(Error::BackupDamaged)
+    );
+    assert_eq!(
+        check(&zipped_again_with(&[("data/", b"synthetic")])),
+        Err(Error::BackupDamaged)
+    );
+}
+
 /// R6 as restated and D185 (breaks: a read out of file order accepted; reordering read as damage): the check
 /// reads the archive once, in file order, so a central directory that lists its entries in another order,
 /// which would have the check read bytes it has already hashed, is refused as not the original, with the
