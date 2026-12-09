@@ -164,6 +164,12 @@ pub enum Error {
     RestoreLeftoverNotEmpty {
         folder: RestoreFolder,
     },
+    /// The owner asked Meep to remove a leftover restore folder while a Meep holds the store, or
+    /// while the lock cannot be told: nothing is removed or changed (7c2b1 item 5). Its own text,
+    /// not the read-only one, which misleads here (D186, known issue TXT-01); the text is Proposed.
+    RestoreLeftoverStoreOpen {
+        folder: RestoreFolder,
+    },
 }
 
 impl fmt::Display for Error {
@@ -236,6 +242,10 @@ impl Error {
                 MessageId::RestoreLeftoverNotEmpty,
                 vec![("folder", folder.name().to_string())],
             ),
+            Error::RestoreLeftoverStoreOpen { folder } => (
+                MessageId::RestoreLeftoverStoreOpen,
+                vec![("folder", folder.name().to_string())],
+            ),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -295,6 +305,7 @@ impl Error {
             Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
             Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
             Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
+            Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
         }
     }
 
@@ -331,7 +342,8 @@ impl Error {
             | Error::RestoreInconsistent
             | Error::RestoreOldStranded { .. }
             | Error::RestoreLeftoverFolder { .. }
-            | Error::RestoreLeftoverNotEmpty { .. } => None,
+            | Error::RestoreLeftoverNotEmpty { .. }
+            | Error::RestoreLeftoverStoreOpen { .. } => None,
         }
     }
 
@@ -369,7 +381,8 @@ impl Error {
             | Error::RestoreInconsistent
             | Error::RestoreOldStranded { .. }
             | Error::RestoreLeftoverFolder { .. }
-            | Error::RestoreLeftoverNotEmpty { .. } => Cause::None,
+            | Error::RestoreLeftoverNotEmpty { .. }
+            | Error::RestoreLeftoverStoreOpen { .. } => Cause::None,
         }
     }
 }

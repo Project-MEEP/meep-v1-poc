@@ -59,6 +59,7 @@ messages! {
     RestorePlanTooNew => "restore-plan-too-new",
     RestoreLeftoverFolder => "restore-leftover-folder",
     RestoreLeftoverNotEmpty => "restore-leftover-not-empty",
+    RestoreLeftoverStoreOpen => "restore-leftover-store-open",
     AddressInvalidSegments => "address-invalid-segments",
     AddressInvalidSegment => "address-invalid-segment",
     SaveFailed => "save-failed",

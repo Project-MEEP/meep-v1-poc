@@ -20,7 +20,8 @@ use std::io;
 use std::path::Path;
 
 /// Remove `folder` from the store folder `dir` if, and only if, it is empty. A folder already gone
-/// is `Ok`. One that holds anything is `RestoreLeftoverNotEmpty`, and nothing is changed.
+/// is `Ok`. One that holds anything is `RestoreLeftoverNotEmpty`, and nothing is changed; so is a
+/// store a Meep holds (`RestoreLeftoverStoreOpen`).
 pub fn remove_empty_leftover(dir: &Path, folder: RestoreFolder) -> Result<(), Error> {
     test_features::check(&BuildProfile::current())?;
     remove_empty_leftover_with(&StdFs, dir, folder)
@@ -32,10 +33,13 @@ pub fn remove_empty_leftover_with(
     dir: &Path,
     folder: RestoreFolder,
 ) -> Result<(), Error> {
-    // As `discard_unfinished_first_run`: a Meep that holds the store refuses the action.
+    // As `discard_unfinished_first_run`: a Meep that holds the store refuses the action, here with
+    // its own error naming the folder (D186; the read-only text misleads here).
     let _lock = match lock::acquire(dir) {
         LockOutcome::Acquired(lock) => lock,
-        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Error::StoreReadOnly),
+        LockOutcome::Held | LockOutcome::CannotTell(_) => {
+            return Err(Error::RestoreLeftoverStoreOpen { folder });
+        }
     };
     let path = folder_path(dir, folder);
     // Re-read now, under the lock.

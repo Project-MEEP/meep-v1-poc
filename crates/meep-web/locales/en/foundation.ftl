@@ -37,6 +37,7 @@ restore-other-computer = A restore was started on another computer and must be f
 restore-plan-too-new = A restore was started by a newer version of Meep. Nothing was changed. Update Meep to finish it.
 restore-leftover-folder = Meep found a folder named { $folder } left by an earlier restore, so it has not started a new store beside it. Nothing was changed. If the folder is empty, choose "Remove the empty leftover restore folder", then open Meep again.
 restore-leftover-not-empty = The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide.
+restore-leftover-store-open = Meep could not remove the folder { $folder } while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose "Remove the empty leftover restore folder".
 address-invalid-segments = That address must have exactly five parts separated by dots.
 address-invalid-segment = Each part of the address must start with a letter and use only letters, numbers and hyphens.
 save-failed = Your change could not be saved, and nothing was changed. Try again.
