@@ -390,3 +390,10 @@ The refusal stays: start never calls `create()` over an artefact. A patient is n
   - LR1 drops the emptiness check;
   - LR2 uses the start-up observation instead of re-reading;
   - LR3 removes recursively, so a non-empty folder would be deleted.
+
+### Item 5 and ruling 10 built (proto/7c2b1 ecde67b; verified by the TPM: 48 of 48 breaks caught, workspace 595/595)
+- Ruling 10: a newer record format, minor included, is `TooNew` (RC10).
+- Item 5: `remove_empty_leftover` (LR1 to LR4). Rulings on the builder's three points:
+  1. **Accepted:** start beside a leftover folder now refuses with its own `E-RESTORE-LEFTOVER-FOLDER`, which names the folder and offers the action. The confirmed B3 text cannot name a folder. A Done record from another computer stays `E-RESTORE-INCONSISTENT`. Texts `restore-leftover-folder` and `restore-leftover-not-empty` are Proposed for the next batch.
+  2. **Accepted, a recorded adaptation of EXE's "through meep-durable":** meep-durable has no folder removal. The removal is `std::fs::remove_dir` through the port, which refuses a non-empty folder by itself, a second guard behind the re-read. The flush is meep-durable's `sync_dir`. A removal failure, including a file that arrives after the check, reports `StoreFailed`, so LR1 stays detectable. A known-issues row records adding `remove_empty_dir` to meep-durable later (DUR-01).
+  3. **Accepted:** the action refuses while Meep holds the store (`StoreReadOnly`), as `discard_unfinished_first_run` does.
