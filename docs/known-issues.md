@@ -50,7 +50,7 @@ From the clean-code and maintainability review of main at d5c71d6 plus proto/dur
 | F33, F34 | The meep-durable `probe` feature wasn't in the release-build guard, and its tests were silently skipped. | — | Closed in #140 |
 | F35 | Two owners for no-replace renames, with two FAT behaviours. | Medium | Closed in #140: one `rename_no_replace` in meep-durable, which the writer publishes through; FAT policy D158 (a) |
 | F7, F25 | Owner-only file creation and remove-if-present had several owners; a stale comment said Windows cannot flush a folder. | Low | Closed in #140 |
-| F10-F12 | Archive entry names, file-system helpers and sha256 hex each have several owners. Extract `layout.rs` before restore reads archives. | Medium | Scheduled (D176 step 1, next): `layout.rs`, moving #139's reader onto it with no behaviour change, before restore's write half; closed by that PR |
+| F10-F12 | Archive entry names, file-system helpers and sha256 hex each have several owners. Extract `layout.rs` before restore reads archives. | Medium | Closed by the LAYOUT pull request: `meep-backup/src/layout.rs` owns the entry names, data and schema paths and SHA-256 hex, and `BackupFileName` the file name (round-trip test), for the writer and the reader alike, with no behaviour change; the file-system helpers closed in #140 |
 | F2-F4, F13 | Log encoding and rusqlite error mapping each have two owners that already disagree. | Medium | Scheduled (D176 step 3), after 7c; closed by its PR |
 | F5 | XChaCha20 key wrapping is written twice. | Medium | Open |
 | F6, F8 | Store file names and message mapping have several owners. | Medium | Open |

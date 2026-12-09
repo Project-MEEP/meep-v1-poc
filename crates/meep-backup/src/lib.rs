@@ -11,6 +11,7 @@ mod archive;
 pub mod codes;
 mod entry;
 mod fragment;
+mod layout;
 mod ledger;
 pub mod manifest;
 pub mod readme;

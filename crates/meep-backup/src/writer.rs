@@ -10,6 +10,7 @@
 
 use crate::build_archive;
 use crate::codes;
+use crate::layout::BackupFileName;
 use crate::manifest::FORMAT_VERSION;
 use crate::readme::render_owner;
 use crate::time_text;
@@ -91,9 +92,10 @@ pub fn write_backup(
 
     // Steps 3 to 5: write, close, verify from disk, publish. Only the partial this call created is
     // ever removed: `PartialFile` owns it (D150).
-    let file_name = final_name(as_of);
+    let name = BackupFileName::at(as_of);
+    let file_name = name.file_name();
     let final_path = target_dir.join(&file_name);
-    let partial = target_dir.join(format!("{file_name}.partial"));
+    let partial = target_dir.join(name.partial_name());
     let (manifest, moved) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
     if moved.source_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
         diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
@@ -261,32 +263,9 @@ fn remove_stale_partials(
     Ok(())
 }
 
-/// Exactly `meep-backup-YYYYMMDDTHHMMSSZ.zip.partial`.
+/// Exactly `meep-backup-YYYYMMDDTHHMMSSZ.zip.partial` (`BackupFileName::parse_partial`).
 fn is_stale_partial(name: &str) -> bool {
-    let Some(stamp) = name
-        .strip_prefix("meep-backup-")
-        .and_then(|rest| rest.strip_suffix("Z.zip.partial"))
-    else {
-        return false;
-    };
-    let bytes = stamp.as_bytes();
-    bytes.len() == 15
-        && bytes[8] == b'T'
-        && bytes[..8].iter().all(u8::is_ascii_digit)
-        && bytes[9..].iter().all(u8::is_ascii_digit)
-}
-
-/// `meep-backup-<as-of compact UTC>.zip`.
-fn final_name(as_of: OffsetDateTime) -> String {
-    format!(
-        "meep-backup-{:04}{:02}{:02}T{:02}{:02}{:02}Z.zip",
-        as_of.year(),
-        u8::from(as_of.month()),
-        as_of.day(),
-        as_of.hour(),
-        as_of.minute(),
-        as_of.second()
-    )
+    BackupFileName::parse_partial(name).is_some()
 }
 
 /// How an error from building the archive is reported (Revision 1, item 8). No wildcard: a new

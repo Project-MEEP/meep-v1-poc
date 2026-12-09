@@ -5,6 +5,7 @@
 //! damaged (owner decision D91-B).
 
 use crate::entry::{self, Limits};
+use crate::layout;
 use meep_core::change_log::ChainHash;
 use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
@@ -152,7 +153,10 @@ fn check_members(manifest: &Manifest) -> Result<(), Error> {
     let readable = parse_rfc3339(&manifest.as_of).is_ok()
         && manifest.account_id.parse::<AccountId>().is_ok()
         && head
-        && manifest.files.iter().all(|f| hex(&f.sha256))
+        && manifest
+            .files
+            .iter()
+            .all(|f| layout::is_sha256_hex(&f.sha256))
         && manifest
             .features
             .iter()

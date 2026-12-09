@@ -9,6 +9,7 @@
 //!
 //! The writer checks its own archive the same way, so it never makes a backup a restore would refuse.
 
+use crate::layout;
 use std::io::{Cursor, Read};
 
 /// The size limits for an archive's entries, in bytes.
@@ -41,9 +42,9 @@ impl Limits {
     /// The limit for the entry at `path`. A name outside the known kinds gets the smallest limit.
     pub(crate) fn for_path(&self, path: &str) -> u64 {
         match path {
-            "READ-ME-FIRST.txt" => self.readme,
-            "manifest.json" => self.manifest,
-            p if p.starts_with("data/") => self.data,
+            layout::README => self.readme,
+            layout::MANIFEST => self.manifest,
+            p if layout::is_data(p) => self.data,
             _ => self.schema,
         }
     }
@@ -54,7 +55,7 @@ pub(crate) type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 /// The manifest's bytes: within its limit, with the ZIP's own size for it equal to what is read. `None` when
 /// it is missing, over its limit, or does not read (a bad CRC included).
 pub(crate) fn read_manifest(zip: &mut Zip<'_>, limits: &Limits) -> Option<Vec<u8>> {
-    let entry = zip.by_name("manifest.json").ok()?;
+    let entry = zip.by_name(layout::MANIFEST).ok()?;
     let declared = entry.size();
     if declared > limits.manifest {
         return None;

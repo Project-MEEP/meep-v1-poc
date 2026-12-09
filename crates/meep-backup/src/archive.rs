@@ -3,6 +3,7 @@
 //! archive comment, every entry dated `as_of`. Writing it to disk is wave 7b's (FR-043).
 
 use crate::fragment::{collect, json_bytes};
+use crate::layout;
 use crate::manifest::{FORMAT_VERSION, Feature, FileEntry, Head, Kind, Manifest};
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
@@ -10,7 +11,6 @@ use meep_core::fragment::{BackupFragment, Snapshot};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
 use time::UtcOffset;
 use zip::write::SimpleFileOptions;
@@ -44,25 +44,22 @@ pub fn build_archive(
         format_version: FORMAT_VERSION.to_string(),
     };
     let mut entries: Vec<(String, Vec<u8>)> = vec![
-        ("READ-ME-FIRST.txt".to_string(), readme.as_bytes().to_vec()),
-        ("data/store.json".to_string(), json_bytes(&store)?),
+        (layout::README.to_string(), readme.as_bytes().to_vec()),
+        (layout::STORE_DATA_PATH.to_string(), json_bytes(&store)?),
     ];
     for fragment in &collected {
-        entries.push((format!("data/{}.json", fragment.id), fragment.data.clone()));
+        entries.push((layout::data_path(&fragment.id), fragment.data.clone()));
     }
     entries.push((
-        "schema/manifest.schema.json".to_string(),
+        layout::MANIFEST_SCHEMA.to_string(),
         json_bytes(&crate::manifest::manifest_schema())?,
     ));
     entries.push((
-        "schema/store.schema.json".to_string(),
+        layout::STORE_SCHEMA.to_string(),
         json_bytes(&schema_of::<StoreData>())?,
     ));
     for fragment in &collected {
-        entries.push((
-            format!("schema/{}.schema.json", fragment.id),
-            fragment.schema.clone(),
-        ));
+        entries.push((layout::schema_path(&fragment.id), fragment.schema.clone()));
     }
 
     let manifest = Manifest {
@@ -87,7 +84,7 @@ pub fn build_archive(
             .map(|(path, bytes)| file_entry(path, bytes))
             .collect(),
     };
-    entries.insert(1, ("manifest.json".to_string(), json_bytes(&manifest)?));
+    entries.insert(1, (layout::MANIFEST.to_string(), json_bytes(&manifest)?));
 
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -110,17 +107,12 @@ fn schema_of<T: JsonSchema>() -> serde_json::Value {
         .to_value()
 }
 
-/// An entry's path, size and the SHA-256 of its content (not of its compressed bytes), as
-/// 64 lowercase hex characters, the form `ChainHash::to_hex` uses.
+/// An entry's path, size and the SHA-256 of its content (`layout::sha256_hex`).
 fn file_entry(path: &str, bytes: &[u8]) -> FileEntry {
-    let sha256 = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     FileEntry {
         path: path.to_string(),
         size: bytes.len() as u64,
-        sha256,
+        sha256: layout::sha256_hex(bytes),
     }
 }
 
