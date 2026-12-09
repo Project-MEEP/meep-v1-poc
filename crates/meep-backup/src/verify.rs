@@ -529,10 +529,12 @@ fn problem(rule_id: &str, location: &str) -> Problem {
 mod tests {
     //! D159 and D168: each limit decides on its own. The limits are set one under a real archive's sizes, so
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
-    use super::{Discard, Fault, check_archive_within};
+    use super::{Discard, Fault, check_archive_within, read_in_order};
     use crate::build_archive;
-    use crate::entry::{Limits, central_directory_at};
-    use crate::manifest::read_archive_manifest;
+    use crate::entry::{self, Limits, central_directory_at};
+    use crate::layout::sha256_hex;
+    use crate::manifest::{read_archive_manifest, read_zip_manifest};
+    use crate::source::{Watch, Watched};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
     use meep_core::fragment::BackupFragment;
@@ -722,5 +724,39 @@ mod tests {
             ..Limits::D159
         };
         assert_eq!(central_directory_at(&good, at, &fewer), None, "the count");
+    }
+
+    /// R6 as restated (break: the manifest's second read not compared with its first): the manifest, read once
+    /// to plan, is read again in its place in file order, and must give the bytes the plan was made from.
+    #[test]
+    fn the_manifest_read_again_must_give_the_same_bytes() {
+        let (bytes, fragments) = archive();
+        let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
+        let read_with = |planned_sha256: Option<String>| {
+            let watch = Watch::default();
+            let mut source = std::io::Cursor::new(&bytes[..]);
+            let len = bytes.len() as u64;
+            let mut zip =
+                entry::open(Watched::new(&mut source, &watch), len, &Limits::D159).unwrap();
+            let (manifest, mut read) = read_zip_manifest(&mut zip, &Limits::D159).unwrap();
+            if let Some(other) = planned_sha256 {
+                read.sha256 = other;
+            }
+            watch.start_digest();
+            read_in_order(
+                &mut zip,
+                &manifest,
+                &read,
+                &refs,
+                &Limits::D159,
+                &mut Discard,
+            )
+            .map(|_| ())
+        };
+        assert_eq!(read_with(None), Ok(()));
+        assert_eq!(
+            read_with(Some(sha256_hex(b"another manifest"))),
+            Err(Fault::Damaged)
+        );
     }
 }
