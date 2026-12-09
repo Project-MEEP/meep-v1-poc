@@ -1,14 +1,11 @@
 //! Collecting every fragment from one snapshot (T088; FR-036, FR-041, FOUND-01): its data, its
 //! schema, its version and its record count, in fragment-ID order.
 
+use crate::layout;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Snapshot};
 use meep_core::ids::RecordId;
 use std::collections::BTreeMap;
-
-/// Fragment IDs that would collide with the envelope's own entries (`data/store.json`,
-/// `schema/manifest.schema.json`).
-const RESERVED: [&str; 2] = ["store", "manifest"];
 
 /// One fragment as it goes into the archive.
 pub(crate) struct Collected {
@@ -93,13 +90,14 @@ fn unclaimed(snapshot: &dyn Snapshot, claims: &BTreeMap<RecordId, u64>) -> u64 {
     missing + extra
 }
 
-/// `^[a-z][a-z0-9-]*$`, and not an envelope entry's name.
+/// `^[a-z][a-z0-9-]*$`, and not an id whose entries would collide with the envelope's own
+/// (`layout::is_reserved_id`: `store`, `manifest`).
 fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     let first = chars.next().is_some_and(|c| c.is_ascii_lowercase());
     first
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !RESERVED.contains(&id)
+        && !layout::is_reserved_id(id)
 }
 
 pub(crate) fn json_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, Error> {

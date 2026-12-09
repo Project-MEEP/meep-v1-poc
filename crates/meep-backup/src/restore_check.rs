@@ -4,8 +4,9 @@
 //! also compares the backup's history with the live store's (FOUND-10, D153). The store-changing
 //! half of the restore is wave 7c2b.
 
+use crate::layout::STORE_DATA;
 use crate::manifest::Manifest;
-use crate::verify::{Entry, Fault, STORE_DATA, check_archive};
+use crate::verify::{Entry, Fault, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;

@@ -8,22 +8,15 @@
 //!   problem by name (FR-019) instead of failing.
 
 use crate::entry::{self, Limits};
+use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{Manifest, check_fragment_versions, read_archive_manifest_within};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
 use meep_core::ids::AccountId;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::path::Path;
-
-/// The store's own data file is `data/store.json`; every other `data/<id>.json` is a fragment's.
-/// A restore names the store data's problems under this id (WDP-7c N1).
-pub(crate) const STORE_DATA: &str = "store";
-
-/// The path of the store's own data file.
-const STORE_DATA_PATH: &str = "data/store.json";
 
 /// The members `data/store.json` holds in this format (`StoreData`).
 const STORE_MEMBERS: [&str; 2] = ["account_id", "format_version"];
@@ -155,7 +148,7 @@ pub(crate) fn check_archive_within(
     }
     for name in zip.file_names() {
         let name = name.map_err(|_| Fault::Damaged)?;
-        if name != "manifest.json" && !listed.contains(name.as_ref()) {
+        if name != layout::MANIFEST && !listed.contains(name.as_ref()) {
             return Err(Fault::Damaged);
         }
     }
@@ -175,17 +168,17 @@ pub(crate) fn check_archive_within(
     for file in &manifest.files {
         let content =
             entry::read_listed(&mut zip, &file.path, file.size, limits).ok_or(Fault::Damaged)?;
-        if hex(&content) != file.sha256 {
+        if layout::sha256_hex(&content) != file.sha256 {
             return Err(Fault::Damaged);
         }
-        if file.path == "READ-ME-FIRST.txt" && content.is_empty() {
+        if file.path == layout::README && content.is_empty() {
             return Err(Fault::Damaged);
         }
-        if file.path.starts_with("data/") {
+        if layout::is_data(&file.path) {
             kept.insert(file.path.as_str(), content);
         }
     }
-    if !listed.contains("READ-ME-FIRST.txt") {
+    if !listed.contains(layout::README) {
         return Err(Fault::Damaged);
     }
     // Before any data is loaded: a repeated fragment would be read and kept again for each listing, and a data
@@ -197,9 +190,7 @@ pub(crate) fn check_archive_within(
         }
     }
     for path in &listed {
-        if let Some(id) = path
-            .strip_prefix("data/")
-            .and_then(|p| p.strip_suffix(".json"))
+        if let Some(id) = layout::data_id(path)
             && id != STORE_DATA
             && !ids.contains(id)
         {
@@ -216,7 +207,7 @@ pub(crate) fn check_archive_within(
             entries.push(Entry::Unknown(feature.fragment_id.clone()));
             continue;
         };
-        let path = format!("data/{}.json", feature.fragment_id);
+        let path = layout::data_path(&feature.fragment_id);
         let content = kept.remove(path.as_str()).ok_or(Fault::Damaged)?;
         let value: Value = serde_json::from_slice(&content).map_err(|_| Fault::Damaged)?;
         if fragment.record_count(&value) != Some(feature.record_count) {
@@ -313,13 +304,6 @@ fn problem(rule_id: &str, location: &str) -> Problem {
         rule_id: rule_id.to_string(),
         location: location.to_string(),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 #[cfg(test)]
