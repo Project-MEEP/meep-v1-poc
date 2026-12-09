@@ -66,6 +66,7 @@ messages! {
     RestorePathTooLong => "restore-path-too-long",
     RestoreNoComputerId => "restore-no-computer-id",
     RestoreStoreBusy => "restore-store-busy",
+    RestoreStoreChanged => "restore-store-changed",
     RestoreNoHardLinks => "restore-no-hard-links",
     RestoreBackupChanged => "restore-backup-changed",
     RestoreMismatch => "restore-mismatch",

@@ -22,12 +22,15 @@ use meep_backup::restore_import::StreamingImport;
 use meep_core::errors::{Cause, Error};
 use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::BackupFragment;
+use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::Provenance;
 use meep_core::restore::{PreviewPin, ReplaceConfirmation};
+use meep_storage::keychain::ComputerId;
 use meep_storage::records::Records;
 use meep_storage::restore::fs::{Moved, RestoreFs, StdFs};
 use meep_storage::restore::prepare::restore_prepare_with;
+use meep_storage::restore::record::{self, Hashes, Phase, RestoreRecord, file_name};
 use meep_storage::restore::rollback::LINK_PROBE_2;
 use meep_storage::restore::space::{D168_MARGIN, FreeSpace};
 use meep_storage::restore::{Prepared, RestoreRefusal, restore_prepare};
@@ -428,6 +431,60 @@ fn no_computer_id_refuses_before_anything_is_written() {
         "{calls:?}"
     );
     nothing_left(&kit, &before);
+}
+
+/// D188, D3 (break DN1: another computer's Done record not refused): a Done record left by another
+/// computer refuses a restore here with `E-RESTORE-OTHER-COMPUTER`, and it and everything else in the
+/// store folder stay exactly as they were, so that computer can still finish its keychain work.
+#[test]
+fn another_computers_done_record_refuses_and_is_left_untouched() {
+    let _serial = serial();
+    let (kit, records, bytes) = kit_with_backup();
+    let pin = kit::pin(&records, &bytes);
+    let live = kit::all(&records);
+    let other = RestoreRecord {
+        generation: 1,
+        phase: Phase::Done,
+        old_store_id: StoreId::new(),
+        new_store_id: kit.store_id(),
+        old_files: Hashes {
+            db: [0x01; 32],
+            keys: [0x02; 32],
+        },
+        staged_files: Some(Hashes {
+            db: [0x03; 32],
+            keys: [0x04; 32],
+        }),
+        computer_id: ComputerId::from_bytes([0x22; 16]),
+        adopted_by_recovery_key: false,
+        keychain_pending: vec![StoreId::new()],
+        safety: None,
+    };
+    std::fs::write(kit.dir.join(file_name(1)), record::encode(&other).unwrap()).unwrap();
+    let before = kit.listing();
+    kit.keys.take_calls();
+    let result = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(bytes),
+        &pin,
+        kit::replace(),
+        &Plenty,
+    );
+    let calls = kit.keys.take_calls();
+    assert_eq!(refused(&kit, result, &live), Error::RestoreOtherComputer);
+    assert_eq!(
+        kit.listing(),
+        before,
+        "the store folder and the record are as they were"
+    );
+    assert_eq!(kit.keys.store_ids(), vec![kit.store_id()]);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("set") || c.starts_with("delete")),
+        "{calls:?}"
+    );
 }
 
 /// V6, R3 (break P4: the log not checked after the close): a reader holding the live store's log open

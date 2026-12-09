@@ -56,8 +56,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-no-computer-id` (D167 B8); 59 `restore-store-busy` (D170 B6); 60
     // `restore-no-hard-links` (D167 B9); 61 `restore-backup-changed` (D170 B2); 62 `restore-mismatch`
     // (D170 B1); 63 `restore-no-space` (D170 B4); 64 `restore-key-not-used` (D167 B12); 65
-    // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8).
-    assert_eq!(MessageId::ALL.len(), 66);
+    // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
+    // `restore-store-changed` (N11; the desk's text for TXT-03, under D186).
+    assert_eq!(MessageId::ALL.len(), 67);
 }
 
 #[test]
@@ -338,6 +339,10 @@ fn the_owner_confirmed_restore_prepare_texts_are_exact() {
         (
             "restore-store-busy",
             "Meep could not get your data ready for the restore because it is still in use, so it did not restore. Nothing was changed. Close any other Meep window, wait a moment, then try again.",
+        ),
+        (
+            "restore-store-changed",
+            "Your data changed after Meep showed you what this restore would replace, so it did not restore. Nothing was changed. Start the restore again to see what it would replace now.",
         ),
         (
             "recovery-key-confirm",

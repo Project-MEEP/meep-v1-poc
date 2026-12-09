@@ -44,6 +44,7 @@ restore-leftovers = Meep found a folder named { $folder } left by an earlier res
 restore-path-too-long = The folder where your data is kept has a path too long for this restore. Nothing was changed. Move your Meep data to a folder with a shorter path, then try again.
 restore-no-computer-id = Meep could not read this computer's identity from its keychain, so it did not restore. Nothing was changed. Restart your computer and try again.
 restore-store-busy = Meep could not get your data ready for the restore because it is still in use, so it did not restore. Nothing was changed. Close any other Meep window, wait a moment, then try again.
+restore-store-changed = Your data changed after Meep showed you what this restore would replace, so it did not restore. Nothing was changed. Start the restore again to see what it would replace now.
 restore-no-hard-links = The place where your data is kept does not support a step this restore needs, so nothing was changed. Move your Meep data to a folder on this computer's own drive, then try again.
 restore-backup-changed = The backup file changed or was moved after Meep checked it, so Meep did not restore it. Nothing was changed. Make sure the backup file is where you left it, then start the restore again.
 restore-mismatch = Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed. Please report this: it is a fault in Meep.

@@ -411,7 +411,7 @@ fn restore_prepare_refusals_map_to_their_messages() {
         (Error::RestorePathTooLong, MessageId::RestorePathTooLong),
         (Error::RestoreNoComputerId, MessageId::RestoreNoComputerId),
         (Error::RestoreStoreBusy, MessageId::RestoreStoreBusy),
-        (Error::RestoreStoreChanged, MessageId::RestoreStoreBusy),
+        (Error::RestoreStoreChanged, MessageId::RestoreStoreChanged),
         (Error::RestoreNoHardLinks, MessageId::RestoreNoHardLinks),
         (Error::RestoreBackupChanged, MessageId::RestoreBackupChanged),
         (

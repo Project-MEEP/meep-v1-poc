@@ -336,9 +336,8 @@ impl Error {
             Error::RestorePathTooLong => (MessageId::RestorePathTooLong, Vec::new()),
             Error::RestoreNoComputerId => (MessageId::RestoreNoComputerId, Vec::new()),
             // N11: a store changed after its preview shows the confirmed "store busy" text.
-            Error::RestoreStoreBusy | Error::RestoreStoreChanged => {
-                (MessageId::RestoreStoreBusy, Vec::new())
-            }
+            Error::RestoreStoreBusy => (MessageId::RestoreStoreBusy, Vec::new()),
+            Error::RestoreStoreChanged => (MessageId::RestoreStoreChanged, Vec::new()),
             Error::RestoreNoHardLinks => (MessageId::RestoreNoHardLinks, Vec::new()),
             Error::RestoreBackupChanged => (MessageId::RestoreBackupChanged, Vec::new()),
             // R7: the count goes to the diagnostic log only.
