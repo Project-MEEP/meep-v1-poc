@@ -51,6 +51,7 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreOldStranded { .. } => 28,
         Error::RestoreLeftoverFolder { .. } => 29,
         Error::RestoreLeftoverNotEmpty { .. } => 30,
+        Error::RestoreLeftoverStoreOpen { .. } => 31,
     }
 }
 
@@ -116,6 +117,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
         Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
         Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
+        Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
     }
 }
 
@@ -174,6 +176,9 @@ fn every_error() -> Vec<Error> {
         },
         Error::RestoreLeftoverNotEmpty {
             folder: RestoreFolder::Old,
+        },
+        Error::RestoreLeftoverStoreOpen {
+            folder: RestoreFolder::Staging,
         },
     ]
 }
@@ -313,6 +318,10 @@ fn restore_start_refusals_map_to_their_messages() {
         assert_eq!(m.args, vec![("folder", name.to_string())]);
         let m = Error::RestoreLeftoverNotEmpty { folder }.message().unwrap();
         assert_eq!(m.id, MessageId::RestoreLeftoverNotEmpty);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        // D186 (known issue TXT-01): the removal refused while Meep holds the store names it too.
+        let m = Error::RestoreLeftoverStoreOpen { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverStoreOpen);
         assert_eq!(m.args, vec![("folder", name.to_string())]);
     }
 }

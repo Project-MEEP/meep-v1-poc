@@ -50,8 +50,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
     // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
     // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
-    // 5; D170 B9, B10).
-    assert_eq!(MessageId::ALL.len(), 52);
+    // 5; D170 B9, B10); 53 with the leftover action refused while the store is open (D186).
+    assert_eq!(MessageId::ALL.len(), 53);
 }
 
 #[test]
@@ -262,5 +262,16 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     assert_eq!(
         c["restore-leftover-not-empty"],
         "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide."
+    );
+}
+
+/// Owner decision D186 (known issue TXT-01): the leftover-folder action refused while Meep holds
+/// the store has its own text, not the read-only one. Proposed, pending the desk's check (D186);
+/// pinned word for word so it changes only with that check.
+#[test]
+fn the_leftover_store_open_text_is_exact() {
+    assert_eq!(
+        catalog()["restore-leftover-store-open"],
+        "Meep could not remove the folder { $folder } while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose \"Remove the empty leftover restore folder\"."
     );
 }

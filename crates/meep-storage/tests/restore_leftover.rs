@@ -9,6 +9,7 @@
 mod support;
 
 use meep_core::errors::{Error, RestoreFolder};
+use meep_storage::lock::{self, LOCK_FILE, LockOutcome};
 use meep_storage::restore::fs::{Moved, RestoreFs, StdFs};
 use meep_storage::restore::leftover::{remove_empty_leftover, remove_empty_leftover_with};
 use meep_storage::restore::observe::{OldFile, StoreFiles, observe};
@@ -126,6 +127,42 @@ fn a_file_that_appears_after_observe_stops_the_removal() {
         std::fs::read(path.join("arrived.txt")).unwrap(),
         b"synthetic"
     );
+}
+
+/// Owner decision D186 (known issue TXT-01): while a Meep holds the store, or the lock cannot be
+/// told, the action refuses with its own error, naming the folder (not the read-only one, whose
+/// text misleads here), and the folder is kept.
+#[test]
+fn the_action_refuses_while_meep_holds_the_store() {
+    for (folder, lock_state) in [
+        (RestoreFolder::Old, "held"),
+        (RestoreFolder::Staging, "held"),
+        (RestoreFolder::Old, "cannot tell"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(folder.name());
+        // Created directly: the empty folder an earlier restore left.
+        std::fs::create_dir(&path).unwrap();
+        // Taken directly, as a running Meep holds it; or the lock's place made a folder, so the
+        // lock cannot be told.
+        let _held = match lock_state {
+            "held" => match lock::acquire(temp.path()) {
+                LockOutcome::Acquired(held) => Some(held),
+                other => panic!("the test could not take the lock: {other:?}"),
+            },
+            _ => {
+                std::fs::create_dir(temp.path().join(LOCK_FILE)).unwrap();
+                None
+            }
+        };
+        let refused = remove_empty_leftover(temp.path(), folder);
+        assert_eq!(
+            refused,
+            Err(Error::RestoreLeftoverStoreOpen { folder }),
+            "{lock_state}"
+        );
+        assert!(path.is_dir(), "{lock_state}");
+    }
 }
 
 /// Known issue DUR-01: the folder is removed through meep-durable's `remove_empty_dir_durably`, for
