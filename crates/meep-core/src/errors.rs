@@ -166,7 +166,7 @@ pub enum Error {
     },
     /// The owner asked Meep to remove a leftover restore folder while a Meep holds the store, or
     /// while the lock cannot be told: nothing is removed or changed (7c2b1 item 5). Its own text,
-    /// not the read-only one, which misleads here (D186, known issue TXT-01); the text is Proposed.
+    /// not the read-only one, which misleads here (D186, known issue TXT-01); text Confirmed (desk check, D186).
     RestoreLeftoverStoreOpen {
         folder: RestoreFolder,
     },

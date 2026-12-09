@@ -231,7 +231,7 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
 /// restore folder (WDP-7c Revision 5; 7c2b1). D167 (2026-12-08, batch 1 B2, B3, B6, B10) confirmed
 /// four texts; D170 (2026-12-08, batch 2) confirmed their IDs (C1 to C3), the stranded text naming
 /// its folder (B11, amending batch 1 B4), and the two leftover-folder texts (B9, B10). The desk
-/// confirmed the failed-removal text (desk check, D186; its ruling on #157). B2's text
+/// confirmed the store-open and failed-removal texts (desk check, D186; its rulings on #157). B2's text
 /// keeps its meaning under its new ID, `restore-record-unreadable` (the record replaced the plan).
 /// Exact; do not reword.
 #[test]
@@ -268,6 +268,12 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
         "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide."
     );
     assert_eq!(
+        c["restore-leftover-store-open"],
+        format!(
+            "Meep could not remove the folder {{ $folder }} while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose \"{REMOVE_LEFTOVER_LABEL}\"."
+        )
+    );
+    assert_eq!(
         c["restore-leftover-remove-failed"],
         "Meep could not remove the folder { $folder }. Nothing was changed, and your data is as it was. Check that no other program has the folder open, then try again."
     );
@@ -277,19 +283,6 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
 /// and `restore-leftover-store-open` (D186). One constant, so a rename changes both texts together;
 /// the shell's button has no catalog entry yet (known issue TXT-02).
 const REMOVE_LEFTOVER_LABEL: &str = "Remove the empty leftover restore folder";
-
-/// The leftover-folder action refused while Meep holds the store has its own text, not the
-/// read-only one, which misleads there (D186, known issue TXT-01). Proposed, pending the desk's
-/// check; pinned word for word so it changes only with that check.
-#[test]
-fn the_proposed_leftover_texts_are_exact() {
-    assert_eq!(
-        catalog()["restore-leftover-store-open"],
-        format!(
-            "Meep could not remove the folder {{ $folder }} while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose \"{REMOVE_LEFTOVER_LABEL}\"."
-        )
-    );
-}
 
 /// Both texts that name the owner action quote its label identically, through one constant.
 #[test]
