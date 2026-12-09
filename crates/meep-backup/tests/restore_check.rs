@@ -794,7 +794,7 @@ fn store_data_missing_is_refused() {
     let bytes = remove_entry(&sample(), "data/store.json");
     assert_eq!(
         check_of(&bytes),
-        refused_for_store("STORE-01", "data/store.json")
+        refused_for_store("STOREVAL-01", "data/store.json")
     );
 }
 
@@ -815,7 +815,7 @@ fn store_data_that_is_not_the_store_shape_is_refused() {
     ] {
         assert_eq!(
             check_of(&bytes),
-            refused_for_store("STORE-02", "data/store.json"),
+            refused_for_store("STOREVAL-02", "data/store.json"),
             "{shape}"
         );
     }
@@ -830,7 +830,7 @@ fn store_data_with_a_malformed_account_id_is_refused() {
     });
     assert_eq!(
         check_of(&bytes),
-        refused_for_store("STORE-03", "account_id")
+        refused_for_store("STOREVAL-03", "account_id")
     );
 }
 
@@ -843,7 +843,7 @@ fn store_data_naming_another_account_is_refused() {
     });
     assert_eq!(
         check_of(&bytes),
-        refused_for_store("STORE-04", "account_id")
+        refused_for_store("STOREVAL-04", "account_id")
     );
 }
 
@@ -856,7 +856,7 @@ fn store_data_with_another_format_is_refused() {
         let bytes = change_store_data(&base, |d| d["format_version"] = Value::from(version));
         assert_eq!(
             check_of(&bytes),
-            refused_for_store("STORE-05", "format_version"),
+            refused_for_store("STOREVAL-05", "format_version"),
             "{version}"
         );
     }
@@ -879,7 +879,7 @@ fn store_data_with_unknown_members_is_a_named_warning() {
     assert_eq!(
         warned.warnings,
         vec![Problem {
-            rule_id: "STORE-06".to_string(),
+            rule_id: "STOREVAL-06".to_string(),
             location: "alpha_member, zeta_member".to_string(),
         }]
     );
@@ -992,4 +992,122 @@ fn a_source_that_reads_shorter_than_its_length_is_damaged() {
         restore_preview(&store.snapshot(), &mut cut, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
+}
+
+/// A test double for a backup file that states `len` bytes and counts every read, holding a small
+/// archive whatever it states. Created directly in the test: no real file this size is made.
+struct Stated {
+    inner: Cursor<Vec<u8>>,
+    len: u64,
+    reads: u32,
+}
+
+impl Read for Stated {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for Stated {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl ArchiveSource for Stated {
+    fn byte_len(&self) -> std::io::Result<u64> {
+        Ok(self.len)
+    }
+}
+
+/// D159, the 7c2a prototype ruling on the limit before reading (breaks: the length not checked
+/// before reading; the limit read as "below"): the source is read whole, so a source longer than
+/// D159's 2 GiB total is refused with the total limit's refusal, `BackupDamaged`, before a byte is
+/// read. One at exactly the limit is read (and then refused, being shorter than it states).
+#[test]
+fn a_source_over_the_total_limit_is_refused_before_reading() {
+    const D159_TOTAL: u64 = 2048 * 1024 * 1024;
+    let (store, _) = support::store(2);
+    let (notes, tasks) = support::fragments();
+    let bytes = backup_of(&store);
+    let mut over = Stated {
+        inner: source(&bytes),
+        len: D159_TOTAL + 1,
+        reads: 0,
+    };
+    assert_eq!(
+        restore_preview(&store.snapshot(), &mut over, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+    assert_eq!(over.reads, 0, "over the total: refused before reading");
+    let mut at = Stated {
+        inner: source(&bytes),
+        len: D159_TOTAL,
+        reads: 0,
+    };
+    assert_eq!(
+        restore_preview(&store.snapshot(), &mut at, &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+    assert!(at.reads > 0, "at the total: the source is read");
+}
+
+/// The owner's texts for the store data's rules, word for word (owner decision D170: owner-text
+/// batch 2, items A1 to A6, with A6 option (a), the warning naming the members).
+const STOREVAL_TEXTS: [(&str, &str); 6] = [
+    (
+        "STOREVAL-01",
+        "This backup is missing its store information.",
+    ),
+    (
+        "STOREVAL-02",
+        "This backup's store information is not in the form Meep expects.",
+    ),
+    ("STOREVAL-03", "This backup's account ID is not valid."),
+    (
+        "STOREVAL-04",
+        "This backup's store information names a different account than the rest of the backup.",
+    ),
+    (
+        "STOREVAL-05",
+        "This backup's store information names a different format than the rest of the backup.",
+    ),
+    (
+        "STOREVAL-06",
+        "This backup holds information this version of Meep can't restore: { $members }. If you continue, that information is left out. To keep it, update Meep first.",
+    ),
+];
+
+/// D170, NAMING.md `<DOMAIN>VAL-NN` (breaks: a text that is not the owner's; the texts still marked
+/// Proposed): the archive-format contract documents each store data rule under its STOREVAL id with
+/// the owner's Confirmed text, word for word, and no rule keeps its old `STORE-nn` id.
+#[test]
+fn the_store_data_rules_carry_the_confirmed_texts() {
+    let contract = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../specs/002-foundation/contracts/backup-archive-format.md"
+    ))
+    .unwrap();
+    let header = contract
+        .lines()
+        .find(|line| line.starts_with("| Rule | Check | Kind | Location | Text"))
+        .expect("the store data rule table");
+    assert!(header.contains("**Confirmed (D170)**"), "{header}");
+    let rows: Vec<(String, String)> = contract
+        .lines()
+        .filter(|line| line.starts_with("| `STOREVAL-"))
+        .map(|line| {
+            let cells: Vec<&str> = line.trim_end_matches(" |").split(" | ").collect();
+            let id = cells[0].trim_start_matches("| ").trim_matches('`');
+            let text = cells[cells.len() - 1].trim_matches('"');
+            (id.to_string(), text.to_string())
+        })
+        .collect();
+    let expected: Vec<(String, String)> = STOREVAL_TEXTS
+        .iter()
+        .map(|(id, text)| (id.to_string(), text.to_string()))
+        .collect();
+    assert_eq!(rows, expected);
+    assert!(!contract.contains("`STORE-0"), "an old STORE-nn id is left");
 }
