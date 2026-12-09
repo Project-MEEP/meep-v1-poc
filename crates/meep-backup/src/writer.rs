@@ -308,7 +308,8 @@ fn classify(e: &Error) -> Class {
         | Error::TestBuildRefused
         | Error::StoreTooNew
         | Error::BackupTooNew
-        | Error::BackupDamaged => Class::Failed,
+        | Error::BackupDamaged
+        | Error::BackupUnreadable => Class::Failed,
     }
 }
 
@@ -412,6 +413,7 @@ mod tests {
             Error::StoreTooNew,
             Error::BackupTooNew,
             Error::BackupDamaged,
+            Error::BackupUnreadable,
         ];
         for e in left_out {
             assert_eq!(classify(&e), Class::LeftOut, "{e}");

@@ -16,6 +16,7 @@ mod ledger;
 pub mod manifest;
 pub mod readme;
 pub mod restore_check;
+mod source;
 pub mod time_text;
 pub mod verify;
 pub mod writer;

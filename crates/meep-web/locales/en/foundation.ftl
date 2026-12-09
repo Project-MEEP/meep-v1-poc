@@ -28,6 +28,7 @@ restore-cannot-compare = This backup is from a different history than your curre
 restore-refused = This backup cannot be restored, and nothing was changed. These problems were found: { $problems }
 restore-version-too-new = This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again.
 restore-backup-damaged = This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup.
+restore-backup-unreadable = Meep could not finish reading the backup file, so it did not restore it. Nothing was changed. Check that the drive holding the backup is still connected, then try again. If another program opened and saved the backup file again, restore the original backup file Meep wrote instead.
 restore-rescue-warning = This is a rescue backup from a damaged store. It does not include: { $unreadable }. The old history is kept only as an unverified archive.
 restore-new-recovery-key = Your data was restored into a new store. The recovery key you had before does not open this new store. Your new recovery key is shown below, once. Keep it somewhere safe.
 address-invalid-segments = That address must have exactly five parts separated by dots.

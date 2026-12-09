@@ -112,6 +112,11 @@ pub enum Error {
     BackupRecordsUnclaimed {
         count: u64,
     },
+    /// A supplied backup could not be read to the end, for example because the drive holding it was
+    /// removed: the source itself failed while the check read it, so nothing is restored and nothing read
+    /// from it is kept (owner decision D170, batch 2 B3 option a; the streaming design, condition b). Also a
+    /// backup another program saved again, not in the shape Meep writes (owner decision D185).
+    BackupUnreadable,
 }
 
 impl fmt::Display for Error {
@@ -158,6 +163,7 @@ impl Error {
             Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
             Error::BackupTooNew => (MessageId::RestoreVersionTooNew, Vec::new()),
             Error::BackupDamaged => (MessageId::RestoreBackupDamaged, Vec::new()),
+            Error::BackupUnreadable => (MessageId::RestoreBackupUnreadable, Vec::new()),
             Error::BackupFailed { .. } => (MessageId::BackupFailed, Vec::new()),
             // D148-A: the refusal names how many records could not be read.
             Error::BackupRecordsLeftOut { count } => (
@@ -219,6 +225,7 @@ impl Error {
             Error::BackupFailed { .. } => "E-BACKUP-FAILED",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+            Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
         }
     }
 
@@ -248,7 +255,8 @@ impl Error {
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
             | Error::BackupRecordsLeftOut { .. }
-            | Error::BackupRecordsUnclaimed { .. } => None,
+            | Error::BackupRecordsUnclaimed { .. }
+            | Error::BackupUnreadable => None,
         }
     }
 
@@ -279,7 +287,8 @@ impl Error {
             | Error::BackupDamaged
             | Error::BackupBuildRefused
             | Error::BackupRecordsLeftOut { .. }
-            | Error::BackupRecordsUnclaimed { .. } => Cause::None,
+            | Error::BackupRecordsUnclaimed { .. }
+            | Error::BackupUnreadable => Cause::None,
         }
     }
 }

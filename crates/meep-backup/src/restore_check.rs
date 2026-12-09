@@ -1,24 +1,23 @@
 //! Checking an owner backup before a restore, writing nothing (spec 002 T094, T097, T143, T159;
-//! FR-017, FR-019, FR-039; PLAN-23; WDP-7c, Revision 2, waves 7c1 and 7c2a). Every problem is
-//! collected first; a restore that finds any is refused whole and nothing is written. The preview
-//! also compares the backup's history with the live store's (FOUND-10, D153). The store-changing
-//! half of the restore is wave 7c2b.
+//! FR-017, FR-019, FR-039; PLAN-23; WDP-7c, Revision 2, waves 7c1 and 7c2a; the streaming design).
+//! Every problem is collected first; a restore that finds any is refused whole and nothing is written.
+//! The preview also compares the backup's history with the live store's (FOUND-10, D153). The
+//! store-changing half of the restore is wave 7c2b.
+//!
+//! The backup is read from its `ArchiveSource` as a stream, once, and each fragment's data is validated
+//! as the check hands it over and then dropped, so the preview holds one fragment's parsed data at a time
+//! (accepted risk AR-01, revision 2). Build criterion R8 is retired with it (owner decisions D164, D166).
 
 use crate::layout::STORE_DATA;
 use crate::manifest::Manifest;
-use crate::verify::{Entry, Fault, check_archive};
+pub use crate::source::ArchiveSource;
+use crate::verify::{Entry, Fault, FragmentVisitor, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
-use std::io::{Cursor, Read, Seek, SeekFrom};
-
-/// Whether reading a supplied archive streams its entries (verify while streaming, keep only known
-/// data, parse per entry). Until it does, the check holds entries in memory up to the D159 limits
-/// (accepted risk AR-01), so no production restore path may call it: build criterion R8, enforced by
-/// `tests/r8_guard.rs` (owner decisions D164, D166). The streaming item sets this to `true` and
-/// lifts the guard in the same change.
-pub const STREAMING: bool = false;
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The most problems a refusal lists; the rest are counted (FR-017, CHK033).
 pub const PROBLEM_LIMIT: usize = 100;
@@ -75,31 +74,58 @@ pub enum Checked {
     Refused(ProblemReport),
 }
 
-/// Check a backup for a restore, reading everything and writing nothing:
+/// Check a backup for a restore, reading everything from `source` once and writing nothing:
 /// - a damaged or incomplete archive is `Err(BackupDamaged)` (D91-B);
 /// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039);
+/// - a source that fails while it is read, for example a removed drive, is `Err(BackupUnreadable)`
+///   (D170 B3 a), and so is an archive another program saved again, not in the shape Meep writes (D185);
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
 /// - a fragment this Meep does not know is a problem named by its id (FR-019);
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
 ///   shared address checker for every address it holds.
-pub fn check_backup(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Checked, Error> {
-    check_once(bytes, fragments).map(|found| found.checked)
+pub fn check_backup(
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Checked, Error> {
+    check_once(source, fragments).map(|found| found.checked)
 }
 
-/// What one archive check found, read for a restore (R6): the result, and the manifest and warnings
-/// of that same check, so nothing reads or parses the archive again.
+/// What one archive check found, read for a restore (R6): the result, and the manifest, warnings and
+/// whole-file SHA-256 of that same check, so nothing reads or parses the archive again.
 struct Found {
     checked: Checked,
     manifest: Manifest,
     warnings: Vec<Problem>,
+    file_sha256: String,
+}
+
+/// The preview's visitor: each known fragment's data is checked against its own rules (`validate`) as the
+/// check hands it over, and only the problems are kept; the data is dropped here.
+#[derive(Default)]
+struct Validate {
+    problems: BTreeMap<String, Vec<Problem>>,
+}
+
+impl FragmentVisitor for Validate {
+    fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value) {
+        let problems = fragment.validate(&data);
+        self.problems
+            .insert(fragment.fragment_id().to_string(), problems);
+    }
 }
 
 /// The archive check, once, read as a restore reads it (`check_backup`).
-fn check_once(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Found, Error> {
-    let checked = check_archive(bytes, fragments).map_err(|fault| match fault {
-        Fault::Damaged => Error::BackupDamaged,
-        Fault::TooNew => Error::BackupTooNew,
-    })?;
+fn check_once(
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Found, Error> {
+    let mut validated = Validate::default();
+    let checked =
+        check_archive(source, fragments, &mut validated).map_err(|fault| match fault {
+            Fault::Damaged => Error::BackupDamaged,
+            Fault::TooNew => Error::BackupTooNew,
+            Fault::Unreadable(_) | Fault::Foreign => Error::BackupUnreadable,
+        })?;
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).
     let mut all: Vec<(String, Vec<Problem>)> = Vec::new();
@@ -115,12 +141,7 @@ fn check_once(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Found, 
                     location: id.clone(),
                 }],
             ),
-            Entry::Known { id, data } => {
-                let Some(fragment) = fragments.iter().find(|f| f.fragment_id() == id) else {
-                    continue;
-                };
-                (id, fragment.validate(data))
-            }
+            Entry::Known { id } => (id, validated.problems.remove(id).unwrap_or_default()),
         };
         if !problems.is_empty() {
             all.push((id.clone(), problems));
@@ -134,6 +155,7 @@ fn check_once(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Found, 
         },
         manifest: checked.manifest,
         warnings: checked.warnings,
+        file_sha256: checked.file_sha256,
     })
 }
 
@@ -231,18 +253,20 @@ pub struct Preview {
     /// WDP-7c N1f). They do not refuse the restore, which still needs the typed confirmation; empty
     /// when there are none.
     pub warnings: Vec<Problem>,
+    /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
+    /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
+    pub file_sha256: String,
 }
 
-/// Preview a restore: read `source` once, check it once, and from that one check say whether it
-/// can be restored, how its history compares, and whether the live store is empty (R6). Writes
-/// nothing.
+/// Preview a restore: read `source` once, as a stream, check it once, and from that one check say
+/// whether it can be restored, how its history compares, and whether the live store is empty (R6).
+/// Writes nothing.
 pub fn restore_preview(
     snapshot: &dyn Snapshot,
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Preview, Error> {
-    let bytes = read_whole(source)?;
-    let found = check_once(&bytes, fragments)?;
+    let found = check_once(source, fragments)?;
     let history = match &found.checked {
         Checked::Ready => Some(history(snapshot, &found.manifest)?),
         Checked::Refused(_) => None,
@@ -252,49 +276,6 @@ pub fn restore_preview(
         needs_replace_everything: !store_is_empty(snapshot),
         history,
         warnings: found.warnings,
+        file_sha256: found.file_sha256,
     })
-}
-
-/// Where a supplied archive is read from (Executive Coordination's streaming review, 2026-12-08): a
-/// file, which knows its length, or an in-memory test double. `restore_preview` takes one now, so its
-/// signature does not change again when reading streams; until then the source is read whole
-/// (`read_whole`), held in memory up to the D159 limits under R8 (`STREAMING`).
-pub trait ArchiveSource: Read + Seek {
-    /// The source's length in bytes.
-    fn byte_len(&self) -> std::io::Result<u64>;
-}
-
-impl ArchiveSource for std::fs::File {
-    fn byte_len(&self) -> std::io::Result<u64> {
-        self.metadata().map(|m| m.len())
-    }
-}
-
-/// The in-memory test double.
-impl ArchiveSource for Cursor<Vec<u8>> {
-    fn byte_len(&self) -> std::io::Result<u64> {
-        u64::try_from(self.get_ref().len()).map_err(std::io::Error::other)
-    }
-}
-
-/// The whole source from its start: exactly its length, the read stopping one byte past it. A source
-/// that cannot be read, or reads longer or shorter than its length, is `BackupDamaged` (D91-B). The
-/// whole source is held in memory, so a length over D159's archive total is refused before a byte is
-/// read, as the check refuses entries over that total (`BackupDamaged`; 7c2a prototype ruling).
-fn read_whole(source: &mut dyn ArchiveSource) -> Result<Vec<u8>, Error> {
-    let len = source.byte_len().map_err(|_| Error::BackupDamaged)?;
-    if len > crate::entry::Limits::D159.total {
-        return Err(Error::BackupDamaged);
-    }
-    source
-        .seek(SeekFrom::Start(0))
-        .map_err(|_| Error::BackupDamaged)?;
-    let mut bytes = Vec::new();
-    Read::take(&mut *source, len.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| Error::BackupDamaged)?;
-    if u64::try_from(bytes.len()).ok() != Some(len) {
-        return Err(Error::BackupDamaged);
-    }
-    Ok(bytes)
 }

@@ -32,3 +32,6 @@ meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe
 meep-core = { path = "../meep-core", version = "0.0.0", features = ["testing"] }
 jsonschema = { version = "0.64.1", default-features = false }
 tempfile = "3"
+# The peak-heap tests of the streaming check (design S6, S7, S10): a stock counting allocator, so no unsafe is written
+# here (VZ-01; owner decision D184). Test-only.
+dhat = "0.3.3"

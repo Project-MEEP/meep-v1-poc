@@ -70,10 +70,14 @@ pub(crate) fn is_reserved_id(id: &str) -> bool {
 /// The SHA-256 of `bytes` (an entry's content, not its compressed bytes) as 64 lowercase hex
 /// characters, the form `ChainHash::to_hex` uses.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let mut sha = Sha256::new();
+    sha.update(bytes);
+    finish_hex(sha)
+}
+
+/// The SHA-256 of what `sha` was given, in pieces, in the same hex form (a streamed entry, the whole file).
+pub(crate) fn finish_hex(sha: Sha256) -> String {
+    sha.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether `text` is in the form `sha256_hex` writes: exactly 64 characters of `0-9a-f`.
