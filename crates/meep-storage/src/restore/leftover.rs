@@ -5,9 +5,10 @@
 //!
 //! It takes the store lock, so no running Meep can be using the folder. It re-reads the folder when
 //! it runs, never trusting what start-up observed, and removes it only when it holds nothing at all:
-//! no file and no folder, at any depth. The removal is not recursive, so anything that appears after
-//! the check makes it fail, never deletes it. Then the store folder is flushed (meep-durable). In
-//! every refusal nothing is touched. Like `startup::start`, it runs the test-feature guard first
+//! no file and no folder, at any depth. The removal is meep-durable's `remove_empty_dir_durably`
+//! (known issue DUR-01): it is not recursive, so anything that appears after the check makes it
+//! fail, never deletes it; a folder already gone is not an error; then the store folder is flushed.
+//! In every refusal nothing is touched. Like `startup::start`, it runs the test-feature guard first
 //! (FOUND-07 item 3, D13a).
 
 use super::fs::{RestoreFs, StdFs};
@@ -46,9 +47,9 @@ pub fn remove_empty_leftover_with(
     if !entries.is_empty() {
         return Err(Error::RestoreLeftoverNotEmpty { folder });
     }
-    // Not recursive: an entry that appears after the check makes this fail, and it is kept.
-    fs.remove_dir(&path).map_err(|e| failed(&e))?;
-    fs.flush_dir(dir).map_err(|e| failed(&e))
+    // Through meep-durable (DUR-01): not recursive, so an entry that appears after the check makes
+    // this fail, and it is kept; then the store folder is flushed.
+    fs.remove_empty_dir(dir, &path).map_err(|e| failed(&e))
 }
 
 fn failed(e: &io::Error) -> Error {

@@ -46,8 +46,8 @@ impl RestoreFs for AfterListing {
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         StdFs.create_dir(path)
     }
-    fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        StdFs.remove_dir(path)
+    fn remove_empty_dir(&self, dir: &Path, folder: &Path) -> io::Result<()> {
+        StdFs.remove_empty_dir(dir, folder)
     }
     fn flush_dir(&self, dir: &Path) -> io::Result<()> {
         StdFs.flush_dir(dir)

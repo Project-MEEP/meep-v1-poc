@@ -13,8 +13,9 @@
 //! - a hard link and its source are one file, not two copies.
 //!
 //! A crash budget (`crash_after`) stops the code under test after a number of steps, counting each
-//! step inside `write_new` (create, write, flush) and `rename_no_replace` (link, flush, remove,
-//! flush) apart, so a crash can fall between any two of them. Set-up helpers (`put`, `put_dir`)
+//! step inside `write_new` (create, write, flush), `remove_empty_dir` (remove, flush) and
+//! `rename_no_replace` (link, flush, remove, flush) apart, so a crash can fall between any two of
+//! them. Set-up helpers (`put`, `put_dir`)
 //! create things directly and durably, as a test fixture, not through the port.
 #![allow(dead_code)]
 
@@ -517,15 +518,19 @@ impl RestoreFs for ModelFs {
         Ok(())
     }
 
-    fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        let id = self.folder(path)?;
-        if !self.live.borrow()[&id].is_empty() {
-            return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+    /// meep-durable's `remove_empty_dir_durably` (DUR-01): remove the folder only when it is empty,
+    /// a folder already gone being no error, then flush `dir`; each its own step.
+    fn remove_empty_dir(&self, dir: &Path, folder: &Path) -> io::Result<()> {
+        if self.lookup(folder)?.is_some() {
+            let id = self.folder(folder)?;
+            if !self.live.borrow()[&id].is_empty() {
+                return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+            }
+            let (parent, name) = self.split(folder)?;
+            self.step(Op::RemoveDir(self.rel_text(folder)))?;
+            self.set_name(parent, &name, None);
         }
-        let (parent, name) = self.split(path)?;
-        self.step(Op::RemoveDir(self.rel_text(path)))?;
-        self.set_name(parent, &name, None);
-        Ok(())
+        self.flush_dir(dir)
     }
 
     fn flush_dir(&self, dir: &Path) -> io::Result<()> {

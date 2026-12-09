@@ -135,9 +135,10 @@ pub enum Error {
     /// Start-up found a restore record that cannot be read: a torn or tampered generation, a
     /// generation file above the highest valid one, or record files of which none is valid
     /// (WDP-7c Revision 5.1 V3 a, 5.2 D1). Nothing is opened, changed or deleted. Owner text D167 B2,
-    /// under this code (the record replaced the plan).
+    /// under this code and ID (the record replaced the plan; D170 C1).
     RestoreRecordUnreadable,
     /// Start-up found a restore record written by a newer Meep (WDP-7c N21). Nothing is changed.
+    /// Owner text D167 B10, under this code (D170 C2).
     RestoreTooNew,
     /// Start-up found an unfinished restore started on another computer (owner decision D157 b).
     /// Nothing is changed (I32).
@@ -147,18 +148,19 @@ pub enum Error {
     RestoreInconsistent,
     /// Start-up found, with no restore record, a restore folder holding a store file the store
     /// folder lacks: earlier data set aside and not back in place (WDP-7c N2, I35; R5). Nothing is
-    /// changed, and no new store is made over it. `folder` names the folder.
+    /// changed, and no new store is made over it. `folder` names the folder, which the owner text
+    /// shows (D170 B11).
     RestoreOldStranded {
         folder: RestoreFolder,
     },
     /// Start-up found, with no store, a restore folder left by an earlier restore that holds no store
     /// file: it will not make a new store beside it (WDP-7c N2), and names the folder so the owner
-    /// can be offered its removal (7c2b1 item 5). Nothing is changed. Its text is Proposed.
+    /// can be offered its removal (7c2b1 item 5). Nothing is changed. Owner text D170 B9.
     RestoreLeftoverFolder {
         folder: RestoreFolder,
     },
     /// The owner asked Meep to remove a leftover restore folder, and it is not empty: something is in
-    /// it, at any depth. Nothing is removed or changed (7c2b1 item 5). Its text is Proposed.
+    /// it, at any depth. Nothing is removed or changed (7c2b1 item 5). Owner text D170 B10.
     RestoreLeftoverNotEmpty {
         folder: RestoreFolder,
     },

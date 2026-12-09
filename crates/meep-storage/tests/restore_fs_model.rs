@@ -205,13 +205,14 @@ fn the_std_and_model_adapters_agree() {
             fs.rename_no_replace(&d.join("a"), &d.join("b")).map(|_| ()),
         );
         note("remove missing", fs.remove_file(&real.join("gone")));
-        note("remove full d", fs.remove_dir(&d));
+        note("remove full d", fs.remove_empty_dir(real, &d));
         note("flush d", fs.flush_dir(&d));
         note("list missing", fs.list(&real.join("none")).map(|_| ()));
         note("read missing", fs.read(&real.join("none")).map(|_| ()));
         note("remove d/b", fs.remove_file(&d.join("b")));
         note("remove d/a", fs.remove_file(&d.join("a")));
-        note("remove empty d", fs.remove_dir(&d));
+        note("remove empty d", fs.remove_empty_dir(real, &d));
+        note("remove gone d", fs.remove_empty_dir(real, &d));
         note("flush root", fs.flush_dir(real));
         seen.push(format!("{:?}", tree_of(fs, real)));
         outcomes.push(seen);
@@ -220,4 +221,25 @@ fn the_std_and_model_adapters_agree() {
     assert!(outcomes[0].contains(&"move d/a onto d/b: exists".to_string()));
     assert!(outcomes[0].contains(&"write a again: exists".to_string()));
     assert!(outcomes[0].contains(&"remove full d: error".to_string()));
+    assert!(outcomes[0].contains(&"remove empty d: ok".to_string()));
+    assert!(outcomes[0].contains(&"remove gone d: ok".to_string()));
+}
+
+/// DUR-01 in the model, as meep-durable's `remove_empty_dir_durably`: the removal and the flush of
+/// the parent are two steps. Crashed between them the folder may come back; once the call returns,
+/// it cannot.
+#[test]
+fn an_empty_folder_removal_is_durable_once_it_returns() {
+    let after = |steps: Option<usize>| {
+        let fs = ModelFs::new(root());
+        fs.put_dir("d");
+        if let Some(steps) = steps {
+            fs.crash_after(steps);
+        }
+        let _ = fs.remove_empty_dir(root(), &root().join("d"));
+        fs.crash_states()
+    };
+    assert_eq!(listings(&after(Some(0))), set(&[&["d/"]]));
+    assert_eq!(listings(&after(Some(1))), set(&[&["d/"], &[]]));
+    assert_eq!(listings(&after(None)), set(&[&[]]));
 }

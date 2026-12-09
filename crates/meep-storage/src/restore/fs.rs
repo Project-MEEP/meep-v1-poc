@@ -37,8 +37,10 @@ pub trait RestoreFs {
     /// Create the folder at `path`; it must not exist.
     fn create_dir(&self, path: &Path) -> io::Result<()>;
 
-    /// Remove the folder at `path`, only when it is empty.
-    fn remove_dir(&self, path: &Path) -> io::Result<()>;
+    /// Remove the folder `folder`, which is in folder `dir`, only when it is empty, then flush
+    /// `dir`: `meep_durable::remove_empty_dir_durably` (known issue DUR-01). Never recursive, so a
+    /// folder holding anything is refused and kept. A folder already gone is not an error.
+    fn remove_empty_dir(&self, dir: &Path, folder: &Path) -> io::Result<()>;
 
     /// Flush folder `dir`, so the names made and removed in it survive a power loss as far as the
     /// platform allows (WDP-7c N1).
@@ -105,8 +107,8 @@ impl RestoreFs for StdFs {
         }
     }
 
-    fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        fs::remove_dir(path)
+    fn remove_empty_dir(&self, dir: &Path, folder: &Path) -> io::Result<()> {
+        meep_durable::remove_empty_dir_durably(dir, folder)
     }
 
     fn flush_dir(&self, dir: &Path) -> io::Result<()> {
