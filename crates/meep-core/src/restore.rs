@@ -1,0 +1,89 @@
+//! The restore's import port (directive 7c2b Q1; WDP-7c R6 as restated, N11, DL32; T097). Prepare
+//! lives in `meep-storage` and the archive in `meep-backup`; both depend only on this crate (clean
+//! code A1), and the shell composes them. `meep-backup` implements `RestoreImport` over its
+//! streaming check (`StreamingImport`), so the whole-file SHA-256 prepare checks comes from the same
+//! pass that hands the records to the staged store (streaming condition a).
+
+use crate::errors::Error;
+use crate::fragment::{FormatVersion, Problem, RestoreSink, Snapshot};
+use crate::ids::AccountId;
+
+/// The words the owner types to replace a store that holds data (FR-017, T143, NAMES-07, DL18).
+pub const REPLACE_EVERYTHING: &str = "Replace everything";
+
+/// `data/store.json`, read and checked (WDP-7c N1, DL21): the account a restore adopts and the
+/// backup format it was written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreData {
+    pub account_id: AccountId,
+    pub format_version: FormatVersion,
+}
+
+/// What one import pass found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    /// The SHA-256 of the whole archive file, taken in the same read that applied it.
+    pub archive_sha256: [u8; 32],
+    /// The archive's store data.
+    pub store: StoreData,
+    /// The named warnings of the archive (`STOREVAL-06`, and each fragment's unknown members,
+    /// XDL11), which the preview showed before the owner confirmed.
+    pub warnings: Vec<Problem>,
+}
+
+/// One pass over an archive into a restore's staged store (directive 7c2b Q1).
+pub trait RestoreImport {
+    /// One pass over the archive: check it, hand each known fragment's checked value to
+    /// `apply(value, sink)`, and return the whole-file SHA-256 computed in that same pass. A read
+    /// error at any point is `BackupUnreadable`, damage `BackupDamaged`, and a fragment whose data
+    /// breaks its own rules `BackupDamaged`: the caller's transaction then keeps nothing.
+    fn import(&mut self, sink: &dyn RestoreSink) -> Result<Imported, Error>;
+
+    /// Build criterion R7 (XDL11; FR-018, SC-004, DL20): compare the staged store, read through
+    /// `staged` after the import's transaction and verify, with what the last `import` handed the
+    /// sink, record by record and by count, and with the staged store re-exported by every known
+    /// fragment. Any difference is `RestoreMismatch` with the number of record ids that differ.
+    fn compare(&self, staged: &dyn Snapshot) -> Result<(), Error>;
+}
+
+/// What the preview a restore was confirmed on pins (N11; the streaming design, section 5), so
+/// prepare restores exactly the archive and the store the owner saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewPin {
+    /// The whole-file SHA-256 the preview's one read took.
+    pub archive_sha256: [u8; 32],
+    /// The live store's change-log head seq at the preview; `None` for a store with no head.
+    pub head_seq: Option<u64>,
+    /// The account the backup's store data names, which the staged store is made with (P4).
+    pub account_id: AccountId,
+    /// The size of the known fragments' data the manifest lists: the staged store's estimate for
+    /// the free-space pre-flight (D168, EXE review Q8).
+    pub known_data_bytes: u64,
+}
+
+/// The owner's answer to "Replace everything" (FR-017, T143, NAMES-07, DL18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplaceConfirmation {
+    /// No confirmation was asked: the shell saw an empty store.
+    NotNeeded,
+    /// What the owner typed.
+    Typed(String),
+}
+
+impl ReplaceConfirmation {
+    /// Whether this answer lets a restore replace a store that holds data: exactly the words
+    /// `REPLACE_EVERYTHING`, as typed.
+    pub fn replaces_everything(&self) -> bool {
+        matches!(self, ReplaceConfirmation::Typed(text) if text == REPLACE_EVERYTHING)
+    }
+}
+
+/// Whether a store is "empty" for a restore (FR-017, T143): no records, none left out, and no
+/// log entry other than the first. Each clause can decide alone. A snapshot with no log head is a
+/// broken store, never an empty one, so it needs "Replace everything" (D152; WDP-7c N2). One rule
+/// for the preview (`meep-backup`) and prepare (`meep-storage`).
+pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
+    snapshot.list(None).is_empty()
+        && snapshot.left_out() == 0
+        && snapshot.log_head().is_some_and(|head| head.seq == 0)
+}
