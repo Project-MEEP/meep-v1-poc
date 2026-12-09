@@ -2,13 +2,14 @@
 //! 7c2b1 item 5, EXE ruling 2026-12-08). Start never makes a store beside a leftover restore folder,
 //! and names the folder; this action is the remedy. Under the store lock it re-reads the folder when
 //! it runs, removes it only when it holds nothing at all, never recursively, and flushes the store
-//! folder; otherwise it refuses with `RestoreLeftoverNotEmpty` and touches nothing. Synthetic values
-//! only.
+//! folder; otherwise it refuses, touching nothing, with its own named error: `RestoreLeftoverNotEmpty`,
+//! `RestoreLeftoverStoreOpen` while a Meep holds the store (D186), or `RestoreLeftoverRemoveFailed`
+//! when the removal fails. Synthetic values only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use meep_core::errors::{Error, RestoreFolder};
+use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_storage::lock::{self, LOCK_FILE, LockOutcome};
 use meep_storage::restore::fs::{Moved, RestoreFs, StdFs};
 use meep_storage::restore::leftover::{remove_empty_leftover, remove_empty_leftover_with};
@@ -17,14 +18,17 @@ use meep_storage::restore::record::RecordRead;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The std adapter, except that each listing of `folder` runs `then` on it just after it is read:
-/// something happening to the folder between the action's check and its removal.
-struct AfterListing {
+/// The std adapter, scripted: each listing of `folder` runs `then` on it just after it is read
+/// (something happening to the folder between the action's check and its removal), and when
+/// `removal_fails` is set, the removal fails with that kind instead of running (an injected
+/// failure, as a folder another program holds open).
+struct ScriptedFs {
     folder: PathBuf,
     then: fn(&Path),
+    removal_fails: Option<io::ErrorKind>,
 }
 
-impl RestoreFs for AfterListing {
+impl RestoreFs for ScriptedFs {
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
         let names = StdFs.list(dir)?;
         if dir == self.folder {
@@ -48,7 +52,10 @@ impl RestoreFs for AfterListing {
         StdFs.create_dir(path)
     }
     fn remove_empty_dir(&self, dir: &Path, folder: &Path) -> io::Result<()> {
-        StdFs.remove_empty_dir(dir, folder)
+        match self.removal_fails {
+            Some(kind) => Err(io::Error::from(kind)),
+            None => StdFs.remove_empty_dir(dir, folder),
+        }
     }
     fn flush_dir(&self, dir: &Path) -> io::Result<()> {
         StdFs.flush_dir(dir)
@@ -118,9 +125,10 @@ fn a_file_that_appears_after_observe_stops_the_removal() {
     let path = temp.path().join("restore.old");
     std::fs::create_dir(&path).unwrap();
     // The test plants the file directly, as another program writing into the folder would.
-    let racing = AfterListing {
+    let racing = ScriptedFs {
         folder: path.clone(),
         then: |folder| std::fs::write(folder.join("arrived.txt"), b"synthetic").unwrap(),
+        removal_fails: None,
     };
     assert!(remove_empty_leftover_with(&racing, temp.path(), RestoreFolder::Old).is_err());
     assert_eq!(
@@ -176,15 +184,54 @@ fn a_leftover_folder_gone_before_its_removal_is_not_an_error() {
     let path = temp.path().join("restore.staging");
     // Created directly: the folder an earlier restore left.
     std::fs::create_dir(&path).unwrap();
-    let vanishing = AfterListing {
+    let vanishing = ScriptedFs {
         folder: path.clone(),
         then: |folder| std::fs::remove_dir(folder).unwrap(),
+        removal_fails: None,
     };
     assert_eq!(
         remove_empty_leftover_with(&vanishing, temp.path(), RestoreFolder::Staging),
         Ok(())
     );
     assert!(!path.exists());
+}
+
+/// The desk's ruling on #157 (known issue TXT-01): a removal or flush that fails (here injected
+/// through the port, as a folder another program holds open would make it) shows the action's own
+/// error, naming the folder and keeping the failure's kind for the diagnostic log, not the generic
+/// could-not-be-saved one. The folder is kept.
+#[test]
+fn a_failed_removal_names_the_folder() {
+    for (folder, kind) in [
+        (RestoreFolder::Old, io::ErrorKind::PermissionDenied),
+        (RestoreFolder::Staging, io::ErrorKind::Other),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(folder.name());
+        // Created directly: the empty folder an earlier restore left.
+        std::fs::create_dir(&path).unwrap();
+        let failing = ScriptedFs {
+            folder: path.clone(),
+            then: |_| {},
+            removal_fails: Some(kind),
+        };
+        let refused = remove_empty_leftover_with(&failing, temp.path(), folder);
+        assert_eq!(
+            refused,
+            Err(Error::RestoreLeftoverRemoveFailed {
+                folder,
+                cause: Cause::Io(kind)
+            })
+        );
+        let message = refused.unwrap_err().message().unwrap();
+        assert!(
+            message
+                .args
+                .contains(&("folder", folder.name().to_string())),
+            "{message:?}"
+        );
+        assert!(path.is_dir());
+    }
 }
 
 #[cfg(feature = "in-memory-key-store")]

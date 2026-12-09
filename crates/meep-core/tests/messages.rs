@@ -50,8 +50,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
     // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
     // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
-    // 5; D170 B9, B10); 53 with the leftover action refused while the store is open (D186).
-    assert_eq!(MessageId::ALL.len(), 53);
+    // 5; D170 B9, B10); 53 with the leftover action refused while the store is open (D186); 54 with its failed
+    // removal (the desk's ruling on #157).
+    assert_eq!(MessageId::ALL.len(), 54);
 }
 
 #[test]
@@ -257,7 +258,9 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     );
     assert_eq!(
         c["restore-leftover-folder"],
-        "Meep found a folder named { $folder } left by an earlier restore, so it has not started a new store beside it. Nothing was changed. If the folder is empty, choose \"Remove the empty leftover restore folder\", then open Meep again."
+        format!(
+            "Meep found a folder named {{ $folder }} left by an earlier restore, so it has not started a new store beside it. Nothing was changed. If the folder is empty, choose \"{REMOVE_LEFTOVER_LABEL}\", then open Meep again."
+        )
     );
     assert_eq!(
         c["restore-leftover-not-empty"],
@@ -265,13 +268,36 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     );
 }
 
-/// Owner decision D186 (known issue TXT-01): the leftover-folder action refused while Meep holds
-/// the store has its own text, not the read-only one. Proposed, pending the desk's check (D186);
-/// pinned word for word so it changes only with that check.
+/// The owner action's button label (7c2b1 item 5), quoted in `restore-leftover-folder` (D170 B9)
+/// and `restore-leftover-store-open` (D186). One constant, so a rename changes both texts together;
+/// the shell's button has no catalog entry yet (known issue TXT-02).
+const REMOVE_LEFTOVER_LABEL: &str = "Remove the empty leftover restore folder";
+
+/// The leftover-folder action's own refusals, each with its own text rather than a generic one
+/// that misleads there: refused while Meep holds the store (D186, known issue TXT-01), and a
+/// removal or flush that failed (the desk's ruling on #157). Proposed, pending the desk's check;
+/// pinned word for word so they change only with that check.
 #[test]
-fn the_leftover_store_open_text_is_exact() {
+fn the_proposed_leftover_texts_are_exact() {
+    let c = catalog();
     assert_eq!(
-        catalog()["restore-leftover-store-open"],
-        "Meep could not remove the folder { $folder } while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose \"Remove the empty leftover restore folder\"."
+        c["restore-leftover-store-open"],
+        format!(
+            "Meep could not remove the folder {{ $folder }} while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose \"{REMOVE_LEFTOVER_LABEL}\"."
+        )
     );
+    assert_eq!(
+        c["restore-leftover-remove-failed"],
+        "Meep could not remove the folder { $folder }. Nothing was changed, and your data is as it was. Check that no other program has the folder open, then try again."
+    );
+}
+
+/// Both texts that name the owner action quote its label identically, through one constant.
+#[test]
+fn the_remove_leftover_label_is_the_same_in_both_texts() {
+    let c = catalog();
+    let quoted = format!("\"{REMOVE_LEFTOVER_LABEL}\"");
+    for id in ["restore-leftover-folder", "restore-leftover-store-open"] {
+        assert_eq!(c[id].matches(&quoted).count(), 1, "{id}: {}", c[id]);
+    }
 }

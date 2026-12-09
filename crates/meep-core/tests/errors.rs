@@ -52,6 +52,7 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreLeftoverFolder { .. } => 29,
         Error::RestoreLeftoverNotEmpty { .. } => 30,
         Error::RestoreLeftoverStoreOpen { .. } => 31,
+        Error::RestoreLeftoverRemoveFailed { .. } => 32,
     }
 }
 
@@ -118,6 +119,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
         Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
         Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
+        Error::RestoreLeftoverRemoveFailed { .. } => "E-RESTORE-LEFTOVER-REMOVE-FAILED",
     }
 }
 
@@ -179,6 +181,10 @@ fn every_error() -> Vec<Error> {
         },
         Error::RestoreLeftoverStoreOpen {
             folder: RestoreFolder::Staging,
+        },
+        Error::RestoreLeftoverRemoveFailed {
+            folder: RestoreFolder::Old,
+            cause: Cause::Io(ErrorKind::PermissionDenied),
         },
     ]
 }
@@ -323,6 +329,14 @@ fn restore_start_refusals_map_to_their_messages() {
         let m = Error::RestoreLeftoverStoreOpen { folder }.message().unwrap();
         assert_eq!(m.id, MessageId::RestoreLeftoverStoreOpen);
         assert_eq!(m.args, vec![("folder", name.to_string())]);
+        // Desk ruling on #157: a failed removal or flush names it, and keeps the failure's kind
+        // for the diagnostic log only (ERR-01 item 3), as StoreFailed does.
+        let cause = Cause::Io(ErrorKind::PermissionDenied);
+        let e = Error::RestoreLeftoverRemoveFailed { folder, cause };
+        let m = e.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverRemoveFailed);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        assert_eq!(e.cause(), cause);
     }
 }
 
