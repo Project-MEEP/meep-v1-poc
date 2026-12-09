@@ -173,7 +173,7 @@ pub enum Error {
     /// The owner asked Meep to remove an empty leftover restore folder, and the removal or the
     /// flush of the store folder after it failed: the folder is kept and nothing else is changed
     /// (7c2b1 item 5). Its own text, not the generic could-not-be-saved one, which misleads here
-    /// (the desk's ruling on #157); the text is Proposed. `cause` goes to the diagnostic log only,
+    /// (the desk's ruling on #157); text Confirmed (desk check, D186). `cause` goes to the diagnostic log only,
     /// as `StoreFailed`'s does.
     RestoreLeftoverRemoveFailed {
         folder: RestoreFolder,
