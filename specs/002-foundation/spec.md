@@ -56,6 +56,10 @@
 - Q: What happens to an owner backup whose snapshot could not read every record? → A: It is refused and nothing is written; the owner is pointed to the rescue backup. The refusal says how many records could not be read; until the rescue backup exists it does not offer one (`backup-records-unreadable-interim`) (owner, D148-A). A record counts as unreadable when the snapshot left it out or its read failed while the backup was written (owner, D145-C, D146-A).
 - Q: A record whose key alone was destroyed (D55-A) reads as unreadable. Does it block an owner backup? → A: No. The snapshot reports such records apart from unreadable ones, the backup skips them, and they are not in it; `read` is unchanged. Truly unreadable records still refuse the backup (owner, D147: "Not A, but not B either. Do it right now to align with the design contract.", interpreted by Executive Coordination; confirmed by the owner 2026-12-08, D174). **Superseded by D152 B (2026-12-08):** a record whose key alone was destroyed is now damage, counted and refused, never skipped ("A silent skip hides data loss and that is NOT ok").
 
+### Session 2026-12-08
+
+- Q: SC-004 says a restore reproduces the backup exactly, but saving each record again would give it a new id, new times and the provenance "restored". Does a restore keep them, or does "equal" mean the same address and content? → A: A restore keeps each record's id, times and provenance as the backup holds them. Fragments write them through a restore-only port, `RestoreSink`, never through `RecordStore::save`, and the foundation writes them into the new store in one transaction (owner, D154 a).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - My information is kept in an encrypted store only I can open (Priority: P1)

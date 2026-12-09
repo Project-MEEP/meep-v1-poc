@@ -10,15 +10,41 @@
 use crate::entry::{self, Limits};
 use crate::manifest::{Manifest, check_fragment_versions, read_archive_manifest_within};
 use meep_core::errors::{Cause, Error};
-use meep_core::fragment::BackupFragment;
-use serde_json::Value;
+use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
+use meep_core::ids::AccountId;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::path::Path;
 
 /// The store's own data file is `data/store.json`; every other `data/<id>.json` is a fragment's.
-const STORE_DATA: &str = "store";
+/// A restore names the store data's problems under this id (WDP-7c N1).
+pub(crate) const STORE_DATA: &str = "store";
+
+/// The path of the store's own data file.
+const STORE_DATA_PATH: &str = "data/store.json";
+
+/// The members `data/store.json` holds in this format (`StoreData`).
+const STORE_MEMBERS: [&str; 2] = ["account_id", "format_version"];
+
+/// The rules for `data/store.json` (WDP-7c N1; directive 7c2a Q1), named as NAMING.md names
+/// validation rules (`<DOMAIN>VAL-NN`). Their texts are the owner's, Confirmed (D170), and are in
+/// contracts/backup-archive-format.md.
+const STORE_MISSING: &str = "STOREVAL-01";
+const STORE_SHAPE: &str = "STOREVAL-02";
+const STORE_ACCOUNT_MALFORMED: &str = "STOREVAL-03";
+const STORE_ACCOUNT_OTHER: &str = "STOREVAL-04";
+const STORE_FORMAT_OTHER: &str = "STOREVAL-05";
+/// A warning, not a refusal: members this Meep does not know (N1f; D152, XDL11).
+const STORE_UNKNOWN_MEMBERS: &str = "STOREVAL-06";
+
+/// `data/store.json`, read and checked (WDP-7c N1, DL21).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreData {
+    pub account_id: AccountId,
+    pub format_version: FormatVersion,
+}
 
 /// What `check_archive` found wrong with an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,10 +64,17 @@ pub(crate) enum Entry {
     Unknown(String),
 }
 
-/// A checked archive: its manifest and each fragment it lists, known or not, in manifest order.
+/// A checked archive: its manifest, each fragment it lists, known or not, in manifest order, and its
+/// store data (WDP-7c N1).
 pub(crate) struct Checked {
     pub(crate) manifest: Manifest,
     pub(crate) entries: Vec<Entry>,
+    /// `data/store.json` when it passes N1a to N1e, otherwise every problem found in it
+    /// (`STOREVAL-01` to `STOREVAL-05`), which a restore lists (FR-017).
+    pub(crate) store: Result<StoreData, Vec<Problem>>,
+    /// The store data's members this Meep does not know, as one named warning (`STOREVAL-06`, N1f);
+    /// empty when there are none.
+    pub(crate) warnings: Vec<Problem>,
 }
 
 /// Read the file at `path` from disk and verify it (`verify_bytes`).
@@ -53,7 +86,9 @@ pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Man
 }
 
 /// Check an archive the writer made, as the writer must see it: any fault, an unknown fragment
-/// included, is `BackupFailed` (D91-B keeps `BackupDamaged` for a restore).
+/// included, is `BackupFailed` (D91-B keeps `BackupDamaged` for a restore). Store data that a
+/// restore would refuse or warn about fails it too, so a writer bug that wrote a bad
+/// `data/store.json` never makes a backup (WDP-7c N1).
 pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
     let failed = || Error::BackupFailed { cause: Cause::None };
     let checked = check_archive(bytes, fragments).map_err(|_| failed())?;
@@ -62,6 +97,9 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
         .iter()
         .any(|e| matches!(e, Entry::Unknown(_)))
     {
+        return Err(failed());
+    }
+    if checked.store.is_err() || !checked.warnings.is_empty() {
         return Err(failed());
     }
     Ok(checked.manifest)
@@ -76,10 +114,14 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
 ///   store's own `data/store.json`) belongs to a listed fragment, so no data is carried that nothing checks;
 /// - no known fragment has a newer major version (`check_fragment_versions`);
 /// - each known fragment's data reads as JSON and, counted the fragment's own way, holds the
-///   manifest's record count.
+///   manifest's record count;
+/// - `data/store.json` is checked against Meep's own store data and the manifest
+///   (`check_store_data`, WDP-7c N1).
 ///
 /// A fragment the manifest lists that no given fragment knows is returned as `Entry::Unknown`, in
-/// its manifest place, not as a fault, so a restore can name it (FR-019).
+/// its manifest place, not as a fault, so a restore can name it (FR-019). The id `store` is the
+/// store data's, never a fragment's, so a fragment listed as `store` is unknown too (N3). Store
+/// data that fails N1 is a named problem, not a fault, so a restore lists it (FR-017).
 ///
 /// Sizes are claims made by the archive, so nothing is allocated on them (D159, `entry`): every entry and
 /// the total are within `Limits::D159` before anything is read, and each read stops one byte past its size.
@@ -164,6 +206,7 @@ pub(crate) fn check_archive_within(
             return Err(Fault::Damaged);
         }
     }
+    let (store, warnings) = check_store_data(kept.remove(STORE_DATA_PATH).as_deref(), &manifest);
     let mut entries = Vec::new();
     for feature in &manifest.features {
         let Some(fragment) = fragments
@@ -184,7 +227,92 @@ pub(crate) fn check_archive_within(
             data: value,
         });
     }
-    Ok(Checked { manifest, entries })
+    Ok(Checked {
+        manifest,
+        entries,
+        store,
+        warnings,
+    })
+}
+
+/// WDP-7c N1 (DL21): `data/store.json`, `None` when the manifest does not list it, checked against
+/// Meep's own `StoreData` (the archive's schema is input, never the authority) and the manifest:
+/// - N1a, `STOREVAL-01`: it is listed (an entry listed but missing is already damage);
+/// - N1b, `STOREVAL-02`: it reads as a JSON object holding `account_id` and `format_version` as text;
+/// - N1c, `STOREVAL-03`: `account_id` is an account id;
+/// - N1d, `STOREVAL-04`: it is the manifest's account;
+/// - N1e, `STOREVAL-05`: `format_version` reads and is the manifest's;
+/// - N1f, `STOREVAL-06`: any other member is a warning naming them all, never dropped silently (D152,
+///   XDL11). Unlike the manifest's (FR-039), these members may hold owner data.
+fn check_store_data(
+    content: Option<&[u8]>,
+    manifest: &Manifest,
+) -> (Result<StoreData, Vec<Problem>>, Vec<Problem>) {
+    let Some(content) = content else {
+        return (
+            Err(vec![problem(STORE_MISSING, STORE_DATA_PATH)]),
+            Vec::new(),
+        );
+    };
+    match serde_json::from_slice::<Value>(content) {
+        Ok(Value::Object(members)) => (store_data(&members, manifest), unknown_members(&members)),
+        _ => (Err(vec![problem(STORE_SHAPE, STORE_DATA_PATH)]), Vec::new()),
+    }
+}
+
+/// N1b to N1e on the store data's members: the store data, or every problem found.
+fn store_data(
+    members: &Map<String, Value>,
+    manifest: &Manifest,
+) -> Result<StoreData, Vec<Problem>> {
+    let text = |name: &str| members.get(name).and_then(Value::as_str);
+    let (Some(account), Some(format)) = (text("account_id"), text("format_version")) else {
+        return Err(vec![problem(STORE_SHAPE, STORE_DATA_PATH)]);
+    };
+    let account_id = account.parse::<AccountId>().ok();
+    let same_account =
+        account_id.filter(|id| manifest.account_id.parse::<AccountId>().ok() == Some(*id));
+    let same_format = FormatVersion::parse(format)
+        .filter(|v| FormatVersion::parse(&manifest.format_version) == Some(*v));
+    if let (Some(account_id), Some(format_version)) = (same_account, same_format) {
+        return Ok(StoreData {
+            account_id,
+            format_version,
+        });
+    }
+    let mut problems = Vec::new();
+    if account_id.is_none() {
+        problems.push(problem(STORE_ACCOUNT_MALFORMED, "account_id"));
+    } else if same_account.is_none() {
+        problems.push(problem(STORE_ACCOUNT_OTHER, "account_id"));
+    }
+    if same_format.is_none() {
+        problems.push(problem(STORE_FORMAT_OTHER, "format_version"));
+    }
+    Err(problems)
+}
+
+/// N1f: the store data's members this Meep does not know, as one warning whose location names them
+/// in sorted order; empty when there are none. Member names only, never their values.
+fn unknown_members(members: &Map<String, Value>) -> Vec<Problem> {
+    let mut unknown: Vec<&str> = members
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !STORE_MEMBERS.contains(name))
+        .collect();
+    unknown.sort_unstable();
+    let mut warnings = Vec::new();
+    if !unknown.is_empty() {
+        warnings.push(problem(STORE_UNKNOWN_MEMBERS, &unknown.join(", ")));
+    }
+    warnings
+}
+
+fn problem(rule_id: &str, location: &str) -> Problem {
+    Problem {
+        rule_id: rule_id.to_string(),
+        location: location.to_string(),
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

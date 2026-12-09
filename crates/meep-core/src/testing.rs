@@ -10,10 +10,12 @@
 use crate::address::Address;
 use crate::alias::Alias;
 use crate::change_log::{ChainHash, ChainedEntry, Registry, STORE_FORMAT_VERSION};
-use crate::clock::{Clock, to_rfc3339};
+use crate::clock::{Clock, parse_rfc3339, to_rfc3339};
 use crate::detail::{DetailKey, DetailValue};
 use crate::errors::Error;
-use crate::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Snapshot};
+use crate::fragment::{
+    BackupFragment, FormatVersion, LogHead, Problem, RestoreSink, RestoredRecord, Snapshot,
+};
 use crate::ids::{AccountId, RecordId};
 use crate::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
@@ -21,6 +23,7 @@ use crate::ports::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -569,6 +572,18 @@ impl Snapshot for FakeSnapshot {
         head
     }
 
+    /// The fake's chain at `seq`, computed as `log_head` computes the head (WDP-7c R5).
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+        let mut prev = ChainHash::GENESIS;
+        for entry in &self.state.log {
+            prev = ChainedEntry::seal(entry.clone(), prev)?.hash();
+            if entry.seq == seq {
+                return Ok(Some(prev));
+            }
+        }
+        Ok(None)
+    }
+
     /// How many records a test left out with `leave_out`.
     fn left_out(&self) -> u64 {
         u64::try_from(self.left_out.len()).unwrap_or(u64::MAX)
@@ -576,6 +591,36 @@ impl Snapshot for FakeSnapshot {
 
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
+    }
+}
+
+/// A restore sink that keeps what it is given, in order, for tests of a fragment's `apply` (D154 a).
+/// It refuses a record id given twice (`BackupDamaged`), as the foundation's sink does. Unlike that
+/// sink, which is one transaction (7c2b), it keeps records given before a failed `apply`.
+#[derive(Default)]
+pub struct FakeRestoreSink {
+    records: RefCell<Vec<RestoredRecord>>,
+}
+
+impl FakeRestoreSink {
+    pub fn new() -> FakeRestoreSink {
+        FakeRestoreSink::default()
+    }
+
+    /// Every record restored so far, in the order given.
+    pub fn records(&self) -> Vec<RestoredRecord> {
+        self.records.borrow().clone()
+    }
+}
+
+impl RestoreSink for FakeRestoreSink {
+    fn restore(&self, record: RestoredRecord) -> Result<(), Error> {
+        let mut records = self.records.borrow_mut();
+        if records.iter().any(|r| r.id == record.id) {
+            return Err(Error::BackupDamaged);
+        }
+        records.push(record);
+        Ok(())
     }
 }
 
@@ -702,12 +747,15 @@ impl BackupFragment for SampleFragment {
     }
 
     /// `SAMPLE-01`: a record is not an object with a text; `SAMPLE-02`: its address is not under
-    /// this fragment's prefix.
+    /// this fragment's prefix; `SAMPLE-03`: its id is not a record id; `SAMPLE-04`: its provenance
+    /// is not one Meep keeps; `SAMPLE-05`: a time is not RFC 3339, once per field; `SAMPLE-06`: its
+    /// id is repeated in the fragment (7c2a Q7).
     fn validate(&self, data: &Value) -> Vec<Problem> {
         let Some(records) = data.get("records").and_then(Value::as_array) else {
             return vec![problem("SAMPLE-01", "records".to_string())];
         };
         let mut problems = Vec::new();
+        let mut seen = BTreeSet::new();
         for (i, record) in records.iter().enumerate() {
             if record.get("text").and_then(Value::as_str).is_none() {
                 problems.push(problem("SAMPLE-01", format!("records[{i}].text")));
@@ -719,30 +767,65 @@ impl BackupFragment for SampleFragment {
             if !inside {
                 problems.push(problem("SAMPLE-02", format!("records[{i}].address")));
             }
+            if field(record, "id")
+                .and_then(|t| t.parse::<RecordId>().ok())
+                .is_none()
+            {
+                problems.push(problem("SAMPLE-03", format!("records[{i}].id")));
+            }
+            if field(record, "provenance")
+                .and_then(Provenance::from_stored)
+                .is_none()
+            {
+                problems.push(problem("SAMPLE-04", format!("records[{i}].provenance")));
+            }
+            for name in ["created_at", "updated_at"] {
+                if field(record, name)
+                    .and_then(|t| parse_rfc3339(t).ok())
+                    .is_none()
+                {
+                    problems.push(problem("SAMPLE-05", format!("records[{i}].{name}")));
+                }
+            }
+            if let Some(id) = field(record, "id")
+                && !seen.insert(id)
+            {
+                problems.push(problem("SAMPLE-06", format!("records[{i}].id")));
+            }
         }
         problems
     }
 
-    /// Saves each record again, as restored (validated data only).
-    fn apply(&self, data: &Value, store: &dyn RecordStore) -> Result<(), Error> {
+    /// Hands each record to `sink` as the backup holds it (validated data only; D154 a). A record
+    /// that does not read is `BackupDamaged`, never skipped (D152).
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
         let records = data
             .get("records")
             .and_then(Value::as_array)
             .ok_or(Error::BackupDamaged)?;
         for record in records {
-            let field = |name| record.get(name).and_then(Value::as_str);
-            let (Some(address), Some(text)) = (field("address"), field("text")) else {
-                return Err(Error::BackupDamaged);
-            };
-            store.save(
-                address,
-                text.as_bytes().to_vec(),
-                Provenance::Restored,
-                vec![],
-            )?;
+            sink.restore(restored_record(record).ok_or(Error::BackupDamaged)?)?;
         }
         Ok(())
     }
+}
+
+/// One member of an exported sample record, when it is text.
+fn field<'a>(record: &'a Value, name: &str) -> Option<&'a str> {
+    record.get(name).and_then(Value::as_str)
+}
+
+/// One exported sample record as the backup holds it; `None` when any field does not read.
+fn restored_record(record: &Value) -> Option<RestoredRecord> {
+    let time = |name| field(record, name).and_then(|t| parse_rfc3339(t).ok());
+    Some(RestoredRecord {
+        id: field(record, "id")?.parse().ok()?,
+        address: Address::parse(field(record, "address")?).ok()?,
+        provenance: Provenance::from_stored(field(record, "provenance")?)?,
+        created_at: time("created_at")?,
+        updated_at: time("updated_at")?,
+        content: field(record, "text")?.as_bytes().to_vec(),
+    })
 }
 
 fn problem(rule_id: &str, location: String) -> Problem {

@@ -47,8 +47,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         );
         assert!(seen.insert(id), "duplicate {id}");
     }
-    // 42 with `store-first-run-unproven` (no-data-loss review XDL8).
-    assert_eq!(MessageId::ALL.len(), 42);
+    // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
+    // comparison texts (T159, D153).
+    assert_eq!(MessageId::ALL.len(), 45);
 }
 
 #[test]

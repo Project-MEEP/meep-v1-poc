@@ -125,6 +125,44 @@ fn the_head_carries_the_newest_entry_hash() {
     assert_eq!(head.hash.to_hex(), hash);
 }
 
+/// R5, T159 (break: the hash read at or after `seq`, not at it): for every entry in the snapshot,
+/// `log_hash_at(seq)` is that entry's stored hash, read on a raw connection whose log `verify_store`
+/// checks first. One past the head is no entry, and stays none after a save made once the snapshot
+/// was taken, because the snapshot reads in its own transaction.
+#[test]
+fn log_hash_at_reads_each_entry_in_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    save(&f.records, CONTENT);
+    save(&f.records, b"A second synthetic record.");
+    let conn = support::keyed(dir.path(), &f.data_key);
+    let stored: Vec<(u64, String)> = conn
+        .prepare("SELECT seq, hash FROM change_log ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((u64::try_from(r.get::<_, i64>(0)?).unwrap(), r.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        meep_storage::log_store::verify_store(&conn),
+        Ok(u64::try_from(stored.len()).unwrap())
+    );
+
+    let snapshot = f.records.snapshot().unwrap();
+    let head = snapshot.log_head().unwrap();
+    assert_eq!(head.seq + 1, u64::try_from(stored.len()).unwrap());
+    for (seq, text) in &stored {
+        let hash = meep_core::change_log::ChainHash::from_hex(text).unwrap();
+        assert_eq!(snapshot.log_hash_at(*seq), Ok(Some(hash)), "seq {seq}");
+    }
+    assert_eq!(snapshot.log_hash_at(head.seq + 1), Ok(None));
+    save(&f.records, b"Saved after the snapshot.");
+    assert_eq!(log_seq(&f.records), head.seq + 1);
+    assert_eq!(snapshot.log_hash_at(head.seq + 1), Ok(None));
+}
+
 /// 7b2a test 2: a save while a snapshot is open commits at once (FR-041, never blocked), and
 /// the record store sees it.
 #[test]
