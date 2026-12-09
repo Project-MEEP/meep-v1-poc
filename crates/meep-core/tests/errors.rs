@@ -326,7 +326,9 @@ fn restore_start_refusals_map_to_their_messages() {
         assert_eq!(m.id, MessageId::RestoreLeftoverNotEmpty);
         assert_eq!(m.args, vec![("folder", name.to_string())]);
         // D186 (known issue TXT-01): the removal refused while Meep holds the store names it too.
-        let m = Error::RestoreLeftoverStoreOpen { folder }.message().unwrap();
+        let m = Error::RestoreLeftoverStoreOpen { folder }
+            .message()
+            .unwrap();
         assert_eq!(m.id, MessageId::RestoreLeftoverStoreOpen);
         assert_eq!(m.args, vec![("folder", name.to_string())]);
         // Desk ruling on #157: a failed removal or flush names it, and keeps the failure's kind

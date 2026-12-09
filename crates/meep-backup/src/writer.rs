@@ -318,7 +318,8 @@ fn classify(e: &Error) -> Class {
         | Error::RestoreOldStranded { .. }
         | Error::RestoreLeftoverFolder { .. }
         | Error::RestoreLeftoverNotEmpty { .. }
-        | Error::RestoreLeftoverStoreOpen { .. } => Class::Failed,
+        | Error::RestoreLeftoverStoreOpen { .. }
+        | Error::RestoreLeftoverRemoveFailed { .. } => Class::Failed,
     }
 }
 

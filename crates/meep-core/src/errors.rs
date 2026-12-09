@@ -170,6 +170,15 @@ pub enum Error {
     RestoreLeftoverStoreOpen {
         folder: RestoreFolder,
     },
+    /// The owner asked Meep to remove an empty leftover restore folder, and the removal or the
+    /// flush of the store folder after it failed: the folder is kept and nothing else is changed
+    /// (7c2b1 item 5). Its own text, not the generic could-not-be-saved one, which misleads here
+    /// (the desk's ruling on #157); the text is Proposed. `cause` goes to the diagnostic log only,
+    /// as `StoreFailed`'s does.
+    RestoreLeftoverRemoveFailed {
+        folder: RestoreFolder,
+        cause: Cause,
+    },
 }
 
 impl fmt::Display for Error {
@@ -246,6 +255,10 @@ impl Error {
                 MessageId::RestoreLeftoverStoreOpen,
                 vec![("folder", folder.name().to_string())],
             ),
+            Error::RestoreLeftoverRemoveFailed { folder, .. } => (
+                MessageId::RestoreLeftoverRemoveFailed,
+                vec![("folder", folder.name().to_string())],
+            ),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -306,6 +319,7 @@ impl Error {
             Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
             Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
             Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
+            Error::RestoreLeftoverRemoveFailed { .. } => "E-RESTORE-LEFTOVER-REMOVE-FAILED",
         }
     }
 
@@ -343,7 +357,8 @@ impl Error {
             | Error::RestoreOldStranded { .. }
             | Error::RestoreLeftoverFolder { .. }
             | Error::RestoreLeftoverNotEmpty { .. }
-            | Error::RestoreLeftoverStoreOpen { .. } => None,
+            | Error::RestoreLeftoverStoreOpen { .. }
+            | Error::RestoreLeftoverRemoveFailed { .. } => None,
         }
     }
 
@@ -353,7 +368,8 @@ impl Error {
         match self {
             Error::StoreFailed { cause }
             | Error::StoreOpenFailed { cause }
-            | Error::BackupFailed { cause } => *cause,
+            | Error::BackupFailed { cause }
+            | Error::RestoreLeftoverRemoveFailed { cause, .. } => *cause,
             Error::AddressInvalid { .. }
             | Error::StoreReadOnly
             | Error::Stale

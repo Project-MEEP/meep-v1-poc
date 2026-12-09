@@ -60,6 +60,7 @@ messages! {
     RestoreLeftoverFolder => "restore-leftover-folder",
     RestoreLeftoverNotEmpty => "restore-leftover-not-empty",
     RestoreLeftoverStoreOpen => "restore-leftover-store-open",
+    RestoreLeftoverRemoveFailed => "restore-leftover-remove-failed",
     AddressInvalidSegments => "address-invalid-segments",
     AddressInvalidSegment => "address-invalid-segment",
     SaveFailed => "save-failed",

@@ -52,8 +52,18 @@ pub fn remove_empty_leftover_with(
         return Err(Error::RestoreLeftoverNotEmpty { folder });
     }
     // Through meep-durable (DUR-01): not recursive, so an entry that appears after the check makes
-    // this fail, and it is kept; then the store folder is flushed.
-    fs.remove_empty_dir(dir, &path).map_err(|e| failed(&e))
+    // this fail, and it is kept; then the store folder is flushed. A failure of either is the
+    // action's own error, naming the folder (the desk's ruling on #157).
+    fs.remove_empty_dir(dir, &path)
+        .map_err(|e| remove_failed(folder, &e))
+}
+
+/// The removal or the flush after it failed; the kind goes to the diagnostic log only.
+fn remove_failed(folder: RestoreFolder, e: &io::Error) -> Error {
+    Error::RestoreLeftoverRemoveFailed {
+        folder,
+        cause: Cause::Io(e.kind()),
+    }
 }
 
 fn failed(e: &io::Error) -> Error {
