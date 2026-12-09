@@ -309,7 +309,18 @@ fn classify(e: &Error) -> Class {
         | Error::StoreTooNew
         | Error::BackupTooNew
         | Error::BackupDamaged
-        | Error::BackupUnreadable => Class::Failed,
+        | Error::BackupUnreadable
+        // A restore's start-up refusals never come from building a backup; if one did, it did not
+        // finish.
+        | Error::RestoreRecordUnreadable
+        | Error::RestoreTooNew
+        | Error::RestoreOtherComputer
+        | Error::RestoreInconsistent
+        | Error::RestoreOldStranded { .. }
+        | Error::RestoreLeftoverFolder { .. }
+        | Error::RestoreLeftoverNotEmpty { .. }
+        | Error::RestoreLeftoverStoreOpen { .. }
+        | Error::RestoreLeftoverRemoveFailed { .. } => Class::Failed,
     }
 }
 

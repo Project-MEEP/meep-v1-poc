@@ -21,6 +21,26 @@ pub enum AddressReason {
     AlreadyRegistered,
 }
 
+/// A folder an interrupted restore uses inside the store folder (WDP-7c Revision 5; build criterion
+/// R5): a fixed Meep name, never content, so a refusal may name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RestoreFolder {
+    /// `restore.old/`, where a restore sets the earlier store aside.
+    Old,
+    /// `restore.staging/`, where a restore builds the new store.
+    Staging,
+}
+
+impl RestoreFolder {
+    /// The folder's name inside the store folder.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RestoreFolder::Old => "restore.old",
+            RestoreFolder::Staging => "restore.staging",
+        }
+    }
+}
+
 /// What went wrong underneath a storage failure, without any message text (ERR-01 item 3).
 /// It goes to the diagnostic log only, never to the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +137,53 @@ pub enum Error {
     /// from it is kept (owner decision D170, batch 2 B3 option a; the streaming design, condition b). Also a
     /// backup another program saved again, not in the shape Meep writes (owner decision D185).
     BackupUnreadable,
+    /// Start-up found a restore record that cannot be read: a torn or tampered generation, a
+    /// generation file above the highest valid one, or record files of which none is valid
+    /// (WDP-7c Revision 5.1 V3 a, 5.2 D1). Nothing is opened, changed or deleted. Owner text D167 B2,
+    /// under this code and ID (the record replaced the plan; D170 C1).
+    RestoreRecordUnreadable,
+    /// Start-up found a restore record written by a newer Meep (WDP-7c N21). Nothing is changed.
+    /// Owner text D167 B10, under this code (D170 C2).
+    RestoreTooNew,
+    /// Start-up found an unfinished restore started on another computer (owner decision D157 b).
+    /// Nothing is changed (I32).
+    RestoreOtherComputer,
+    /// Start-up found a restore whose files do not match what its record says, or that no row of the
+    /// routing table covers (WDP-7c Revision 5 section 3, functional escalation). Nothing is changed.
+    RestoreInconsistent,
+    /// Start-up found, with no restore record, a restore folder holding a store file the store
+    /// folder lacks: earlier data set aside and not back in place (WDP-7c N2, I35; R5). Nothing is
+    /// changed, and no new store is made over it. `folder` names the folder, which the owner text
+    /// shows (D170 B11).
+    RestoreOldStranded {
+        folder: RestoreFolder,
+    },
+    /// Start-up found, with no store, a restore folder left by an earlier restore that holds no store
+    /// file: it will not make a new store beside it (WDP-7c N2), and names the folder so the owner
+    /// can be offered its removal (7c2b1 item 5). Nothing is changed. Owner text D170 B9.
+    RestoreLeftoverFolder {
+        folder: RestoreFolder,
+    },
+    /// The owner asked Meep to remove a leftover restore folder, and it is not empty: something is in
+    /// it, at any depth. Nothing is removed or changed (7c2b1 item 5). Owner text D170 B10.
+    RestoreLeftoverNotEmpty {
+        folder: RestoreFolder,
+    },
+    /// The owner asked Meep to remove a leftover restore folder while a Meep holds the store, or
+    /// while the lock cannot be told: nothing is removed or changed (7c2b1 item 5). Its own text,
+    /// not the read-only one, which misleads here (D186, known issue TXT-01); text Confirmed (desk check, D186).
+    RestoreLeftoverStoreOpen {
+        folder: RestoreFolder,
+    },
+    /// The owner asked Meep to remove an empty leftover restore folder, and the removal or the
+    /// flush of the store folder after it failed: the folder is kept and nothing else is changed
+    /// (7c2b1 item 5). Its own text, not the generic could-not-be-saved one, which misleads here
+    /// (the desk's ruling on #157); text Confirmed (desk check, D186). `cause` goes to the diagnostic log only,
+    /// as `StoreFailed`'s does.
+    RestoreLeftoverRemoveFailed {
+        folder: RestoreFolder,
+        cause: Cause,
+    },
 }
 
 impl fmt::Display for Error {
@@ -173,6 +240,31 @@ impl Error {
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
             Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
+            Error::RestoreRecordUnreadable => (MessageId::RestoreRecordUnreadable, Vec::new()),
+            Error::RestoreTooNew => (MessageId::RestorePlanTooNew, Vec::new()),
+            Error::RestoreOtherComputer => (MessageId::RestoreOtherComputer, Vec::new()),
+            Error::RestoreInconsistent => (MessageId::RestoreInconsistent, Vec::new()),
+            // R5: the folder is named; it is a fixed Meep name, not content.
+            Error::RestoreOldStranded { folder } => (
+                MessageId::RestoreOldStranded,
+                vec![("folder", folder.name().to_string())],
+            ),
+            Error::RestoreLeftoverFolder { folder } => (
+                MessageId::RestoreLeftoverFolder,
+                vec![("folder", folder.name().to_string())],
+            ),
+            Error::RestoreLeftoverNotEmpty { folder } => (
+                MessageId::RestoreLeftoverNotEmpty,
+                vec![("folder", folder.name().to_string())],
+            ),
+            Error::RestoreLeftoverStoreOpen { folder } => (
+                MessageId::RestoreLeftoverStoreOpen,
+                vec![("folder", folder.name().to_string())],
+            ),
+            Error::RestoreLeftoverRemoveFailed { folder, .. } => (
+                MessageId::RestoreLeftoverRemoveFailed,
+                vec![("folder", folder.name().to_string())],
+            ),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -226,6 +318,15 @@ impl Error {
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
             Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
+            Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
+            Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
+            Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
+            Error::RestoreInconsistent => "E-RESTORE-INCONSISTENT",
+            Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
+            Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
+            Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
+            Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
+            Error::RestoreLeftoverRemoveFailed { .. } => "E-RESTORE-LEFTOVER-REMOVE-FAILED",
         }
     }
 
@@ -256,7 +357,16 @@ impl Error {
             | Error::BackupFailed { .. }
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
-            | Error::BackupUnreadable => None,
+            | Error::BackupUnreadable
+            | Error::RestoreRecordUnreadable
+            | Error::RestoreTooNew
+            | Error::RestoreOtherComputer
+            | Error::RestoreInconsistent
+            | Error::RestoreOldStranded { .. }
+            | Error::RestoreLeftoverFolder { .. }
+            | Error::RestoreLeftoverNotEmpty { .. }
+            | Error::RestoreLeftoverStoreOpen { .. }
+            | Error::RestoreLeftoverRemoveFailed { .. } => None,
         }
     }
 
@@ -266,7 +376,8 @@ impl Error {
         match self {
             Error::StoreFailed { cause }
             | Error::StoreOpenFailed { cause }
-            | Error::BackupFailed { cause } => *cause,
+            | Error::BackupFailed { cause }
+            | Error::RestoreLeftoverRemoveFailed { cause, .. } => *cause,
             Error::AddressInvalid { .. }
             | Error::StoreReadOnly
             | Error::Stale
@@ -288,7 +399,15 @@ impl Error {
             | Error::BackupBuildRefused
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
-            | Error::BackupUnreadable => Cause::None,
+            | Error::BackupUnreadable
+            | Error::RestoreRecordUnreadable
+            | Error::RestoreTooNew
+            | Error::RestoreOtherComputer
+            | Error::RestoreInconsistent
+            | Error::RestoreOldStranded { .. }
+            | Error::RestoreLeftoverFolder { .. }
+            | Error::RestoreLeftoverNotEmpty { .. }
+            | Error::RestoreLeftoverStoreOpen { .. } => Cause::None,
         }
     }
 }

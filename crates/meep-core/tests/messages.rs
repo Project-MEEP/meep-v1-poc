@@ -48,8 +48,11 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
         assert!(seen.insert(id), "duplicate {id}");
     }
     // 42 with `store-first-run-unproven` (no-data-loss review XDL8); 45 with the three history
-    // comparison texts (T159, D153); 46 with `restore-backup-unreadable` (D170 B3 a).
-    assert_eq!(MessageId::ALL.len(), 46);
+    // comparison texts (T159, D153); 50 with the five start-up refusals of an interrupted restore
+    // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
+    // 5; D170 B9, B10); 53 with the leftover action refused while the store is open (D186); 54 with its failed
+    // removal (the desk's ruling on #157); 55 with `restore-backup-unreadable` (D170 B3 a).
+    assert_eq!(MessageId::ALL.len(), 55);
 }
 
 #[test]
@@ -234,4 +237,71 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
         c["backup-records-unreadable-interim"],
         full[..full.len() - offer.len()]
     );
+}
+
+/// Owner-confirmed wording for the start-up refusals of an interrupted restore and the leftover
+/// restore folder (WDP-7c Revision 5; 7c2b1). D167 (2026-12-08, batch 1 B2, B3, B6, B10) confirmed
+/// four texts; D170 (2026-12-08, batch 2) confirmed their IDs (C1 to C3), the stranded text naming
+/// its folder (B11, amending batch 1 B4), and the two leftover-folder texts (B9, B10). The desk
+/// confirmed the store-open and failed-removal texts (desk check, D186; its rulings on #157). B2's text
+/// keeps its meaning under its new ID, `restore-record-unreadable` (the record replaced the plan).
+/// Exact; do not reword.
+#[test]
+fn the_owner_confirmed_restore_start_texts_are_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["restore-record-unreadable"],
+        "A restore was interrupted, and Meep cannot read its notes, so it has not changed anything. Your earlier data is still in the folder. You can restore your latest backup, or follow the recovery guide."
+    );
+    assert_eq!(
+        c["restore-inconsistent"],
+        "A restore was interrupted and its files do not match what Meep recorded, so Meep has not changed anything, to avoid losing data. Restore your latest backup, or follow the recovery guide."
+    );
+    assert_eq!(
+        c["restore-old-stranded"],
+        "Meep found your earlier data set aside in the folder { $folder } by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it. Follow the recovery guide to put it back."
+    );
+    assert_eq!(
+        c["restore-other-computer"],
+        "A restore was started on another computer and must be finished there. Open Meep on that computer to finish it. Meep has not changed this computer's copy of your data."
+    );
+    assert_eq!(
+        c["restore-plan-too-new"],
+        "A restore was started by a newer version of Meep. Nothing was changed. Update Meep to finish it."
+    );
+    assert_eq!(
+        c["restore-leftover-folder"],
+        format!(
+            "Meep found a folder named {{ $folder }} left by an earlier restore, so it has not started a new store beside it. Nothing was changed. If the folder is empty, choose \"{REMOVE_LEFTOVER_LABEL}\", then open Meep again."
+        )
+    );
+    assert_eq!(
+        c["restore-leftover-not-empty"],
+        "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide."
+    );
+    assert_eq!(
+        c["restore-leftover-store-open"],
+        format!(
+            "Meep could not remove the folder {{ $folder }} while your data is open. Nothing was changed. Close Meep wherever it is open, then open it again and choose \"{REMOVE_LEFTOVER_LABEL}\"."
+        )
+    );
+    assert_eq!(
+        c["restore-leftover-remove-failed"],
+        "Meep could not remove the folder { $folder }. Nothing was changed, and your data is as it was. Check that no other program has the folder open, then try again."
+    );
+}
+
+/// The owner action's button label (7c2b1 item 5), quoted in `restore-leftover-folder` (D170 B9)
+/// and `restore-leftover-store-open` (D186). One constant, so a rename changes both texts together;
+/// the shell's button has no catalog entry yet (known issue TXT-02).
+const REMOVE_LEFTOVER_LABEL: &str = "Remove the empty leftover restore folder";
+
+/// Both texts that name the owner action quote its label identically, through one constant.
+#[test]
+fn the_remove_leftover_label_is_the_same_in_both_texts() {
+    let c = catalog();
+    let quoted = format!("\"{REMOVE_LEFTOVER_LABEL}\"");
+    for id in ["restore-leftover-folder", "restore-leftover-store-open"] {
+        assert_eq!(c[id].matches(&quoted).count(), 1, "{id}: {}", c[id]);
+    }
 }

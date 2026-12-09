@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 const CATALOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en/foundation.ftl");
 
 /// A value for every named value a foundation message uses.
-const VALUES: [(&str, &str); 8] = [
+const VALUES: [(&str, &str); 9] = [
     ("seq", "42"),
     ("time", "2026-11-30 09:15"),
     ("problems", "the file is cut short"),
@@ -20,6 +20,7 @@ const VALUES: [(&str, &str); 8] = [
     ("group", "7"),
     ("key_id", "1234 5678"),
     ("count", "3"),
+    ("folder", "restore.old"),
 ];
 
 /// The catalog's `id = text` lines (every foundation message is a single line).

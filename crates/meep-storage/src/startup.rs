@@ -15,6 +15,11 @@
 //! starts again (owner decision D26). Nothing here logs, prints or formats text; owner messages
 //! are message IDs (PLAN-26).
 //!
+//! Before the first-run marker or the store files are looked at, every start routes what an
+//! interrupted restore may have left (`restore::at_start`; WDP-7c Revision 5 section 3): a record
+//! or restore folder it cannot account for refuses the start and changes nothing, and while any
+//! restore artefact is in the folder no new store is made (N2).
+//!
 //! Every later run checks the store before handing it over (T079, FR-034, FOUND-04): SQLite's page
 //! and structure checks, then the history chain (`verify`, FR-013). A store that passes both opens
 //! read-write. One whose history does not verify, or whose data cannot be read, opens read-only
@@ -28,6 +33,7 @@ use crate::lock::{self, LockOutcome, StoreLock};
 use crate::log_store;
 use crate::records::{Access, Records};
 use crate::recovery::RecoveryKey;
+use crate::restore::{self, at_start::Proceed, fs::StdFs};
 use crate::slots::{self, Method};
 use crate::sql;
 use crate::store::{self, DbKey, Store};
@@ -251,12 +257,23 @@ pub fn start(
         LockOutcome::Acquired(lock) => lock,
         LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
     };
+    // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
+    // and the store files are looked at; a refusal there has changed nothing.
+    let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
     if exists(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)? {
         clean_up_first_run(dir, key_store).map_err(Refusal::Failed)?;
     }
     let has_store = exists(&dir.join(STORE_FILE)).map_err(Refusal::Failed)?;
     let has_slots = exists(&dir.join(slots::SLOTS_FILE)).map_err(Refusal::Failed)?;
     match (has_store, has_slots) {
+        // N2, rule 3: never fall through to a new store while a restore artefact is in the folder.
+        // A leftover folder is named, so the owner can be offered its removal (7c2b1 item 5).
+        (false, false) if proceed == Proceed::BesideRecord => {
+            Err(Refusal::Failed(Error::RestoreInconsistent))
+        }
+        (false, false) if let Proceed::BesideStrayFolder(folder) = proceed => {
+            Err(Refusal::Failed(Error::RestoreLeftoverFolder { folder }))
+        }
         // A log or shared-memory file with no database beside it was not made by this run, so it
         // is refused before anything is written, and kept (D26).
         (false, false) if has_side_file(dir).map_err(Refusal::Failed)? => {

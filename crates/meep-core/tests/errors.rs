@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::detail::DetailKey;
-use meep_core::errors::{AddressReason, Cause, Error};
+use meep_core::errors::{AddressReason, Cause, Error, RestoreFolder};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
 use std::collections::BTreeSet;
@@ -45,6 +45,15 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupRecordsLeftOut { .. } => 21,
         Error::BackupRecordsUnclaimed { .. } => 22,
         Error::BackupUnreadable => 24,
+        Error::RestoreRecordUnreadable => 25,
+        Error::RestoreTooNew => 26,
+        Error::RestoreOtherComputer => 27,
+        Error::RestoreInconsistent => 28,
+        Error::RestoreOldStranded { .. } => 29,
+        Error::RestoreLeftoverFolder { .. } => 30,
+        Error::RestoreLeftoverNotEmpty { .. } => 31,
+        Error::RestoreLeftoverStoreOpen { .. } => 32,
+        Error::RestoreLeftoverRemoveFailed { .. } => 33,
     }
 }
 
@@ -104,6 +113,15 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
         Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
+        Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
+        Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
+        Error::RestoreOtherComputer => "E-RESTORE-OTHER-COMPUTER",
+        Error::RestoreInconsistent => "E-RESTORE-INCONSISTENT",
+        Error::RestoreOldStranded { .. } => "E-RESTORE-OLD-STRANDED",
+        Error::RestoreLeftoverFolder { .. } => "E-RESTORE-LEFTOVER-FOLDER",
+        Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
+        Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
+        Error::RestoreLeftoverRemoveFailed { .. } => "E-RESTORE-LEFTOVER-REMOVE-FAILED",
     }
 }
 
@@ -151,6 +169,26 @@ fn every_error() -> Vec<Error> {
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
         Error::BackupUnreadable,
+        Error::RestoreRecordUnreadable,
+        Error::RestoreTooNew,
+        Error::RestoreOtherComputer,
+        Error::RestoreInconsistent,
+        Error::RestoreOldStranded {
+            folder: RestoreFolder::Old,
+        },
+        Error::RestoreLeftoverFolder {
+            folder: RestoreFolder::Staging,
+        },
+        Error::RestoreLeftoverNotEmpty {
+            folder: RestoreFolder::Old,
+        },
+        Error::RestoreLeftoverStoreOpen {
+            folder: RestoreFolder::Staging,
+        },
+        Error::RestoreLeftoverRemoveFailed {
+            folder: RestoreFolder::Old,
+            cause: Cause::Io(ErrorKind::PermissionDenied),
+        },
     ]
 }
 
@@ -269,6 +307,58 @@ fn writing_a_backup_maps_its_two_failures_to_their_messages() {
         id_of(&Error::BackupRecordsUnclaimed { count: 1 }),
         Some(MessageId::BackupFailed)
     );
+}
+
+/// WDP-7c Revision 5 sections 1 and 3 (7c2b1): each start-up refusal of an interrupted restore has
+/// its own message; the stranded one names its folder (R5), which is a fixed Meep name, not content.
+#[test]
+fn restore_start_refusals_map_to_their_messages() {
+    assert_eq!(
+        id_of(&Error::RestoreRecordUnreadable),
+        Some(MessageId::RestoreRecordUnreadable)
+    );
+    assert_eq!(
+        id_of(&Error::RestoreTooNew),
+        Some(MessageId::RestorePlanTooNew)
+    );
+    assert_eq!(
+        id_of(&Error::RestoreOtherComputer),
+        Some(MessageId::RestoreOtherComputer)
+    );
+    assert_eq!(
+        id_of(&Error::RestoreInconsistent),
+        Some(MessageId::RestoreInconsistent)
+    );
+    for (folder, name) in [
+        (RestoreFolder::Old, "restore.old"),
+        (RestoreFolder::Staging, "restore.staging"),
+    ] {
+        let m = Error::RestoreOldStranded { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreOldStranded);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        assert_eq!(folder.name(), name);
+        // 7c2b1 item 5: the leftover folder at start, and the removal refused, both name it.
+        let m = Error::RestoreLeftoverFolder { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverFolder);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        let m = Error::RestoreLeftoverNotEmpty { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverNotEmpty);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        // D186 (known issue TXT-01): the removal refused while Meep holds the store names it too.
+        let m = Error::RestoreLeftoverStoreOpen { folder }
+            .message()
+            .unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverStoreOpen);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        // Desk ruling on #157: a failed removal or flush names it, and keeps the failure's kind
+        // for the diagnostic log only (ERR-01 item 3), as StoreFailed does.
+        let cause = Cause::Io(ErrorKind::PermissionDenied);
+        let e = Error::RestoreLeftoverRemoveFailed { folder, cause };
+        let m = e.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftoverRemoveFailed);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+        assert_eq!(e.cause(), cause);
+    }
 }
 
 #[test]
