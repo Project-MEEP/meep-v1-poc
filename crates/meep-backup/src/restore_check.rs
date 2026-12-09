@@ -8,14 +8,17 @@
 //! as the check hands it over and then dropped, so the preview holds one fragment's parsed data at a time
 //! (accepted risk AR-01, revision 2). Build criterion R8 is retired with it (owner decisions D164, D166).
 
-use crate::layout::STORE_DATA;
+use crate::layout::{self, STORE_DATA};
 use crate::manifest::Manifest;
 pub use crate::source::ArchiveSource;
-use crate::verify::{Entry, Fault, FragmentVisitor, check_archive};
+use crate::verify::{Entry, Fault, FragmentVisitor, StoreData, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
+use meep_core::restore::PreviewPin;
+/// The one rule for an "empty" store, shared with prepare (FR-017, T143).
+pub use meep_core::restore::store_is_empty;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -90,27 +93,41 @@ pub fn check_backup(
     check_once(source, fragments).map(|found| found.checked)
 }
 
-/// What one archive check found, read for a restore (R6): the result, and the manifest, warnings and
-/// whole-file SHA-256 of that same check, so nothing reads or parses the archive again.
+/// What one archive check found, read for a restore (R6): the result, and the manifest, store data,
+/// warnings and whole-file SHA-256 of that same check, so nothing reads or parses the archive again.
 struct Found {
     checked: Checked,
     manifest: Manifest,
+    store: Option<StoreData>,
     warnings: Vec<Problem>,
     file_sha256: String,
 }
 
 /// The preview's visitor: each known fragment's data is checked against its own rules (`validate`) as the
-/// check hands it over, and only the problems are kept; the data is dropped here.
+/// check hands it over, and only the problems and the warnings about members it does not know are kept
+/// (XDL11); the data is dropped here.
 #[derive(Default)]
 struct Validate {
     problems: BTreeMap<String, Vec<Problem>>,
+    warnings: BTreeMap<String, Vec<Problem>>,
 }
 
 impl FragmentVisitor for Validate {
     fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value) {
-        let problems = fragment.validate(&data);
-        self.problems
-            .insert(fragment.fragment_id().to_string(), problems);
+        let id = fragment.fragment_id().to_string();
+        self.warnings
+            .insert(id.clone(), fragment.unknown_members(&data));
+        self.problems.insert(id, fragment.validate(&data));
+    }
+}
+
+/// A restore's reading of an archive check's fault (D91-B, FR-039, D170 B3 a, D185): one mapping for
+/// the preview and the import.
+pub(crate) fn restore_error(fault: Fault) -> Error {
+    match fault {
+        Fault::Damaged => Error::BackupDamaged,
+        Fault::TooNew => Error::BackupTooNew,
+        Fault::Unreadable(_) | Fault::Foreign => Error::BackupUnreadable,
     }
 }
 
@@ -120,12 +137,8 @@ fn check_once(
     fragments: &[&dyn BackupFragment],
 ) -> Result<Found, Error> {
     let mut validated = Validate::default();
-    let checked =
-        check_archive(source, fragments, &mut validated).map_err(|fault| match fault {
-            Fault::Damaged => Error::BackupDamaged,
-            Fault::TooNew => Error::BackupTooNew,
-            Fault::Unreadable(_) | Fault::Foreign => Error::BackupUnreadable,
-        })?;
+    let checked = check_archive(source, fragments, &mut validated).map_err(restore_error)?;
+    let mut warnings = checked.warnings;
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).
     let mut all: Vec<(String, Vec<Problem>)> = Vec::new();
@@ -141,7 +154,10 @@ fn check_once(
                     location: id.clone(),
                 }],
             ),
-            Entry::Known { id } => (id, validated.problems.remove(id).unwrap_or_default()),
+            Entry::Known { id } => {
+                warnings.extend(validated.warnings.remove(id).unwrap_or_default());
+                (id, validated.problems.remove(id).unwrap_or_default())
+            }
         };
         if !problems.is_empty() {
             all.push((id.clone(), problems));
@@ -154,7 +170,8 @@ fn check_once(
             Checked::Refused(limit(all))
         },
         manifest: checked.manifest,
-        warnings: checked.warnings,
+        store: checked.store.ok(),
+        warnings,
         file_sha256: checked.file_sha256,
     })
 }
@@ -173,15 +190,6 @@ fn limit(all: Vec<(String, Vec<Problem>)>) -> ProblemReport {
         }
     }
     ProblemReport { groups, more }
-}
-
-/// Whether a store is "empty" for a restore (FR-017, T143): no records, none left out, and no
-/// log entry other than the first. Each clause can decide alone. A snapshot with no log head is a
-/// broken store, never an empty one, so it needs "Replace everything" (D152; WDP-7c N2).
-pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
-    snapshot.list(None).is_empty()
-        && snapshot.left_out() == 0
-        && snapshot.log_head().is_some_and(|head| head.seq == 0)
 }
 
 /// How a backup's history compares with the live store's, shown before the owner confirms (FOUND-10,
@@ -256,6 +264,10 @@ pub struct Preview {
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
     pub file_sha256: String,
+    /// What prepare must find again (N11): this file's SHA-256, the live store's head, the backup's
+    /// account and the known fragments' data size (D168's estimate). `None` when the check refused
+    /// the backup, which can never be restored.
+    pub pin: Option<PreviewPin>,
 }
 
 /// Preview a restore: read `source` once, as a stream, check it once, and from that one check say
@@ -271,11 +283,35 @@ pub fn restore_preview(
         Checked::Ready => Some(history(snapshot, &found.manifest)?),
         Checked::Refused(_) => None,
     };
+    let pin = match (&found.checked, &found.store) {
+        (Checked::Ready, Some(store)) => Some(PreviewPin {
+            archive_sha256: layout::sha256_from_hex(&found.file_sha256)
+                .ok_or(Error::BackupDamaged)?,
+            head_seq: snapshot.log_head().map(|head| head.seq),
+            account_id: store.account_id,
+            known_data_bytes: known_data_bytes(&found.manifest, fragments),
+        }),
+        _ => None,
+    };
     Ok(Preview {
         checked: found.checked,
         needs_replace_everything: !store_is_empty(snapshot),
         history,
         warnings: found.warnings,
         file_sha256: found.file_sha256,
+        pin,
     })
+}
+
+/// The bytes of the known fragments' data the manifest lists: what the staged store is built from, so
+/// D168's free-space pre-flight takes it as the staged store's estimate (EXE review Q8).
+fn known_data_bytes(manifest: &Manifest, fragments: &[&dyn BackupFragment]) -> u64 {
+    manifest
+        .files
+        .iter()
+        .filter(|f| {
+            layout::data_id(&f.path)
+                .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
+        })
+        .fold(0u64, |sum, f| sum.saturating_add(f.size))
 }
