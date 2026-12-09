@@ -73,7 +73,7 @@ Notes:
 - The owner initiates `Draft directive` ("draft X"), and answers and gates often arrive in one message, for example "D63-A D64-A D65-A, prototype T070" or "D62-A, one PR, start 4d2".
 - `Draft directive` includes `Answer owner questions` because a directive is not sent until every owner-facing choice is answered (STD-02 A5 item 8).
 - `Apply addendum` extends `Review PR` at the extension point "finding raised"; it runs only when Codex raises a finding (CLAUDE.md rule 11).
-- `Merge` includes the merge go: the ORC merges only with the owner's go for that PR, and never between 00:00 and 06:00 CT (ENG-04, D35).
+- `Merge` includes the merge go: the ORC merges only with the owner's go for that PR, at any hour (the ENG-04 no-change window was lifted, D179).
 - `Draft directive` includes `Write wave design package`: the TPM designs each wave first, the ORC checks feasibility (at most two rounds, then the owner decides), and the owner answers the package's questions before the ORC drafts (STD-02 section 2, "Design-first sequence"; ENG-05 item 1).
 - `Authorize build start` includes the TPM's `Pre-send check`, which now includes A5 item 12, "Design match": the directive is checked against its wave design package (A5 runs before "start X"), and `Merge` includes its `Conformance audit` (STD-02 section 2, A5 and Part B). The TPM never checks a directive it drafted; then the ORC checks it.
 

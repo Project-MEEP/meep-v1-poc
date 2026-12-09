@@ -28,10 +28,7 @@ stateDiagram-v2
     AwaitingGo --> Held: owner go received
     Held --> Held: GitHub merges main in [no conflict, same patch-id, checks green, no open alert, gate shows a review or a stated skip]
     Held --> AwaitingGo: head moves any other way / a new go is needed
-    state window <<choice>>
-    Held --> window
-    window --> Merged: [outside 00:00 to 06:00 CT]
-    window --> Held: [inside the window] wait
+    Held --> Merged: merge at any hour (no-change window lifted, D179)
     Merged --> [*]
 
     note right of Merged
@@ -40,7 +37,7 @@ stateDiagram-v2
     end note
 ```
 
-**What to notice:** an addendum never skips a state: a pushed fix always returns to checking, and the merge needs the TPM's audit, the owner's go and the time window (ENG-04, D35). A go survives only an update that changes no line of the PR's own diff (same patch-id; ENG-05 item 4 as amended 2026-12-06, D114-A); any other head move needs a new go. The window still applies after such an update.
+**What to notice:** an addendum never skips a state: a pushed fix always returns to checking, and the merge needs the TPM's audit and the owner's go, at any hour (the ENG-04 window was lifted, D179). A go survives only an update that changes no line of the PR's own diff (same patch-id; ENG-05 item 4 as amended 2026-12-06, D114-A); any other head move needs a new go.
 
 ## Notes
 
@@ -52,5 +49,4 @@ stateDiagram-v2
 | UML element | Here | Lost |
 |---|---|---|
 | Trigger, guard and effect as separate parts | One free-text label | Mermaid does not parse them |
-| Time event `at(06:00 CT)` | Choice pseudostate and a guard | A true time trigger |
 | Exit from a nested state straight out of the composite | Transitions from the composite | Mermaid draws them from the composite boundary |
