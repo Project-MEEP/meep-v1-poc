@@ -31,7 +31,7 @@ These build on [`../v1-poc-diagrams.md`](../v1-poc-diagrams.md), which already h
 | [11-state-machine.md](11-state-machine.md) | State machine | Workflow | The life of a PR from draft to merged, including the window hold |
 | [12-communication.md](12-communication.md) | Communication | Workflow | The same cycle as the sequence, arranged by link, with UML message numbers |
 | [13-interaction-overview.md](13-interaction-overview.md) | Interaction overview | Workflow | The cycle as linked interactions, with the addendum as the only repeatable one |
-| [14-timing.md](14-timing.md) | Timing | Workflow | One PR held by the 00:00 to 06:00 CT no-merge window (ENG-04, D35); times are illustrative |
+| [14-timing.md](14-timing.md) | Timing | Workflow | Historical: one PR held by the former 00:00 to 06:00 CT no-merge window (ENG-04, D35; lifted 2026-12-08, D179); times are illustrative |
 
 ## Standards alignment (comply or explain)
 

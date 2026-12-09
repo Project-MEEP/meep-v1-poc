@@ -58,9 +58,7 @@ sequenceDiagram
     opt main moved: GitHub merges main into the branch, no conflict
         ORC->>GH: The go holds only with no conflict, the same patch-id, every check green, no open alert, and a review or stated skip in the gate line (ENG-05 item 4, D114-A)
     end
-    critical outside 00:00 to 06:00 CT (ENG-04, D35)
-        ORC->>GH: Squash-merge pinned to head SHA, no trailers
-    end
+    ORC->>GH: Squash-merge pinned to head SHA, no trailers
     ORC->>ORC: Record lessons as PL-NN
 ```
 
@@ -162,4 +160,3 @@ Source for diagram 3: `crates/meep-storage/src/startup.rs` (`start`, `open`, `ch
 |---|---|---|
 | Execution specifications (activation bars) | Not drawn | Mermaid supports them, but they add noise at this size |
 | Interaction use (`ref`) | Not drawn | See `13-interaction-overview.md` |
-| Timing constraint on the merge | `critical` fragment with the window in its guard | A true duration constraint `{00:00..06:00}` |

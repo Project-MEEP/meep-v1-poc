@@ -28,10 +28,7 @@ stateDiagram-v2
     AwaitingGo --> Held: owner go received
     Held --> Held: GitHub merges main in [no conflict, same patch-id, checks green, no open alert, gate shows a review or a stated skip]
     Held --> AwaitingGo: head moves any other way / a new go is needed
-    state window <<choice>>
-    Held --> window
-    window --> Merged: [outside 00:00 to 06:00 CT]
-    window --> Held: [inside the window] wait
+    Held --> Merged: merge at any hour (no-change window lifted, D179)
     Merged --> [*]
 
     note right of Merged
@@ -52,5 +49,4 @@ stateDiagram-v2
 | UML element | Here | Lost |
 |---|---|---|
 | Trigger, guard and effect as separate parts | One free-text label | Mermaid does not parse them |
-| Time event `at(06:00 CT)` | Choice pseudostate and a guard | A true time trigger |
 | Exit from a nested state straight out of the composite | Transitions from the composite | Mermaid draws them from the composite boundary |

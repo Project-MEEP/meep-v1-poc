@@ -42,7 +42,7 @@ flowchart LR
 - Message 6 is the ORC re-checking the prototype itself; it is drawn on the ORC-to-builder link only because the builder cannot start until it passes. In UML it would be a self-message on the ORC.
 - Message 10.1 carries the guard `[all-green]`: the tree check and the ready mark happen only after a green CI (ENG-03).
 - Message 7 ("start X") is the build gate: no builder starts without it.
-- Message 17 happens only outside 00:00 to 06:00 CT (ENG-04, D35).
+- Message 17 can happen at any hour (the ENG-04 no-change window was lifted, D179).
 - Messages 0.1 to 0.4 are the design-first stage (STD-02 section 2): the TPM's wave design package, the ORC's feasibility findings (repeated at most twice, then the owner decides), and the owner's answers. They come before "draft X".
 - Messages 6.1 and 6.2 are the A5 pre-send check, including item 12, "Design match", run after the ORC's own re-check and before "start X". Messages 12 to 14 are the Part B audit, after the last review thread and before the merge request (STD-02). The numbering follows `09-sequence.md` diagram 1 in order, not its step numbers.
 
