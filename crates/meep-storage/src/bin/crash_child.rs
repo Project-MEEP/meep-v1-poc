@@ -13,7 +13,11 @@
 //! and `apply` open the store under the data key of 32 fill bytes with the record store, where the
 //! `delete.*` (T067), `save.*` (T058), `update.*` and `apply.*` (T057) failpoints fire. `save`
 //! saves one record at the fixture address; `apply` runs one batch that updates the first record,
-//! deletes the second and saves a new one.
+//! deletes the second and saves a new one. `crash_child restore <absolute store dir> <key fill byte>
+//! <archive file> <keychain file>` (directive 7c2b, the kill rows to Staged): the store is started with
+//! the keychain kept in that file (test-only `FileKeyStore`), the archive previewed, and the restore
+//! prepared from it, where the `restore.*` failpoints fire; a `Prepared` reached is dropped, which rolls
+//! it back.
 
 #![forbid(unsafe_code)]
 
@@ -70,6 +74,12 @@ fn main() -> ExitCode {
             };
         }
         "save" => return exit(save(dir, fill)),
+        "restore" => {
+            let (Some(archive), Some(keychain)) = (args.get(4), args.get(5)) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            return restore(dir, Path::new(archive), Path::new(keychain));
+        }
         "backup" => {
             let (Some(target), Some(as_of)) = (args.get(4), args.get(5)) else {
                 return ExitCode::from(EXIT_USAGE);
@@ -223,6 +233,71 @@ fn sample_records(
     records.register_address(Address::parse(SAMPLE_NOTES)?)?;
     records.register_address(Address::parse(SAMPLE_TASKS)?)?;
     Ok(records)
+}
+
+/// A volume with far more room than the tests need (D168's probe is the composer's).
+struct Plenty;
+
+impl meep_storage::restore::space::FreeSpace for Plenty {
+    fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+        Ok(1 << 40)
+    }
+}
+
+/// The restore's kill rows (directive 7c2b, 7c2b2): start the store with the keychain in `keychain`,
+/// preview `archive`, and prepare restoring it. Exit codes: OK when prepare reached Staged (the
+/// `Prepared` is then dropped, which rolls it back); REFUSED when prepare refused; STORE_ERROR when the
+/// store, the preview or the archive could not be read. A `terminate` failpoint ends the process with
+/// its own code.
+fn restore(dir: &Path, archive: &Path, keychain: &Path) -> ExitCode {
+    use meep_backup::restore_check::restore_preview;
+    use meep_backup::restore_import::StreamingImport;
+    use meep_core::fragment::BackupFragment;
+    use meep_core::restore::{REPLACE_EVERYTHING, ReplaceConfirmation};
+    use meep_core::testing::SampleFragment;
+    use meep_storage::keychain::FileKeyStore;
+    use meep_storage::startup::{self, Recovery, Started};
+    let keys = FileKeyStore::at(keychain);
+    let clock: Arc<dyn meep_core::clock::Clock> = Arc::new(SystemClock);
+    let Ok(Started::Opened(open)) = startup::start(dir, &keys, Recovery::NotGiven, &SystemClock)
+    else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    let Ok(records) = open.into_records(clock.clone()) else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    for address in [SAMPLE_NOTES, SAMPLE_TASKS] {
+        let registered = Address::parse(address).and_then(|a| records.register_address(a));
+        if registered.is_err() {
+            return ExitCode::from(EXIT_STORE_ERROR);
+        }
+    }
+    let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let pin = std::fs::File::open(archive).ok().and_then(|mut file| {
+        let snapshot = records.snapshot().ok()?;
+        restore_preview(&snapshot, &mut file, &fragments).ok()?.pin
+    });
+    let (Some(pin), Ok(mut file)) = (pin, std::fs::File::open(archive)) else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    let mut import = StreamingImport::new(&mut file, &fragments);
+    let confirm = ReplaceConfirmation::Typed(REPLACE_EVERYTHING.to_string());
+    match meep_storage::restore::restore_prepare(
+        records,
+        &keys,
+        &mut import,
+        &pin,
+        confirm,
+        clock,
+        &Plenty,
+    ) {
+        Ok(prepared) => {
+            drop(prepared);
+            ExitCode::from(EXIT_OK)
+        }
+        Err(_) => ExitCode::from(EXIT_REFUSED),
+    }
 }
 
 /// One batch: update `update`, delete `delete`, save a new record (T057).

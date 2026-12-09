@@ -208,6 +208,134 @@ impl KeyStore for OsKeyStore {
 #[cfg(feature = "in-memory-key-store")]
 pub use in_memory::InMemoryKeyStore;
 
+#[cfg(feature = "failpoints")]
+pub use file::FileKeyStore;
+
+/// A `KeyStore` kept in one file, so a crash-test child process and the test that checks what it left
+/// share one keychain (PLAN-18; the restore's kill rows, directive 7c2b). Behind the test-only
+/// `failpoints` feature, so a release build never has it (FOUND-07).
+#[cfg(feature = "failpoints")]
+mod file {
+    use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId};
+    use data_encoding::HEXLOWER;
+    use meep_core::errors::Cause;
+    use serde_json::{Map, Value};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    /// The keychain in `path`: a JSON object with `computer_id` (hex or null) and `entries` (store id to
+    /// hex key). Each write replaces the file whole.
+    pub struct FileKeyStore {
+        path: PathBuf,
+    }
+
+    fn failed() -> Error {
+        Error::StoreOpenFailed { cause: Cause::None }
+    }
+
+    impl FileKeyStore {
+        pub fn at(path: &Path) -> FileKeyStore {
+            FileKeyStore {
+                path: path.to_path_buf(),
+            }
+        }
+
+        /// The store ids that have an entry, in id order.
+        pub fn store_ids(&self) -> Result<Vec<StoreId>, Error> {
+            let doc = self.load()?;
+            let mut ids = Vec::new();
+            for name in entries(&doc).keys() {
+                ids.push(name.parse().map_err(|_| failed())?);
+            }
+            ids.sort();
+            Ok(ids)
+        }
+
+        fn load(&self) -> Result<Map<String, Value>, Error> {
+            match std::fs::read(&self.path) {
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(Value::Object(doc)) => Ok(doc),
+                    _ => Err(failed()),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+                Err(_) => Err(failed()),
+            }
+        }
+
+        fn save(&self, doc: Map<String, Value>) -> Result<(), Error> {
+            let bytes = serde_json::to_vec(&Value::Object(doc)).map_err(|_| failed())?;
+            let mut tmp = self.path.clone();
+            tmp.set_extension("tmp");
+            let written = std::fs::File::create(&tmp).and_then(|mut file| {
+                file.write_all(&bytes)?;
+                file.sync_all()
+            });
+            written
+                .and_then(|()| std::fs::rename(&tmp, &self.path))
+                .map_err(|_| failed())
+        }
+    }
+
+    fn entries(doc: &Map<String, Value>) -> Map<String, Value> {
+        doc.get("entries")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn bytes<const N: usize>(value: Option<&Value>) -> Result<Option<[u8; N]>, Error> {
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => {
+                let bytes = HEXLOWER.decode(text.as_bytes()).map_err(|_| failed())?;
+                Ok(Some(bytes.try_into().map_err(|_| failed())?))
+            }
+            Some(_) => Err(failed()),
+        }
+    }
+
+    impl KeyStore for FileKeyStore {
+        fn get(&self, store_id: &StoreId) -> Result<Option<KeychainKey>, Error> {
+            let doc = self.load()?;
+            let key = bytes::<32>(entries(&doc).get(&store_id.to_string()))?;
+            Ok(key.map(KeychainKey::from_bytes))
+        }
+
+        fn set(&self, store_id: &StoreId, key: &KeychainKey) -> Result<(), Error> {
+            let mut doc = self.load()?;
+            let mut all = entries(&doc);
+            all.insert(
+                store_id.to_string(),
+                Value::String(HEXLOWER.encode(key.expose())),
+            );
+            doc.insert("entries".into(), Value::Object(all));
+            self.save(doc)
+        }
+
+        fn delete(&self, store_id: &StoreId) -> Result<(), Error> {
+            let mut doc = self.load()?;
+            let mut all = entries(&doc);
+            all.remove(&store_id.to_string());
+            doc.insert("entries".into(), Value::Object(all));
+            self.save(doc)
+        }
+
+        fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
+            let doc = self.load()?;
+            Ok(bytes::<16>(doc.get("computer_id"))?.map(ComputerId::from_bytes))
+        }
+
+        fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
+            let mut doc = self.load()?;
+            doc.insert(
+                "computer_id".into(),
+                Value::String(HEXLOWER.encode(id.as_bytes())),
+            );
+            self.save(doc)
+        }
+    }
+}
+
 #[cfg(feature = "in-memory-key-store")]
 mod in_memory {
     use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId};

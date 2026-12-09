@@ -35,6 +35,10 @@
 - Q: While an owner backup is being made, should changes wait or carry on? → A: Everything carries on as normal; the backup shows the store as of the moment it started and says so in the read-me and on screen. Changes made during a backup are saved to the store normally and a backup never delays or holds them. When a backup finishes, if any change was made after its "as of" moment, Meep says "Changes you made after <time> aren't in this backup" with a "Make another backup" action. A backup is written under a temporary name, fully verified (archive readable, every record and the read-me present), and only then given its final name; an interrupted or failed backup leaves no file that looks like a complete backup, and Meep says plainly that it failed. Settings shows "Last successful backup: <date and time>" (FOUND-06).
 - Q: Can the owner replace the recovery key after setup? → A: No. It is shown once and cannot be replaced in v1.0; the owner backup is the protection (FOUND-02; R7 revisit before v1.1).
 
+### Session 2026-12-09
+
+- Q: FR-018 says restoring then re-exporting gives an equal backup, checked in tests. Is it checked on a real restore? → A: Yes, on every restore (build criterion R7, XDL11; Executive Coordination's design review of 7c2a Q3): before the restore is recorded as Staged, its staged store is read back and re-exported, and compared with the backup record by record (id, address, provenance, both times, content hash) and by count; any difference refuses the restore before anything is swapped (`E-RESTORE-MISMATCH`, D170 B1). Built in 7c2b2.
+
 ### Session 2026-12-05
 
 - Q: FR-010 and SC-002 say no copy of a deleted record remains, but D56-A and FR-041 let the post-delete checkpoint wait behind a reader and retry it. Which governs? → A: D56-A. No copy remains once the post-delete checkpoint completes; until then the old pages hold the record's sealed content and wrapped key, and the owner's page says so (`docs/deletion.md`). FR-010 and SC-002 are worded to match (owner, D69-A).

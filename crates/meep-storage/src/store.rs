@@ -110,7 +110,20 @@ impl Store {
     /// Create a new encrypted store in `dir` and write its header. Refuses, writing nothing, where
     /// a store already exists.
     pub fn create(dir: &Path, key: &DbKey, clock: &dyn Clock) -> Result<Store, Error> {
-        Store::create_with(dir, Some(key), clock)
+        Store::create_with(dir, Some(key), clock, (StoreId::new(), AccountId::new()))
+    }
+
+    /// Create a restore's staged store in `dir` (directive 7c2b P4): as `create`, but with the store
+    /// id the restore chose first (WDP-7c N5) and the backup's account id (R9, FR-032), so its
+    /// records carry the account they were exported with.
+    pub(crate) fn create_for_restore(
+        dir: &Path,
+        key: &DbKey,
+        clock: &dyn Clock,
+        store_id: StoreId,
+        account_id: AccountId,
+    ) -> Result<Store, Error> {
+        Store::create_with(dir, Some(key), clock, (store_id, account_id))
     }
 
     /// Open the existing encrypted store in `dir`. No key, a wrong key and a file that is not a
@@ -129,7 +142,7 @@ impl Store {
     /// Create a store without encryption, for tests only (FOUND-07).
     #[cfg(feature = "plaintext-test-store")]
     pub fn create_plaintext(dir: &Path, clock: &dyn Clock) -> Result<Store, Error> {
-        Store::create_with(dir, None, clock)
+        Store::create_with(dir, None, clock, (StoreId::new(), AccountId::new()))
     }
 
     /// Open a store made by `create_plaintext`, for tests only (FOUND-07).
@@ -181,7 +194,12 @@ impl Store {
         read_settings(&self.conn).map_err(|e| store_failed(&e))
     }
 
-    fn create_with(dir: &Path, key: Option<&DbKey>, clock: &dyn Clock) -> Result<Store, Error> {
+    fn create_with(
+        dir: &Path,
+        key: Option<&DbKey>,
+        clock: &dyn Clock,
+        ids: (StoreId, AccountId),
+    ) -> Result<Store, Error> {
         // FOUND-07 item 3, D13a: a build with a test-only feature opens nothing outside tests.
         crate::test_features::check(&crate::test_features::BuildProfile::current())?;
         require_absolute(dir)?;
@@ -203,7 +221,7 @@ impl Store {
             }
         }
         // This call made the file, so on failure it removes what it made and nothing else (1155 S6.2).
-        match initialize(&path, key, clock) {
+        match initialize(&path, key, clock, ids) {
             Ok(conn) => Ok(Store {
                 conn,
                 _made: SideFiles(Vec::new()),
@@ -482,7 +500,11 @@ fn apply_key(conn: &Connection, key: &DbKey) -> Result<(), rusqlite::Error> {
 /// Create the header table and its one row, the change log with its genesis entry, and the empty
 /// `records` and `record_keys` tables, in one transaction (data-model.md store_header, change_log,
 /// records and record_keys; PLAN-17, T034, T062).
-fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
+fn write_header(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    (store_id, account_id): (StoreId, AccountId),
+) -> Result<(), Error> {
     let now = clock.now();
     let created_at = to_rfc3339(now).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
     let tx = conn.transaction().map_err(|e| open_failed(&e))?;
@@ -491,8 +513,8 @@ fn write_header(conn: &mut Connection, clock: &dyn Clock) -> Result<(), Error> {
         &tx,
         INSERT_STORE_HEADER,
         params![
-            StoreId::new().to_string(),
-            AccountId::new().to_string(),
+            store_id.to_string(),
+            account_id.to_string(),
             FORMAT_VERSION,
             created_at
         ],
@@ -523,13 +545,18 @@ fn require_absolute(dir: &Path) -> Result<(), Error> {
 }
 
 /// Open the store file `create_with` just made, start it, and write the header.
-fn initialize(path: &Path, key: Option<&DbKey>, clock: &dyn Clock) -> Result<Connection, Error> {
+fn initialize(
+    path: &Path,
+    key: Option<&DbKey>,
+    clock: &dyn Clock,
+    ids: (StoreId, AccountId),
+) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn = Connection::open_with_flags(path, flags).map_err(|e| open_failed(&e))?;
     start(&conn, key).map_err(|e| match e {
         Start::NotADatabase(c) | Start::Failed(c) => Error::StoreOpenFailed { cause: c },
     })?;
-    write_header(&mut conn, clock)?;
+    write_header(&mut conn, clock, ids)?;
     Ok(conn)
 }
 

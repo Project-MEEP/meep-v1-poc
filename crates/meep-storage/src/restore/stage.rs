@@ -1,0 +1,150 @@
+//! Prepare's database work, the product adapter of its `PrepareStore` port (directive 7c2b P2, P4, P5):
+//! the live record store read and closed, and the staged store made, filled in one transaction, verified,
+//! compared (R7) and closed. Everything here is SQLite's; the file operations around it are prepare's,
+//! through the file-system port.
+
+use super::prepare::{NewKeys, PrepareStore};
+use crate::lock::StoreLock;
+use crate::records::{Access, Records};
+use crate::shred;
+use crate::slots;
+use crate::store::Store;
+use meep_core::change_log::Registry;
+use meep_core::clock::Clock;
+use meep_core::errors::{Cause, Error};
+use meep_core::fragment::RestoreSink;
+use meep_core::ids::{AccountId, StoreId};
+use meep_core::restore::{RestoreImport, store_is_empty};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The live store until P2 closes it, then the staged store while prepare builds it.
+pub(crate) struct SqlitePrepare {
+    live: Option<Records>,
+    staged: Option<Records>,
+    registry: Registry,
+    lock: StoreLock,
+    dir: PathBuf,
+    clock: Arc<dyn Clock>,
+}
+
+fn failed() -> Error {
+    Error::StoreFailed { cause: Cause::None }
+}
+
+impl SqlitePrepare {
+    /// Prepare's database work over the live record store `records`, which must hold the store's lock
+    /// and know its folder (as every record store `startup::start` gives out).
+    pub(crate) fn new(mut records: Records, clock: Arc<dyn Clock>) -> Result<SqlitePrepare, Error> {
+        let registry = records.registry_copy()?;
+        let dir = records.dir().map(Path::to_path_buf).ok_or_else(failed)?;
+        let lock = records.take_lock().ok_or_else(failed)?;
+        Ok(SqlitePrepare {
+            live: Some(records),
+            staged: None,
+            registry,
+            lock,
+            dir,
+            clock,
+        })
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The store's lock, everything else closed: what prepare keeps, or hands to the normal open.
+    pub(crate) fn into_lock(self) -> StoreLock {
+        self.lock
+    }
+
+    fn live(&self) -> Result<&Records, Error> {
+        self.live.as_ref().ok_or_else(failed)
+    }
+
+    fn staged(&self) -> Result<&Records, Error> {
+        self.staged.as_ref().ok_or_else(failed)
+    }
+}
+
+impl PrepareStore for SqlitePrepare {
+    fn live_is_empty(&self) -> Result<bool, Error> {
+        Ok(store_is_empty(&self.live()?.snapshot()?))
+    }
+
+    fn live_head_seq(&self) -> Result<Option<u64>, Error> {
+        self.live()?.head_seq()
+    }
+
+    fn live_store_id(&self) -> Result<StoreId, Error> {
+        self.live()?.store_id()
+    }
+
+    /// V6: `wal_checkpoint(TRUNCATE)`, without waiting, then close. A checkpoint a reader blocks is not
+    /// an error here: prepare then finds the log not empty and refuses ("store busy").
+    fn close_live(&mut self) -> Result<(), Error> {
+        let store = self.live.take().ok_or_else(failed)?.into_store();
+        let _ = shred::checkpoint(store.conn());
+        drop(store);
+        Ok(())
+    }
+
+    fn create_staged(
+        &mut self,
+        folder: &Path,
+        store_id: StoreId,
+        account: AccountId,
+        keys: &NewKeys,
+    ) -> Result<(), Error> {
+        let clock = self.clock.as_ref();
+        let db_key = keys.data_key.db_key()?;
+        let store = Store::create_for_restore(folder, &db_key, clock, store_id, account)?;
+        slots::create(
+            folder,
+            &store_id,
+            &keys.data_key,
+            &keys.keychain_key,
+            &keys.recovery_key,
+            clock,
+        )?;
+        let records = Records::new(
+            store,
+            keys.data_key.record_wrap_subkey()?,
+            self.clock.clone(),
+            Access::ReadWrite,
+        )?
+        .with_snapshot_source(folder, keys.data_key.db_key()?)
+        .with_registry(self.registry.clone());
+        self.staged = Some(records);
+        Ok(())
+    }
+
+    fn fill_staged(
+        &mut self,
+        fill: &mut dyn FnMut(&dyn RestoreSink) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.staged()?.restore_records(|sink| fill(sink))
+    }
+
+    fn verify_staged(&mut self) -> Result<(), Error> {
+        self.staged()?.verify().map(|_| ())
+    }
+
+    fn compare_staged(&mut self, import: &dyn RestoreImport) -> Result<(), Error> {
+        let snapshot = self.staged()?.snapshot()?;
+        import.compare(&snapshot)
+    }
+
+    /// The staged store closed: SQLite folds its log into the file and removes it as the last
+    /// connection closes (N7).
+    fn close_staged(&mut self) -> Result<(), Error> {
+        let store = self.staged.take().ok_or_else(failed)?.into_store();
+        shred::checkpoint(store.conn())?;
+        drop(store);
+        Ok(())
+    }
+
+    fn discard_staged(&mut self) {
+        self.staged = None;
+    }
+}

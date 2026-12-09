@@ -4,17 +4,20 @@
 //! asks `route`. It runs on the file-system port, so the model check runs it too.
 //!
 //! In 7c2b1 the no-record and refusal rows are built: a refusal changes nothing in the folder or the
-//! keychain (M10, I32). The acting rows (`RollBack`, `RollForward`, `FinishDone`) and the key path
-//! (`AskRecoveryKey`) refuse with `RestoreInconsistent` until 7c2b2 and 7c2b3 build them; no shipped
-//! code writes a record, so they are not reachable outside tests.
+//! keychain (M10, I32). 7c2b2 builds the rows prepare's half can leave: `RollBack` of a Prepared or
+//! Staged record with nothing moved aside (`rollback::undo_prepare`), and `FinishDone`
+//! (`rollback::finish_done`). A rollback after the swap began, `RollForward` and the key path
+//! (`AskRecoveryKey`) refuse with `RestoreInconsistent` until 7c2b3 builds them; no shipped code
+//! writes a record before 7c2b3 adds commit, so they are reached only by a record a test planted.
 //!
 //! The computer id (Y1, Z2, Z10): read before routing; made only after routing, only with no record,
 //! only when the keychain answered and held none, and only when the start goes on. Making it is
 //! best effort and silent: a keychain that will not store it never blocks a start.
 
 use super::fs::RestoreFs;
-use super::observe::observe;
-use super::record::{self, RecordRead};
+use super::observe::{Observed, observe};
+use super::record::{self, Phase, RecordRead};
+use super::rollback::{self, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, route};
 use crate::keychain::{ComputerId, KeyStore};
 use meep_core::errors::{Error, RestoreFolder};
@@ -78,9 +81,41 @@ pub fn at_start(
         Action::RefuseTooNew => Err(Error::RestoreTooNew),
         Action::RefuseOtherComputer => Err(Error::RestoreOtherComputer),
         Action::RefuseInconsistent => Err(Error::RestoreInconsistent),
-        // 7c2b2 and 7c2b3.
-        Action::AskRecoveryKey(_) | Action::RollBack | Action::RollForward | Action::FinishDone => {
-            Err(Error::RestoreInconsistent)
-        }
+        Action::RollBack => roll_back(fs, dir, key_store, &record, &observed),
+        Action::FinishDone => match &record {
+            RecordRead::Valid(r) => proceed(rollback::finish_done(fs, dir, key_store, r)?),
+            _ => Err(Error::RestoreInconsistent),
+        },
+        // 7c2b3.
+        Action::AskRecoveryKey(_) | Action::RollForward => Err(Error::RestoreInconsistent),
     }
+}
+
+/// Route row RollBack for prepare's half: a Prepared or Staged record, with nothing moved aside into
+/// `restore.old/`, is undone as the in-call rollback undoes it. A rollback after the swap began is
+/// 7c2b3's, and refuses until then.
+fn roll_back(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    record: &RecordRead,
+    observed: &Observed,
+) -> Result<Proceed, Error> {
+    match record {
+        RecordRead::Valid(r)
+            if matches!(r.phase, Phase::Prepared | Phase::Staged) && observed.old.is_none() =>
+        {
+            proceed(rollback::undo_prepare(fs, dir, key_store, r)?)
+        }
+        _ => Err(Error::RestoreInconsistent),
+    }
+}
+
+/// How the start goes on after a rollback or a finished Done record: normally, or beside the Done
+/// record that keeps keychain work for the next start (N6).
+fn proceed(undone: Undone) -> Result<Proceed, Error> {
+    Ok(match undone {
+        Undone::Clean => Proceed::Normally,
+        Undone::KeychainPending => Proceed::BesideRecord,
+    })
 }
