@@ -36,3 +36,9 @@ From the #134 review (PL-81). The owner, 2026-12-08: "The important part is that
 - **Design package (section 2, step 1):** a design that partitions or counts data states its invariant, carries a combination-table test over the inputs that can overlap, and names a fail-side break that removes the single classification point. In #134 a snapshot row was classified in two places with different rules; Codex found one overlap and a root-cause review the second.
 - **A5 item 13, invariants:** the pre-send check asks for the invariant and its combination test, not only named cases.
 - **A5 item 14, ownership:** every delete, rename or overwrite touches only what the call owns (a handle, an RAII guard or a recorded creation), never a name alone; a deliberate non-owned delete states its bound. In #134 a failed backup could delete a link that held its partial file's name.
+
+## Amendment, 2026-12-08: a ruling applies to its own situation
+
+The owner, 2026-12-08: "Yes", given to rule H7 (relayed by Executive Coordination; decision register practice D174).
+
+- **Register practice:** an owner's ruling applies to the situation it was given in. Reusing it in the same situation is fine. Applying it to a new one (another feature, phase, project or moment) is a new owner decision: it goes to Executive Coordination with the original words quoted, and no session extends it alone. Source cases: a ruling for one flow stretched to another, and D147, whose reading of the owner's words needed the owner's confirmation (D174).
