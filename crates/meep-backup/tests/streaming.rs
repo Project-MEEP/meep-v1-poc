@@ -559,7 +559,14 @@ fn a_source_whose_length_cannot_be_read_is_unreadable() {
 #[test]
 fn an_interrupted_read_is_retried_not_refused() {
     let bytes = sample();
-    let index = clean_read(&bytes, |reads| reads.len() / 2);
+    // A read the check makes itself, inside a fragment's data, not one that finishes the digest.
+    let (start, end) = data_range(&bytes, "data/sample-notes.json");
+    let index = clean_read(&bytes, |reads| {
+        reads
+            .iter()
+            .rposition(|(at, n)| *at < end && at + *n as u64 > start)
+            .unwrap()
+    });
     let mut source = Scripted::new(&bytes);
     source.interrupt_at = vec![index];
     let preview = preview_of(&mut source).unwrap();
