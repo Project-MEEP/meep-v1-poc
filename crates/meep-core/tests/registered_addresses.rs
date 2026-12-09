@@ -38,7 +38,7 @@ fn save_refuses_unregistered_address() {
     assert_eq!(err, unregistered());
     assert_eq!(err.to_string(), "E-ADDRESS-UNREGISTERED");
     assert!(s.list(None).is_empty());
-    assert!(s.read_log(0..100).is_empty());
+    assert!(s.read_log(1..100).is_empty());
 }
 
 #[test]
@@ -90,5 +90,5 @@ fn event_with_unregistered_address_detail_refuses_whole_call() {
         .unwrap_err();
     assert_eq!(err, unregistered());
     assert!(s.list(None).is_empty());
-    assert!(s.read_log(0..100).is_empty());
+    assert!(s.read_log(1..100).is_empty());
 }

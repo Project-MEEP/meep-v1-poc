@@ -9,7 +9,7 @@
 
 use crate::address::Address;
 use crate::alias::Alias;
-use crate::change_log::{ChainHash, ChainedEntry, Registry};
+use crate::change_log::{ChainHash, ChainedEntry, Registry, STORE_FORMAT_VERSION};
 use crate::clock::{Clock, to_rfc3339};
 use crate::detail::{DetailKey, DetailValue};
 use crate::errors::Error;
@@ -52,8 +52,23 @@ pub struct FakeStore {
     state: Mutex<State>,
 }
 
+/// The genesis entry the real store writes when it is created (meep-storage `log_store::genesis`):
+/// `store_created` at seq 0, by the system, with no record and only the format version (WDP-7c N2).
+fn genesis(ts: OffsetDateTime) -> LogEntryView {
+    LogEntryView {
+        seq: 0,
+        ts,
+        record_alias: None,
+        actor: Actor::System,
+        outcome: Outcome::Ok,
+        kind: EventKind::new("store_created"),
+        details: vec![DetailValue::FormatVersion(STORE_FORMAT_VERSION)],
+    }
+}
+
 impl FakeStore {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
+        let created = clock.now().to_offset(UtcOffset::UTC);
         Self {
             clock,
             state: Mutex::new(State {
@@ -61,7 +76,7 @@ impl FakeStore {
                 records: BTreeMap::new(),
                 keys: BTreeMap::new(),
                 registry: Registry::new(),
-                log: Vec::new(),
+                log: vec![genesis(created)],
                 read_only: false,
                 last_backup: None,
             }),
@@ -540,7 +555,8 @@ impl Snapshot for FakeSnapshot {
     }
 
     /// The fake log has no stored hashes, so its head is computed here: the log chained from the
-    /// genesis hash with the real `ChainedEntry::seal` (FOUND-10).
+    /// genesis hash with the real `ChainedEntry::seal` (FOUND-10). The fake's log always holds its
+    /// genesis entry, as the real store's does, so a fake snapshot always has a head (WDP-7c N2).
     fn log_head(&self) -> Option<LogHead> {
         let mut prev = ChainHash::GENESIS;
         let mut head = None;

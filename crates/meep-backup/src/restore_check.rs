@@ -126,13 +126,12 @@ fn limit(all: Vec<(String, Vec<Problem>)>) -> ProblemReport {
 }
 
 /// Whether a store is "empty" for a restore (FR-017, T143): no records, none left out, and no
-/// log entry other than the first. Each clause can decide alone: in a real store any record has
-/// a log entry after the first, but the test fake's log has no first entry of its own, so a
-/// fake with one record has head seq 0 and only the record list says it is not empty.
+/// log entry other than the first. Each clause can decide alone. A snapshot with no log head is a
+/// broken store, never an empty one, so it needs "Replace everything" (D152; WDP-7c N2).
 pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
     snapshot.list(None).is_empty()
         && snapshot.left_out() == 0
-        && snapshot.log_head().is_none_or(|head| head.seq == 0)
+        && snapshot.log_head().is_some_and(|head| head.seq == 0)
 }
 
 /// What a restore of this backup into this store would do, before anything is confirmed or
