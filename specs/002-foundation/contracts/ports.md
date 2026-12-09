@@ -71,3 +71,5 @@ The foundation's `Snapshot`, which `export` reads, is one consistent read of the
 ## Test doubles
 
 `meep-core` provides in-memory fakes of the three ports behind a `testing` cargo feature so other crates and features can be tested before the real store lands (BUILD-01). The fakes follow the same rules above.
+
+The fake store starts, like the real store, with its genesis entry `store_created` at seq 0, so its first save is seq 1 and a fake snapshot always has a head (WDP-7c N2). A test that needs a store with no head, which the real store cannot be, builds that `Snapshot` explicitly in the test.

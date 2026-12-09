@@ -223,13 +223,42 @@ fn a_duplicate_or_malformed_fragment_id_is_refused() {
     assert!(build_archive(&snapshot, &[&notes, &Named("ok-2")], README).is_ok());
 }
 
+/// A stand-in snapshot with no log head (WDP-7c N2): the fake, like the real store, always has its
+/// genesis entry, so a headless snapshot is created directly in the test.
+struct NoHead<'a>(&'a dyn Snapshot);
+
+impl Snapshot for NoHead<'_> {
+    fn as_of(&self) -> time::OffsetDateTime {
+        self.0.as_of()
+    }
+    fn list(&self, address_prefix: Option<&str>) -> Vec<meep_core::ports::Envelope> {
+        self.0.list(address_prefix)
+    }
+    fn read(&self, id: meep_core::ids::RecordId) -> Result<meep_core::ports::Record, Error> {
+        self.0.read(id)
+    }
+    fn account_id(&self) -> meep_core::ids::AccountId {
+        self.0.account_id()
+    }
+    fn log_head(&self) -> Option<meep_core::fragment::LogHead> {
+        None
+    }
+    fn left_out(&self) -> u64 {
+        self.0.left_out()
+    }
+    fn key_destroyed(&self) -> &[meep_core::ids::RecordId] {
+        self.0.key_destroyed()
+    }
+}
+
 /// A real store always has its first log entry; a snapshot with no head cannot be backed up.
 #[test]
 fn a_snapshot_with_no_change_log_is_refused() {
     let (store, _) = store(0);
     let (notes, tasks) = fragments();
+    let snapshot = store.snapshot();
     assert_eq!(
-        build_archive(&store.snapshot(), &[&notes, &tasks], README),
+        build_archive(&NoHead(&snapshot), &[&notes, &tasks], README),
         Err(Error::BackupBuildRefused)
     );
 }
