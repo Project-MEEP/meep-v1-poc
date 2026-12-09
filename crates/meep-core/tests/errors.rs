@@ -426,3 +426,49 @@ fn every_error_has_a_sample_of_every_variant_and_address_reason() {
         (0..declared("pub enum AddressReason {")).collect::<BTreeSet<_>>()
     );
 }
+
+/// The variant's name, as `Debug` starts it (`StoreFailed { .. }` reads `StoreFailed`).
+fn variant_name(e: &Error) -> String {
+    let debug = format!("{e:?}");
+    debug
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Every hand-numbered ordinal that two or more variants share, with the variants' names, so a
+/// clash names both sides (known issue TEST-01).
+fn ordinal_clashes(samples: &[Error]) -> Vec<String> {
+    let mut by_ordinal: std::collections::BTreeMap<usize, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for e in samples {
+        by_ordinal
+            .entry(ordinal(e))
+            .or_default()
+            .insert(variant_name(e));
+    }
+    by_ordinal
+        .into_iter()
+        .filter(|(_, names)| names.len() > 1)
+        .map(|(n, names)| format!("{n}: {}", names.into_iter().collect::<Vec<_>>().join(", ")))
+        .collect()
+}
+
+/// Known issue TEST-01 (break: two variants given one number). `ordinal` is numbered by hand, so two
+/// pull requests that each add a variant can both take the same number with no textual conflict
+/// (#141 and #143 both took 22). The table checks itself: every number is used by exactly one
+/// variant, and the numbers are dense from 0, and a clash names both variants.
+#[test]
+fn the_ordinal_table_is_unique_and_dense() {
+    let samples = every_error();
+    let clashes = ordinal_clashes(&samples);
+    assert!(
+        clashes.is_empty(),
+        "two Error variants share an ordinal; renumber one: {clashes:?}"
+    );
+    let used: BTreeSet<usize> = samples.iter().map(ordinal).collect();
+    let max = used.iter().max().copied().unwrap_or(0);
+    let gaps: Vec<usize> = (0..=max).filter(|n| !used.contains(n)).collect();
+    assert!(gaps.is_empty(), "the Error ordinals skip {gaps:?}");
+}
