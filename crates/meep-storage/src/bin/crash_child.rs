@@ -13,11 +13,7 @@
 //! and `apply` open the store under the data key of 32 fill bytes with the record store, where the
 //! `delete.*` (T067), `save.*` (T058), `update.*` and `apply.*` (T057) failpoints fire. `save`
 //! saves one record at the fixture address; `apply` runs one batch that updates the first record,
-//! deletes the second and saves a new one. `crash_child restore <absolute store dir> <key fill byte>
-//! <archive file> <keychain file>` (directive 7c2b, the kill rows to Staged): the store is started with
-//! the keychain kept in that file (test-only `FileKeyStore`), the archive previewed, and the restore
-//! prepared from it, where the `restore.*` failpoints fire; a `Prepared` reached is dropped, which rolls
-//! it back.
+//! deletes the second and saves a new one. `restore` (7c2b2's kill rows) is described at `fn restore`.
 
 #![forbid(unsafe_code)]
 
@@ -244,8 +240,10 @@ impl meep_storage::restore::space::FreeSpace for Plenty {
     }
 }
 
-/// The restore's kill rows (directive 7c2b, 7c2b2): start the store with the keychain in `keychain`,
-/// preview `archive`, and prepare restoring it. Exit codes: OK when prepare reached Staged (the
+/// The restore's kill rows (directive 7c2b, 7c2b2). Usage: `crash_child restore <absolute store dir>
+/// <key fill byte> <archive file> <keychain file>`. Start the store with the keychain kept in
+/// `keychain` (test-only `FileKeyStore`), preview `archive`, and prepare restoring it, where the
+/// `restore.*` failpoints fire. Exit codes: OK when prepare reached Staged (the
 /// `Prepared` is then dropped, which rolls it back); REFUSED when prepare refused; STORE_ERROR when the
 /// store, the preview or the archive could not be read. A `terminate` failpoint ends the process with
 /// its own code.
