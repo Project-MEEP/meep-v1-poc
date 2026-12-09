@@ -108,12 +108,14 @@ fn directory_start(bytes: &[u8]) -> usize {
 
 /// A test double for a backup file: an in-memory archive that records every read (where it started,
 /// how many bytes it gave), and can fail one read or interrupt one, as a removed drive or a signal
-/// would. Created directly in the test.
+/// would, or end early from one read on, as a file cut short while it is read. Created directly in the
+/// test.
 struct Scripted {
     inner: Cursor<Vec<u8>>,
     reads: Vec<(u64, usize)>,
     fail_at: Option<usize>,
     interrupt_at: Option<usize>,
+    cut_from: Option<usize>,
     failed_at: Option<u64>,
 }
 
@@ -124,6 +126,7 @@ impl Scripted {
             reads: Vec::new(),
             fail_at: None,
             interrupt_at: None,
+            cut_from: None,
             failed_at: None,
         }
     }
@@ -145,6 +148,10 @@ impl Read for Scripted {
         if self.interrupt_at == Some(index) {
             self.reads.push((at, 0));
             return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if self.cut_from.is_some_and(|cut| index >= cut) {
+            self.reads.push((at, 0));
+            return Ok(0);
         }
         let n = self.inner.read(buf)?;
         self.reads.push((at, n));
@@ -402,6 +409,24 @@ fn a_source_longer_than_its_length_is_damaged() {
     );
 }
 
+/// The streaming design, the end of the read (break: the digest's length not compared with the file's): a
+/// file that ends early while it is read, after its last entry, where only the whole-file digest still
+/// reads, is damaged, never taken as whole.
+#[test]
+fn a_file_cut_short_after_its_last_entry_is_damaged() {
+    let bytes = sample();
+    let start = directory_start(&bytes) as u64;
+    let index = clean_read(&bytes, |reads| {
+        reads.iter().rposition(|(at, _)| *at == start).unwrap()
+    });
+    let mut source = Scripted::new(&bytes);
+    source.cut_from = Some(index);
+    assert_eq!(
+        preview_of(&mut source).map(|_| ()),
+        Err(Error::BackupDamaged)
+    );
+}
+
 /// D170 B3 a, condition b (break: a source failure read as damage): a read that fails inside the manifest
 /// refuses with the named unreadable error.
 #[test]
@@ -452,7 +477,7 @@ fn a_read_error_after_the_last_entry_is_unreadable() {
     let bytes = sample();
     let start = directory_start(&bytes) as u64;
     let index = clean_read(&bytes, |reads| {
-        reads.iter().rposition(|(at, _)| *at >= start).unwrap()
+        reads.iter().rposition(|(at, _)| *at == start).unwrap()
     });
     let (result, failed_at) = preview_failing_at(&bytes, index);
     assert!(failed_at >= start);
