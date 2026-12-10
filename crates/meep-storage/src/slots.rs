@@ -173,6 +173,13 @@ fn newer_layout(bytes: &[u8]) -> bool {
         .is_some_and(|version| version > SLOTS_FORMAT_VERSION)
 }
 
+/// The store id a slot file names, read from its bytes without any key, or `None` when they are not
+/// a slot file this Meep reads. For a restore's keychain cleanup, which reads the store folder through
+/// its file-system port and must never delete the live store's entry (WDP-7c Z1).
+pub(crate) fn store_id_in(bytes: &[u8]) -> Option<StoreId> {
+    decode(bytes).map(|slots| slots.store_id)
+}
+
 /// The key ID of every `recovery` slot, in slot order, read without any key (FR-056, owner
 /// decision D37-A). v1.0 has one; listing them all lets an owner holding several printed keys
 /// find the one that fits. A recovery slot without a readable key ID makes the file unreadable.

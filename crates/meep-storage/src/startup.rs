@@ -289,6 +289,25 @@ pub fn start(
     }
 }
 
+/// Open the store again after a restore that did not go ahead, under the lock the restore held (WDP-7c
+/// W4, N10, N14): the restore's part of the start first, as every start does, so a Done record a
+/// rollback left has its keychain work retried, then the normal open with the key kept on this
+/// computer. A store whose files are gone is never created here.
+pub(crate) fn reopen(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    clock: &dyn Clock,
+    lock: StoreLock,
+) -> Result<OpenStore, Refusal> {
+    restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
+    match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
+        Started::Opened(open) => Ok(open),
+        Started::Created { .. } | Started::Recovered { .. } => {
+            Err(Refusal::Failed(Error::RestoreInconsistent))
+        }
+    }
+}
+
 /// First run. Every key is random; nothing is shown or kept but the recovery key returned.
 fn create(
     dir: &Path,

@@ -71,11 +71,17 @@ fn genesis(ts: OffsetDateTime) -> LogEntryView {
 
 impl FakeStore {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
+        FakeStore::with_account(clock, AccountId::new())
+    }
+
+    /// A new store whose account is `account_id`, as a restore's staged store adopts the backup's
+    /// (R9, FR-032; the fake of 7c2b's staged store, R7 Q1).
+    pub fn with_account(clock: Arc<dyn Clock>, account_id: AccountId) -> Self {
         let created = clock.now().to_offset(UtcOffset::UTC);
         Self {
             clock,
             state: Mutex::new(State {
-                account_id: AccountId::new(),
+                account_id,
                 records: BTreeMap::new(),
                 keys: BTreeMap::new(),
                 registry: Registry::new(),
@@ -134,6 +140,8 @@ impl FakeStore {
                 .collect(),
             unreadable: BTreeSet::new(),
             key_destroyed: Vec::new(),
+            unlisted_left_out: 0,
+            other_account: BTreeMap::new(),
         }
     }
 
@@ -491,6 +499,11 @@ pub struct FakeSnapshot {
     /// Listed records whose read fails, as for a damaged key or content.
     unreadable: BTreeSet<RecordId>,
     key_destroyed: Vec<RecordId>,
+    /// Damaged rows whose id does not even read, so they are in no listing: counted in `left_out`
+    /// only (D51-C).
+    unlisted_left_out: u64,
+    /// Listed records whose envelope reports another account than the store's.
+    other_account: BTreeMap<RecordId, AccountId>,
 }
 
 impl FakeSnapshot {
@@ -522,6 +535,26 @@ impl FakeSnapshot {
         );
         self.unreadable.insert(id);
     }
+
+    /// Count `n` more rows as left out that are in no listing at all, as a real snapshot counts a
+    /// row whose id does not read (D51-C), so `left_out` is not zero while every listed record
+    /// reads (R7's V10).
+    pub fn set_left_out(&mut self, n: u64) {
+        self.unlisted_left_out = n;
+    }
+
+    /// Make record `id`'s envelope report `account` instead of the store's (R7's V9).
+    pub fn set_account_of(&mut self, id: RecordId, account: AccountId) {
+        self.other_account.insert(id, account);
+    }
+
+    fn envelope_of(&self, stored: &Stored) -> Envelope {
+        let mut envelope = stored.envelope.clone();
+        if let Some(account) = self.other_account.get(&envelope.id) {
+            envelope.account_id = *account;
+        }
+        envelope
+    }
 }
 
 impl Snapshot for FakeSnapshot {
@@ -535,7 +568,7 @@ impl Snapshot for FakeSnapshot {
             .values()
             .filter(|r| address_prefix.is_none_or(|p| r.envelope.address.has_prefix(p)))
             .filter(|r| !self.left_out.contains(&r.envelope.id))
-            .map(|r| r.envelope.clone())
+            .map(|r| self.envelope_of(r))
             .collect()
     }
 
@@ -548,7 +581,7 @@ impl Snapshot for FakeSnapshot {
             return Err(Error::Unreadable { id });
         }
         Ok(Record {
-            envelope: stored.envelope.clone(),
+            envelope: self.envelope_of(stored),
             content: stored.content.clone(),
         })
     }
@@ -584,13 +617,49 @@ impl Snapshot for FakeSnapshot {
         Ok(None)
     }
 
-    /// How many records a test left out with `leave_out`.
+    /// How many records a test left out with `leave_out`, plus the rows of `set_left_out`.
     fn left_out(&self) -> u64 {
-        u64::try_from(self.left_out.len()).unwrap_or(u64::MAX)
+        u64::try_from(self.left_out.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.unlisted_left_out)
     }
 
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
+    }
+}
+
+/// The fake of a restore's staged store (R7 Q1; ports.md, test doubles): each record is kept with
+/// its given id, address, times and provenance, under this store's account, and no log entry is
+/// appended (D154 a). An id the store already holds is refused (`BackupDamaged`), as the storage
+/// sink refuses it. Unlike the storage sink, nothing here is one transaction.
+impl RestoreSink for FakeStore {
+    fn restore(&self, record: RestoredRecord) -> Result<(), Error> {
+        let mut state = self.lock();
+        if state.read_only {
+            return Err(Error::StoreReadOnly);
+        }
+        if state.records.contains_key(&record.id) {
+            return Err(Error::BackupDamaged);
+        }
+        let envelope = Envelope {
+            id: record.id,
+            account_id: state.account_id,
+            address: record.address,
+            provenance: record.provenance,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+        };
+        state.keys.insert(record.id, new_key());
+        state.records.insert(
+            record.id,
+            Stored {
+                envelope,
+                content: record.content,
+                alias: new_alias(),
+            },
+        );
+        Ok(())
     }
 }
 
@@ -796,6 +865,30 @@ impl BackupFragment for SampleFragment {
         problems
     }
 
+    /// `SAMPLE-07`: members this version does not read, at the top level (beside `records`) or in a
+    /// record, as one warning whose location names them all, sorted: a top-level member by its name,
+    /// a record's as `records[i].<name>`. Names only, never values (XDL11; EXE review of R7).
+    fn unknown_members(&self, data: &Value) -> Vec<Problem> {
+        let mut names: Vec<String> = Vec::new();
+        if let Some(top) = data.as_object() {
+            names.extend(top.keys().filter(|name| *name != "records").cloned());
+        }
+        let records = data.get("records").and_then(Value::as_array);
+        for (i, record) in records.into_iter().flatten().enumerate() {
+            let members = record.as_object().into_iter().flat_map(|m| m.keys());
+            names.extend(
+                members
+                    .filter(|name| !SAMPLE_MEMBERS.contains(&name.as_str()))
+                    .map(|name| format!("records[{i}].{name}")),
+            );
+        }
+        if names.is_empty() {
+            return Vec::new();
+        }
+        names.sort();
+        vec![problem("SAMPLE-07", names.join(", "))]
+    }
+
     /// Hands each record to `sink` as the backup holds it (validated data only; D154 a). A record
     /// that does not read is `BackupDamaged`, never skipped (D152).
     fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
@@ -809,6 +902,16 @@ impl BackupFragment for SampleFragment {
         Ok(())
     }
 }
+
+/// The members an exported sample record holds; any other is unknown to this version (SAMPLE-07).
+const SAMPLE_MEMBERS: [&str; 6] = [
+    "id",
+    "address",
+    "provenance",
+    "created_at",
+    "updated_at",
+    "text",
+];
 
 /// One member of an exported sample record, when it is text.
 fn field<'a>(record: &'a Value, name: &str) -> Option<&'a str> {

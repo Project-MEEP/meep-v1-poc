@@ -50,6 +50,68 @@ pub enum Cause {
     Io(std::io::ErrorKind),
     /// The extended result code of a SQLite failure.
     Sqlite(i32),
+    /// The extended result code of a SQLite failure while a store was opened or created, with the
+    /// step it came from (known issue STORE-CREATE-01). Diagnostic only: it changes no outcome.
+    SqliteAt {
+        step: OpenStep,
+        code: i32,
+    },
+}
+
+/// The steps of a store's opening and creating sequence, in order, named for the diagnostic log
+/// (known issue STORE-CREATE-01; the desk's ruling of 2026-12-09). No step changes what the owner
+/// sees; the name only says where a SQLite failure came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenStep {
+    /// Opening the database connection.
+    Connect,
+    CipherLogLevel,
+    MemorySecurity,
+    /// Applying the store key (keyed stores only).
+    Key,
+    CipherCompatibility,
+    /// The first read, where SQLCipher finds out whether the key fits.
+    FirstRead,
+    JournalMode,
+    Synchronous,
+    SecureDelete,
+    ForeignKeys,
+    BusyTimeout,
+    /// Reading the settings back.
+    ReadSettings,
+    /// Creating only: beginning the header transaction.
+    HeaderBegin,
+    HeaderTable,
+    HeaderRow,
+    ChangeLog,
+    RecordTables,
+    Genesis,
+    HeaderCommit,
+}
+
+impl OpenStep {
+    /// Every step a keyed create runs, in order.
+    pub const ALL: [OpenStep; 19] = [
+        OpenStep::Connect,
+        OpenStep::CipherLogLevel,
+        OpenStep::MemorySecurity,
+        OpenStep::Key,
+        OpenStep::CipherCompatibility,
+        OpenStep::FirstRead,
+        OpenStep::JournalMode,
+        OpenStep::Synchronous,
+        OpenStep::SecureDelete,
+        OpenStep::ForeignKeys,
+        OpenStep::BusyTimeout,
+        OpenStep::ReadSettings,
+        OpenStep::HeaderBegin,
+        OpenStep::HeaderTable,
+        OpenStep::HeaderRow,
+        OpenStep::ChangeLog,
+        OpenStep::RecordTables,
+        OpenStep::Genesis,
+        OpenStep::HeaderCommit,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +246,70 @@ pub enum Error {
         folder: RestoreFolder,
         cause: Cause,
     },
+    /// A restore was refused at its first step: a folder an earlier restore left is beside the store
+    /// (WDP-7c N4, Revision 3 R7; directive 7c2b P1). Nothing is changed. Carries the folder's fixed
+    /// name, which the text shows (D170 B5).
+    RestoreLeftovers {
+        folder: RestoreFolder,
+    },
+    /// A restore was refused at its first step: a name it would create does not fit the platform's
+    /// path limit (WDP-7c N17). Nothing is changed (D167 B5).
+    RestorePathTooLong,
+    /// A restore was refused before anything was written: this computer's id could not be read
+    /// back from its keychain (WDP-7c X4 c, 7c2b1 ruling 6). Nothing is changed (D167 B8).
+    RestoreNoComputerId,
+    /// A restore was refused: the store could not be closed cleanly, because its write-ahead log was
+    /// still not empty after the checkpoint (WDP-7c V6, R3), or the staged store left a side file
+    /// (N7, I38). Nothing of the live store is changed (D170 B6).
+    RestoreStoreBusy,
+    /// A restore was refused before anything was written: the live store changed after the preview
+    /// the owner confirmed (WDP-7c N11). Shown with the "store busy" text (D170 B6), which says to
+    /// close other windows and try again; a text of its own is a choice for the next batch.
+    RestoreStoreChanged,
+    /// A restore was refused and rolled back in the call: the store folder has no hard links, which
+    /// the restore's no-replace moves need (WDP-7c X10, I44). Nothing is changed (D167 B9).
+    RestoreNoHardLinks,
+    /// A restore was refused and rolled back in the call: the backup file read by the one import
+    /// pass is not the file the preview checked (WDP-7c N11, R6, DL22, DL32). Nothing is changed
+    /// (D170 B2).
+    RestoreBackupChanged,
+    /// A restore's staged store, read back and re-exported, did not equal the backup it came from
+    /// (WDP-7c R7, XDL11; FR-018, SC-004, DL20). `count` is how many record ids differ; it goes to
+    /// the diagnostic log only. The restore is refused before anything is swapped, so the live
+    /// store is unchanged (D170 B1).
+    RestoreMismatch {
+        count: u64,
+    },
+    /// A restore was refused, touching nothing or rolled back in the call: the free space where the
+    /// data is kept is below the staged store's size plus D168's margin. `needed` is the shortfall
+    /// in bytes, shown in plain units (D170 B4; EXE review Q8).
+    RestoreNoSpace {
+        needed: u64,
+    },
+    /// Commit was given a key confirmation that belongs to another prepared restore (directive 7c2b
+    /// Q6): a programmer error, shown with `internal-error` (D170 C4).
+    RestoreKeyNotConfirmed,
+    /// A restore into a store that holds data was asked without the typed "Replace everything"
+    /// (FR-017, T143, NAMES-07, DL18). Nothing is changed.
+    RestoreNeedsReplaceEverything,
+}
+
+/// A byte count in plain units for an owner text (D170 B4: "for example 1.2 GB"): decimal units,
+/// one decimal place, rounded up, so the owner is never told to free less than is needed.
+fn plain_size(bytes: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [
+        (1_000_000_000_000, "TB"),
+        (1_000_000_000, "GB"),
+        (1_000_000, "MB"),
+        (1_000, "KB"),
+    ];
+    for (unit, name) in UNITS {
+        if bytes >= unit {
+            let tenths = bytes.div_ceil(unit / 10);
+            return format!("{}.{} {name}", tenths / 10, tenths % 10);
+        }
+    }
+    format!("{bytes} bytes")
 }
 
 impl fmt::Display for Error {
@@ -265,12 +391,33 @@ impl Error {
                 MessageId::RestoreLeftoverRemoveFailed,
                 vec![("folder", folder.name().to_string())],
             ),
+            Error::RestoreLeftovers { folder } => (
+                MessageId::RestoreLeftovers,
+                vec![("folder", folder.name().to_string())],
+            ),
+            Error::RestorePathTooLong => (MessageId::RestorePathTooLong, Vec::new()),
+            Error::RestoreNoComputerId => (MessageId::RestoreNoComputerId, Vec::new()),
+            // N11: a store changed after its preview shows the confirmed "store busy" text.
+            Error::RestoreStoreBusy => (MessageId::RestoreStoreBusy, Vec::new()),
+            Error::RestoreStoreChanged => (MessageId::RestoreStoreChanged, Vec::new()),
+            Error::RestoreNoHardLinks => (MessageId::RestoreNoHardLinks, Vec::new()),
+            Error::RestoreBackupChanged => (MessageId::RestoreBackupChanged, Vec::new()),
+            // R7: the count goes to the diagnostic log only.
+            Error::RestoreMismatch { .. } => (MessageId::RestoreMismatch, Vec::new()),
+            Error::RestoreNoSpace { needed } => (
+                MessageId::RestoreNoSpace,
+                vec![("needed", plain_size(*needed))],
+            ),
+            Error::RestoreNeedsReplaceEverything => {
+                (MessageId::RestoreNeedsReplaceEverything, Vec::new())
+            }
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
             | Error::StoreExists
             | Error::TestBuildRefused
-            | Error::BackupBuildRefused => (
+            | Error::BackupBuildRefused
+            | Error::RestoreKeyNotConfirmed => (
                 MessageId::InternalError,
                 vec![("code", self.diagnostic_code().to_string())],
             ),
@@ -327,6 +474,17 @@ impl Error {
             Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
             Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
             Error::RestoreLeftoverRemoveFailed { .. } => "E-RESTORE-LEFTOVER-REMOVE-FAILED",
+            Error::RestoreLeftovers { .. } => "E-RESTORE-LEFTOVERS",
+            Error::RestorePathTooLong => "E-RESTORE-PATH-TOO-LONG",
+            Error::RestoreNoComputerId => "E-RESTORE-NO-COMPUTER-ID",
+            Error::RestoreStoreBusy => "E-RESTORE-STORE-BUSY",
+            Error::RestoreStoreChanged => "E-RESTORE-STORE-CHANGED",
+            Error::RestoreNoHardLinks => "E-RESTORE-NO-HARD-LINKS",
+            Error::RestoreBackupChanged => "E-RESTORE-BACKUP-CHANGED",
+            Error::RestoreMismatch { .. } => "E-RESTORE-MISMATCH",
+            Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
+            Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
+            Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
         }
     }
 
@@ -366,7 +524,18 @@ impl Error {
             | Error::RestoreLeftoverFolder { .. }
             | Error::RestoreLeftoverNotEmpty { .. }
             | Error::RestoreLeftoverStoreOpen { .. }
-            | Error::RestoreLeftoverRemoveFailed { .. } => None,
+            | Error::RestoreLeftoverRemoveFailed { .. }
+            | Error::RestoreLeftovers { .. }
+            | Error::RestorePathTooLong
+            | Error::RestoreNoComputerId
+            | Error::RestoreStoreBusy
+            | Error::RestoreStoreChanged
+            | Error::RestoreNoHardLinks
+            | Error::RestoreBackupChanged
+            | Error::RestoreMismatch { .. }
+            | Error::RestoreNoSpace { .. }
+            | Error::RestoreKeyNotConfirmed
+            | Error::RestoreNeedsReplaceEverything => None,
         }
     }
 
@@ -407,7 +576,18 @@ impl Error {
             | Error::RestoreOldStranded { .. }
             | Error::RestoreLeftoverFolder { .. }
             | Error::RestoreLeftoverNotEmpty { .. }
-            | Error::RestoreLeftoverStoreOpen { .. } => Cause::None,
+            | Error::RestoreLeftoverStoreOpen { .. }
+            | Error::RestoreLeftovers { .. }
+            | Error::RestorePathTooLong
+            | Error::RestoreNoComputerId
+            | Error::RestoreStoreBusy
+            | Error::RestoreStoreChanged
+            | Error::RestoreNoHardLinks
+            | Error::RestoreBackupChanged
+            | Error::RestoreMismatch { .. }
+            | Error::RestoreNoSpace { .. }
+            | Error::RestoreKeyNotConfirmed
+            | Error::RestoreNeedsReplaceEverything => Cause::None,
         }
     }
 }

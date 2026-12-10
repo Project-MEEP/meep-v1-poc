@@ -176,3 +176,75 @@ fn sample_validate_names_each_bad_field() {
         Vec::new()
     );
 }
+
+/// SAMPLE-07, XDL11's second half (EXE review of R7; break V14: the warning dropped): members this
+/// version does not read, beside `records` or in a record, are one named warning that lists them all,
+/// sorted, by name only, never their values. It is a warning, never a refusal: `validate` stays clean.
+/// An exported fragment has none.
+#[test]
+fn sample_validate_warns_on_unknown_members() {
+    let fragment = SampleFragment::notes();
+    let mut first = good(&new_id());
+    first["mood"] = json!("synthetic value");
+    let mut second = good(&new_id());
+    second["colour"] = json!(7);
+    second["added_by"] = json!(null);
+    let data = json!({ "records": [first, good(&new_id()), second], "labels": [] });
+    assert_eq!(
+        fragment.unknown_members(&data),
+        vec![problem(
+            "SAMPLE-07",
+            "labels, records[0].mood, records[2].added_by, records[2].colour"
+        )]
+    );
+    assert_eq!(fragment.validate(&data), Vec::new());
+    assert!(
+        !format!("{:?}", fragment.unknown_members(&data)).contains("synthetic value"),
+        "a member's value is never named"
+    );
+
+    let clock = Arc::new(FixedClock::new(datetime!(2026-12-08 09:00 UTC)));
+    let store = FakeStore::new(clock);
+    store
+        .register_address(Address::parse(NOTES).unwrap())
+        .unwrap();
+    store
+        .save(NOTES, b"note".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let exported = fragment.export(&store.snapshot()).unwrap();
+    assert_eq!(fragment.unknown_members(&exported), Vec::new());
+}
+
+/// R7 Q1 (the fake of the staged store's sink): `FakeStore` keeps each restored record with its own
+/// id, address, provenance, times and content, under its own account, appends no log entry (D154 a),
+/// and refuses an id it already holds (`BackupDamaged`).
+#[test]
+fn the_fake_store_restores_records_as_given() {
+    let clock = Arc::new(FixedClock::new(datetime!(2026-12-08 09:00 UTC)));
+    let account = meep_core::ids::AccountId::new();
+    let store = FakeStore::with_account(clock, account);
+    let record = RestoredRecord {
+        id: RecordId::new(),
+        address: Address::parse(NOTES).unwrap(),
+        provenance: Provenance::Imported,
+        created_at: datetime!(2026-11-01 08:00:00.123456789 UTC),
+        updated_at: datetime!(2026-11-02 08:00 UTC),
+        content: b"synthetic restored note".to_vec(),
+    };
+    let log_before = store.log_text();
+    store.restore(record.clone()).unwrap();
+    assert_eq!(store.restore(record.clone()), Err(Error::BackupDamaged));
+    let read = store.read(record.id).unwrap();
+    assert_eq!(read.envelope.id, record.id);
+    assert_eq!(read.envelope.account_id, account);
+    assert_eq!(read.envelope.address, record.address);
+    assert_eq!(read.envelope.provenance, record.provenance);
+    assert_eq!(read.envelope.created_at, record.created_at);
+    assert_eq!(read.envelope.updated_at, record.updated_at);
+    assert_eq!(read.content, record.content);
+    assert_eq!(
+        store.log_text(),
+        log_before,
+        "no log entry per restored record"
+    );
+}

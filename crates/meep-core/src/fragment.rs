@@ -150,6 +150,13 @@ pub trait BackupFragment {
     /// Check imported data against the feature's own rules and return every problem found.
     fn validate(&self, data: &Value) -> Vec<Problem>;
 
+    /// The members of `data` this version of the fragment does not read, which a newer version may
+    /// have written, as named warnings: never dropped silently (D152; XDL11's second half, EXE
+    /// review of the R7 item). A warning does not refuse the restore, which still needs the typed
+    /// confirmation, as for the store data's `STOREVAL-06` (WDP-7c N1f). Member names only, never
+    /// their values. Empty when there are none.
+    fn unknown_members(&self, data: &Value) -> Vec<Problem>;
+
     /// Write validated data during a restore: every record `data` holds goes to `sink`, with its
     /// id, times and provenance as exported (D154 a). A record that does not read is
     /// `Err(BackupDamaged)`, never skipped (D152).

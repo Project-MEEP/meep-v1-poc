@@ -99,3 +99,13 @@ If the file itself fails while it is read, for example because its drive was unp
 4. If any problem exists, refuse the whole restore and list every problem; nothing is written (FR-017).
 5. Otherwise apply all fragments in one transaction, adopt the backup's `account_id`, create a new store key and a **new recovery key** shown once, and tell the owner plainly that the old recovery key does not open the new store (FR-032).
 6. A rescue backup repeats its warning and unread-items list on import, restores only the readable records, loads `unverified-history/change-log.json` into `unverified_log_archive`, and starts a fresh chain whose first normal entry is `restored_from_rescue_backup` (FR-030, FR-031).
+
+### Prepare: one pass, then the staged store compared (7c2b2; directive 7c2b section 3)
+
+Steps 3 to 5 run as one pass over the file, into a staged store beside the live one (`restore.staging/`), never into the live store:
+
+- The pass is the preview's check again, read from the file once and in file order: each known fragment's data is checked against its own rules and applied to the staged store as it is read, in one transaction, and the whole file's SHA-256 is taken in that same read. Only when that SHA-256 is the one the confirmed preview took is the transaction kept; otherwise the restore is refused with `restore-backup-changed` (R6 as restated, DL22, DL32). A file that fails while it is read is refused with `restore-backup-unreadable`, and the transaction keeps nothing (DL34).
+- Each record keeps its id, address, provenance and both times, to the nanosecond, as the backup holds them (D154 a). The staged store's history starts new: `store_created`, then one `restored_from_backup` (I9).
+- After the transaction, and before anything else is recorded, the staged store is read back and re-exported by every known fragment, and compared with what the backup handed the restore, record by record (id, address, provenance, both times, content hash) and by count. Any difference refuses the restore with `restore-mismatch`, before anything is swapped (R7, XDL11; FR-018, SC-004).
+- Members of a fragment's data this Meep does not read are a named warning in the preview, never dropped (XDL11; `unknown_members`).
+- The restore needs free space for the staged store plus a margin, the larger of 512 MiB and 10% of the free space before the restore (D168); it checks before it starts and again with the staged store's real size. Below it, the restore is refused with `restore-no-space`, naming how much to free.
