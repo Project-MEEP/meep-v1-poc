@@ -20,6 +20,8 @@ pub enum Fault {
     /// Moving the file away is reported as made but not flushed, and the new name does not last: what a
     /// power loss leaves of a move whose folder flush failed.
     MoveNotDurable,
+    /// The file moves as it should, and another program then makes a write-ahead log where it was.
+    LogAppears,
 }
 
 pub struct FaultyFs {
@@ -87,9 +89,17 @@ impl RestoreFs for FaultyFs {
     }
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
         match self.fault_at(from, |f| {
-            matches!(f, Fault::MoveFails(_) | Fault::MoveNotDurable)
+            matches!(
+                f,
+                Fault::MoveFails(_) | Fault::MoveNotDurable | Fault::LogAppears
+            )
         }) {
             Some(Fault::MoveFails(kind)) => Err(io::Error::from(kind)),
+            Some(Fault::LogAppears) => {
+                let moved = StdFs.rename_no_replace(from, to)?;
+                std::fs::write(from.with_file_name("store.db-wal"), b"synthetic log")?;
+                Ok(moved)
+            }
             Some(_) => Ok(Moved {
                 linked: true,
                 source_kept: true,

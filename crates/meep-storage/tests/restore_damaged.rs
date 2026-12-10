@@ -406,9 +406,9 @@ fn no_commit_without_an_exact_safety_copy() {
     }
 }
 
-/// D197 item 6, X10 (breaks DM7, DM8: a failed C1 move reported as a failed save; a move that is not durable
-/// taken as made): a file that cannot be set aside keeps no exact copy, so the restore refuses with
-/// `E-RESTORE-NO-SAFETY-COPY` and rolls back. A volume without hard links keeps its own refusal.
+/// D197 item 6, X10 (break DM7: a failed C1 move reported as a failed save): a file that cannot be set
+/// aside keeps no exact copy, so the restore refuses with `E-RESTORE-NO-SAFETY-COPY` and rolls back, whether
+/// the move fails or only may not last. A volume without hard links keeps its own refusal.
 #[test]
 fn a_file_that_cannot_be_set_aside_is_no_safety_copy() {
     let _serial = serial();
@@ -432,6 +432,22 @@ fn a_file_that_cannot_be_set_aside_is_no_safety_copy() {
         assert_eq!(reason(refused), expected, "{fault:?}");
         case.nothing_changed(&files, old);
     }
+}
+
+/// D197 item 6 (break DM8: the store folder not checked for a log before C2): a write-ahead log that stands
+/// in the store folder once the earlier files are set aside stops the restore before the new store's files
+/// are put beside it, whoever made it.
+#[test]
+fn a_log_still_in_the_folder_stops_before_the_new_store_is_there() {
+    let _serial = serial();
+    let case = Case::sound(rand::random());
+    let files = store_bytes(&case.kit.dir);
+    let fs = FaultyFs::new("store/store.keys", Fault::LogAppears);
+    let refused = commit(case.prepared(&fs));
+    assert!(fs.fired());
+    assert_eq!(reason(refused), Error::RestoreNoSafetyCopy);
+    let now = store_bytes(&case.kit.dir);
+    assert_eq!((&now[DB], &now[KEYS]), (&files[DB], &files[KEYS]));
 }
 
 /// M8, D197 item 8 (break DM9: the log not moved back): a restore over damaged data that fails after the new
