@@ -1,0 +1,94 @@
+# Tasks: Shared UI Elements (v1.0)
+
+**Input**: [plan.md](plan.md), [research.md](research.md), [data-model.md](data-model.md), [contracts/](contracts/), [quickstart.md](quickstart.md)
+
+**Tests come first.** In each PR the tests are written, seen to fail, and then made to pass. Each PR has a break list: one deliberate fault for each rule it adds, caught by a named test.
+
+**Gates before any task starts**
+1. The owner's go to build spec 010. This file is a plan, not that go.
+2. SHELL is merged (server, request checks, session, the page that checks itself).
+3. The questions listed for that PR in plan.md are answered.
+
+Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, because it touches other files.
+
+## PR U1: the frame, the texts and the test page
+
+- [ ] T001 [US2] Trial: an `askama` template that calls a `t("message-id")` helper with values, in a test only. If it does not fit, stop and bring `minijinja` back as the choice (spec 001 T024 is this same trial)
+- [ ] T002 [US2] Owner card: `askama` in `Cargo.toml` and `Cargo.lock`
+- [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
+- [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
+- [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
+- [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
+- [ ] T007 [US2] `crates/meep-web/locales/en/ui.ftl`, `src/ui/text.rs` and `templates/ui/layout.html`: header, navigation, skip link, place for toasts, one `<h1>`
+- [ ] T008 [P] [US2] `crates/meep-web/static/meep.css`: names for colours, spacing and sizes; both themes; reduced motion
+- [ ] T009 [US2] The gallery page, built only with a test feature. A release check fails if it is present
+- [ ] T010 [P] [US2] The pseudo-language, made from English when tests run. A release check fails if it is present (FR-037)
+- [ ] T011 [US2] Browser checks on the gallery: WCAG 2.2 AA in both themes, 320 pixels wide, 200 and 400 percent, once in the pseudo-language (FR-009, SC-002)
+- [ ] T012 [US2] "Close Meep" in the header and its last page, if Q-F is confirmed
+
+## PR U2: the seven elements
+
+- [ ] T013 [P] [US2] Failing browser tests: each element by keyboard only; visible focus; names and roles; 44 by 44 pixels for menus and the theme button (FR-001 to FR-005, SC-003, SC-008)
+- [ ] T014 [P] [US2] Failing template tests: labels, hints and errors are tied to their field; a status carries words; a menu has its own label
+- [ ] T015 [US2] Button, text field, list row and status label
+- [ ] T016 [US2] ⋯ menu and toggle, with one small script each
+- [ ] T017 [US2] The palette checked for colour-vision deficiency, with the result written in research.md (FR-004)
+
+## PR U3: Settings and the theme
+
+- [ ] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
+- [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
+- [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
+- [ ] T021 [US1] "Empty" ignores settings and notices, if Q-E is confirmed: a change to spec 002's rule, with its tests first
+- [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
+- [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
+- [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
+- [ ] T025 [US1] Browser test: 100 loads in each theme setting, first frame right each time (SC-001)
+- [ ] T026 [US1] A setting that can't be saved: used until Meep closes, and the owner is told once
+
+## PR U4: form errors and blocking screens
+
+- [ ] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
+- [ ] T028 [P] [US5] Failing router and browser tests: the summary has focus and links; values are kept; a stale save keeps the typed text (FR-023, FR-024, FR-030)
+- [ ] T029 [US5] `form_errors.rs` and its templates, with the result message for a form that holds several saves (VAL-01)
+- [ ] T030 [US5] Blocking screens: wrong key, damaged, unreadable. The line for a read-only store (FR-032)
+- [ ] T031 [US5] A build check: every rule ID and every notice has a message (FR-027, SC-007)
+
+## PR U5: confirmations
+
+- [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2)
+- [ ] T033 [P] [US4] Failing browser tests: focus moves in, stays and returns; Escape and Cancel change nothing (FR-019, FR-021, SC-005)
+- [ ] T034 [US4] `confirm.rs`, the confirmation page and its `<dialog>` form
+- [ ] T035 [US4] "Make a backup first". Until the backup page exists, the gallery stands in, and no feature may ship a typed dialog without the real page
+
+## PR U6: toasts and the tray
+
+- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, if Q-D is confirmed
+- [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
+- [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
+- [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
+- [ ] T040 [US3] The toast script: queue, 8 seconds, pause, waiting for a dialog, live area (FR-010, FR-011)
+- [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
+- [ ] T042 [US3] Acceptance feature `tests/acceptance/features/shared_ui.feature` for the stories in spec.md, and the quickstart run with its results
+
+## Every requirement has a place
+
+| Requirement | Tasks |
+|---|---|
+| FR-001 to FR-005 | T008, T013 to T017, T023 |
+| FR-006 | T006, T007 |
+| FR-007 to FR-009 | T011, T022, T023, T025 |
+| FR-010 to FR-012 | T037, T040, T041 |
+| FR-013 to FR-016 | T036 to T039 |
+| FR-017 to FR-019, FR-021, FR-022 | T032 to T035 |
+| FR-020 | T037 |
+| FR-023 to FR-026 | T006, T027 to T029 |
+| FR-027 | T031 |
+| FR-028 to FR-031 | T027 to T029 |
+| FR-032, FR-033 | T004, T005, T030 |
+| FR-034 to FR-036, FR-038 | T023, T024 |
+| FR-037 | T010, T011 |
+
+## Not here
+
+The server and its protections (SHELL); first run and recovery pages (002 T161, T162); the names screens (spec 001); the backup and restore pages (RESTORE-UI and its neighbours).
