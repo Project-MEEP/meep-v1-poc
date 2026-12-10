@@ -21,4 +21,4 @@ Synthetic data only. Steps marked **person** are not proven by an automatic test
 | 15 | Run the browser checks in the pseudo-language | No plain English and nothing cut off | FR-037 |
 | 16 | Back up, restore into an empty store | Theme and tray are as in the backup | Q3 |
 | 17 | Enlarge to 200 and 400 percent, and to 320 pixels wide | Nothing lost or overlapping | Edge cases |
-| 18 | Turn JavaScript off | Pages can be read; forms say why they are off (if Q-A is confirmed) | Q-A |
+| 18 | Turn JavaScript off | Pages can be read; forms say why they are off | FR-040 |

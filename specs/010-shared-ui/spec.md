@@ -199,6 +199,13 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 - **FR-037**: A test-only pseudo-locale (code `en-XA`; accented characters and about 40 percent longer text) MUST exist, MUST NOT be offered in release builds, and the browser accessibility suite MUST run once under it to catch hard-coded text and broken layout (LANG-02 item 4).
 - **FR-038**: The language choice is stored per owner and logged only as a fixed code (LANG-02 item 5, LOG-01).
 
+**Owner answers of 2026-12-10 (Confirmed)**
+
+- **FR-039** (D206): The header MUST hold a "Close Meep" button on every page. It ends on a page that says Meep is closed and the tab can be closed.
+- **FR-040** (D207, D203): Forms MUST stay off until the page has checked that it is talking to Meep. With JavaScript off they stay off, with a sentence that says why, and the owner can still read the page.
+- **FR-041** (D209): A notice that cannot be stored MUST be shown until Meep closes and MUST say so. Nothing is written outside the encrypted store. This completes FR-012 and FR-016 for a store that cannot be written.
+- **FR-042** (D208): A store that holds only settings and notices MUST NOT need the typed confirmation before a restore. A store Meep cannot read never counts as one (D197). It amends the meaning of "empty" in spec 002 FR-017. **Not to be built until the owner has confirmed that amendment.**
+
 ### Key Entities
 
 - **Theme setting**: the owner's choice (Light, Dark, Match my device), kept per owner.

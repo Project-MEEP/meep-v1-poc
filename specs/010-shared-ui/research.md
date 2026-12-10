@@ -61,15 +61,15 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 ## Questions
 
-**For the owner**
+**Answered by the owner on 2026-12-10**
 
-| # | Question | Recommendation | If no |
-|---|---|---|---|
-| Q-A | Must Meep's forms work with JavaScript off? | No. Pages can be read without it. Forms stay off, with a sentence that says why, until the script has checked that Meep is still there. This amends spec 001's screens contract | Forms work without the protection, and the owner's remaining-risk list grows by one |
-| Q-D | May a notice live only until Meep closes when it can't be saved? | Yes, and the notice says so | A failed save would need a place outside the encrypted store, against Q3 |
-| Q-E | Does a store holding only settings and notices count as empty? | Yes. Amends T143's rule, in a small change to the foundation with its own tests | A patient who changed the theme is asked to type a confirmation for nothing |
-| Q-F | Add "Close Meep" to the header, ending on a page that says it is safe to close the tab? | Yes, one new requirement | Closing Meep stays undefined |
-| Q-G | Confirm PLAN-07 (`askama`) and correct PLAN-08's note? | Yes | U1 can't start |
+| # | Answer | Where it lands |
+|---|---|---|
+| Q-A | Forms stay off with JavaScript off, with a sentence that says why. Pages can still be read (D207) | FR-040, T012. Spec 001's screens contract follows when that spec is next revised |
+| Q-D | A notice that can't be saved shows until Meep closes, and says so (D209) | FR-041, T036 |
+| Q-E | Only settings and notices: no typed confirmation before a restore (D208). It amends the owner's answer of 2026-11-20 (CHK033), which the owner is still asked to confirm | FR-042, T021, which waits |
+| Q-F | A "Close Meep" button on every page (D206) | FR-039, T012 |
+| Q-G | PLAN-07 (`askama`) is confirmed (D210) | Its own small PR, with two outdated notes |
 
 **Ruled by the desk (class S, 2026-12-10)**
 

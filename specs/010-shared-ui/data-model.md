@@ -29,7 +29,7 @@ Address: `Alpha.Meep.Personal.Interface.Notices`
 - **No text is stored.** The catalog gives the text when the tray is opened, in the chosen language.
 - State: raised, then dismissed. Dismissed means the record is deleted and its key destroyed, with one `notice_dismissed` entry in the same step.
 - Newest first by `raised_at`, then by the order raised.
-- A notice that can't be stored is kept in memory until Meep closes, and says so (Q-D, Proposed).
+- A notice that can't be stored is kept in memory until Meep closes, and says so (FR-041).
 - A notice ID this version doesn't know (written by a newer Meep) shows one neutral sentence with its time, and can be dismissed.
 
 ## In the backup

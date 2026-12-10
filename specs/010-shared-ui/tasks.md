@@ -24,7 +24,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T009 [US2] The gallery page, built only with a test feature. A release check fails if it is present
 - [ ] T010 [P] [US2] The pseudo-language, made from English when tests run. A release check fails if it is present (FR-037)
 - [ ] T011 [US2] Browser checks on the gallery: WCAG 2.2 AA in both themes, 320 pixels wide, 200 and 400 percent, once in the pseudo-language (FR-009, SC-002)
-- [ ] T012 [US2] "Close Meep" in the header and its last page, if Q-F is confirmed
+- [ ] T012 [US2] "Close Meep" in the header and its last page (FR-039). Forms are off in the page as sent, with the sentence that says why (FR-040)
 
 ## PR U2: the seven elements
 
@@ -39,7 +39,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
 - [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
-- [ ] T021 [US1] "Empty" ignores settings and notices, if Q-E is confirmed: a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy
+- [ ] T021 [US1] **Waits for the owner to confirm the amendment (D208).** "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; another restores over a store that cannot be read and still needs the typed word
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
@@ -63,7 +63,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U6: toasts and the tray
 
-- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, if Q-D is confirmed
+- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
 - [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
 - [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
 - [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
@@ -88,6 +88,9 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 | FR-032, FR-033 | T004, T005, T030 |
 | FR-034 to FR-036, FR-038 | T023, T024 |
 | FR-037 | T010, T011 |
+| FR-039, FR-040 | T012 |
+| FR-041 | T036 |
+| FR-042 | T021 |
 
 ## Not here
 
