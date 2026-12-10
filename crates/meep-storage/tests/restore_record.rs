@@ -12,7 +12,7 @@ mod restore_kit;
 
 use meep_core::errors::Error;
 use meep_core::ids::StoreId;
-use meep_storage::restore::at_start::at_start;
+use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
 use meep_storage::restore::record::{
     self, Hashes, Phase, RecordRead, RestoreRecord, SafetyCopy, file_name,
@@ -303,9 +303,9 @@ fn a_refusing_start_deletes_no_generation() {
 }
 
 /// V1 amended by D2: after an acting route, every generation below the chosen one is removed by
-/// its exact name, and every temporary record file at or below it, and the folder is flushed.
-/// Nothing else is touched. (In 7c2b1 the acting rows are not built yet, so the start then
-/// refuses with `RestoreInconsistent`.)
+/// its exact name, and every temporary record file at or below it, and the folder is flushed, before
+/// anything else. Nothing else is touched. (7c2b3: the route then acts, so the start rolls the restore
+/// back, its own record included; changed on purpose from 7c2b1's stand-in refusal.)
 #[test]
 fn stale_generations_are_all_swept_after_an_acting_route() {
     let fs = with_old_store();
@@ -320,20 +320,24 @@ fn stale_generations_are_all_swept_after_an_acting_route() {
     fs.put("store.db.bak", b"decoy");
     let keys = IdKeys::with(Some(THIS));
     fs.clear_log();
-    assert_eq!(at_start(&fs, dir(), &keys), Err(Error::RestoreInconsistent));
-    let names = fs.list(dir()).unwrap();
+    assert_eq!(at_start(&fs, dir(), &keys), Ok(Proceed::RolledBack));
+    let swept: Vec<Op> = [
+        "store.restore.1",
+        "store.restore.2",
+        "store.restore.2.tmp",
+        "store.restore.3.tmp",
+    ]
+    .iter()
+    .map(|n| Op::Remove((*n).to_string()))
+    .chain(std::iter::once(Op::FlushDir(String::new())))
+    .collect();
+    assert_eq!(fs.log()[..swept.len()], swept[..]);
     assert_eq!(
-        names,
-        [
-            "store.db",
-            "store.db.bak",
-            "store.keys",
-            "store.restore.3",
-            "store.restore.4.tmp"
-        ]
+        fs.list(dir()).unwrap(),
+        ["store.db", "store.db.bak", "store.keys"]
     );
-    assert_eq!(fs.log().last(), Some(&Op::FlushDir(String::new())));
-    assert_eq!(keys.calls(), ["computer_id"]);
+    assert_eq!(fs.read(&dir().join("store.db.bak")).unwrap(), b"decoy");
+    assert_eq!(keys.calls(), ["computer_id", "delete"]);
 }
 
 /// V2: a new generation must be the highest, or it would never be read. A write at or below a

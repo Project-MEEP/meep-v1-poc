@@ -1,0 +1,243 @@
+//! Start recovery of an interrupted restore, the rows 7c2b3 builds (spec 002 T095; directive 7c2b
+//! section 4 "Start recovery", sections 5 and 10: C2 to C5, Z7; WDP-7c Revision 4 Y2 to Y4, Z3; D157 b;
+//! #164, #202). Each folder is one a restore leaves, made on the persistence model with real slot files
+//! (`support::recovery_kit`), and the start's restore part (`at_start_with`) runs on it as every start
+//! runs it. Synthetic values only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/model_fs.rs"]
+mod model_fs;
+#[path = "support/model_keys.rs"]
+mod model_keys;
+#[path = "support/recovery_kit.rs"]
+mod recovery_kit;
+#[path = "support/restore_kit.rs"]
+mod restore_kit;
+
+use meep_core::errors::{Cause, Error, RestoreKeyFor};
+use meep_core::messages::MessageId;
+use meep_storage::restore::at_start::{Proceed, at_start_with};
+use meep_storage::restore::record::{Phase, RecordRead, read_highest};
+use meep_storage::startup::Recovery;
+use model_fs::ModelFs;
+use model_keys::ModelKeys;
+use recovery_kit::{Made, STAMP, folder, made, root};
+use restore_kit::{OTHER, THIS};
+use std::io;
+
+fn stores() -> (Made, Made) {
+    (
+        made(b"synthetic old store.db"),
+        made(b"synthetic new store.db"),
+    )
+}
+
+/// What the start left of the store folder: its two files.
+fn live(fs: &ModelFs) -> (Vec<u8>, Vec<u8>) {
+    let tree = fs.tree();
+    (tree["store.db"].clone(), tree["store.keys"].clone())
+}
+
+/// D157 b, I32, DL23 (break C2: another computer's record taken down the key path): a restore record
+/// below Done written on another computer, not adopted, is refused at every phase, and the start
+/// touches no file and no keychain entry.
+#[test]
+fn a_record_from_another_computer_is_refused_at_every_phase() {
+    let (old, new) = stores();
+    for phase in [
+        Phase::Prepared,
+        Phase::Staged,
+        Phase::Swapping,
+        Phase::Committed,
+        Phase::RollingBack,
+    ] {
+        let fs = folder(phase, OTHER, &old, &new);
+        let before = fs.tree();
+        let keys = ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
+        assert_eq!(
+            at_start_with(&fs, root(), &keys, Recovery::NotGiven),
+            Err(Error::RestoreOtherComputer),
+            "{phase:?}"
+        );
+        assert_eq!(fs.tree(), before, "{phase:?}: nothing changed");
+        assert!(keys.calls().is_empty(), "{phase:?}: no keychain call");
+    }
+}
+
+/// I33, Y2 to Y4, Z3 (break C3: the adopted record not acted on in the same start): with no computer
+/// id, a start cannot tell the restore is this computer's, so it asks for the recovery key of the store
+/// the phase names, changing nothing. The right key adopts the record (this computer's id written into
+/// it first, then into the keychain) and the same start rolls back (the old key) or forward (the new).
+#[test]
+fn no_id_takes_the_key_path_and_the_right_key_adopts() {
+    let (old, new) = stores();
+    for (phase, which) in [
+        (Phase::Swapping, RestoreKeyFor::Old),
+        (Phase::Committed, RestoreKeyFor::New),
+    ] {
+        let fs = folder(phase, OTHER, &old, &new);
+        let before = fs.tree();
+        let keys = ModelKeys::new(None, None, &[old.id, new.id]);
+        assert_eq!(
+            at_start_with(&fs, root(), &keys, Recovery::NotGiven),
+            Err(Error::RestoreCannotTell { which: Some(which) }),
+            "{phase:?}"
+        );
+        assert_eq!(fs.tree(), before, "{phase:?}: asking changes nothing");
+        // The owner has no key: Meep says it cannot tell, and still changes nothing.
+        assert_eq!(
+            at_start_with(&fs, root(), &keys, Recovery::Lost),
+            Err(Error::RestoreCannotTell { which: None }),
+            "{phase:?}"
+        );
+        assert_eq!(fs.tree(), before, "{phase:?}: no key changes nothing");
+        let key = match which {
+            RestoreKeyFor::Old => &old.recovery,
+            RestoreKeyFor::New => &new.recovery,
+        };
+        let outcome = at_start_with(&fs, root(), &keys, Recovery::Key(key));
+        let id = keys
+            .computer()
+            .expect("the keychain now holds this computer's id");
+        match which {
+            RestoreKeyFor::Old => {
+                assert_eq!(outcome, Ok(Proceed::RolledBack), "{phase:?}");
+                assert_eq!(live(&fs), (old.db.clone(), old.keys.clone()));
+            }
+            RestoreKeyFor::New => {
+                assert_eq!(outcome, Ok(Proceed::RolledForward), "{phase:?}");
+                assert_eq!(live(&fs), (new.db.clone(), new.keys.clone()));
+                let tree = fs.tree();
+                let copy = ["safety/", STAMP, "/"].concat();
+                assert_eq!(tree[&[&copy, "store.db"].concat()], old.db);
+                assert_eq!(tree[&[&copy, "store.keys"].concat()], old.keys);
+            }
+        }
+        assert_eq!(read_highest(&fs, root()).unwrap(), RecordRead::None);
+        // The adopted record was written before it was acted on, with this computer's id (Z3).
+        let adopted = fs
+            .written()
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("store.restore."))
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .find(|text| text.contains("\"adopted_by_recovery_key\":true"))
+            .expect("an adopted generation");
+        let hex: String = id.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(
+            adopted.contains(&hex),
+            "{phase:?}: the adopted record names this computer"
+        );
+    }
+}
+
+/// I33, M10 (break C4: the record adopted before the key is checked): a wrong recovery key, of a
+/// store or of the other side of the restore, changes no file and no keychain entry.
+#[test]
+fn a_wrong_key_changes_nothing() {
+    let (old, new) = stores();
+    let stranger = made(b"synthetic stranger store.db");
+    for phase in [Phase::Swapping, Phase::Committed] {
+        for wrong in [&stranger.recovery, &new.recovery, &old.recovery] {
+            let right = match phase {
+                Phase::Committed => &new.recovery,
+                _ => &old.recovery,
+            };
+            if wrong.ct_eq(right) {
+                continue;
+            }
+            let fs = folder(phase, OTHER, &old, &new);
+            let before = fs.tree();
+            let keys = ModelKeys::new(None, None, &[old.id, new.id]);
+            assert_eq!(
+                at_start_with(&fs, root(), &keys, Recovery::Key(wrong)),
+                Err(Error::StoreKeyRejected),
+                "{phase:?}"
+            );
+            assert_eq!(fs.tree(), before, "{phase:?}: nothing changed");
+            assert!(keys.calls().is_empty(), "{phase:?}: no keychain call");
+            assert_eq!(keys.computer(), None, "{phase:?}: no computer id made");
+        }
+    }
+}
+
+/// I40, M11, D165 (break C5: the computer id not kept after adoption): after the key path adopts a
+/// restore, the next start needs no key, even when the restore could not finish in that start (here an
+/// F-step fails, so the store opens read-only and the record stays).
+#[test]
+fn the_key_path_never_asks_twice() {
+    let (old, new) = stores();
+    let fs = folder(Phase::Committed, OTHER, &old, &new);
+    // A file where the safety folder must go: F-s1 cannot make it, so the roll forward stops there.
+    fs.put("safety", b"synthetic file in the way");
+    let keys = ModelKeys::new(None, None, &[old.id, new.id]);
+    assert_eq!(
+        at_start_with(&fs, root(), &keys, Recovery::Key(&new.recovery)),
+        Ok(Proceed::FinishPending)
+    );
+    assert_eq!(
+        at_start_with(&fs, root(), &keys, Recovery::NotGiven),
+        Ok(Proceed::FinishPending),
+        "the second start does not ask again"
+    );
+}
+
+/// Z7, V9 (Z7-DEFER, #202; break Z7: the store id not checked): a Committed record is rolled forward
+/// only when the store folder holds the new store by its `store_id`; otherwise the start refuses and
+/// changes nothing.
+#[test]
+fn roll_forward_checks_the_store_id_first() {
+    let (old, new) = stores();
+    let fs = folder(Phase::Committed, THIS, &old, &new);
+    // The old store's slot file where the new one's should be.
+    let wrong = ModelFs::new(root());
+    for (name, bytes) in fs.tree() {
+        if name.ends_with('/') {
+            wrong.put_dir(name.trim_end_matches('/'));
+        } else if name == "store.keys" {
+            wrong.put(&name, &old.keys);
+        } else {
+            wrong.put(&name, &bytes);
+        }
+    }
+    let before = wrong.tree();
+    let keys = ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
+    assert_eq!(
+        at_start_with(&wrong, root(), &keys, Recovery::NotGiven),
+        Err(Error::RestoreInconsistent)
+    );
+    assert_eq!(wrong.tree(), before, "nothing changed");
+    // The same folder with the new store's slot file rolls forward.
+    assert_eq!(
+        at_start_with(&fs, root(), &keys, Recovery::NotGiven),
+        Ok(Proceed::RolledForward)
+    );
+}
+
+/// #164 (break T164: the failure reported as a store failure): a start whose rollback cannot finish
+/// (a full disk) names the restore, never `save-failed`, keeps the failure's kind for the diagnostic
+/// log only, and leaves the record for the next start, which finishes.
+#[test]
+fn a_rollback_that_fails_at_start_says_so_not_save_failed() {
+    let (old, new) = stores();
+    let fs = folder(Phase::Swapping, THIS, &old, &new);
+    let keys = ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
+    fs.fail_once_at(0, io::ErrorKind::StorageFull);
+    let refused = at_start_with(&fs, root(), &keys, Recovery::NotGiven).unwrap_err();
+    assert_eq!(
+        refused,
+        Error::RestoreRecoveryFailed {
+            cause: Cause::Io(io::ErrorKind::StorageFull)
+        }
+    );
+    let message = refused.message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreRecoveryFailed);
+    assert!(matches!(
+        read_highest(&fs, root()).unwrap(),
+        RecordRead::Valid(_)
+    ));
+    assert_eq!(
+        at_start_with(&fs, root(), &keys, Recovery::NotGiven),
+        Ok(Proceed::RolledBack)
+    );
+    assert_eq!(live(&fs), (old.db.clone(), old.keys.clone()));
+}

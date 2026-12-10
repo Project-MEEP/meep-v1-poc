@@ -270,7 +270,11 @@ fn start_and_check(fs: &ModelFs, entries: &BTreeSet<StoreId>, old: StoreId, case
     let keys = ModelKeys::new(None, Some(THIS), &list);
     let first = at_start(fs, root(), &keys);
     assert!(
-        matches!(first, Ok(Proceed::Normally | Proceed::BesideRecord)),
+        // 7c2b3: a start that rolls back says so (`RolledBack`); changed on purpose.
+        matches!(
+            first,
+            Ok(Proceed::Normally | Proceed::BesideRecord | Proceed::RolledBack)
+        ),
         "{case}: {first:?}"
     );
     holds(fs, &keys.entries(), old, case);

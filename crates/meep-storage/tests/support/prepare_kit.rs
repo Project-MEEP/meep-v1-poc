@@ -16,7 +16,7 @@ use meep_core::ids::{RecordId, StoreId};
 use meep_core::ports::{Provenance, Record, RecordStore};
 use meep_core::restore::{PreviewPin, ReplaceConfirmation};
 use meep_core::testing::SampleFragment;
-use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey};
+use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey, StoreIds};
 use meep_storage::records::{Access, Records};
 use meep_storage::restore::space::FreeSpace;
 use meep_storage::slots;
@@ -105,6 +105,10 @@ impl KeyStore for LogKeys {
 
     fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
         self.inner.set_computer_id(id)
+    }
+
+    fn store_ids(&self) -> StoreIds {
+        KeyStore::store_ids(&self.inner)
     }
 }
 

@@ -124,3 +124,54 @@ fn windows_writes_the_key_with_local_persistence() {
     let attributes = entry.get_attributes().expect("read the attributes");
     assert_eq!(attributes["persistence"], "Local");
 }
+
+/// A second synthetic service, whose entries the listing of `SERVICE` must never include.
+const OTHER_SERVICE: &str = "meep-test-T046-other";
+
+/// Removes the computer id's entry under `SERVICE` and one entry under `OTHER_SERVICE` when dropped.
+struct Extra(StoreId);
+
+impl Drop for Extra {
+    fn drop(&mut self) {
+        if keyring::Entry::store_status().is_ok() {
+            for (service, user) in [
+                (
+                    SERVICE,
+                    meep_storage::keychain::COMPUTER_ID_ENTRY.to_string(),
+                ),
+                (OTHER_SERVICE, self.0.to_string()),
+            ] {
+                if let Ok(entry) = keyring_core::Entry::new(service, &user) {
+                    let _ = entry.delete_credential();
+                }
+            }
+        }
+    }
+}
+
+// 7c2b3, M6b, D190 (break KL1: the service not matched): `store_ids` lists, through keyring-core's
+// store `search`, the store entries under this service only: never the computer id's entry
+// (`meep-computer-id`), never another service's entry.
+#[test]
+#[ignore = "touches the operating system's keychain; run in the Windows and macOS CI jobs"]
+fn store_ids_lists_this_services_store_entries_only() {
+    use meep_storage::keychain::{ComputerId, StoreIds};
+    let ids = Ids::new(2);
+    let other = Extra(StoreId::new());
+    for id in &ids.0 {
+        os().set(id, &key(0x52)).expect("store the key");
+    }
+    os().set_computer_id(&ComputerId::generate())
+        .expect("store the computer id");
+    OsKeyStore::for_service(OTHER_SERVICE)
+        .set(&other.0, &key(0x53))
+        .expect("store under the other service");
+    let StoreIds::Listed(listed) = os().store_ids() else {
+        panic!("this platform's store lists its entries");
+    };
+    for id in &ids.0 {
+        assert!(listed.contains(id), "{listed:?}");
+    }
+    assert!(!listed.contains(&other.0), "another service's entry");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+}

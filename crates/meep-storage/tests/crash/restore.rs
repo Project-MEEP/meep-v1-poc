@@ -1,6 +1,7 @@
-//! A restore's prepare killed at each of its phase points, up to Staged (spec 002 T095; directive 7c2b
-//! section 0, 7c2b2: kill rows to Staged; WDP-7c Revision 5 section 5: the kill rows tie the model check
-//! to the real file system). A child process prepares a restore of a backup into a store made by using
+//! A restore killed at each of its phase points (spec 002 T095; directive 7c2b section 0 and the 7c2b3
+//! rows of section 5: kill rows to Staged (7c2b2), then every record write and F-step of commit, plus
+//! inside rollback and roll forward (7c2b3); WDP-7c Revision 5 section 5: the kill rows tie the model
+//! check to the real file system). A child process prepares a restore of a backup into a store made by using
 //! the product, with the keychain kept in a file both processes share, and is terminated at a failpoint.
 //! The next start in this process must roll the restore back: the live store opens with its records, no
 //! record or restore folder is left, and the keychain holds the live store's entry only. Synthetic values
@@ -32,7 +33,16 @@ struct Row {
     archive: PathBuf,
     keychain: PathBuf,
     live: Vec<Record>,
+    /// The records the backup holds: what a finished restore opens with.
+    in_backup: Vec<Record>,
+    /// The live store's two files' SHA-256 before the restore: what a safety copy must hold.
+    old_files: [Vec<u8>; 2],
     old: StoreId,
+}
+
+fn sha(path: &Path) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(path).unwrap()).to_vec()
 }
 
 fn records_of(open: startup::OpenStore) -> meep_storage::records::Records {
@@ -81,6 +91,7 @@ fn row() -> Row {
             )
             .unwrap();
     }
+    let in_backup = all(&records);
     let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = build_archive(
@@ -101,20 +112,28 @@ fn row() -> Row {
     let live = all(&records);
     drop(records);
     let old = slots::read(&dir).unwrap().store_id;
+    let old_files = [sha(&dir.join("store.db")), sha(&dir.join("store.keys"))];
     Row {
         _tmp: tmp,
         dir,
         archive,
         keychain,
         live,
+        in_backup,
+        old_files,
         old,
     }
 }
 
 /// Run the child's `restore` with the failpoints in `spec`; its exit code.
 fn child(row: &Row, spec: &str) -> i32 {
+    child_op(row, "restore", spec)
+}
+
+/// Run the child's `op` (`restore`, `restore-commit` or `restore-start`) with the failpoints in `spec`.
+fn child_op(row: &Row, op: &str, spec: &str) -> i32 {
     std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-        .arg("restore")
+        .arg(op)
         .arg(&row.dir)
         .arg("0")
         .arg(&row.archive)
@@ -227,4 +246,204 @@ fn a_prepared_restore_dropped_by_the_child_leaves_nothing() {
     assert_eq!(child(&row, ""), child_exit::OK);
     assert_eq!(left(&row), (None, false));
     next_start_rolls_back(&row);
+}
+
+/// The next start rolls the restore forward: the new store opens with the backup's records, nothing of
+/// the restore is left but the safety copy, which holds the earlier store's files, byte for byte, and
+/// the keychain holds the new store's entry and the safety copy's (D161).
+fn next_start_rolls_forward(row: &Row) {
+    let keys = FileKeyStore::at(&row.keychain);
+    let new = match startup::start(&row.dir, &keys, Recovery::NotGiven, &SystemClock) {
+        Ok(Started::Opened(open)) => {
+            assert_eq!(all(&records_of(open)), row.in_backup);
+            slots::read(&row.dir).unwrap().store_id
+        }
+        Ok(_) => panic!("the new store opens with its own key"),
+        Err(refusal) => panic!("start refused: {refusal:?}"),
+    };
+    assert!(
+        restore_names(&row.dir).is_empty(),
+        "{:?}",
+        restore_names(&row.dir)
+    );
+    let copies: Vec<_> = std::fs::read_dir(row.dir.join("safety"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(
+        [
+            sha(&copies[0].join("store.db")),
+            sha(&copies[0].join("store.keys"))
+        ],
+        row.old_files
+    );
+    let mut ids = keys.store_ids().unwrap();
+    ids.sort();
+    let mut both = vec![row.old, new];
+    both.sort();
+    assert_eq!(ids, both);
+}
+
+/// The phase a killed commit left, before the next start.
+fn phase(row: &Row) -> Option<Phase> {
+    left(row).0
+}
+
+/// One kill row of commit: the child commits and is killed at `spec`; the record it left is in `at`;
+/// the next start rolls back (`forward` false) or forward.
+fn commit_row(spec: &str, at: Option<Phase>, forward: bool) {
+    let row = row();
+    assert_eq!(
+        child_op(&row, "restore-commit", spec),
+        child_exit::TERMINATED,
+        "{spec}"
+    );
+    assert_eq!(phase(&row), at, "{spec}");
+    if forward {
+        next_start_rolls_forward(&row);
+    } else {
+        next_start_rolls_back(&row);
+    }
+}
+
+/// Kill row: after the Swapping record, before anything moves.
+#[test]
+fn a_kill_after_the_swapping_record_rolls_back() {
+    commit_row(
+        "restore.record.swapping=terminate",
+        Some(Phase::Swapping),
+        false,
+    );
+}
+
+/// Kill row: after `restore.old/` is made (C0).
+#[test]
+fn a_kill_after_restore_old_is_made_rolls_back() {
+    commit_row(
+        "restore.old.created=terminate",
+        Some(Phase::Swapping),
+        false,
+    );
+}
+
+/// Kill rows: after each old file is set aside (C1).
+#[test]
+fn a_kill_after_each_old_file_moves_rolls_back() {
+    for n in 1..=2 {
+        commit_row(
+            &["restore.old.moved=terminate@", &n.to_string()].concat(),
+            Some(Phase::Swapping),
+            false,
+        );
+    }
+}
+
+/// Kill rows: after each new file moves into place (C2).
+#[test]
+fn a_kill_after_each_new_file_moves_rolls_back() {
+    for n in 1..=2 {
+        commit_row(
+            &["restore.new.moved=terminate@", &n.to_string()].concat(),
+            Some(Phase::Swapping),
+            false,
+        );
+    }
+}
+
+/// Kill row: after the safety copy verified, before Committed (M13).
+#[test]
+fn a_kill_after_the_safety_copy_verified_rolls_back() {
+    commit_row(
+        "restore.safety.verified=terminate",
+        Some(Phase::Swapping),
+        false,
+    );
+}
+
+/// Kill row: after the Committed record, the commit point.
+#[test]
+fn a_kill_after_the_committed_record_rolls_forward() {
+    commit_row(
+        "restore.record.committed=terminate",
+        Some(Phase::Committed),
+        true,
+    );
+}
+
+/// Kill row: after the safety copy's folder is made (F-s1).
+#[test]
+fn a_kill_after_the_safety_folder_is_made_rolls_forward() {
+    commit_row(
+        "restore.safety.created=terminate",
+        Some(Phase::Committed),
+        true,
+    );
+}
+
+/// Kill rows: after each old file moves into the safety copy (F-s2).
+#[test]
+fn a_kill_after_each_safety_move_rolls_forward() {
+    for n in 1..=2 {
+        commit_row(
+            &["restore.safety.moved=terminate@", &n.to_string()].concat(),
+            Some(Phase::Committed),
+            true,
+        );
+    }
+}
+
+/// Kill row: after the Done record.
+#[test]
+fn a_kill_after_the_done_record_finishes_at_the_next_start() {
+    commit_row("restore.record.done=terminate", Some(Phase::Done), true);
+}
+
+/// Kill row: after the record is removed, before the store opens.
+#[test]
+fn a_kill_after_the_record_is_removed_opens_the_new_store() {
+    commit_row("restore.record.removed=terminate", None, true);
+}
+
+/// Kill row inside a rollback: the commit killed after both old files are set aside, then the start
+/// that rolls back killed after its first move back; the start after that finishes the rollback.
+#[test]
+fn a_kill_inside_the_rollback_is_finished_by_the_next_start() {
+    let row = row();
+    assert_eq!(
+        child_op(&row, "restore-commit", "restore.old.moved=terminate@2"),
+        child_exit::TERMINATED
+    );
+    assert_eq!(
+        child_op(&row, "restore-start", "restore.back.moved=terminate@1"),
+        child_exit::TERMINATED
+    );
+    assert_eq!(phase(&row), Some(Phase::RollingBack));
+    next_start_rolls_back(&row);
+}
+
+/// Kill row inside a roll forward: the commit killed at Committed, then the start that rolls forward
+/// killed after its first move into the safety copy; the start after that finishes.
+#[test]
+fn a_kill_inside_the_roll_forward_is_finished_by_the_next_start() {
+    let row = row();
+    assert_eq!(
+        child_op(&row, "restore-commit", "restore.record.committed=terminate"),
+        child_exit::TERMINATED
+    );
+    assert_eq!(
+        child_op(&row, "restore-start", "restore.safety.moved=terminate@1"),
+        child_exit::TERMINATED
+    );
+    assert_eq!(phase(&row), Some(Phase::Committed));
+    next_start_rolls_forward(&row);
+}
+
+/// With no failpoint, the child's restore finishes: the next start opens the new store.
+#[test]
+fn a_restore_the_child_commits_opens_the_new_store() {
+    let row = row();
+    assert_eq!(child_op(&row, "restore-commit", ""), child_exit::OK);
+    assert_eq!(phase(&row), None);
+    next_start_rolls_forward(&row);
 }

@@ -58,8 +58,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (D170 B1); 63 `restore-no-space` (D170 B4); 64 `restore-key-not-used` (D167 B12); 65
     // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
     // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
-    // (the desk's condition on #159's fix round).
-    assert_eq!(MessageId::ALL.len(), 68);
+    // (the desk's condition on #159's fix round). 7c2b3, ten Proposed texts (7c2b3 batch, desk
+    // pending): 69 to 78, `restore-replaced` to `restore-safety-folder-exists`.
+    assert_eq!(MessageId::ALL.len(), 78);
 }
 
 #[test]
@@ -385,5 +386,59 @@ fn the_remove_leftover_label_is_the_same_in_both_texts() {
         "restore-leftovers",
     ] {
         assert_eq!(c[id].matches(&quoted).count(), 1, "{id}: {}", c[id]);
+    }
+}
+
+/// 7c2b3 (directive 7c2b sections 4 and 9; addendum 7c2b3 section 4): the texts commit, the safety copy,
+/// Done and start recovery show. None is Confirmed: each is Proposed for the 7c2b3 batch (desk pending),
+/// in the coordinator's wording, and pinned word for word here, so the owner's answer replaces each in
+/// one place.
+#[test]
+fn the_proposed_7c2b3_restore_texts_are_exact() {
+    let c = catalog();
+    let exact = [
+        (
+            "restore-replaced",
+            "Meep restored your backup. Your earlier data was kept, unchanged, as a safety copy in the folder { $folder }, and Meep never deletes it. Keep your old recovery key while you keep the safety copy: it is the only key that opens it.",
+        ),
+        (
+            "restore-no-safety-copy",
+            "Meep could not confirm that your current data can be kept as a safety copy, so it did not restore. Nothing was changed. Please report this, and keep using your data as it is.",
+        ),
+        (
+            "restore-cannot-tell",
+            "A restore was interrupted, and Meep cannot tell on this computer which copy of your data is the current one, so it has not changed anything. Follow the recovery guide, or open Meep on the computer where you started the restore.",
+        ),
+        (
+            "restore-ask-old-key",
+            "A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. Type the recovery key you had before the restore to undo it. Nothing has been changed yet.",
+        ),
+        (
+            "restore-ask-new-key",
+            "A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Type the new recovery key the restore showed you to finish it. Nothing has been changed yet.",
+        ),
+        (
+            "restore-undone-at-start",
+            "A restore was interrupted, so Meep undid it when it started. Your data is as it was before the restore.",
+        ),
+        (
+            "restore-finished-at-start",
+            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy.",
+        ),
+        (
+            "restore-recovery-failed",
+            "A restore was interrupted, and Meep could not finish putting your data in order when it started, so it has not opened it. Your data is still saved in its folder. Close Meep and open it again; if this keeps happening, follow the recovery guide.",
+        ),
+        (
+            "restore-finished-read-only",
+            "Meep restored your backup, but could not finish tidying up because there is not enough free space, so your data is open read-only for now. Free up some space, then close Meep and open it again.",
+        ),
+        (
+            "restore-safety-folder-exists",
+            "A safety copy from this exact moment already exists, which can happen when your computer's clock changes, so Meep did not start this restore. Nothing was changed. Wait a minute, then try again.",
+        ),
+    ];
+    for (id, text) in exact {
+        assert_eq!(c[id], text, "{id}");
     }
 }

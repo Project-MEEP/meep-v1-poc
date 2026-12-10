@@ -1,0 +1,112 @@
+//! The safety copy's verify (directive 7c2b section 4.4; M13; Q3 as Executive Coordination ruled it:
+//! opened `immutable=1`, test `the_safety_copy_verify_writes_nothing`, break M15). A store made by
+//! using the product (a first start, records saved through the record store), closed, and its two files
+//! copied into a folder as commit sets them aside in `restore.old/`. Synthetic values only.
+//! Needs the test-only `in-memory-key-store` feature.
+#![cfg(feature = "in-memory-key-store")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use meep_core::address::Address;
+use meep_core::clock::{FixedClock, parse_rfc3339};
+use meep_core::errors::Error;
+use meep_core::ids::StoreId;
+use meep_core::ports::{Provenance, RecordStore};
+use meep_storage::keychain::InMemoryKeyStore;
+use meep_storage::restore::safety::verify_safety_copy_with;
+use meep_storage::slots;
+use meep_storage::startup::{self, Recovery, Started};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
+
+/// Every name in `folder`, with each file's SHA-256: the listing and bytes the verify must not change.
+fn listing(folder: &Path) -> BTreeMap<String, [u8; 32]> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let bytes = std::fs::read(e.path()).unwrap();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                Sha256::digest(&bytes).into(),
+            )
+        })
+        .collect()
+}
+
+/// A store with two saved notes, closed, and its two files copied into `<tmp>/restore.old`.
+fn set_aside(tmp: &Path, keys: &InMemoryKeyStore) -> (std::path::PathBuf, StoreId) {
+    let dir = tmp.join("store");
+    let clock = Arc::new(FixedClock::new(
+        parse_rfc3339("2026-12-09T10:11:12Z").unwrap(),
+    ));
+    let open = match startup::start(&dir, keys, Recovery::NotGiven, clock.as_ref()).unwrap() {
+        Started::Created { open, .. } => open,
+        _ => panic!("a first run creates the store"),
+    };
+    let records = open.into_records(clock).unwrap();
+    records
+        .register_address(Address::parse(NOTES).unwrap())
+        .unwrap();
+    for text in ["synthetic note one", "synthetic note two"] {
+        records
+            .save(
+                NOTES,
+                text.as_bytes().to_vec(),
+                Provenance::Entered,
+                Vec::new(),
+            )
+            .unwrap();
+    }
+    drop(records);
+    let old = tmp.join("restore.old");
+    std::fs::create_dir(&old).unwrap();
+    for name in ["store.db", "store.keys"] {
+        std::fs::copy(dir.join(name), old.join(name)).unwrap();
+    }
+    let id = slots::read(&old).unwrap().store_id;
+    (old, id)
+}
+
+/// Q3, V7, M15 (break M15: the copy opened with the normal read-only open): the verify opens the copy
+/// with its own keys and its checks pass, and the folder's listing and bytes are the same before, while
+/// it is open and after; no `-wal` or `-shm` is ever made there.
+#[test]
+fn the_safety_copy_verify_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let keys = InMemoryKeyStore::new();
+    let (old, id) = set_aside(tmp.path(), &keys);
+    let before = listing(&old);
+    assert_eq!(
+        before.keys().cloned().collect::<Vec<_>>(),
+        vec!["store.db".to_string(), "store.keys".to_string()]
+    );
+    let mut during = BTreeMap::new();
+    verify_safety_copy_with(&old, &id, &keys, &mut || during = listing(&old))
+        .expect("the copy verifies");
+    assert_eq!(during, before, "nothing made or changed while it is open");
+    assert_eq!(listing(&old), before, "nothing made or changed after");
+}
+
+/// M13 (break SV1: the store id the record names not checked): a copy is verified only as the store
+/// the record names; another store's id, or a keychain without the copy's entry, is no safety copy, and
+/// nothing in the folder changes.
+#[test]
+fn a_copy_that_is_not_the_old_store_is_no_safety_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let keys = InMemoryKeyStore::new();
+    let (old, id) = set_aside(tmp.path(), &keys);
+    let before = listing(&old);
+    assert_eq!(
+        verify_safety_copy_with(&old, &StoreId::new(), &keys, &mut || {}),
+        Err(Error::RestoreNoSafetyCopy)
+    );
+    assert_eq!(
+        verify_safety_copy_with(&old, &id, &InMemoryKeyStore::new(), &mut || {}),
+        Err(Error::RestoreNoSafetyCopy)
+    );
+    assert_eq!(listing(&old), before);
+}

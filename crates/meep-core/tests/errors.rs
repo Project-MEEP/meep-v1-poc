@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::detail::DetailKey;
-use meep_core::errors::{AddressReason, Cause, Error, OpenStep, RestoreFolder};
+use meep_core::errors::{AddressReason, Cause, Error, OpenStep, RestoreFolder, RestoreKeyFor};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
 use std::collections::BTreeSet;
@@ -66,6 +66,11 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreNoSpace { .. } => 42,
         Error::RestoreKeyNotConfirmed => 43,
         Error::RestoreNeedsReplaceEverything => 44,
+        // 7c2b3: appended at 45, never renumbered.
+        Error::RestoreNoSafetyCopy => 45,
+        Error::RestoreCannotTell { .. } => 46,
+        Error::RestoreSafetyFolderExists => 47,
+        Error::RestoreRecoveryFailed { .. } => 48,
     }
 }
 
@@ -145,6 +150,10 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
         Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
         Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
+        Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
+        Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
+        Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",
+        Error::RestoreRecoveryFailed { .. } => "E-RESTORE-RECOVERY-FAILED",
     }
 }
 
@@ -227,6 +236,16 @@ fn every_error() -> Vec<Error> {
         },
         Error::RestoreKeyNotConfirmed,
         Error::RestoreNeedsReplaceEverything,
+        Error::RestoreNoSafetyCopy,
+        // One sample per variant (codes are unique per variant); its prompts are checked by name in
+        // `restore_commit_and_recovery_errors_map_to_their_messages`.
+        Error::RestoreCannotTell {
+            which: Some(RestoreKeyFor::Old),
+        },
+        Error::RestoreSafetyFolderExists,
+        Error::RestoreRecoveryFailed {
+            cause: Cause::Io(ErrorKind::StorageFull),
+        },
     ]
 }
 
@@ -681,4 +700,50 @@ fn the_ordinal_table_is_unique_and_dense() {
     let max = used.iter().max().copied().unwrap_or(0);
     let gaps: Vec<usize> = (0..=max).filter(|n| !used.contains(n)).collect();
     assert!(gaps.is_empty(), "the Error ordinals skip {gaps:?}");
+}
+
+/// 7c2b3 (texts Proposed, 7c2b3 batch): a safety copy that did not verify (M13), the key path's two
+/// prompts and its "cannot tell" when no key is given (Y2 to Y4), the clock set back (Q7), and a start
+/// whose recovery failed, which never shows `save-failed` and keeps its cause for the diagnostic log only
+/// (#164, ERR-01 item 3).
+#[test]
+fn restore_commit_and_recovery_errors_map_to_their_messages() {
+    for (e, id) in [
+        (Error::RestoreNoSafetyCopy, MessageId::RestoreNoSafetyCopy),
+        (
+            Error::RestoreCannotTell {
+                which: Some(RestoreKeyFor::Old),
+            },
+            MessageId::RestoreAskOldKey,
+        ),
+        (
+            Error::RestoreCannotTell {
+                which: Some(RestoreKeyFor::New),
+            },
+            MessageId::RestoreAskNewKey,
+        ),
+        (
+            Error::RestoreCannotTell { which: None },
+            MessageId::RestoreCannotTell,
+        ),
+        (
+            Error::RestoreSafetyFolderExists,
+            MessageId::RestoreSafetyFolderExists,
+        ),
+    ] {
+        let m = e.message().unwrap();
+        assert_eq!(m.id, id, "{e}");
+        assert!(m.args.is_empty(), "{e}");
+        assert_eq!(e.cause(), Cause::None);
+    }
+    let cause = Cause::Io(ErrorKind::StorageFull);
+    let e = Error::RestoreRecoveryFailed { cause };
+    let m = e.message().unwrap();
+    assert_eq!(m.id, MessageId::RestoreRecoveryFailed);
+    assert_ne!(m.id, MessageId::SaveFailed);
+    assert!(
+        m.args.is_empty(),
+        "the cause goes to the diagnostic log only"
+    );
+    assert_eq!(e.cause(), cause);
 }
