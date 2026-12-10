@@ -79,6 +79,18 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 | Q-C | The dialog before a restore says that the current data is replaced and kept as a safety copy. The typed word and the backup offer stay. "Cannot be undone" stays for a permanent delete | FR-018 here and FR-017 in spec 002, corrected in this PR (#222). The new dialog text goes to the desk, then to the owner with the texts batch, and must also be true when the kept copy did not verify (D197) |
 | Q-G, in part | PLAN-08's note about direction marks is out of date and is corrected | With the owner's answer on PLAN-07: both records, and NAMES-07's line that the loss cannot be undone, are in `docs/decisions/`, an owner-card path |
 
+**What was already decided** (checked 2026-12-10 against the register, the design records, the decision files, the specs and their checklists)
+
+| # | Earlier decision | What is left to ask |
+|---|---|---|
+| Q-A | The sign-in design the owner approved on 2026-12-10 (D203) keeps forms off until the page has checked that it is talking to Meep, which needs JavaScript. R3 says minimal JavaScript. Spec 001's contract line that every page works without it is not an owner decision | A confirmation in plain words, since the owner's summary did not mention JavaScript |
+| Q-D | A failed save shows a toast and a tray entry (ERR-01 item 7); tray entries live in the store (spec Q3) | Open: neither covers a store that can't be written |
+| Q-E | "Empty means no records and no log entries other than the first" (owner answer of 2026-11-20, spec 002 CHK033; FR-017, T143) | A change to that answer, for settings and notices |
+| Q-F | The server's design record says Meep serves "until closed" | Open: how |
+| Q-G | The server's design record, confirmed by the owner on 2026-12-06, adopts `askama` 0.16.1 under PLAN-07 | The decision file still says Proposed; it is brought in line |
+
+The same record (D134) has the server show the first-run and recovery pages itself, so those do not wait for this spec.
+
 **Q-E, the fact behind it.** A restore keeps the whole earlier store whether or not it counts as empty. "Empty" decides only whether the confirmation must be typed (`restore/prepare.rs`, the pre-flight's `live_is_empty` check). Commit then sets aside every file of the store and proves each by its hash, with no condition (`restore/commit.rs`, `swap`). So changed settings and notices are in the safety copy. What the patient sees after the restore is the backup's settings.
 
 ## Standards alignment
