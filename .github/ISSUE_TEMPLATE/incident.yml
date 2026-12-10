@@ -1,0 +1,33 @@
+name: Incident
+description: An unplanned interruption, or a drop in quality of a running service, test server, pipeline or process.
+labels: ["incident"]
+body:
+  - type: markdown
+    attributes:
+      value: Restore service first, then record. No secrets, personal data or local paths. A leaked secret follows the secrets standard, not this form alone.
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: What is affected, for whom, and how badly.
+    validations:
+      required: true
+  - type: input
+    id: start
+    attributes:
+      label: Start time (UTC)
+      placeholder: 2026-12-09T16:35Z
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround
+      description: What restores service now, or "none yet".
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Timeline and cause, if known
+      description: The problem record and lessons follow once service is restored.

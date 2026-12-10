@@ -1,0 +1,60 @@
+name: Bug
+description: Something does not work as specified, or stopped working.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: No personal data, local paths, world or people's names, or secrets. Add a severity label (severity-high, severity-medium or severity-low) once triaged.
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - High (data loss, security, or the main flow is blocked)
+        - Medium (a feature is wrong, with a workaround)
+        - Low (cosmetic or rare)
+    validations:
+      required: true
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Regression?
+      description: Did this work before? If yes, also add the regression label.
+      options:
+        - "No"
+        - "Yes"
+        - Not known
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and version
+      description: For example Paper 26.3, NeoForge 26.3, Windows 11, macOS, CI only.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: Include the error text or log lines, with secrets and paths removed.
+    validations:
+      required: true
+  - type: input
+    id: refs
+    attributes:
+      label: Related rows
+      description: Known-issues row, spec or requirement ID, or the pull request that introduced it.
