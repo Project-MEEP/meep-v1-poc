@@ -73,6 +73,14 @@ pub fn leave_log(
     put(dir, &files);
 }
 
+/// Flip one byte in the middle of the closed file at `path`.
+pub fn flip_byte(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("read the file");
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0xff;
+    std::fs::write(path, bytes).expect("write the file");
+}
+
 /// Flip one byte in one page of the closed store in `dir`: the last page for which the start-up check then
 /// finds unreadable data and `wanted` holds of the opened record store. Its log, if any, stays pending.
 pub fn damage_page(

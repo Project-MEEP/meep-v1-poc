@@ -1,6 +1,7 @@
 //! The product's file system with one fault in it, for the paths a working drive never takes (owner decision
 //! D197): a file that cannot be read to hash it, one whose hash does not match, a move that fails, and a
-//! move a power loss may undo. Each fault fires once; everything else is the product's `StdFs`.
+//! move a power loss may undo. A fault fires once, or, made with `waiting`, every time from `begin` on, as a
+//! drive that has started to fail does; everything else is the product's `StdFs`.
 #![allow(dead_code)]
 
 use meep_storage::restore::fs::{Moved, RestoreFs, StdFs};
@@ -22,6 +23,8 @@ pub enum Fault {
     MoveNotDurable,
     /// The file moves as it should, and another program then makes a write-ahead log where it was.
     LogAppears,
+    /// The file moves as it should, and one of its bytes changes on the way.
+    ByteChanges,
 }
 
 pub struct FaultyFs {
@@ -29,6 +32,9 @@ pub struct FaultyFs {
     path: &'static str,
     fault: Fault,
     fired: Cell<bool>,
+    /// The fault happens every time, not once.
+    lasting: bool,
+    begun: Cell<bool>,
 }
 
 impl FaultyFs {
@@ -37,7 +43,22 @@ impl FaultyFs {
             path,
             fault,
             fired: Cell::new(false),
+            lasting: false,
+            begun: Cell::new(true),
         }
+    }
+
+    /// `new`, but the fault starts at `begin` and then lasts.
+    pub fn waiting(path: &'static str, fault: Fault) -> FaultyFs {
+        FaultyFs {
+            lasting: true,
+            begun: Cell::new(false),
+            ..FaultyFs::new(path, fault)
+        }
+    }
+
+    pub fn begin(&self) {
+        self.begun.set(true);
     }
 
     /// Whether the fault happened.
@@ -45,9 +66,10 @@ impl FaultyFs {
         self.fired.get()
     }
 
-    /// The fault, the first time `path` is the file it is for.
+    /// The fault, when `path` is the file it is for and it has begun and is not over.
     fn fault_at(&self, path: &Path, wanted: fn(Fault) -> bool) -> Option<Fault> {
-        if self.fired.get() || !wanted(self.fault) || !path.ends_with(self.path) {
+        let over = self.fired.get() && !self.lasting;
+        if over || !self.begun.get() || !wanted(self.fault) || !path.ends_with(self.path) {
             return None;
         }
         self.fired.set(true);
@@ -91,13 +113,21 @@ impl RestoreFs for FaultyFs {
         match self.fault_at(from, |f| {
             matches!(
                 f,
-                Fault::MoveFails(_) | Fault::MoveNotDurable | Fault::LogAppears
+                Fault::MoveFails(_)
+                    | Fault::MoveNotDurable
+                    | Fault::LogAppears
+                    | Fault::ByteChanges
             )
         }) {
             Some(Fault::MoveFails(kind)) => Err(io::Error::from(kind)),
             Some(Fault::LogAppears) => {
                 let moved = StdFs.rename_no_replace(from, to)?;
                 std::fs::write(from.with_file_name("store.db-wal"), b"synthetic log")?;
+                Ok(moved)
+            }
+            Some(Fault::ByteChanges) => {
+                let moved = StdFs.rename_no_replace(from, to)?;
+                super::damage_kit::flip_byte(to);
                 Ok(moved)
             }
             Some(_) => Ok(Moved {

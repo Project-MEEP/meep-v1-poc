@@ -38,7 +38,7 @@ use meep_storage::restore::commit::CleanupStep;
 use meep_storage::restore::fs::{RestoreFs, StdFs};
 use meep_storage::restore::prepare::restore_prepare_with;
 use meep_storage::restore::{Prepared, RestoreRefusal, Restored, restore_commit};
-use meep_storage::startup::{self, OpenStore, Recovery, Started};
+use meep_storage::startup::{self, OpenStore, Recovery, Refusal, Started};
 use std::collections::BTreeMap;
 use std::io::{self, Cursor};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -381,6 +381,179 @@ fn a_file_that_cannot_be_read_refuses_before_anything_is_written() {
         assert_eq!(case.kit.listing(), before, "{path}: nothing is written");
         let calls = case.kit.keys.take_calls();
         assert!(!calls.iter().any(|c| c.starts_with("set")), "{calls:?}");
+    }
+}
+
+/// Every file and folder in the store folder but `restored-keys/` and what a prepared restore adds beside
+/// the store, which a rollback from Staged must leave exactly as it was.
+fn beside_the_restore(kit: &Kit) -> BTreeMap<String, [u8; 32]> {
+    let mut listing = kit.listing_but_restored_keys();
+    listing.retain(|name, _| !name.starts_with("restore.") && !name.starts_with("store.restore."));
+    listing
+}
+
+/// What a commit refused before anything moved must leave: the refusal's own reason and message, the live
+/// store opened again in the call, its files as they are, no staging, record or safety folder, only the
+/// earlier store's keychain entry, and a next start that says nothing about a restore.
+fn refused_with_nothing_moved(
+    case: &Case,
+    result: Result<Restored, RestoreRefusal>,
+    expected: &Error,
+    old: meep_core::ids::StoreId,
+    files: &BTreeMap<String, Vec<u8>>,
+    listing: &BTreeMap<String, [u8; 32]>,
+) {
+    let refusal = match result {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("the restore must be refused"),
+    };
+    assert_eq!(&refusal.reason, expected);
+    assert_eq!(refusal.message(), expected.message());
+    let open = refusal.reopened.expect("rolled back in the call");
+    drop(open.expect("the live store opens again"));
+    case.nothing_changed(files, old);
+    assert_eq!(&case.kit.listing_but_restored_keys(), listing);
+    let told = ids(&case.start().warnings());
+    for about_a_restore in [
+        MessageId::RestoreUndoneAtStart,
+        MessageId::RestoreFinishedAtStart,
+        MessageId::RestoreFinishedAtStartUnverified,
+        MessageId::RestoreFinishedReadOnly,
+    ] {
+        assert!(!told.contains(&about_a_restore), "{told:?}");
+    }
+}
+
+/// Section D item 4 (breaks PC1, PC2: the live files not proven before the move; proven only after the
+/// Swapping record): a file that another program changed after prepare is found before anything moves. The
+/// restore refuses with `E-RESTORE-NO-SAFETY-COPY`, and the rollback finishes in the call, for a sound store
+/// and for a damaged one, its log included.
+#[test]
+fn a_file_changed_since_prepare_is_found_before_anything_moves() {
+    let _serial = serial();
+    for (case, changed) in [
+        (Case::sound(rand::random()), vec![DB, KEYS]),
+        (Case::damaged(Damage::PageWithLog), vec![DB, KEYS, LOG]),
+    ] {
+        let old = case.kit.store_id();
+        for name in changed {
+            let before = store_bytes(&case.kit.dir);
+            let prepared = case.prepared(&StdFs);
+            let path = case.kit.dir.join(name);
+            // A byte no reader of the file needs, so the live store still opens: after its slots, or in
+            // the middle of its database or its log.
+            if name == KEYS {
+                let mut bytes = std::fs::read(&path).unwrap();
+                bytes.push(b'\n');
+                std::fs::write(&path, bytes).unwrap();
+            } else {
+                damage_kit::flip_byte(&path);
+            }
+            let files = store_bytes(&case.kit.dir);
+            assert_ne!(files, before, "{name}");
+            let listing = beside_the_restore(&case.kit);
+            let result = commit(prepared);
+            let expected = Error::RestoreNoSafetyCopy;
+            refused_with_nothing_moved(&case, result, &expected, old, &files, &listing);
+            for (name, bytes) in &before {
+                std::fs::write(case.kit.dir.join(name), bytes).unwrap();
+            }
+        }
+    }
+}
+
+/// Section D item 4 (breaks PC1, PC2): a file the drive can no longer read at commit is found the same way,
+/// with nothing moved, for a sound store and for a damaged one, its log included.
+#[test]
+fn a_file_unreadable_since_prepare_is_found_before_anything_moves() {
+    let _serial = serial();
+    for (case, paths) in [
+        (
+            Case::sound(rand::random()),
+            vec!["store/store.db", "store/store.keys"],
+        ),
+        (
+            Case::damaged(Damage::PageWithLog),
+            vec!["store/store.db", "store/store.keys", "store/store.db-wal"],
+        ),
+    ] {
+        let old = case.kit.store_id();
+        let files = store_bytes(&case.kit.dir);
+        for path in paths {
+            let fs = FaultyFs::waiting(path, Fault::HashFails);
+            let prepared = case.prepared(&fs);
+            let listing = beside_the_restore(&case.kit);
+            fs.begin();
+            let result = commit(prepared);
+            assert!(fs.fired(), "{path}");
+            let expected = Error::RestoreNoSafetyCopy;
+            refused_with_nothing_moved(&case, result, &expected, old, &files, &listing);
+        }
+    }
+}
+
+/// Section D item 4, R3 (breaks PC3, PC4: a log beside a sound store answered as a changed file; an empty one
+/// taken for a log): the proof before the move keeps a sound store's two other answers. A log with anything in
+/// it, made after prepare, is still "store busy", with nothing moved; an empty one still lets the restore go
+/// on, and the copy verifies.
+#[test]
+fn a_sound_stores_log_keeps_its_own_answers_at_commit() {
+    let _serial = serial();
+    let case = Case::sound(rand::random());
+    let old = case.kit.store_id();
+    let files = store_bytes(&case.kit.dir);
+    let prepared = case.prepared(&StdFs);
+    let listing = beside_the_restore(&case.kit);
+    std::fs::write(case.kit.dir.join(LOG), b"synthetic log").unwrap();
+    let refusal = match commit(prepared) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("the restore must be refused"),
+    };
+    assert_eq!(refusal.reason, Error::RestoreStoreBusy);
+    drop(refusal.reopened.expect("rolled back").expect("opens"));
+    case.nothing_changed(&files, old);
+    assert_eq!(case.kit.listing_but_restored_keys(), listing);
+
+    let prepared = case.prepared(&StdFs);
+    std::fs::write(case.kit.dir.join(LOG), b"").unwrap();
+    let restored = commit(prepared).expect("restored");
+    assert!(restored.verified);
+    assert_eq!(restored.message().id, MessageId::RestoreReplaced);
+    let copy = case.kit.dir.join(&restored.safety_folder);
+    assert_eq!(store_bytes(&copy), files);
+}
+
+/// DMG-02, M8 (break PC5: the files set aside not proven again after the move): a file that changes during the
+/// move itself is past the first proof. The second one still stops the restore before Committed, but the
+/// rollback identifies every file by hash, so it cannot finish: the owner is told so, the next start refuses,
+/// and every file is still there.
+#[test]
+fn a_file_changed_during_the_move_is_never_committed() {
+    let _serial = serial();
+    for case in [
+        Case::sound(rand::random()),
+        Case::damaged(Damage::PageWithLog),
+    ] {
+        let files = store_bytes(&case.kit.dir);
+        let fs = FaultyFs::new("store/store.db", Fault::ByteChanges);
+        let refusal = match commit(case.prepared(&fs)) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("the restore must be refused"),
+        };
+        assert!(fs.fired());
+        assert_eq!(refusal.reason, Error::RestoreNoSafetyCopy);
+        assert!(refusal.reopened.is_none(), "the rollback cannot finish");
+        let message = refusal.message().expect("a message");
+        assert_eq!(message.id, MessageId::RestoreNotUndone);
+        let clock = case.kit.clock.as_ref();
+        let next = startup::start(&case.kit.dir, &case.kit.keys, Recovery::NotGiven, clock);
+        let refused = next.map(drop).expect_err("the next start refuses");
+        assert_eq!(refused, Refusal::Failed(Error::RestoreInconsistent));
+        let mut kept = store_bytes(&case.kit.dir.join("restore.old"));
+        let changed = kept.insert(DB.to_string(), files[DB].clone());
+        assert_eq!(kept, files, "the other files are as they were");
+        assert_ne!(changed.as_ref(), Some(&files[DB]));
+        assert!(!case.kit.dir.join("safety").exists());
     }
 }
 
