@@ -39,7 +39,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
 - [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
-- [ ] T021 [US1] "Empty" ignores settings and notices, if Q-E is confirmed: a change to spec 002's rule, with its tests first
+- [ ] T021 [US1] "Empty" ignores settings and notices, if Q-E is confirmed: a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
@@ -56,7 +56,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U5: confirmations
 
-- [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2)
+- [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2). A request to the server without the right word changes nothing, for every typed dialog
 - [ ] T033 [P] [US4] Failing browser tests: focus moves in, stays and returns; Escape and Cancel change nothing (FR-019, FR-021, SC-005)
 - [ ] T034 [US4] `confirm.rs`, the confirmation page and its `<dialog>` form
 - [ ] T035 [US4] "Make a backup first". Until the backup page exists, the gallery stands in, and no feature may ship a typed dialog without the real page

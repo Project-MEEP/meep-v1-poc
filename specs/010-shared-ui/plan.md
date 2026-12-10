@@ -67,7 +67,7 @@ Nothing in `meep-core/src/ui/` knows about HTML. `meep-web` depends on `meep-cor
 
 ## What I found that the spec and the code disagree on
 
-Each needs an answer before the part that depends on it is built. Recommendations are in [research.md](research.md), "Questions".
+Each needs an answer before the part that depends on it is built. Q-B and Q-C are ruled (desk, 2026-12-10); the others are with the owner. See [research.md](research.md), "Questions".
 
 | # | Finding | Blocks |
 |---|---|---|

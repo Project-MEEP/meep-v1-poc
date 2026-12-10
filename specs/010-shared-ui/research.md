@@ -66,17 +66,20 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 | # | Question | Recommendation | If no |
 |---|---|---|---|
 | Q-A | Must Meep's forms work with JavaScript off? | No. Pages can be read without it. Forms stay off, with a sentence that says why, until the script has checked that Meep is still there. This amends spec 001's screens contract | Forms work without the protection, and the owner's remaining-risk list grows by one |
-| Q-C | What does the typed dialog say before a restore? | The truth: the current data is replaced and kept as a safety copy. "Cannot be undone" stays for permanent delete. Amends FR-018, with FR-017 in spec 002 (#222) | Meep warns of a loss that does not happen |
 | Q-D | May a notice live only until Meep closes when it can't be saved? | Yes, and the notice says so | A failed save would need a place outside the encrypted store, against Q3 |
 | Q-E | Does a store holding only settings and notices count as empty? | Yes. Amends T143's rule, in a small change to the foundation with its own tests | A patient who changed the theme is asked to type a confirmation for nothing |
 | Q-F | Add "Close Meep" to the header, ending on a page that says it is safe to close the tab? | Yes, one new requirement | Closing Meep stays undefined |
 | Q-G | Confirm PLAN-07 (`askama`) and correct PLAN-08's note? | Yes | U1 can't start |
 
-**For the desk**
+**Ruled by the desk (class S, 2026-12-10)**
 
-| # | Question | Recommendation |
+| # | Ruling | Where it lands |
 |---|---|---|
-| Q-B | Which words confirm "Replace everything"? | The spec's rule, for every typed dialog. The restore code then takes the dialog's answer, not the raw text. Built with RESTORE-UI, with the existing tests changed on purpose |
+| Q-B | The owner decided it on 2026-11-22 (spec Q2): the action's own verb, ignoring capitals and the spaces around it. The code follows that. The server checks the word before anything is replaced, for every typed dialog, never the page's script alone | T032, T034, and RESTORE-UI for "Replace everything": one test proves that a request without the right word changes nothing |
+| Q-C | The dialog before a restore says that the current data is replaced and kept as a safety copy. The typed word and the backup offer stay. "Cannot be undone" stays for a permanent delete | FR-018 here and FR-017 in spec 002, corrected in this PR (#222). The new dialog text goes to the desk, then to the owner with the texts batch, and must also be true when the kept copy did not verify (D197) |
+| Q-G, in part | PLAN-08's note about direction marks is out of date and is corrected | With the owner's answer on PLAN-07: both records, and NAMES-07's line that the loss cannot be undone, are in `docs/decisions/`, an owner-card path |
+
+**Q-E, the fact behind it.** A restore keeps the whole earlier store whether or not it counts as empty. "Empty" decides only whether the confirmation must be typed (`restore/prepare.rs`, the pre-flight's `live_is_empty` check). Commit then sets aside every file of the store and proves each by its hash, with no condition (`restore/commit.rs`, `swap`). So changed settings and notices are in the safety copy. What the patient sees after the restore is the backup's settings.
 
 ## Standards alignment
 
