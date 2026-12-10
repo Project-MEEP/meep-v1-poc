@@ -67,7 +67,7 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 |---|---|---|
 | Q-A | Forms stay off with JavaScript off, with a sentence that says why. Pages can still be read (D207) | FR-040, T012. Spec 001's screens contract follows when that spec is next revised |
 | Q-D | A notice that can't be saved shows until Meep closes, and says so (D209) | FR-041, T036 |
-| Q-E | Only settings and notices: no typed confirmation before a restore (D208). It amends the owner's answer of 2026-11-20 (CHK033), which the owner is still asked to confirm | FR-042, T021, which waits |
+| Q-E | Only settings and notices: no typed confirmation before a restore (D208, D212). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves | FR-042, T021 |
 | Q-F | A "Close Meep" button on every page (D206) | FR-039, T012 |
 | Q-G | PLAN-07 (`askama`) is confirmed (D210) | Its own small PR, with two outdated notes |
 

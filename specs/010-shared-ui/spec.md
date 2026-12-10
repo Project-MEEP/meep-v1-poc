@@ -204,7 +204,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 - **FR-039** (D206): The header MUST hold a "Close Meep" button on every page. It ends on a page that says Meep is closed and the tab can be closed.
 - **FR-040** (D207, D203): Forms MUST stay off until the page has checked that it is talking to Meep. With JavaScript off they stay off, with a sentence that says why, and the owner can still read the page.
 - **FR-041** (D209): A notice that cannot be stored MUST be shown until Meep closes and MUST say so. Nothing is written outside the encrypted store. This completes FR-012 and FR-016 for a store that cannot be written.
-- **FR-042** (D208): A store that holds only settings and notices MUST NOT need the typed confirmation before a restore. A store Meep cannot read never counts as one (D197). It amends the meaning of "empty" in spec 002 FR-017. **Not to be built until the owner has confirmed that amendment.**
+- **FR-042** (D208, D212): A store that holds only settings and notices MUST NOT need the typed confirmation before a restore. Any record needs it, and so does any history other than the entries that settings and notices make themselves, and a store Meep cannot read (D197). If the history cannot tell them apart, the typed confirmation is needed. It amends the meaning of "empty" in spec 002 FR-017.
 
 ### Key Entities
 

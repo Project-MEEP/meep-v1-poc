@@ -39,7 +39,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
 - [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
-- [ ] T021 [US1] **Waits for the owner to confirm the amendment (D208).** "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; another restores over a store that cannot be read and still needs the typed word
+- [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
