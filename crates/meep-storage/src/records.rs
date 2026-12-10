@@ -821,7 +821,7 @@ impl Records {
         self.registry.lock().map_err(|_| poisoned())
     }
 
-    fn store(&self) -> Result<MutexGuard<'_, Store>, Error> {
+    pub(crate) fn store(&self) -> Result<MutexGuard<'_, Store>, Error> {
         self.store.lock().map_err(|_| poisoned())
     }
 

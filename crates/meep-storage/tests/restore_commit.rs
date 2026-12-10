@@ -118,8 +118,7 @@ fn records_in(kit: &Kit, folder: &Path) -> Vec<Record> {
     kit::all(&records)
 }
 
-/// T093, D161 S2, A1 (break CM1: the Done record never written, so the next start redoes the restore's
-/// end): a confirmed restore replaces the store with the backup's records, keeps the earlier store as a
+/// T093, D161 S2, A1 (break CM2: a copy that verified told as one that did not): a confirmed restore replaces the store with the backup's records, keeps the earlier store as a
 /// safety copy named for the second (Q7), leaves nothing else of the restore, keeps both stores'
 /// keychain entries (D161), and says so with `restore-replaced`, naming the copy.
 #[test]

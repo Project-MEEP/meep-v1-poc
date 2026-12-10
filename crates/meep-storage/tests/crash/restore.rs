@@ -399,7 +399,7 @@ fn a_kill_after_each_safety_move_rolls_forward() {
     }
 }
 
-/// Kill row: after the Done record.
+/// Kill row: after the Done record (break CM1: the Done record never written).
 #[test]
 fn a_kill_after_the_done_record_finishes_at_the_next_start() {
     commit_row("restore.record.done=terminate", Some(Phase::Done), true);

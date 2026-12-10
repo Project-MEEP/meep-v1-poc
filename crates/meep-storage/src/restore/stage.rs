@@ -169,3 +169,59 @@ impl PrepareStore for SqlitePrepare {
         self.staged = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::keychain::KeychainKey;
+    use crate::keys::DataKey;
+    use crate::lock::{self, LockOutcome};
+    use crate::recovery::RecoveryKey;
+    use crate::sql;
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// D197 item 4 (break SI1: the slot file's id not used): when damage found after the store opened keeps
+    /// its header from being read, the restore's old store is the one the slot file names, which start-up
+    /// proved is the same. The header is removed here through the open store, since a store whose header
+    /// does not read at start is refused there (DMG-01).
+    #[test]
+    fn a_header_that_cannot_be_read_gives_the_slot_files_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FixedClock::new(
+            parse_rfc3339("2026-12-10T09:00:00Z").unwrap(),
+        ));
+        let data_key = DataKey::from_bytes(rand::random());
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), clock.as_ref()).unwrap();
+        let id = store.header().unwrap().store_id;
+        slots::create(
+            dir.path(),
+            &id,
+            &data_key,
+            &KeychainKey::from_bytes(rand::random()),
+            &RecoveryKey::generate(),
+            clock.as_ref(),
+        )
+        .unwrap();
+        let LockOutcome::Acquired(lock) = lock::acquire(dir.path()) else {
+            panic!("the lock is free");
+        };
+        let records = Records::with_lock(
+            store,
+            data_key.record_wrap_subkey().unwrap(),
+            clock.clone(),
+            Access::ReadWrite,
+            Some(lock),
+        )
+        .unwrap()
+        .with_snapshot_source(dir.path(), data_key.db_key().unwrap());
+        let prepare = SqlitePrepare::new(records, clock).unwrap();
+        assert_eq!(prepare.live_store_id(), Ok(id), "the header's own id");
+        let live = prepare.live().unwrap();
+        sql::execute_batch(live.store().unwrap().conn(), "DROP TABLE store_header").unwrap();
+        assert!(live.store_id().is_err());
+        assert_eq!(prepare.live_store_id(), Ok(id), "the slot file's id");
+    }
+}
