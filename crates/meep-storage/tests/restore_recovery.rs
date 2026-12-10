@@ -287,6 +287,44 @@ fn a_recovery_with_keychain_work_left_still_says_what_it_did() {
     }
 }
 
+/// #226 (breaks FL1, FL2: the folder that keeps the file not flushed before the other name goes): a start
+/// that finishes or undoes a restore stops at any step, by a failed step or a kill, with no power loss; the
+/// next start runs over the names it left. A power loss at any point of that next start loses no file of
+/// the earlier store.
+#[test]
+fn a_move_cut_short_never_costs_the_earlier_store_a_file() {
+    let (old, new) = stores();
+    let keys = || ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
+    let start = |fs: &ModelFs| at_start_with(fs, root(), &keys(), Recovery::NotGiven);
+    for phase in [Phase::Swapping, Phase::Committed] {
+        let whole = folder(phase, THIS, &old, &new);
+        start(&whole).unwrap();
+        let steps = whole.steps();
+        for (stopped_at, killed) in (0..steps).flat_map(|s| [(s, false), (s, true)]) {
+            for lost_at in 0..=steps + 2 {
+                let fs = folder(phase, THIS, &old, &new);
+                if killed {
+                    fs.crash_after(stopped_at);
+                } else {
+                    fs.fail_once_at(stopped_at, io::ErrorKind::Other);
+                }
+                let _ = start(&fs);
+                fs.crash_after(lost_at);
+                let _ = start(&fs);
+                for disk in fs.crash_states() {
+                    let tree = disk.tree();
+                    for (name, bytes) in [("store.db", &old.db), ("store.keys", &old.keys)] {
+                        assert!(
+                            tree.iter().any(|(n, b)| n.ends_with(name) && b == bytes),
+                            "{phase:?}: {name} lost (stopped at {stopped_at}, killed {killed}, power lost at {lost_at})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// #164 (break T164: the failure reported as a store failure): a start whose rollback cannot finish
 /// (a full disk) names the restore, never `save-failed`, keeps the failure's kind for the diagnostic
 /// log only, and leaves the record for the next start, which finishes.

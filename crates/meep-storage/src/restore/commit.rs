@@ -406,7 +406,9 @@ pub(super) fn ensure_dir(fs: &dyn RestoreFs, parent: &Path, path: &Path) -> Resu
 
 /// F-s2 for one file (V9): moved from `restore.old/` into the copy's folder by its fixed name. Where
 /// both names hold it (a move cut short after its link), the name in `restore.old/` goes, once both are
-/// proven by the record's hash. A file in neither place is not a safety copy: refused, never guessed.
+/// proven by the record's hash and the copy's folder is flushed: the move may have been cut short before
+/// that flush, and then the name that goes is the only one a power loss keeps (#226). A file in neither
+/// place is not a safety copy: refused, never guessed.
 fn move_into_safety(
     fs: &dyn RestoreFs,
     old: &Path,
@@ -422,6 +424,7 @@ fn move_into_safety(
             failpoint("restore.safety.moved")
         }
         (Some(a), Some(b)) if a == hash && b == hash => {
+            fs.flush_dir(copy).map_err(|e| io_failed(&e))?;
             fs.remove_file(&from).map_err(|e| io_failed(&e))?;
             fs.flush_dir(old).map_err(|e| io_failed(&e))
         }
