@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::detail::DetailKey;
-use meep_core::errors::{AddressReason, Cause, Error, RestoreFolder};
+use meep_core::errors::{AddressReason, Cause, Error, OpenStep, RestoreFolder};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
 use std::collections::BTreeSet;
@@ -54,6 +54,18 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreLeftoverNotEmpty { .. } => 31,
         Error::RestoreLeftoverStoreOpen { .. } => 32,
         Error::RestoreLeftoverRemoveFailed { .. } => 33,
+        // 7c2b2: appended at 34, never renumbered (addendum, numbering after 7c2b1).
+        Error::RestoreLeftovers { .. } => 34,
+        Error::RestorePathTooLong => 35,
+        Error::RestoreNoComputerId => 36,
+        Error::RestoreStoreBusy => 37,
+        Error::RestoreStoreChanged => 38,
+        Error::RestoreNoHardLinks => 39,
+        Error::RestoreBackupChanged => 40,
+        Error::RestoreMismatch { .. } => 41,
+        Error::RestoreNoSpace { .. } => 42,
+        Error::RestoreKeyNotConfirmed => 43,
+        Error::RestoreNeedsReplaceEverything => 44,
     }
 }
 
@@ -122,6 +134,17 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreLeftoverNotEmpty { .. } => "E-RESTORE-LEFTOVER-NOT-EMPTY",
         Error::RestoreLeftoverStoreOpen { .. } => "E-RESTORE-LEFTOVER-STORE-OPEN",
         Error::RestoreLeftoverRemoveFailed { .. } => "E-RESTORE-LEFTOVER-REMOVE-FAILED",
+        Error::RestoreLeftovers { .. } => "E-RESTORE-LEFTOVERS",
+        Error::RestorePathTooLong => "E-RESTORE-PATH-TOO-LONG",
+        Error::RestoreNoComputerId => "E-RESTORE-NO-COMPUTER-ID",
+        Error::RestoreStoreBusy => "E-RESTORE-STORE-BUSY",
+        Error::RestoreStoreChanged => "E-RESTORE-STORE-CHANGED",
+        Error::RestoreNoHardLinks => "E-RESTORE-NO-HARD-LINKS",
+        Error::RestoreBackupChanged => "E-RESTORE-BACKUP-CHANGED",
+        Error::RestoreMismatch { .. } => "E-RESTORE-MISMATCH",
+        Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
+        Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
+        Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
     }
 }
 
@@ -189,6 +212,21 @@ fn every_error() -> Vec<Error> {
             folder: RestoreFolder::Old,
             cause: Cause::Io(ErrorKind::PermissionDenied),
         },
+        Error::RestoreLeftovers {
+            folder: RestoreFolder::Staging,
+        },
+        Error::RestorePathTooLong,
+        Error::RestoreNoComputerId,
+        Error::RestoreStoreBusy,
+        Error::RestoreStoreChanged,
+        Error::RestoreNoHardLinks,
+        Error::RestoreBackupChanged,
+        Error::RestoreMismatch { count: 3 },
+        Error::RestoreNoSpace {
+            needed: 1_200_000_000,
+        },
+        Error::RestoreKeyNotConfirmed,
+        Error::RestoreNeedsReplaceEverything,
     ]
 }
 
@@ -234,6 +272,22 @@ fn store_open_failures_map_to_their_messages() {
     };
     assert_eq!(id_of(&failed), Some(MessageId::StoreUnreadable));
     assert_eq!(failed.cause(), Cause::Sqlite(14));
+    // STORE-CREATE-01: the step a store's open or create failed at is diagnostic only; the owner's
+    // message is the same.
+    let at_step = Error::StoreOpenFailed {
+        cause: Cause::SqliteAt {
+            step: OpenStep::HeaderRow,
+            code: 1,
+        },
+    };
+    assert_eq!(id_of(&at_step), Some(MessageId::StoreUnreadable));
+    assert_eq!(
+        at_step.cause(),
+        Cause::SqliteAt {
+            step: OpenStep::HeaderRow,
+            code: 1
+        }
+    );
     // T051, owner decision D24: a store made by a newer Meep has its own message.
     assert_eq!(
         id_of(&Error::StoreTooNew),
@@ -359,6 +413,72 @@ fn restore_start_refusals_map_to_their_messages() {
         assert_eq!(m.args, vec![("folder", name.to_string())]);
         assert_eq!(e.cause(), cause);
     }
+}
+
+/// Directive 7c2b section 9 (7c2b2): each refusal of a restore's prepare has its own confirmed text
+/// (D167 B5, B8, B9; D170 B1, B2, B4, B5, B6). The leftovers refusal names its folder (N4); the
+/// mismatch keeps its count for the diagnostic log only (R7); no space names the shortfall in plain
+/// units (D170 B4). A store changed after its preview shows the "store busy" text (N11), a
+/// confirmation for another prepare is a programmer error (Q6), and a missing "Replace everything"
+/// shows its confirmed prompt (FR-017).
+#[test]
+fn restore_prepare_refusals_map_to_their_messages() {
+    for (e, id) in [
+        (Error::RestorePathTooLong, MessageId::RestorePathTooLong),
+        (Error::RestoreNoComputerId, MessageId::RestoreNoComputerId),
+        (Error::RestoreStoreBusy, MessageId::RestoreStoreBusy),
+        (Error::RestoreStoreChanged, MessageId::RestoreStoreChanged),
+        (Error::RestoreNoHardLinks, MessageId::RestoreNoHardLinks),
+        (Error::RestoreBackupChanged, MessageId::RestoreBackupChanged),
+        (
+            Error::RestoreNeedsReplaceEverything,
+            MessageId::RestoreNeedsReplaceEverything,
+        ),
+    ] {
+        let m = e.message().unwrap();
+        assert_eq!(m.id, id, "{e}");
+        assert!(m.args.is_empty(), "{e}");
+        assert_eq!(e.cause(), Cause::None);
+    }
+    for (folder, name) in [
+        (RestoreFolder::Old, "restore.old"),
+        (RestoreFolder::Staging, "restore.staging"),
+    ] {
+        let m = Error::RestoreLeftovers { folder }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreLeftovers);
+        assert_eq!(m.args, vec![("folder", name.to_string())]);
+    }
+    let m = Error::RestoreMismatch { count: 3 }.message().unwrap();
+    assert_eq!(m.id, MessageId::RestoreMismatch);
+    assert!(
+        m.args.is_empty(),
+        "the count goes to the diagnostic log only"
+    );
+    let m = Error::RestoreKeyNotConfirmed.message().unwrap();
+    assert_eq!(m.id, MessageId::InternalError);
+    assert_eq!(
+        m.args,
+        vec![("code", "E-RESTORE-KEY-NOT-CONFIRMED".to_string())]
+    );
+}
+
+/// D170 B4: the free space still needed is shown in plain units, one decimal place, rounded up so the
+/// owner never frees too little.
+#[test]
+fn no_space_names_the_shortfall_in_plain_units() {
+    let needed = |bytes: u64| {
+        let m = Error::RestoreNoSpace { needed: bytes }.message().unwrap();
+        assert_eq!(m.id, MessageId::RestoreNoSpace);
+        assert_eq!(m.args.len(), 1);
+        assert_eq!(m.args[0].0, "needed");
+        m.args[0].1.clone()
+    };
+    assert_eq!(needed(1_200_000_000), "1.2 GB");
+    assert_eq!(needed(1_200_000_001), "1.3 GB");
+    assert_eq!(needed(536_870_912), "536.9 MB");
+    assert_eq!(needed(2_000_000_000_000), "2.0 TB");
+    assert_eq!(needed(1_500), "1.5 KB");
+    assert_eq!(needed(999), "999 bytes");
 }
 
 #[test]

@@ -37,6 +37,7 @@ use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
+use meep_core::fragment::{RestoreSink, RestoredRecord};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
@@ -296,6 +297,12 @@ const SELECT_DELETING: &str = "SELECT alias, address, provenance, authority, cre
 const SELECT_KEY: &str = "SELECT k.wrapped_key, k.wrap_nonce
     FROM records r LEFT JOIN record_keys k ON k.record_id = r.id WHERE r.id = ?1";
 
+/// Whether a record row with this id exists (a restore gives each id once, D154 a).
+const RECORD_EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM records WHERE id = ?1)";
+
+/// Whether the store holds any record row (a restore writes only into a new store).
+const ANY_RECORD: &str = "SELECT EXISTS (SELECT 1 FROM records)";
+
 /// How many aliases are drawn before a save gives up (D43-A). With 25^8 aliases a second draw is
 /// already rare; reaching the cap means something is wrong, and the save fails rather than reuse.
 const ALIAS_DRAWS: usize = 16;
@@ -428,6 +435,89 @@ impl Records {
                 key_destroyed,
             },
         ))
+    }
+
+    /// A restore's one write (spec 002 T097; owner decision D154 a; directive 7c2b P5): in ONE
+    /// transaction, `fill` hands every record to a `RestoreSink` that writes it as the backup holds
+    /// it (its id, address, provenance and both times kept, its content sealed under a fresh record
+    /// key, with no log entry of its own), then `restored_from_backup` is appended with the date. A
+    /// record id given twice is `BackupDamaged`, and an address no feature registered is refused as
+    /// a save refuses it (FOUND-13). Any error from `fill` or the writes rolls all of it back, so a
+    /// failed import keeps nothing (DL34). Only a store that holds no record takes it: the staged
+    /// store a restore has just made.
+    pub fn restore_records<T>(
+        &self,
+        fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.writable()?;
+        let kind = EventKind::new("restored_from_backup");
+        let now = self.now();
+        let details = vec![DetailValue::Date(now.date())];
+        self.registry()?.check_details(&kind, &details)?;
+        self.transact(false, |tx| {
+            let any: bool =
+                sql::query_row(tx, ANY_RECORD, [], |r| r.get(0)).map_err(|e| store_failed(&e))?;
+            if any {
+                return Err(Error::StoreExists);
+            }
+            let done = fill(&RestoringSink { tx, records: self })?;
+            log_store::append(
+                tx,
+                NewEntry {
+                    ts: now,
+                    record_alias: None,
+                    actor: Actor::Owner,
+                    outcome: Outcome::Ok,
+                    kind,
+                    details,
+                },
+            )?;
+            Ok(done)
+        })
+    }
+
+    /// The change log's head seq, read on the record store's own connection (WDP-7c N11).
+    pub(crate) fn head_seq(&self) -> Result<Option<u64>, Error> {
+        Ok(log_store::head(self.store()?.conn())?.map(|head| head.seq))
+    }
+
+    /// The store's id (its header).
+    pub(crate) fn store_id(&self) -> Result<meep_core::ids::StoreId, Error> {
+        Ok(self.store()?.header()?.store_id)
+    }
+
+    /// The addresses and kinds registered on this record store, so a restore's staged store
+    /// refuses exactly what this one refuses (FOUND-13).
+    pub(crate) fn registry_copy(&self) -> Result<Registry, Error> {
+        Ok(self.registry()?.clone())
+    }
+
+    /// The same record store with `registry` in place of its own.
+    pub(crate) fn with_registry(self, registry: Registry) -> Records {
+        Records {
+            registry: Mutex::new(registry),
+            ..self
+        }
+    }
+
+    /// The store folder, when the record store takes snapshots.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.snapshot_source
+            .as_ref()
+            .map(|source| source.dir.as_path())
+    }
+
+    /// The one-running-copy lock, taken out for a restore, which keeps it past this record store.
+    pub(crate) fn take_lock(&mut self) -> Option<StoreLock> {
+        self._lock.take()
+    }
+
+    /// The open store, for a restore's P2 (WDP-7c V6), to be checkpointed and closed.
+    pub(crate) fn into_store(self) -> Store {
+        // ERR-01: a poisoned mutex still holds the store; the restore only closes it.
+        self.store
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A snapshot has closed: retry an owed checkpoint once, without waiting, as before each write
@@ -776,6 +866,73 @@ impl Records {
     fn stored(&self, conn: &Connection, id: RecordId) -> Result<Stored, Error> {
         stored_in(self.account_id, conn, id)
     }
+}
+
+/// The staged store's restore sink (D154 a; directive 7c2b P5), inside `restore_records`'
+/// transaction. Each record is written as the backup holds it: its id, address, provenance and both
+/// times kept, its content sealed under a fresh record key with a fresh alias. No log entry is made per
+/// record; the one `restored_from_backup` entry follows them.
+struct RestoringSink<'t> {
+    tx: &'t Transaction<'t>,
+    records: &'t Records,
+}
+
+impl RestoreSink for RestoringSink<'_> {
+    fn restore(&self, record: RestoredRecord) -> Result<(), Error> {
+        #[cfg(feature = "failpoints")]
+        let record = tampered(record);
+        // DL34 (i): the staged build failing for a full disk, injected by the crash tests.
+        shred::failpoint("restore.staging.write")?;
+        self.records.registry()?.check_address(&record.address)?;
+        let id = record.id;
+        let taken: bool = sql::query_row(self.tx, RECORD_EXISTS, [id.to_string()], |r| r.get(0))
+            .map_err(|e| store_failed(&e))?;
+        if taken {
+            return Err(Error::BackupDamaged);
+        }
+        let key = RecordKey::generate();
+        let wrapped = wrap_key(&self.records.wrap_subkey, &id, &key)?;
+        let sealed = seal_content(&key, &id, &record.address, &record.content)?;
+        let alias = fresh_alias(self.tx)?;
+        sql::execute(
+            self.tx,
+            INSERT_RECORD,
+            params![
+                id.to_string(),
+                alias.as_str(),
+                record.address.as_str(),
+                record.provenance.as_str(),
+                AUTHORITY,
+                stamp(record.created_at)?,
+                stamp(record.updated_at)?,
+                sealed.content_ct,
+                sealed.content_nonce.as_slice(),
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        sql::execute(
+            self.tx,
+            INSERT_KEY,
+            params![
+                id.to_string(),
+                wrapped.wrapped_key.as_slice(),
+                wrapped.wrap_nonce.as_slice(),
+            ],
+        )
+        .map_err(|e| store_failed(&e))?;
+        Ok(())
+    }
+}
+
+/// R7's test-only tamper seam (directive 7c2b-R7 Q2 a): with the failpoint `restore.sink.tamper`
+/// armed to fail, the record's `updated_at` is moved by one second, as a sink bug would store it.
+/// Compiled only with the test-only `failpoints` feature (FOUND-07).
+#[cfg(feature = "failpoints")]
+fn tampered(mut record: RestoredRecord) -> RestoredRecord {
+    if meep_core::failpoint!("restore.sink.tamper").is_err() {
+        record.updated_at += Duration::SECOND;
+    }
+    record
 }
 
 /// The change-log port over the same store (contracts/ports.md `ChangeLog`; T077): each call is

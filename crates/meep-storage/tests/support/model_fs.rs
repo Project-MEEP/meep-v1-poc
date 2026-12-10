@@ -15,7 +15,9 @@
 //! A crash budget (`crash_after`) stops the code under test after a number of steps, counting each
 //! step inside `write_new` (create, write, flush), `remove_empty_dir` (remove, flush) and
 //! `rename_no_replace` (link, flush, remove, flush) apart, so a crash can fall between any two of
-//! them. Set-up helpers (`put`, `put_dir`)
+//! them. An injected failure (`fail_once_at`, 7c2b1 ruling 17: a full disk, a failed flush) makes one
+//! step fail with an error kind and lets every later step run, so the code's own handling is seen.
+//! Set-up helpers (`put`, `put_dir`)
 //! create things directly and durably, as a test fixture, not through the port.
 #![allow(dead_code)]
 
@@ -67,8 +69,13 @@ pub struct ModelFs {
     durable: RefCell<BTreeMap<NodeId, Entries>>,
     pending: RefCell<BTreeMap<NodeId, Pending>>,
     log: RefCell<Vec<Op>>,
+    writes: RefCell<Vec<(String, Vec<u8>)>>,
     crash_after: Cell<Option<usize>>,
     steps: Cell<usize>,
+    /// A step the crash budget refused: the process is gone from there on.
+    refused: Cell<bool>,
+    /// One step to fail, by its index from the last `crash_after` (or the start), and how.
+    fail_at: Cell<Option<(usize, io::ErrorKind)>>,
 }
 
 const ROOT: NodeId = 0;
@@ -87,8 +94,11 @@ impl ModelFs {
             durable: RefCell::new(BTreeMap::from([(ROOT, Entries::new())])),
             pending: RefCell::new(BTreeMap::new()),
             log: RefCell::new(Vec::new()),
+            writes: RefCell::new(Vec::new()),
             crash_after: Cell::new(None),
             steps: Cell::new(0),
+            refused: Cell::new(false),
+            fail_at: Cell::new(None),
         }
     }
 
@@ -105,6 +115,25 @@ impl ModelFs {
     /// The steps made since `crash_after` was last set (or since the model was made).
     pub fn steps(&self) -> usize {
         self.steps.get()
+    }
+
+    /// Make step `index` (counted as `steps` counts) fail once with `kind`, changing nothing; every
+    /// other step runs.
+    pub fn fail_once_at(&self, index: usize, kind: io::ErrorKind) {
+        self.steps.set(0);
+        self.fail_at.set(Some((index, kind)));
+    }
+
+    /// Whether the crash budget has refused a step: the process is gone, so nothing else it holds (its
+    /// keychain calls) runs either.
+    pub fn crashed(&self) -> bool {
+        self.refused.get()
+    }
+
+    /// The content of every file written through the port, by relative path, in the order written:
+    /// what a test reads back to see, for example, each record generation's phase.
+    pub fn written(&self) -> Vec<(String, Vec<u8>)> {
+        self.writes.borrow().clone()
     }
 
     pub fn log(&self) -> Vec<Op> {
@@ -275,6 +304,9 @@ impl ModelFs {
                 log: RefCell::new(Vec::new()),
                 crash_after: Cell::new(None),
                 steps: Cell::new(0),
+                refused: Cell::new(false),
+                fail_at: Cell::new(None),
+                writes: RefCell::new(Vec::new()),
             });
         }
         states
@@ -350,7 +382,14 @@ impl ModelFs {
         if let Some(limit) = self.crash_after.get()
             && self.steps.get() >= limit
         {
+            self.refused.set(true);
             return Err(crashed());
+        }
+        if let Some((index, kind)) = self.fail_at.get()
+            && self.steps.get() == index
+        {
+            self.fail_at.set(None);
+            return Err(io::Error::new(kind, "model: injected failure"));
         }
         self.steps.set(self.steps.get() + 1);
         self.log.borrow_mut().push(op);
@@ -470,6 +509,10 @@ impl RestoreFs for ModelFs {
         Ok(Sha256::digest(self.read(path)?).into())
     }
 
+    fn len(&self, path: &Path) -> io::Result<u64> {
+        Ok(self.read(path)?.len() as u64)
+    }
+
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let id = self.create(path)?;
         let rel = self.rel_text(path);
@@ -481,7 +524,8 @@ impl RestoreFs for ModelFs {
             *content = bytes.to_vec();
             *unflushed = true;
         }
-        self.step(Op::FlushFile(rel))?;
+        self.step(Op::FlushFile(rel.clone()))?;
+        self.writes.borrow_mut().push((rel, bytes.to_vec()));
         if let Node::File {
             content,
             durable,

@@ -80,6 +80,19 @@ pub(crate) fn finish_hex(sha: Sha256) -> String {
     sha.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The 32 bytes of a SHA-256 in the form `sha256_hex` writes, or `None` for any other text.
+pub(crate) fn sha256_from_hex(text: &str) -> Option<[u8; 32]> {
+    if !is_sha256_hex(text) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
+}
+
 /// Whether `text` is in the form `sha256_hex` writes: exactly 64 characters of `0-9a-f`.
 pub(crate) fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64

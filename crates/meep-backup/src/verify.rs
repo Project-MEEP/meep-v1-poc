@@ -39,12 +39,9 @@ const STORE_FORMAT_OTHER: &str = "STOREVAL-05";
 /// A warning, not a refusal: members this Meep does not know (N1f; D152, XDL11).
 const STORE_UNKNOWN_MEMBERS: &str = "STOREVAL-06";
 
-/// `data/store.json`, read and checked (WDP-7c N1, DL21).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreData {
-    pub account_id: AccountId,
-    pub format_version: FormatVersion,
-}
+/// `data/store.json`, read and checked (WDP-7c N1, DL21). Its one definition is meep-core's, which the
+/// restore's import port carries to prepare (directive 7c2b Q1).
+pub use meep_core::restore::StoreData;
 
 /// What `check_archive` found wrong with an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]

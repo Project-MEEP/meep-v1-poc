@@ -27,6 +27,9 @@ pub trait RestoreFs {
     /// A file's SHA-256, read in pieces (a store file can be large).
     fn sha256(&self, path: &Path) -> io::Result<[u8; 32]>;
 
+    /// A file's length in bytes. `NotFound` when there is no such file.
+    fn len(&self, path: &Path) -> io::Result<u64>;
+
     /// Create a new file at `path` (never opening an existing one), write `bytes` and flush the
     /// file's content. Its name is durable only once its folder is flushed.
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
@@ -82,6 +85,10 @@ impl RestoreFs for StdFs {
             hasher.update(&buffer[..n]);
         }
         Ok(hasher.finalize().into())
+    }
+
+    fn len(&self, path: &Path) -> io::Result<u64> {
+        fs::metadata(path).map(|m| m.len())
     }
 
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {

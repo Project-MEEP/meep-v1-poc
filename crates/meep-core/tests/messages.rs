@@ -52,7 +52,14 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (7c2b1; D167 B2 to B4, B6, B10); 52 with the leftover restore folder's two texts (7c2b1 item
     // 5; D170 B9, B10); 53 with the leftover action refused while the store is open (D186); 54 with its failed
     // removal (the desk's ruling on #157); 55 with `restore-backup-unreadable` (D170 B3 a).
-    assert_eq!(MessageId::ALL.len(), 55);
+    // 7c2b2: 56 `restore-leftovers` (D170 B5); 57 `restore-path-too-long` (D167 B5); 58
+    // `restore-no-computer-id` (D167 B8); 59 `restore-store-busy` (D170 B6); 60
+    // `restore-no-hard-links` (D167 B9); 61 `restore-backup-changed` (D170 B2); 62 `restore-mismatch`
+    // (D170 B1); 63 `restore-no-space` (D170 B4); 64 `restore-key-not-used` (D167 B12); 65
+    // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
+    // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
+    // (the desk's condition on #159's fix round).
+    assert_eq!(MessageId::ALL.len(), 68);
 }
 
 #[test]
@@ -291,6 +298,77 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     );
 }
 
+/// Directive 7c2b section 9 (7c2b2): the texts a restore's prepare shows, as the owner confirmed them
+/// in the D167 batch (B5, B8, B9, B12, A2) and owner-text batch 2 (D170: B1, B2, B4 to B8). A2 amends
+/// `restore-new-recovery-key` for the safety copy (D161 S2). Exact; do not reword.
+#[test]
+fn the_owner_confirmed_restore_prepare_texts_are_exact() {
+    let c = catalog();
+    let exact = [
+        (
+            "restore-new-recovery-key",
+            "Your data was restored into a new store. Your new recovery key is shown below, once. Keep it somewhere safe. Keep your old recovery key too: it is the only key that opens the safety copy of your earlier data. You can discard it after you remove the safety copy.",
+        ),
+        (
+            "restore-path-too-long",
+            "The folder where your data is kept has a path too long for this restore. Nothing was changed. Move your Meep data to a folder with a shorter path, then try again.",
+        ),
+        (
+            "restore-no-computer-id",
+            "Meep could not read this computer's identity from its keychain, so it did not restore. Nothing was changed. Restart your computer and try again.",
+        ),
+        (
+            "restore-no-hard-links",
+            "The place where your data is kept does not support a step this restore needs, so nothing was changed. Move your Meep data to a folder on this computer's own drive, then try again.",
+        ),
+        (
+            "restore-key-not-used",
+            "The restore was undone, so the new recovery key shown during it was not used. You can discard the key with ID { $key_id }. Your earlier recovery key still opens your data.",
+        ),
+        (
+            "restore-mismatch",
+            "Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed. Please report this: it is a fault in Meep.",
+        ),
+        (
+            "restore-backup-changed",
+            "The backup file changed or was moved after Meep checked it, so Meep did not restore it. Nothing was changed. Make sure the backup file is where you left it, then start the restore again.",
+        ),
+        (
+            "restore-no-space",
+            "There is not enough free space where your data is kept to restore this backup safely, so Meep did not restore it. Nothing was changed. Free up at least { $needed } of space, then try again.",
+        ),
+        (
+            "restore-store-busy",
+            "Meep could not get your data ready for the restore because it is still in use, so it did not restore. Nothing was changed. Close any other Meep window, wait a moment, then try again.",
+        ),
+        (
+            "restore-not-undone",
+            "Meep could not finish undoing the restore it started, so your data can't be opened right now. Your earlier data is still saved and unchanged. Close Meep and open it again: Meep finishes undoing the restore when it starts.",
+        ),
+        (
+            "restore-store-changed",
+            "Your data changed after Meep showed you what this restore would replace, so it did not restore. Nothing was changed. Start the restore again to see what it would replace now.",
+        ),
+        (
+            "recovery-key-confirm",
+            "Type your new recovery key to show you have saved it. Meep finishes the restore only when it matches.",
+        ),
+        (
+            "recovery-key-mismatch-group",
+            "Group { $group } does not match the key shown. Check that group and type it again. Nothing was changed.",
+        ),
+    ];
+    for (id, text) in exact {
+        assert_eq!(c[id], text, "{id}");
+    }
+    assert_eq!(
+        c["restore-leftovers"],
+        format!(
+            "Meep found a folder named {{ $folder }} left by an earlier restore, so it did not start this restore. Nothing was changed. If the folder is empty, close Meep, open it again and choose \"{REMOVE_LEFTOVER_LABEL}\", then try the restore again."
+        )
+    );
+}
+
 /// The owner action's button label (7c2b1 item 5), quoted in `restore-leftover-folder` (D170 B9)
 /// and `restore-leftover-store-open` (D186). One constant, so a rename changes both texts together;
 /// the shell's button has no catalog entry yet (known issue TXT-02).
@@ -301,7 +379,11 @@ const REMOVE_LEFTOVER_LABEL: &str = "Remove the empty leftover restore folder";
 fn the_remove_leftover_label_is_the_same_in_both_texts() {
     let c = catalog();
     let quoted = format!("\"{REMOVE_LEFTOVER_LABEL}\"");
-    for id in ["restore-leftover-folder", "restore-leftover-store-open"] {
+    for id in [
+        "restore-leftover-folder",
+        "restore-leftover-store-open",
+        "restore-leftovers",
+    ] {
         assert_eq!(c[id].matches(&quoted).count(), 1, "{id}: {}", c[id]);
     }
 }

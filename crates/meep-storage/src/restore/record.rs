@@ -139,7 +139,8 @@ pub fn file_name(generation: u64) -> String {
     [RECORD_PREFIX, &generation.to_string()].concat()
 }
 
-fn tmp_name(generation: u64) -> String {
+/// The file name of generation `generation` while it is written (R5: never read as a record).
+pub(crate) fn tmp_name(generation: u64) -> String {
     [RECORD_PREFIX, &generation.to_string(), TMP_SUFFIX].concat()
 }
 
@@ -188,6 +189,15 @@ fn read_failed(e: &io::Error) -> Error {
     }
 }
 
+/// A record gets its name by a hard link (X3), so a volume without hard links fails the first record
+/// write, before the restore's own probe (X10) runs: the same refusal (7c2b2 finding).
+fn link_failed(e: &io::Error) -> Error {
+    if meep_durable::links_unsupported(e) {
+        return Error::RestoreNoHardLinks;
+    }
+    write_failed(e)
+}
+
 fn write_failed(e: &io::Error) -> Error {
     Error::StoreFailed {
         cause: Cause::Io(e.kind()),
@@ -231,7 +241,7 @@ pub fn write_next(fs: &dyn RestoreFs, dir: &Path, record: &RestoreRecord) -> Res
     fs.write_new(&tmp, &bytes).map_err(|e| write_failed(&e))?;
     let moved = fs
         .rename_no_replace(&tmp, &dir.join(file_name(generation)))
-        .map_err(|e| write_failed(&e))?;
+        .map_err(|e| link_failed(&e))?;
     if !moved.flushed {
         // The new name may not survive a power loss, so nothing older may go yet.
         return Err(Error::StoreFailed { cause: Cause::None });

@@ -197,6 +197,9 @@ impl BackupFragment for Named {
     fn validate(&self, _: &Value) -> Vec<Problem> {
         Vec::new()
     }
+    fn unknown_members(&self, _: &Value) -> Vec<Problem> {
+        Vec::new()
+    }
     fn apply(&self, _: &Value, _: &dyn RestoreSink) -> Result<(), Error> {
         Ok(())
     }

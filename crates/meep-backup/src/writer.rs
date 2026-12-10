@@ -320,7 +320,18 @@ fn classify(e: &Error) -> Class {
         | Error::RestoreLeftoverFolder { .. }
         | Error::RestoreLeftoverNotEmpty { .. }
         | Error::RestoreLeftoverStoreOpen { .. }
-        | Error::RestoreLeftoverRemoveFailed { .. } => Class::Failed,
+        | Error::RestoreLeftoverRemoveFailed { .. }
+        | Error::RestoreLeftovers { .. }
+        | Error::RestorePathTooLong
+        | Error::RestoreNoComputerId
+        | Error::RestoreStoreBusy
+        | Error::RestoreStoreChanged
+        | Error::RestoreNoHardLinks
+        | Error::RestoreBackupChanged
+        | Error::RestoreMismatch { .. }
+        | Error::RestoreNoSpace { .. }
+        | Error::RestoreKeyNotConfirmed
+        | Error::RestoreNeedsReplaceEverything => Class::Failed,
     }
 }
 

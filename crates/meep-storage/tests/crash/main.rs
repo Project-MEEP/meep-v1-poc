@@ -11,6 +11,7 @@ mod support;
 mod apply;
 mod backup;
 mod delete;
+mod restore;
 mod save;
 mod unexpected_stop;
 
