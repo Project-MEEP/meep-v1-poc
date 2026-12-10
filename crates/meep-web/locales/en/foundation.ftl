@@ -51,6 +51,17 @@ restore-backup-changed = The backup file changed or was moved after Meep checked
 restore-mismatch = Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed. Please report this: it is a fault in Meep.
 restore-no-space = There is not enough free space where your data is kept to restore this backup safely, so Meep did not restore it. Nothing was changed. Free up at least { $needed } of space, then try again.
 restore-key-not-used = The restore was undone, so the new recovery key shown during it was not used. You can discard the key with ID { $key_id }. Your earlier recovery key still opens your data.
+# 7c2b3: Proposed (7c2b3 batch, desk pending)
+restore-replaced = Meep restored your backup. Your earlier data was kept, unchanged, as a safety copy in the folder { $folder }, and Meep never deletes it. Keep your old recovery key while you keep the safety copy: it is the only key that opens it.
+restore-no-safety-copy = Meep could not confirm that your current data can be kept as a safety copy, so it did not restore. Nothing was changed. Please report this, and keep using your data as it is.
+restore-cannot-tell = A restore was interrupted, and Meep cannot tell on this computer which copy of your data is the current one, so it has not changed anything. Follow the recovery guide, or open Meep on the computer where you started the restore.
+restore-ask-old-key = A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. Type the recovery key you had before the restore to undo it. Nothing has been changed yet.
+restore-ask-new-key = A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Type the new recovery key the restore showed you to finish it. Nothing has been changed yet.
+restore-undone-at-start = A restore was interrupted, so Meep undid it when it started. Your data is as it was before the restore.
+restore-finished-at-start = A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy.
+restore-recovery-failed = A restore was interrupted, and Meep could not finish putting your data in order when it started, so it has not opened it. Your data is still saved in its folder. Close Meep and open it again; if this keeps happening, follow the recovery guide.
+restore-finished-read-only = Meep restored your backup, but could not finish tidying up because there is not enough free space, so your data is open read-only for now. Free up some space, then close Meep and open it again.
+restore-safety-folder-exists = A safety copy from this exact moment already exists, which can happen when your computer's clock changes, so Meep did not start this restore. Nothing was changed. Wait a minute, then try again.
 recovery-key-confirm = Type your new recovery key to show you have saved it. Meep finishes the restore only when it matches.
 recovery-key-mismatch-group = Group { $group } does not match the key shown. Check that group and type it again. Nothing was changed.
 address-invalid-segments = That address must have exactly five parts separated by dots.
