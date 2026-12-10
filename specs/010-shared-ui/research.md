@@ -75,7 +75,7 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 | # | Ruling | Where it lands |
 |---|---|---|
-| Q-B | The owner decided it on 2026-11-22 (spec Q2): the action's own verb, ignoring capitals and the spaces around it. The code follows that. The server checks the word before anything is replaced, for every typed dialog, never the page's script alone | T032, T034, and RESTORE-UI for "Replace everything": one test proves that a request without the right word changes nothing |
+| Q-B | The owner decided it on 2026-11-22 (spec Q2): the action's own verb, ignoring capitals and the spaces around it. The code follows that. The server checks the word before anything is replaced, for every typed dialog, never the page's script alone. **Open for "Replace everything" only:** a later owner answer (D107-A, 2026-12-06) has the owner type "replace everything" for that action. The owner is asked which holds; the rest of this ruling stands | T032, T034, and RESTORE-UI for "Replace everything": one test proves that a request without the right word changes nothing |
 | Q-C | The dialog before a restore says that the current data is replaced and kept as a safety copy. The typed word and the backup offer stay. "Cannot be undone" stays for a permanent delete | FR-018 here and FR-017 in spec 002, corrected in this PR (#222). The new dialog text goes to the desk, then to the owner with the texts batch, and must also be true when the kept copy did not verify (D197) |
 | Q-G, in part | PLAN-08's note about direction marks is out of date and is corrected | With the owner's answer on PLAN-07: both records, and NAMES-07's line that the loss cannot be undone, are in `docs/decisions/`, an owner-card path |
 

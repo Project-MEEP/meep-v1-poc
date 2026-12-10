@@ -56,7 +56,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U5: confirmations
 
-- [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2). A request to the server without the right word changes nothing, for every typed dialog
+- [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2). A request to the server without the right word changes nothing, for every typed dialog. The words for "Replace everything" wait for the owner (Q-B)
 - [ ] T033 [P] [US4] Failing browser tests: focus moves in, stays and returns; Escape and Cancel change nothing (FR-019, FR-021, SC-005)
 - [ ] T034 [US4] `confirm.rs`, the confirmation page and its `<dialog>` form
 - [ ] T035 [US4] "Make a backup first". Until the backup page exists, the gallery stands in, and no feature may ship a typed dialog without the real page
