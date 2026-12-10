@@ -303,9 +303,11 @@ pub enum Error {
     /// A restore into a store that holds data was asked without the typed "Replace everything"
     /// (FR-017, T143, NAMES-07, DL18). Nothing is changed.
     RestoreNeedsReplaceEverything,
-    /// 7c2b3 (M13, D161 S2): the safety copy of the earlier store did not verify before Committed (it
-    /// did not open with its own keys, its checks failed to run, or its files no longer match their
-    /// hashes), so the restore rolled back in the call. Nothing is changed. Text Proposed (7c2b3 batch).
+    /// 7c2b3 (M13 as amended by owner decision D197): Meep could not keep an exact copy of the earlier
+    /// store: a file could not be read to hash it (refused before anything was written), could not be set
+    /// aside, or did not match its recorded hash once it was (rolled back in the call). Nothing is
+    /// changed. Damage in the store never causes it: a copy that does not verify is kept and marked.
+    /// Text Proposed (7c2b3 batch 2).
     RestoreNoSafetyCopy,
     /// 7c2b3 (Y2 to Y4, R4): an interrupted restore's start cannot tell from this computer's keychain
     /// that the restore is this computer's (no computer id, a keychain that cannot be asked, or an
