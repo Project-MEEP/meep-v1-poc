@@ -1,0 +1,46 @@
+name: Plan item
+description: One item of an approved plan, sized to fit one pull request.
+labels: ["plan-item"]
+body:
+  - type: markdown
+    attributes:
+      value: An item is Ready only when every part of the definition of ready below holds. Owner decisions stay on the desk's cards and in the register; quote them here, don't decide them here.
+  - type: input
+    id: plan
+    attributes:
+      label: Plan and item ID
+      description: The approved plan's file and version, and this item's ID.
+    validations:
+      required: true
+  - type: input
+    id: tier
+    attributes:
+      label: Tier
+      description: The capability or risk tier this item belongs to, as the project names it.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Each criterion testable, with the requirement or spec IDs it covers.
+    validations:
+      required: true
+  - type: textarea
+    id: manual
+    attributes:
+      label: Manual cases
+      description: The played or on-screen cases a person runs, or "none" with the reason.
+    validations:
+      required: true
+  - type: checkboxes
+    id: ready
+    attributes:
+      label: Definition of ready
+      options:
+        - label: Requirement or spec IDs and acceptance criteria are written
+        - label: Every owner decision it needs is made and quoted (link the register row)
+        - label: Owner-set values it touches are listed and locked
+        - label: It fits one pull request
+        - label: A "done when" check exists
+        - label: Its dependencies are done or named
