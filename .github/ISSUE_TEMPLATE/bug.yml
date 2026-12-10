@@ -30,7 +30,7 @@ body:
     id: platform
     attributes:
       label: Platform and version
-      description: For example Paper 26.3, NeoForge 26.3, Windows 11, macOS, CI only.
+      description: For example Windows 11, macOS 15, Ubuntu 24.04, CI only.
     validations:
       required: true
   - type: textarea
