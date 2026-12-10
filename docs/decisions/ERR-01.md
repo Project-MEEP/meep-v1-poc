@@ -13,7 +13,7 @@
    - A panic hook writes only a fixed boot-log code plus the crate or module location, never the panic payload or message.
    - Storage code never uses `PoisonError::into_inner`; a poisoned lock in storage is fatal. Clock and failpoint code may keep it, with a one-line comment at each saying why.
 2. **`Display`** for every `Error` variant is its stable diagnostic code (the same string `diagnostic_code()` returns, for example `E-STORE-READ-ONLY`), never prose. A test asserts `to_string() == diagnostic_code()` for every variant.
-3. **Content-free cause.** A `Copy` cause type: `None`, `Io(std::io::ErrorKind)`, `Sqlite(i32 extended result code)`. Variants that wrap a storage or I/O failure carry it. It goes to the diagnostic log only. The underlying error's message text is never stored or logged.
+3. **Content-free cause.** A `Copy` cause type: `None`, `Io(std::io::ErrorKind)`, `Sqlite(i32 extended result code)`, `SqliteAt { step, code }` (the same code, with the closed `OpenStep` of a store's open or create it came from; D191). Variants that wrap a storage or I/O failure carry it. It goes to the diagnostic log only. The underlying error's message text is never stored or logged.
 4. **`DetailRefused.key`** is a typed closed enum (`DetailKey`), not a `String`.
 5. **Messages.** Stale, NotFound, Unreadable and RecordKeyDestroyed have dedicated messages; the other programmer errors share one generic message plus the diagnostic code. The owner reviews the English wording in the PR.
 6. **Web boundary** (recorded now, implemented with meep-web): handlers map `Error` to an HTTP status and a message ID, and never send `Display` or `Debug` text to the browser. Refusals stay 403 `request-refused`.
