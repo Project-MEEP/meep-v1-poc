@@ -93,7 +93,7 @@ Before a keystone or irreversible action, Meep shows an extra confirmation step.
 **Acceptance Scenarios**:
 
 1. **Given** a plain-confirmation action (changing the Legal name's text, making another name Legal, marking the Legal name no longer used, deleting any name), **When** the owner starts it, **Then** a dialog names the action and its effect and offers Confirm and Cancel.
-2. **Given** a typed-confirmation action (Replace everything, permanent delete, restoring over an existing store), **When** the owner starts it, **Then** the dialog states in plain words that the loss cannot be undone, offers "Make a backup first", and keeps Confirm unavailable until the owner types the confirming word.
+2. **Given** a typed-confirmation action (Replace everything, permanent delete, restoring over an existing store), **When** the owner starts it, **Then** the dialog states in plain words what is lost, and that it cannot be undone where that is true (a permanent delete; not a restore, which keeps the earlier data as a safety copy: D160, D197), offers "Make a backup first", and keeps Confirm unavailable until the owner types the confirming word.
 3. **Given** any confirmation, **When** the owner confirms, **Then** the action proceeds and raises a toast and a tray entry (NAMES-07); **When** they cancel or press Escape, **Then** nothing changes.
 4. **Given** an action NAMES-07 lists as not keystone (editing Preferred, Nickname or Also known as entries, adding names, the pronoun opt-in, display settings), **When** the owner does it, **Then** no confirmation appears.
 5. **Given** a confirmation is open, **When** it is used with a keyboard or screen reader, **Then** focus moves into it, stays inside until it closes, returns to where it was, and the typed field is labeled with the word to type.
@@ -165,7 +165,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 **Confirmations (NAMES-07)**
 
 - **FR-017**: Plain-confirmation actions MUST show a dialog that names the action and its effect, with Confirm and Cancel. The actions are: changing the Legal name's text, making a different name Legal, marking the Legal name no longer used, deleting any name (NAMES-07).
-- **FR-018**: Typed-confirmation actions MUST show a dialog that warns, in plain words, that the loss cannot be undone, offers to make a backup first, and enables Confirm only after the owner types the confirming word. The actions are: Replace everything, permanent delete, restoring over an existing store (NAMES-07, spec 002 FR-017).
+- **FR-018**: Typed-confirmation actions MUST show a dialog that says, in plain words, what the action does to the owner's data, offers to make a backup first, and enables Confirm only after the owner types the confirming word. The actions are: Replace everything, permanent delete, restoring over an existing store (NAMES-07, spec 002 FR-017). A permanent delete MUST say that the loss cannot be undone. Replace everything and a restore over an existing store MUST say that the current data is replaced and kept as a safety copy, in words that stay true when that copy could not be checked (D160, D161, D197); they MUST NOT say that it is lost. The server MUST check the typed word before anything is replaced or deleted; a check in the page alone is never enough (VAL-01 item 1). Corrected 2026-12-10 (desk ruling; issue #222).
 - **FR-019**: A confirmation MUST be an extra step, never a refusal: after Confirm the action proceeds, and Cancel or Escape leaves everything unchanged (NAMES-07).
 - **FR-020**: A confirmed keystone action MUST raise a toast and a tray entry (NAMES-07, UI-02, UI-03).
 - **FR-021**: Dialogs MUST trap focus while open, return focus when closed, and be operable by keyboard and screen reader.
@@ -198,6 +198,13 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 - **FR-036**: If a message is missing in the chosen language, the English text MUST show, never a raw message ID. A build check MUST fail if any English ID is missing (LANG-02 item 3, R10).
 - **FR-037**: A test-only pseudo-locale (code `en-XA`; accented characters and about 40 percent longer text) MUST exist, MUST NOT be offered in release builds, and the browser accessibility suite MUST run once under it to catch hard-coded text and broken layout (LANG-02 item 4).
 - **FR-038**: The language choice is stored per owner and logged only as a fixed code (LANG-02 item 5, LOG-01).
+
+**Owner answers of 2026-12-10 (Confirmed)**
+
+- **FR-039** (D206): The header MUST hold a "Close Meep" button on every page. It ends on a page that says Meep is closed and the tab can be closed.
+- **FR-040** (D207, D203): Forms MUST stay off until the page has checked that it is talking to Meep. With JavaScript off they stay off, with a sentence that says why, and the owner can still read the page.
+- **FR-041** (D209): A notice that cannot be stored MUST be shown until Meep closes and MUST say so. Nothing is written outside the encrypted store. This completes FR-012 and FR-016 for a store that cannot be written.
+- **FR-042** (D208): A store that holds only settings and notices MUST NOT need the typed confirmation before a restore. Any record needs it, and so does any history other than the entries that settings and notices make themselves, and a store Meep cannot read (D197). If the history cannot tell them apart, the typed confirmation is needed. It amends the meaning of "empty" in spec 002 FR-017.
 
 ### Key Entities
 
