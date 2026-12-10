@@ -57,8 +57,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-no-hard-links` (D167 B9); 61 `restore-backup-changed` (D170 B2); 62 `restore-mismatch`
     // (D170 B1); 63 `restore-no-space` (D170 B4); 64 `restore-key-not-used` (D167 B12); 65
     // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
-    // `restore-store-changed` (N11; the desk's text for TXT-03, under D186).
-    assert_eq!(MessageId::ALL.len(), 67);
+    // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
+    // (the desk's condition on #159's fix round).
+    assert_eq!(MessageId::ALL.len(), 68);
 }
 
 #[test]
@@ -339,6 +340,10 @@ fn the_owner_confirmed_restore_prepare_texts_are_exact() {
         (
             "restore-store-busy",
             "Meep could not get your data ready for the restore because it is still in use, so it did not restore. Nothing was changed. Close any other Meep window, wait a moment, then try again.",
+        ),
+        (
+            "restore-not-undone",
+            "Meep could not finish undoing the restore it started, so your data can't be opened right now. Your earlier data is still saved and unchanged. Close Meep and open it again: Meep finishes undoing the restore when it starts.",
         ),
         (
             "restore-store-changed",

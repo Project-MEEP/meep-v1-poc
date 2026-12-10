@@ -504,10 +504,28 @@ fn roll_back_in_call(
 
 /// Why a restore did not go ahead (W4, N10): the reason, and the live store opened again through the
 /// normal start path, or `None` when the rollback could not finish and the next start must (the owner
-/// is told to restart Meep).
+/// is told to restart Meep: `message`, `restore-not-undone`).
 pub struct RestoreRefusal {
     pub reason: Error,
     pub reopened: Option<Result<OpenStore, Refusal>>,
+}
+
+impl RestoreRefusal {
+    /// The owner message for this refusal. When the store was not opened again, because the
+    /// restore's own undo could not finish (N10), that is what the owner is told
+    /// (`restore-not-undone`), never the reason's "nothing was changed, try again" (the desk's
+    /// condition on #159). When the store was opened again but its start refused, that start's own
+    /// message; otherwise the reason's.
+    pub fn message(&self) -> Option<OwnerMessage> {
+        match &self.reopened {
+            None => Some(OwnerMessage {
+                id: MessageId::RestoreNotUndone,
+                args: Vec::new(),
+            }),
+            Some(Err(refusal)) => Some(refusal.message()),
+            Some(Ok(_)) => self.reason.message(),
+        }
+    }
 }
 
 impl fmt::Debug for RestoreRefusal {
@@ -699,8 +717,30 @@ impl Drop for Prepared<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_NAMES, MAX_PATH_UNITS, path_fits};
+    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, path_fits};
+    use meep_core::errors::Error;
+    use meep_core::messages::MessageId;
     use std::path::PathBuf;
+
+    /// The desk's condition on #159 (D185, D188; break NU1): a refusal whose own undo could not finish
+    /// leaves the store unopened, so the owner is told so by name, never shown the reason's "nothing
+    /// was changed, try again" while the data cannot be opened.
+    #[test]
+    fn a_refusal_that_could_not_reopen_says_so() {
+        for reason in [
+            Error::RestoreNoSpace { needed: 1 },
+            Error::RestoreInconsistent,
+            Error::RestoreStoreChanged,
+        ] {
+            let refusal = RestoreRefusal {
+                reason: reason.clone(),
+                reopened: None,
+            };
+            let message = refusal.message().expect("a message");
+            assert_eq!(message.id, MessageId::RestoreNotUndone, "{reason:?}");
+            assert!(message.args.is_empty());
+        }
+    }
 
     /// N17 (break: the limit not checked): a store folder whose path leaves room for the longest name
     /// fits; one unit longer does not.

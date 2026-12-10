@@ -48,6 +48,8 @@ pub struct LogKeys {
     pub hide_computer_id: Cell<bool>,
     /// `delete` fails.
     pub refuse_delete: Cell<bool>,
+    /// `delete` of these ids fails; the others succeed.
+    pub refuse_delete_of: RefCell<std::collections::BTreeSet<StoreId>>,
 }
 
 impl LogKeys {
@@ -57,6 +59,7 @@ impl LogKeys {
             calls: RefCell::new(Vec::new()),
             hide_computer_id: Cell::new(false),
             refuse_delete: Cell::new(false),
+            refuse_delete_of: RefCell::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -87,7 +90,7 @@ impl KeyStore for LogKeys {
 
     fn delete(&self, store_id: &StoreId) -> Result<(), Error> {
         self.log("delete", store_id);
-        if self.refuse_delete.get() {
+        if self.refuse_delete.get() || self.refuse_delete_of.borrow().contains(store_id) {
             return Err(Error::StoreOpenFailed { cause: Cause::None });
         }
         self.inner.delete(store_id)

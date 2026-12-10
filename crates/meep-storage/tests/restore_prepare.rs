@@ -26,7 +26,7 @@ use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::Provenance;
 use meep_core::restore::{PreviewPin, ReplaceConfirmation};
-use meep_storage::keychain::ComputerId;
+use meep_storage::keychain::{ComputerId, KeyStore, KeychainKey};
 use meep_storage::records::Records;
 use meep_storage::restore::fs::{Moved, RestoreFs, StdFs};
 use meep_storage::restore::prepare::restore_prepare_with;
@@ -485,6 +485,59 @@ fn another_computers_done_record_refuses_and_is_left_untouched() {
             .any(|c| c.starts_with("set") || c.starts_with("delete")),
         "{calls:?}"
     );
+}
+
+/// Codex on #159, test 3 (break T3: a refusal after a partial cleanup not undone): with an earlier
+/// restore's Done record whose keychain work only partly succeeds, a restore that is then refused (the
+/// data changed after the preview) leaves the rewritten Done record with what is still pending, and
+/// the live store opened again, never closed.
+#[test]
+fn a_refusal_after_a_partial_cleanup_reopens_the_store() {
+    let _serial = serial();
+    let (kit, records, bytes) = kit_with_backup();
+    let mut pin = kit::pin(&records, &bytes);
+    pin.head_seq = pin.head_seq.map(|seq| seq + 1);
+    let live = kit::all(&records);
+    let (gone, stays) = (StoreId::new(), StoreId::new());
+    for id in [gone, stays] {
+        kit.keys
+            .set(&id, &KeychainKey::from_bytes([0x5a; 32]))
+            .unwrap();
+    }
+    let done = RestoreRecord {
+        generation: 1,
+        phase: Phase::Done,
+        old_store_id: StoreId::new(),
+        new_store_id: kit.store_id(),
+        old_files: Hashes {
+            db: [0x01; 32],
+            keys: [0x02; 32],
+        },
+        staged_files: Some(Hashes {
+            db: [0x03; 32],
+            keys: [0x04; 32],
+        }),
+        computer_id: kit.keys.computer_id().unwrap().expect("this computer's id"),
+        adopted_by_recovery_key: false,
+        keychain_pending: vec![gone, stays],
+        safety: None,
+    };
+    std::fs::write(kit.dir.join(file_name(1)), record::encode(&done).unwrap()).unwrap();
+    kit.keys.refuse_delete_of.borrow_mut().insert(stays);
+    let result = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(bytes),
+        &pin,
+        kit::replace(),
+        &Plenty,
+    );
+    assert_eq!(refused(&kit, result, &live), Error::RestoreStoreChanged);
+    let ids = kit.keys.store_ids();
+    assert!(!ids.contains(&gone), "the delete that worked is kept done");
+    assert!(ids.contains(&stays), "the refused delete is still pending");
+    let names = kit.restore_names();
+    assert_eq!(names, vec![file_name(2)], "{names:?}");
 }
 
 /// V6, R3 (break P4: the log not checked after the close): a reader holding the live store's log open

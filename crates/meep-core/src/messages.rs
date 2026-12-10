@@ -67,6 +67,7 @@ messages! {
     RestoreNoComputerId => "restore-no-computer-id",
     RestoreStoreBusy => "restore-store-busy",
     RestoreStoreChanged => "restore-store-changed",
+    RestoreNotUndone => "restore-not-undone",
     RestoreNoHardLinks => "restore-no-hard-links",
     RestoreBackupChanged => "restore-backup-changed",
     RestoreMismatch => "restore-mismatch",
