@@ -25,7 +25,7 @@ use meep_core::fragment::BackupFragment;
 use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::Provenance;
-use meep_core::restore::{PreviewPin, ReplaceConfirmation};
+use meep_core::restore::{LiveHead, PreviewPin, ReplaceConfirmation};
 use meep_storage::keychain::{ComputerId, KeyStore, KeychainKey};
 use meep_storage::records::Records;
 use meep_storage::restore::fs::{Moved, RestoreFs, StdFs};
@@ -105,10 +105,14 @@ fn refused(
     refusal.reason
 }
 
-/// What every refused or rolled-back prepare must leave: the store folder as `before`, and the keychain
-/// holding only the live store's entry.
+/// What every refused or rolled-back prepare must leave: the store folder as `before` but for
+/// `restored-keys/` (D198), and the keychain holding only the live store's entry.
 fn nothing_left(kit: &Kit, before: &std::collections::BTreeMap<String, [u8; 32]>) {
-    assert_eq!(&kit.listing(), before, "the store folder is as it was");
+    assert_eq!(
+        &kit.listing_but_restored_keys(),
+        before,
+        "the store folder is as it was"
+    );
     assert!(kit.restore_names().is_empty(), "{:?}", kit.restore_names());
     assert_eq!(kit.keys.store_ids(), vec![kit.store_id()]);
 }
@@ -143,6 +147,7 @@ fn a_store_with_data_needs_replace_everything_typed() {
             Error::RestoreNeedsReplaceEverything
         );
         nothing_left(&kit, &before);
+        assert_eq!(kit.listing(), before, "refused before anything is made");
         records = kit.records();
     }
     let prepared = prepare(
@@ -431,6 +436,7 @@ fn no_computer_id_refuses_before_anything_is_written() {
         "{calls:?}"
     );
     nothing_left(&kit, &before);
+    assert_eq!(kit.listing(), before, "refused before anything is made");
 }
 
 /// D188, D3 (break DN1: another computer's Done record not refused): a Done record left by another
@@ -450,10 +456,12 @@ fn another_computers_done_record_refuses_and_is_left_untouched() {
         old_files: Hashes {
             db: [0x01; 32],
             keys: [0x02; 32],
+            log: None,
         },
         staged_files: Some(Hashes {
             db: [0x03; 32],
             keys: [0x04; 32],
+            log: None,
         }),
         computer_id: ComputerId::from_bytes([0x22; 16]),
         adopted_by_recovery_key: false,
@@ -496,7 +504,10 @@ fn a_refusal_after_a_partial_cleanup_reopens_the_store() {
     let _serial = serial();
     let (kit, records, bytes) = kit_with_backup();
     let mut pin = kit::pin(&records, &bytes);
-    pin.head_seq = pin.head_seq.map(|seq| seq + 1);
+    let LiveHead::At(Some(seq)) = pin.head_seq else {
+        panic!("a sound store has a head: {pin:?}");
+    };
+    pin.head_seq = LiveHead::At(Some(seq + 1));
     let live = kit::all(&records);
     let (gone, stays) = (StoreId::new(), StoreId::new());
     for id in [gone, stays] {
@@ -512,10 +523,12 @@ fn a_refusal_after_a_partial_cleanup_reopens_the_store() {
         old_files: Hashes {
             db: [0x01; 32],
             keys: [0x02; 32],
+            log: None,
         },
         staged_files: Some(Hashes {
             db: [0x03; 32],
             keys: [0x04; 32],
+            log: None,
         }),
         computer_id: kit.keys.computer_id().unwrap().expect("this computer's id"),
         adopted_by_recovery_key: false,

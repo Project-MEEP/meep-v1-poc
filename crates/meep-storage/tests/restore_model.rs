@@ -5,7 +5,8 @@
 //! V10), the import, and the safety copy's verify (SQLite's, proven on real files by
 //! `restore_safety.rs`). Each store's `store.keys` is a real slot file (`support::recovery_kit`).
 //!
-//! Three flows: a full restore (prepare, then commit), a prepare cancelled after Staged, and a prepare
+//! Four flows: a full restore (prepare, then commit), the same over a damaged live store with a log still
+//! pending (owner decision D197), a prepare cancelled after Staged, and a prepare
 //! refused by R7's comparison. For every flow, a crash after every step; every disk and keychain a power
 //! loss may then leave (V10 strict: a finished keychain call is as losable as one in flight); a start on
 //! each; and, for every state whose start acts, a second crash after every step of that recovery, every
@@ -17,12 +18,16 @@
 //! - M3: one store in the store folder, no restore folder holding store files;
 //! - M4: every start in this computer's keychain opens (no refusal without a named remedy);
 //! - M5: after recovery, a new restore's prepare reaches Staged;
-//! - M6b: after a start with no crash, no keychain entry but the kept stores';
+//! - M6b: after a start with no crash, no keychain entry a restore made or replaced but the kept stores';
+//!   another Meep folder's entry, there from the start, is never deleted (D198), and both store ids are in
+//!   `restored-keys/` whenever the new entry exists;
 //! - M7: a decoy beside the store (`store.db.bak`) is never touched;
-//! - M8: after a rollback the old files are byte-identical;
+//! - M8: after a rollback the old files are byte-identical, a damaged store's log included;
 //! - M10: another computer's start refuses and changes nothing, files or keychain;
 //! - M12: a second start changes nothing;
-//! - M13: when the new store is live, the safety copy holds the old files, byte-identical;
+//! - M13: when the new store is live, the safety copy holds the old files, byte-identical, the log
+//!   included, and a copy that did not verify has its mark; at no crash point does an old log stand beside
+//!   the new store;
 //! - M14: an earlier safety copy is never touched;
 //! - M15: the verify finds only the store's two files in `restore.old/` and changes nothing.
 //!
@@ -44,7 +49,8 @@ use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{FormatVersion, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::restore::{
-    Imported, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation, RestoreImport, StoreData,
+    Imported, LiveHead, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation, RestoreImport,
+    StoreData,
 };
 use meep_storage::keychain::KeyStore;
 use meep_storage::restore::at_start::{Proceed, at_start};
@@ -60,7 +66,7 @@ use model_fs::ModelFs;
 use model_keys::ModelKeys;
 use recovery_kit::{Made, made, root};
 use restore_kit::{OTHER, THIS};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -74,13 +80,17 @@ const EARLIER: &str = "safety/20200101T000000Z";
 const DECOY: &str = "store.db.bak";
 const DECOY_BYTES: &[u8] = b"synthetic decoy beside the store";
 const NEW_DB: &[u8] = b"synthetic new store.db";
+/// A damaged live store's pending write-ahead log (D197).
+const OLD_LOG: &[u8] = b"synthetic old store.db-wal";
 
 /// The stores of every run: the live (old) one, an earlier safety copy, and the template of the new
-/// store's slot file, whose store id each run's prepare chooses.
+/// store's slot file, whose store id each run's prepare chooses; and the store id of another Meep folder
+/// on this computer, whose entry is in the same keychain (D198).
 struct Fixture {
     old: Made,
     earlier: Made,
     template: Made,
+    elsewhere: StoreId,
 }
 
 fn fixture() -> &'static Fixture {
@@ -89,6 +99,7 @@ fn fixture() -> &'static Fixture {
         old: made(b"synthetic old store.db"),
         earlier: made(b"synthetic earlier copy store.db"),
         template: made(NEW_DB),
+        elsewhere: StoreId::new(),
     })
 }
 
@@ -111,14 +122,19 @@ fn io_failed(e: &io::Error) -> Error {
 struct ModelStore<'a> {
     fs: &'a ModelFs,
     mismatch: bool,
+    /// The live store failed its start-up check, and its snapshot cannot be taken (D197).
+    damaged: bool,
 }
 
 impl PrepareStore for ModelStore<'_> {
     fn live_is_empty(&self) -> Result<bool, Error> {
         Ok(false)
     }
-    fn live_head_seq(&self) -> Result<Option<u64>, Error> {
-        Ok(Some(7))
+    fn live_head(&self, _: Option<u64>) -> Result<LiveHead, Error> {
+        Ok(head(self.damaged))
+    }
+    fn live_failed_check(&self) -> bool {
+        self.damaged
     }
     fn live_store_id(&self) -> Result<StoreId, Error> {
         Ok(fixture().old.id)
@@ -202,40 +218,49 @@ impl FreeSpace for Room {
 struct ModelVerify<'a>(&'a ModelFs);
 
 impl SafetyVerify for ModelVerify<'_> {
-    fn verify(&self, folder: &Path, old: &StoreId, keys: &dyn KeyStore) -> Result<(), Error> {
+    fn verify(&self, folder: &Path, old: &StoreId, keys: &dyn KeyStore) -> bool {
         let steps = self.0.steps();
-        let names = self.0.list(folder).map_err(|e| io_failed(&e))?;
         assert_eq!(
-            names,
-            vec!["store.db".to_string(), "store.keys".to_string()],
+            self.0.list(folder).ok(),
+            Some(vec!["store.db".to_string(), "store.keys".to_string()]),
             "M15: only the store's two files in the copy"
         );
-        let opens = keys.get(old)?.is_some()
+        let opens = keys.get(old).is_ok_and(|key| key.is_some())
             && self.0.read(&folder.join("store.db")).ok() == Some(fixture().old.db.clone());
         assert_eq!(self.0.steps(), steps, "M15: the verify writes nothing");
-        if opens {
-            Ok(())
-        } else {
-            Err(Error::RestoreNoSafetyCopy)
-        }
+        opens
     }
 }
 
-fn pin() -> PreviewPin {
+/// The live store's head, as the preview and prepare read it.
+fn head(damaged: bool) -> LiveHead {
+    if damaged {
+        LiveHead::Unreadable
+    } else {
+        LiveHead::At(Some(7))
+    }
+}
+
+fn pin(damaged: bool) -> PreviewPin {
     PreviewPin {
         archive_sha256: [0x5e; 32],
-        head_seq: Some(7),
+        head_seq: head(damaged),
+        compared_at: Some(5),
         account_id: AccountId::new(),
         known_data_bytes: 4096,
     }
 }
 
-/// The store folder before the restore: the live store, an earlier safety copy, and a decoy.
-fn start_folder() -> ModelFs {
+/// The store folder before the restore: the live store, with its pending log when it is `damaged`, an
+/// earlier safety copy, and a decoy.
+fn start_folder(damaged: bool) -> ModelFs {
     let f = fixture();
     let fs = ModelFs::new(root());
     fs.put("store.db", &f.old.db);
     fs.put("store.keys", &f.old.keys);
+    if damaged {
+        fs.put("store.db-wal", OLD_LOG);
+    }
     fs.put(DECOY, DECOY_BYTES);
     fs.put_dir("safety");
     fs.put_dir(EARLIER);
@@ -244,16 +269,32 @@ fn start_folder() -> ModelFs {
     fs
 }
 
-/// The keychain before the restore: the live store's entry and the earlier copy's.
+/// The keychain before the restore: the live store's entry, the earlier copy's, and another folder's.
 fn start_entries() -> Vec<StoreId> {
-    vec![fixture().old.id, fixture().earlier.id]
+    let f = fixture();
+    vec![f.old.id, f.earlier.id, f.elsewhere]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Full,
+    /// A full restore over a damaged live store with a pending log (D197).
+    FullOverDamaged,
     Cancel,
     Refused,
+}
+
+impl Flow {
+    const ALL: [Flow; 4] = [
+        Flow::Full,
+        Flow::FullOverDamaged,
+        Flow::Cancel,
+        Flow::Refused,
+    ];
+
+    fn damaged(self) -> bool {
+        self == Flow::FullOverDamaged
+    }
 }
 
 /// Run `flow` over `fs` and `keys` until it ends or the model crashes.
@@ -266,15 +307,16 @@ fn run(flow: Flow, fs: &ModelFs, keys: &ModelKeys<'_>) {
     let mut store = ModelStore {
         fs,
         mismatch: flow == Flow::Refused,
+        damaged: flow.damaged(),
     };
-    let pin = pin();
+    let pin = pin(flow.damaged());
     let mut import = ModelImport(pin);
     let confirm = ReplaceConfirmation::Typed(REPLACE_EVERYTHING.to_string());
     let Ok(staged) = prepare_staged(&ports, &mut store, &mut import, root(), &pin, &confirm) else {
         return;
     };
     match flow {
-        Flow::Full => {
+        Flow::Full | Flow::FullOverDamaged => {
             let verify = ModelVerify(fs);
             let ports = CommitPorts {
                 fs,
@@ -300,7 +342,7 @@ enum Expect {
 
 /// M1: what the durable record says the outcome must be.
 fn expect(flow: Flow, fs: &ModelFs) -> Expect {
-    if flow != Flow::Full {
+    if matches!(flow, Flow::Cancel | Flow::Refused) {
         return Expect::Old;
     }
     match read_highest(fs, root()).unwrap() {
@@ -317,9 +359,63 @@ fn copy_path(name: &str) -> String {
     ["safety/", STAMP, "/", name].concat()
 }
 
+/// M13 and D198, on every disk a crash may leave, before any start: an old log never stands beside the new
+/// store, and both stores are in `restored-keys/` whenever an entry the restore made exists.
+fn holds_at_every_crash_point(fs: &ModelFs, entries: &BTreeSet<StoreId>, case: &str) {
+    let tree = fs.tree();
+    if tree.get("store.db").map(Vec::as_slice) == Some(NEW_DB) {
+        assert!(
+            !tree.contains_key("store.db-wal"),
+            "M13: {case}: an old log beside the new store"
+        );
+    }
+    let listed = |id: &StoreId| tree.contains_key(&["restored-keys/", &id.to_string()].concat());
+    let before = start_entries();
+    for id in entries.iter().filter(|id| !before.contains(id)) {
+        assert!(listed(id), "D198: {case}: an entry made before its id");
+        assert!(listed(&fixture().old.id), "D198: {case}: the old id");
+    }
+}
+
+/// The log of a damaged live store, where it belongs and nowhere else: beside the old store after a
+/// rollback, in the safety copy after a roll forward (M8, M13, D197), with the copy's mark.
+fn log_is_with_its_store(
+    tree: &BTreeMap<String, Vec<u8>>,
+    is_new: bool,
+    damaged: bool,
+    case: &str,
+) {
+    let log = damaged.then_some(OLD_LOG);
+    let at = |name: &str| tree.get(name).map(Vec::as_slice);
+    let mark = at(&copy_path("did-not-verify"));
+    if is_new {
+        assert_eq!(
+            at("store.db-wal"),
+            None,
+            "M13: {case}: beside the new store"
+        );
+        assert_eq!(at(&copy_path("store.db-wal")), log, "M13: {case}");
+        assert_eq!(mark.is_some(), damaged, "M13: {case}: the mark");
+        assert!(
+            mark.is_none_or(<[u8]>::is_empty),
+            "{case}: the mark is empty"
+        );
+    } else {
+        assert_eq!(at("store.db-wal"), log, "M8: {case}");
+        assert_eq!(mark, None, "M8: {case}: a mark made by a rollback");
+    }
+    assert_eq!(at("restore.old/store.db-wal"), None, "M3: {case}");
+}
+
 /// M1, M2, M3, M6a, M7, M8, M13, M14 on a settled folder; `entries` is the keychain after the start.
 /// Whether the new store is live.
-fn settled(fs: &ModelFs, entries: &BTreeSet<StoreId>, expect: Expect, case: &str) -> bool {
+fn settled(
+    fs: &ModelFs,
+    entries: &BTreeSet<StoreId>,
+    expect: Expect,
+    damaged: bool,
+    case: &str,
+) -> bool {
     let f = fixture();
     let tree = fs.tree();
     assert_eq!(
@@ -376,6 +472,11 @@ fn settled(fs: &ModelFs, entries: &BTreeSet<StoreId>, expect: Expect, case: &str
             "M8: {case}: a copy made by a rollback"
         );
     }
+    log_is_with_its_store(&tree, is_new, damaged, case);
+    assert!(
+        entries.contains(&f.elsewhere),
+        "D198: {case}: another folder's entry is gone"
+    );
     assert!(
         entries.contains(&f.old.id),
         "M2, M6a: {case}: the old store's entry is gone"
@@ -420,6 +521,7 @@ fn final_start(
     fs: &ModelFs,
     entries: &BTreeSet<StoreId>,
     expect: Expect,
+    damaged: bool,
     liveness: bool,
     case: &str,
 ) {
@@ -431,18 +533,23 @@ fn final_start(
         matches!(
             first,
             Ok(Proceed::Normally
-                | Proceed::RolledBack
-                | Proceed::RolledForward
+                | Proceed::RolledBack { .. }
+                | Proceed::RolledForward { .. }
                 | Proceed::BesideRecord)
         ),
         "M4: {case}: {first:?}"
     );
+    // D197: the owner is told whether the copy verified; a damaged store with a log never does.
+    if let Ok(Proceed::RolledForward { copy, .. }) = &first {
+        assert_eq!(copy.verified, !damaged, "M13: {case}");
+        assert_eq!(copy.folder, ["safety/", STAMP].concat(), "{case}");
+    }
     let after = keys.entries();
-    let is_new = settled(fs, &after, expect, case);
-    // M6b: a start with no crash leaves no entry but the kept stores'.
+    let is_new = settled(fs, &after, expect, damaged, case);
+    // M6b: a start with no crash leaves no entry but the kept stores', and another folder's.
     if read_highest(fs, root()).unwrap() == RecordRead::None {
         let live = if is_new { new_id(fs) } else { f.old.id };
-        let kept: BTreeSet<StoreId> = [live, f.old.id, f.earlier.id].into_iter().collect();
+        let kept = BTreeSet::from([live, f.old.id, f.earlier.id, f.elsewhere]);
         assert!(after.is_subset(&kept), "M6b: {case}: {after:?}");
     }
     // M12.
@@ -466,11 +573,13 @@ fn final_start(
             keys: &keys,
             space: &Room,
         };
+        let damaged = damaged && !is_new;
         let mut store = ModelStore {
             fs: &again,
             mismatch: false,
+            damaged,
         };
-        let pin = pin();
+        let pin = pin(damaged);
         let staged = prepare_staged(
             &ports,
             &mut store,
@@ -496,7 +605,7 @@ fn new_id(fs: &ModelFs) -> StoreId {
 
 /// Steps a run of `flow` makes with no crash.
 fn steps(flow: Flow) -> usize {
-    let fs = start_folder();
+    let fs = start_folder(flow.damaged());
     let keys = ModelKeys::new(Some(&fs), Some(THIS), &start_entries());
     run(flow, &fs, &keys);
     fs.steps()
@@ -504,7 +613,13 @@ fn steps(flow: Flow) -> usize {
 
 /// A second crash inside the recovery of `state` (the keychain holding `entries`): after every step of
 /// that start, every state it may leave, then the final start.
-fn second_crash(state: &ModelFs, entries: &[StoreId], expect: Expect, case: &str) -> usize {
+fn second_crash(
+    state: &ModelFs,
+    entries: &[StoreId],
+    expect: Expect,
+    damaged: bool,
+    case: &str,
+) -> usize {
     let probe = state.clone();
     let keys = ModelKeys::new(Some(&probe), Some(THIS), entries);
     let _ = at_start(&probe, root(), &keys);
@@ -521,13 +636,9 @@ fn second_crash(state: &ModelFs, entries: &[StoreId], expect: Expect, case: &str
                     Expect::Either => expect_after(&again),
                     other => other,
                 };
-                final_start(
-                    &again,
-                    &left,
-                    expect,
-                    false,
-                    &[case, " / second crash after ", &n.to_string()].concat(),
-                );
+                let case = [case, " / second crash after ", &n.to_string()].concat();
+                holds_at_every_crash_point(&again, &left, &case);
+                final_start(&again, &left, expect, damaged, false, &case);
                 checked += 1;
             }
         }
@@ -540,18 +651,20 @@ fn expect_after(fs: &ModelFs) -> Expect {
     expect(Flow::Full, fs)
 }
 
-/// T095, DL19, DL23, DL31, DL34; M1 to M15 (breaks MC1 to MC10 as amended, M14): every crash point of
-/// a full restore, a cancelled one and a refused one, every state a power loss may leave, a second
-/// crash inside each recovery, and the final start.
+/// T095, DL19, DL23, DL31, DL34; M1 to M15 (breaks MC1 to MC16, M14): every crash point of a full
+/// restore, of one over a damaged live store with a pending log (D197), a cancelled one and a refused one,
+/// every state a power loss may leave, a second crash inside each recovery, and the final start, with
+/// another Meep folder's entry in the keychain throughout (D198).
 #[test]
 fn model_check_full_restore_cancel_and_refused_prepare() {
     let started = Instant::now();
     let mut runs = 0usize;
-    for flow in [Flow::Full, Flow::Cancel, Flow::Refused] {
+    for flow in Flow::ALL {
+        let damaged = flow.damaged();
         let total = steps(flow);
         assert!(total > 20, "{flow:?}: {total} steps");
         for n in 0..=total {
-            let fs = start_folder();
+            let fs = start_folder(damaged);
             let keys = ModelKeys::new(Some(&fs), Some(THIS), &start_entries());
             fs.crash_after(n);
             run(flow, &fs, &keys);
@@ -560,13 +673,14 @@ fn model_check_full_restore_cancel_and_refused_prepare() {
                     let list: Vec<StoreId> = entries.iter().copied().collect();
                     let case = [&format!("{flow:?}"), " crash after ", &n.to_string()].concat();
                     let expect = expect(flow, &state);
+                    holds_at_every_crash_point(&state, &entries, &case);
                     refused_elsewhere(&state, &list, &case);
                     let acts =
                         matches!(read_highest(&state, root()).unwrap(), RecordRead::Valid(_));
                     if acts {
-                        runs += second_crash(&state, &list, expect, &case);
+                        runs += second_crash(&state, &list, expect, damaged, &case);
                     }
-                    final_start(&state.clone(), &entries, expect, true, &case);
+                    final_start(&state.clone(), &entries, expect, damaged, true, &case);
                     runs += 1;
                 }
             }
@@ -583,7 +697,7 @@ fn model_check_full_restore_cancel_and_refused_prepare() {
 #[test]
 fn a_done_record_naming_a_kept_store_never_deletes_its_entry() {
     let f = fixture();
-    let fs = start_folder();
+    let fs = start_folder(false);
     let gone = StoreId::new();
     let mut done = recovery_kit::record(3, Phase::Done, THIS, &f.old, &f.template);
     done.old_store_id = StoreId::new();

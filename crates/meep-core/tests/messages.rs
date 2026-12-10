@@ -59,8 +59,10 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
     // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
     // (the desk's condition on #159's fix round). 7c2b3, ten Proposed texts (7c2b3 batch, desk
-    // pending): 69 to 78, `restore-replaced` to `restore-safety-folder-exists`.
-    assert_eq!(MessageId::ALL.len(), 78);
+    // pending): 69 to 78, `restore-replaced` to `restore-safety-folder-exists`. D197 (7c2b3 batch 2,
+    // desk pending): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
+    // `restore-live-unreadable`.
+    assert_eq!(MessageId::ALL.len(), 81);
 }
 
 #[test]
@@ -390,32 +392,32 @@ fn the_remove_leftover_label_is_the_same_in_both_texts() {
 }
 
 /// 7c2b3 (directive 7c2b sections 4 and 9; addendum 7c2b3 section 4): the texts commit, the safety copy,
-/// Done and start recovery show. None is Confirmed: each is Proposed for the 7c2b3 batch (desk pending),
-/// in the coordinator's wording, and pinned word for word here, so the owner's answer replaces each in
-/// one place.
+/// Done and start recovery show, with the three D197 adds for damaged live data. None is Confirmed: each
+/// is Proposed (7c2b3 batch 2, desk pending), in the wording of addendum 2 section C, and pinned word for
+/// word here, so the owner's answer replaces each in one place.
 #[test]
 fn the_proposed_7c2b3_restore_texts_are_exact() {
     let c = catalog();
     let exact = [
         (
             "restore-replaced",
-            "Meep restored your backup. Your earlier data was kept, unchanged, as a safety copy in the folder { $folder }, and Meep never deletes it. Keep your old recovery key while you keep the safety copy: it is the only key that opens it.",
+            "Meep restored your backup. Your earlier data was kept, unchanged, as a safety copy in the folder { $folder }, and Meep never deletes it. Keep your old recovery key for as long as you keep that copy: you may need it to open the copy.",
         ),
         (
             "restore-no-safety-copy",
-            "Meep could not confirm that your current data can be kept as a safety copy, so it did not restore. Nothing was changed. Please report this, and keep using your data as it is.",
+            "Meep could not keep an exact copy of your current data, so it did not restore. Nothing was changed. Check that the drive that holds your data is connected and working, then try again.",
         ),
         (
             "restore-cannot-tell",
-            "A restore was interrupted, and Meep cannot tell on this computer which copy of your data is the current one, so it has not changed anything. Follow the recovery guide, or open Meep on the computer where you started the restore.",
+            "A restore was interrupted, and Meep needs a recovery key to go on, so it has not changed anything. If you started the restore on another computer, open Meep there. Otherwise, find your recovery key, then open Meep again.",
         ),
         (
             "restore-ask-old-key",
-            "A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. Type the recovery key you had before the restore to undo it. Nothing has been changed yet.",
+            "A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. That data is still saved. Type the recovery key you had before the restore to undo it.",
         ),
         (
             "restore-ask-new-key",
-            "A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Type the new recovery key the restore showed you to finish it. Nothing has been changed yet.",
+            "A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Your data is still saved. Type the new recovery key the restore showed you to finish it.",
         ),
         (
             "restore-undone-at-start",
@@ -427,7 +429,7 @@ fn the_proposed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-recovery-failed",
-            "A restore was interrupted, and Meep could not finish putting your data in order when it started, so it has not opened it. Your data is still saved in its folder. Close Meep and open it again; if this keeps happening, follow the recovery guide.",
+            "A restore was interrupted, and Meep could not finish putting your data in order when it started, so it has not opened it. Your data is still saved in its folder. Close Meep and open it again. If this keeps happening, do not move or delete anything in that folder.",
         ),
         (
             "restore-finished-read-only",
@@ -436,6 +438,18 @@ fn the_proposed_7c2b3_restore_texts_are_exact() {
         (
             "restore-safety-folder-exists",
             "A safety copy from this exact moment already exists, which can happen when your computer's clock changes, so Meep did not start this restore. Nothing was changed. Wait a minute, then try again.",
+        ),
+        (
+            "restore-replaced-unverified",
+            "Meep restored your backup. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.",
+        ),
+        (
+            "restore-finished-at-start-unverified",
+            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }.",
+        ),
+        (
+            "restore-live-unreadable",
+            "Some of your current data could not be read, so Meep cannot say how much this restore would change. Before it restores, Meep keeps your current data exactly as it is now.",
         ),
     ];
     for (id, text) in exact {

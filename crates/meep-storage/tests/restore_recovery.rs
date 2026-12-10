@@ -15,9 +15,10 @@ mod recovery_kit;
 mod restore_kit;
 
 use meep_core::errors::{Cause, Error, RestoreKeyFor};
+use meep_core::ids::StoreId;
 use meep_core::messages::MessageId;
-use meep_storage::restore::at_start::{Proceed, at_start_with};
-use meep_storage::restore::record::{Phase, RecordRead, read_highest};
+use meep_storage::restore::at_start::{KeptCopy, Proceed, at_start_with};
+use meep_storage::restore::record::{Phase, RecordRead, encode, file_name, read_highest};
 use meep_storage::startup::Recovery;
 use model_fs::ModelFs;
 use model_keys::ModelKeys;
@@ -30,6 +31,24 @@ fn stores() -> (Made, Made) {
         made(b"synthetic old store.db"),
         made(b"synthetic new store.db"),
     )
+}
+
+/// A rollback that left nothing of the restore.
+fn rolled_back() -> Proceed {
+    Proceed::RolledBack {
+        beside_record: false,
+    }
+}
+
+/// A roll forward that left nothing but the kit's safety copy, verified.
+fn rolled_forward() -> Proceed {
+    Proceed::RolledForward {
+        copy: KeptCopy {
+            folder: ["safety/", STAMP].concat(),
+            verified: true,
+        },
+        beside_record: false,
+    }
 }
 
 /// What the start left of the store folder: its two files.
@@ -101,11 +120,11 @@ fn no_id_takes_the_key_path_and_the_right_key_adopts() {
             .expect("the keychain now holds this computer's id");
         match which {
             RestoreKeyFor::Old => {
-                assert_eq!(outcome, Ok(Proceed::RolledBack), "{phase:?}");
+                assert_eq!(outcome, Ok(rolled_back()), "{phase:?}");
                 assert_eq!(live(&fs), (old.db.clone(), old.keys.clone()));
             }
             RestoreKeyFor::New => {
-                assert_eq!(outcome, Ok(Proceed::RolledForward), "{phase:?}");
+                assert_eq!(outcome, Ok(rolled_forward()), "{phase:?}");
                 assert_eq!(live(&fs), (new.db.clone(), new.keys.clone()));
                 let tree = fs.tree();
                 let copy = ["safety/", STAMP, "/"].concat();
@@ -209,8 +228,63 @@ fn roll_forward_checks_the_store_id_first() {
     // The same folder with the new store's slot file rolls forward.
     assert_eq!(
         at_start_with(&fs, root(), &keys, Recovery::NotGiven),
-        Ok(Proceed::RolledForward)
+        Ok(rolled_forward())
     );
+}
+
+/// Addendum 2 section D item 1 (breaks SR1, SR2: an outcome with keychain work left reported as
+/// `BesideRecord`): a start that finishes a rollback or a roll forward says so even when a keychain
+/// delete fails and a Done record stays to retry it. It still makes no new store beside that record and
+/// sweeps nothing. The next start, which only retries the delete, is silent; once the delete works, the
+/// record goes.
+#[test]
+fn a_recovery_with_keychain_work_left_still_says_what_it_did() {
+    let (old, new) = stores();
+    let (carried, orphan) = (StoreId::new(), StoreId::new());
+    for phase in [Phase::Swapping, Phase::Committed] {
+        let fs = folder(phase, THIS, &old, &new);
+        let mut r = recovery_kit::record(4, phase, THIS, &old, &new);
+        // An earlier restore's entry, carried by this record (V2).
+        r.keychain_pending = vec![carried];
+        fs.put(&file_name(4), &encode(&r).unwrap());
+        recovery_kit::list_restored_keys(&fs, &[old.id, new.id, carried, orphan]);
+        let keys = ModelKeys::new(None, Some(THIS), &[old.id, new.id, carried, orphan]);
+        keys.refuse_delete_of.borrow_mut().insert(carried);
+        let first = at_start_with(&fs, root(), &keys, Recovery::NotGiven).unwrap();
+        match (&first, phase) {
+            (
+                Proceed::RolledBack {
+                    beside_record: true,
+                },
+                Phase::Swapping,
+            ) => {}
+            (
+                Proceed::RolledForward {
+                    copy,
+                    beside_record: true,
+                },
+                Phase::Committed,
+            ) => assert_eq!(copy.folder, ["safety/", STAMP].concat()),
+            _ => panic!("{phase:?}: {first:?}"),
+        }
+        assert!(first.beside_record());
+        let RecordRead::Valid(done) = read_highest(&fs, root()).unwrap() else {
+            panic!("{phase:?}: the Done record stays");
+        };
+        assert_eq!(done.phase, Phase::Done);
+        assert_eq!(done.keychain_pending, vec![carried]);
+        assert!(
+            keys.entries().contains(&orphan),
+            "{phase:?}: no sweep beside a record"
+        );
+        let again = at_start_with(&fs, root(), &keys, Recovery::NotGiven);
+        assert_eq!(again, Ok(Proceed::BesideRecord), "{phase:?}: silent");
+        keys.refuse_delete_of.borrow_mut().clear();
+        let last = at_start_with(&fs, root(), &keys, Recovery::NotGiven);
+        assert_eq!(last, Ok(Proceed::Normally), "{phase:?}");
+        assert_eq!(read_highest(&fs, root()).unwrap(), RecordRead::None);
+        assert!(!keys.entries().contains(&carried), "{phase:?}");
+    }
 }
 
 /// #164 (break T164: the failure reported as a store failure): a start whose rollback cannot finish
@@ -237,7 +311,7 @@ fn a_rollback_that_fails_at_start_says_so_not_save_failed() {
     ));
     assert_eq!(
         at_start_with(&fs, root(), &keys, Recovery::NotGiven),
-        Ok(Proceed::RolledBack)
+        Ok(rolled_back())
     );
     assert_eq!(live(&fs), (old.db.clone(), old.keys.clone()));
 }

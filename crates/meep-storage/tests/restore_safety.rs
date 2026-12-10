@@ -8,7 +8,6 @@
 
 use meep_core::address::Address;
 use meep_core::clock::{FixedClock, parse_rfc3339};
-use meep_core::errors::Error;
 use meep_core::ids::StoreId;
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::keychain::InMemoryKeyStore;
@@ -85,28 +84,35 @@ fn the_safety_copy_verify_writes_nothing() {
         vec!["store.db".to_string(), "store.keys".to_string()]
     );
     let mut during = BTreeMap::new();
-    verify_safety_copy_with(&old, &id, &keys, &mut || during = listing(&old))
-        .expect("the copy verifies");
+    assert!(
+        verify_safety_copy_with(&old, &id, &keys, &mut || during = listing(&old)),
+        "the copy verifies"
+    );
     assert_eq!(during, before, "nothing made or changed while it is open");
     assert_eq!(listing(&old), before, "nothing made or changed after");
 }
 
 /// M13 (break SV1: the store id the record names not checked): a copy is verified only as the store
-/// the record names; another store's id, or a keychain without the copy's entry, is no safety copy, and
-/// nothing in the folder changes.
+/// the record names; with another store's id, or a keychain without the copy's entry, it does not verify,
+/// and nothing in the folder changes. (D197: the answer is "not verified", no longer a refusal.)
 #[test]
-fn a_copy_that_is_not_the_old_store_is_no_safety_copy() {
+fn a_copy_that_is_not_the_old_store_does_not_verify() {
     let tmp = tempfile::tempdir().unwrap();
     let keys = InMemoryKeyStore::new();
     let (old, id) = set_aside(tmp.path(), &keys);
     let before = listing(&old);
-    assert_eq!(
-        verify_safety_copy_with(&old, &StoreId::new(), &keys, &mut || {}),
-        Err(Error::RestoreNoSafetyCopy)
-    );
-    assert_eq!(
-        verify_safety_copy_with(&old, &id, &InMemoryKeyStore::new(), &mut || {}),
-        Err(Error::RestoreNoSafetyCopy)
-    );
+    assert!(verify_safety_copy_with(&old, &id, &keys, &mut || {}));
+    assert!(!verify_safety_copy_with(
+        &old,
+        &StoreId::new(),
+        &keys,
+        &mut || {}
+    ));
+    assert!(!verify_safety_copy_with(
+        &old,
+        &id,
+        &InMemoryKeyStore::new(),
+        &mut || {}
+    ));
     assert_eq!(listing(&old), before);
 }

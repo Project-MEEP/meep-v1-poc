@@ -29,6 +29,7 @@ impl Made {
         Hashes {
             db: Sha256::digest(&self.db).into(),
             keys: Sha256::digest(&self.keys).into(),
+            log: None,
         }
     }
 }
@@ -87,6 +88,7 @@ pub fn record(
             folder: ["safety/", STAMP].concat(),
             old_store_id: old.id,
             hashes: old.hashes(),
+            verified: true,
         }),
     }
 }
@@ -115,6 +117,15 @@ pub fn folder(phase: Phase, computer: ComputerId, old: &Made, new: &Made) -> Mod
         }
     }
     fs
+}
+
+/// Name `ids` in `restored-keys/`, as the restores that made or replaced their keychain entries did
+/// (D198). Created directly.
+pub fn list_restored_keys(fs: &ModelFs, ids: &[StoreId]) {
+    fs.put_dir("restored-keys");
+    for id in ids {
+        fs.put(&["restored-keys/", &id.to_string()].concat(), b"");
+    }
 }
 
 /// A settled folder: the live store, and one earlier safety copy, with no record.

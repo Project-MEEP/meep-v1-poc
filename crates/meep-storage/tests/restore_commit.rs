@@ -21,7 +21,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::Error;
 use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::BackupFragment;
-use meep_core::messages::MessageId;
+use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Provenance, Record, RecordStore};
 use meep_storage::keychain::KeyStore;
 use meep_storage::records::Records;
@@ -135,6 +135,9 @@ fn a_confirmed_restore_replaces_the_store_and_keeps_a_safety_copy() {
     let restored = commit(prepared).expect("restored");
     assert_eq!(restored.cleanup_pending, None);
     assert_eq!(restored.safety_folder, folder);
+    assert!(restored.verified, "a sound store's copy verifies");
+    let copy = kit.listing().into_keys().filter(|n| n.starts_with(&folder));
+    assert_eq!(copy.count(), 3, "its folder and its two files, and no mark");
     let message = restored.message();
     assert_eq!(message.id, MessageId::RestoreReplaced);
     assert_eq!(message.args, vec![("folder", folder.clone())]);
@@ -231,42 +234,50 @@ fn a_confirmation_for_another_prepare_is_refused_and_rolled_back() {
     let records = kit.records_of(refusal.reopened.expect("rolled back").expect("opens"));
     assert_eq!(kit::all(&records), live);
     drop(records);
-    assert_eq!(kit.listing(), before);
+    assert_eq!(kit.listing_but_restored_keys(), before);
     assert_eq!(kit.keys.store_ids(), vec![kit.store_id()]);
 }
 
-/// M13 (break M13: Committed written before the verify): a safety copy that does not open with its own
-/// keys (here its keychain entry is gone) is no safety copy, so no Committed record is ever written and
-/// the restore rolls back in the call; the earlier store's files are back, byte for byte.
+/// M13 as amended by D197 (break MV1: the verify's answer not kept): a safety copy that does not open with
+/// its own keys (here its keychain entry is gone) does not verify, and no longer refuses the restore: it is
+/// kept byte for byte, its files proven by hash, and marked, and the owner is told it could not be checked.
 #[test]
-fn no_commit_without_a_verified_safety_copy() {
+fn a_copy_that_does_not_open_is_kept_and_marked() {
     let _serial = serial();
-    let (kit, records, bytes, _) = kit_with_backup();
+    let (kit, records, bytes, in_backup) = kit_with_backup();
     let old = kit.store_id();
     let old_files = store_files(&kit.dir);
-    let keychain = kit.dir.parent().unwrap().join("keychain.json");
     let prepared = prepare(&kit, records, &bytes).expect("prepared");
-    let saved = std::fs::read(&keychain).unwrap();
     kit.keys.delete(&old).unwrap();
-    let refusal = match commit(prepared) {
-        Err(refusal) => refusal,
-        Ok(_) => panic!("no commit without a verified safety copy"),
+    let restored = commit(prepared).expect("restored");
+    assert!(!restored.verified);
+    assert_eq!(restored.message().id, MessageId::RestoreReplacedUnverified);
+    let copy = kit.dir.join(&restored.safety_folder);
+    let open = restored.open.expect("the new store opens");
+    assert_eq!(kit::all(&kit.records_of(open)), in_backup);
+    assert_eq!(store_files(&copy), old_files);
+    assert_eq!(std::fs::read(copy.join("did-not-verify")).unwrap(), b"");
+}
+
+/// Addendum 2 section D item 1 (break IC1: the store a restore call opens told as a start's): an F-step that
+/// fails once in the commit is finished by the same call's own start. The owner gets the restore's own
+/// message and no start-up message beside it.
+#[test]
+fn a_restore_finished_in_the_same_call_has_one_message() {
+    let _serial = serial();
+    let (kit, records, bytes, _) = kit_with_backup();
+    let prepared = prepare(&kit, records, &bytes).expect("prepared");
+    let restored = {
+        let _once = armed(
+            "restore.safety.moved",
+            Action::ErrorAt(io::ErrorKind::PermissionDenied, 1),
+        );
+        commit(prepared).expect("committed")
     };
-    assert_eq!(refusal.reason, Error::RestoreNoSafetyCopy);
-    assert_eq!(
-        refusal.message().map(|m| m.id),
-        // The rollback finished; the store's own start then asks for its recovery key, as the old
-        // entry is gone: that refusal's own message.
-        Some(MessageId::StoreNeedsRecoveryKey)
-    );
-    assert_eq!(store_files(&kit.dir), old_files);
-    assert!(kit.restore_names().is_empty(), "{:?}", kit.restore_names());
-    assert!(
-        !kit.dir.join("safety").exists(),
-        "no safety folder was made"
-    );
-    std::fs::write(&keychain, saved).unwrap();
-    drop(kit.records());
+    assert_eq!(restored.cleanup_pending, None);
+    assert_eq!(restored.message().id, MessageId::RestoreReplaced);
+    let open = restored.open.expect("the new store opens");
+    assert!(open.warnings().is_empty(), "{:?}", open.warnings());
 }
 
 /// M8 (break C6: the in-call rollback after the swap began skipped): a full disk after the first new
@@ -298,7 +309,7 @@ fn rollback_restores_the_old_files_byte_identical() {
     let records = kit.records_of(refusal.reopened.expect("rolled back").expect("opens"));
     assert_eq!(kit::all(&records), live);
     drop(records);
-    assert_eq!(kit.listing(), before);
+    assert_eq!(kit.listing_but_restored_keys(), before);
     assert_eq!(kit.keys.store_ids(), vec![kit.store_id()]);
 }
 
@@ -312,7 +323,8 @@ fn a_full_disk_after_committed_opens_read_only_and_finishes_next_start() {
     let (kit, records, bytes, in_backup) = kit_with_backup();
     let old_files = store_files(&kit.dir);
     let prepared = prepare(&kit, records, &bytes).expect("prepared");
-    let folder = kit.dir.join(prepared.safety_folder());
+    let named = prepared.safety_folder();
+    let folder = kit.dir.join(&named);
     let restored = {
         let _full = armed(
             "restore.safety.moved",
@@ -325,9 +337,8 @@ fn a_full_disk_after_committed_opens_read_only_and_finishes_next_start() {
     let open = restored.open.expect("the new store opens");
     assert!(open.restore_finish_pending());
     assert!(
-        open.warnings()
-            .iter()
-            .any(|m| m.id == MessageId::RestoreFinishedReadOnly)
+        open.warnings().is_empty(),
+        "the restore's own message says it"
     );
     let records = kit.records_of(open);
     assert_eq!(kit::all(&records), in_backup);
@@ -342,8 +353,12 @@ fn a_full_disk_after_committed_opens_read_only_and_finishes_next_start() {
     match startup::start(&kit.dir, &kit.keys, Recovery::NotGiven, kit.clock.as_ref()) {
         Ok(Started::Opened(open)) => {
             assert!(!open.restore_finish_pending());
-            let ids: Vec<MessageId> = open.warnings().iter().map(|m| m.id).collect();
-            assert_eq!(ids, vec![MessageId::RestoreFinishedAtStart]);
+            // The folder is carried though the text does not show it yet (section D item 2).
+            let told = OwnerMessage {
+                id: MessageId::RestoreFinishedAtStart,
+                args: vec![("folder", named)],
+            };
+            assert_eq!(open.warnings(), vec![told]);
             let records = kit.records_of(open);
             kit::save(
                 &records,
