@@ -1,6 +1,6 @@
 # Meep-Directive-ORC_7c2b3 addendum
 
-**Status: issued for 7c2b3; desk answers pending (Q1 to Q5).**
+**Status: issued for 7c2b3; answered.** Q1 the owner texts: D199, in the wording of `contracts/owner-messages.md`. Q2: D195. Q3 the model check runs in the `unit` job (desk ruling). Q4: D196. Q5 Linux keychain listing: proven from source, known issue KEYLIST-01.
 
 Base: main 2f2ea68 (after #159 7c2b2, #158 ERR-01, #206). The design of record stays `docs/directives/Meep-Directive-ORC_2026-12-09_0632-CT.md` sections 4, 5 (7c2b3 rows), 8, 10, Q3 to Q9 and EXE's review. This addendum lists only what changed since, what 7c2b2 already built, and what is still open. Plan item 7c2b3 (D180), issue #167.
 

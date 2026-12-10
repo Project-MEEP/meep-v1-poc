@@ -58,9 +58,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (D170 B1); 63 `restore-no-space` (D170 B4); 64 `restore-key-not-used` (D167 B12); 65
     // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
     // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
-    // (the desk's condition on #159's fix round). 7c2b3, ten Proposed texts (7c2b3 batch, desk
-    // pending): 69 to 78, `restore-replaced` to `restore-safety-folder-exists`. D197 (7c2b3 batch 2,
-    // desk pending): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
+    // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
+    // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
     // `restore-live-unreadable`.
     assert_eq!(MessageId::ALL.len(), 81);
 }
@@ -330,7 +329,7 @@ fn the_owner_confirmed_restore_prepare_texts_are_exact() {
         ),
         (
             "restore-mismatch",
-            "Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed. Please report this: it is a fault in Meep.",
+            "Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed.",
         ),
         (
             "restore-backup-changed",
@@ -392,11 +391,10 @@ fn the_remove_leftover_label_is_the_same_in_both_texts() {
 }
 
 /// 7c2b3 (directive 7c2b sections 4 and 9; addendum 7c2b3 section 4): the texts commit, the safety copy,
-/// Done and start recovery show, with the three D197 adds for damaged live data. None is Confirmed: each
-/// is Proposed (7c2b3 batch 2, desk pending), in the wording of addendum 2 section C, and pinned word for
-/// word here, so the owner's answer replaces each in one place.
+/// Done and start recovery show, with the three D197 adds for damaged live data. The owner
+/// confirmed each word for word on 2026-12-10 (D199).
 #[test]
-fn the_proposed_7c2b3_restore_texts_are_exact() {
+fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
     let c = catalog();
     let exact = [
         (
@@ -409,7 +407,7 @@ fn the_proposed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-cannot-tell",
-            "A restore was interrupted, and Meep needs a recovery key to go on, so it has not changed anything. If you started the restore on another computer, open Meep there. Otherwise, find your recovery key, then open Meep again.",
+            "A restore was interrupted, and Meep needs a recovery key to go on, so it has stopped there. Your data is still saved. If you started the restore on another computer, open Meep there. Otherwise, find your recovery key, then open Meep again.",
         ),
         (
             "restore-ask-old-key",
@@ -425,7 +423,7 @@ fn the_proposed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-finished-at-start",
-            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy.",
+            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy in the folder { $folder }. Keep your old recovery key for as long as you keep that copy.",
         ),
         (
             "restore-recovery-failed",
@@ -445,7 +443,7 @@ fn the_proposed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-finished-at-start-unverified",
-            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }.",
+            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.",
         ),
         (
             "restore-live-unreadable",

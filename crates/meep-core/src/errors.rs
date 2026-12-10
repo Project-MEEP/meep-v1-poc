@@ -307,24 +307,24 @@ pub enum Error {
     /// store: a file could not be read to hash it (refused before anything was written), could not be set
     /// aside, or did not match its recorded hash once it was (rolled back in the call). Nothing is
     /// changed. Damage in the store never causes it: a copy that does not verify is kept and marked.
-    /// Text Proposed (7c2b3 batch 2).
+    /// Text Confirmed (D199).
     RestoreNoSafetyCopy,
     /// 7c2b3 (Y2 to Y4, R4): an interrupted restore's start cannot tell from this computer's keychain
     /// that the restore is this computer's (no computer id, a keychain that cannot be asked, or an
     /// adopted record from another id), so it asks for the recovery key of the store `which` names
     /// (`restore-ask-old-key`, `restore-ask-new-key`), or, when the owner has no key to give (`None`),
     /// says it cannot tell (`restore-cannot-tell`). Nothing is changed until a key is proven. Texts
-    /// Proposed (7c2b3 batch).
+    /// Confirmed (D199).
     RestoreCannotTell {
         which: Option<RestoreKeyFor>,
     },
     /// 7c2b3 (directive 7c2b Q7): the safety folder this restore would make, named for this second,
     /// already exists (the clock was set back), so the restore is refused before anything is written.
-    /// Text Proposed (7c2b3 batch).
+    /// Text Confirmed (D199).
     RestoreSafetyFolderExists,
     /// 7c2b3 (known issue #164): a start found an interrupted restore and could not finish rolling it
     /// back or forward, so the store is not opened; the record stays and the next start tries again. `cause` goes to the
-    /// diagnostic log only. Replaces `save-failed` there. Text Proposed (7c2b3 batch).
+    /// diagnostic log only. Replaces `save-failed` there. Text Confirmed (D199).
     RestoreRecoveryFailed {
         cause: Cause,
     },

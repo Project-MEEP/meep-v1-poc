@@ -88,7 +88,7 @@ pub struct OpenStore {
     restore_told: bool,
 }
 
-/// What the restore's part of a start did that the owner is told about (7c2b3; texts Proposed).
+/// What the restore's part of a start did that the owner is told about (7c2b3; texts Confirmed, D199).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RestoreOutcome {
     /// `restore-undone-at-start`.
@@ -101,8 +101,7 @@ enum RestoreOutcome {
 }
 
 impl RestoreOutcome {
-    /// The owner message. Both finished-at-start messages carry the safety copy's folder, though only
-    /// the unverified text shows it today.
+    /// The owner message. Both finished-at-start messages name the safety copy's folder.
     fn message(&self) -> OwnerMessage {
         let (id, args) = match self {
             RestoreOutcome::RolledBack => (MessageId::RestoreUndoneAtStart, Vec::new()),

@@ -702,7 +702,7 @@ fn the_ordinal_table_is_unique_and_dense() {
     assert!(gaps.is_empty(), "the Error ordinals skip {gaps:?}");
 }
 
-/// 7c2b3 (texts Proposed, 7c2b3 batch): a safety copy that did not verify (M13), the key path's two
+/// 7c2b3 (texts Confirmed, D199): a safety copy that did not verify (M13), the key path's two
 /// prompts and its "cannot tell" when no key is given (Y2 to Y4), the clock set back (Q7), and a start
 /// whose recovery failed, which never shows `save-failed` and keeps its cause for the diagnostic log only
 /// (#164, ERR-01 item 3).

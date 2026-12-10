@@ -1,6 +1,6 @@
 # Meep-Directive-ORC_7c2b3 addendum 2: damaged live data (D197) and the limited sweep (D198)
 
-Status: issued for 7c2b3 (#215). Base: feat/002-restore-commit at c5f5630. It amends directive 0632 section 4, the first 7c2b3 addendum and M13. Issues #210 (XDL12) and #211 (SWEEP-01). Owner texts are Proposed, desk pending.
+Status: issued for 7c2b3 (#215). Base: feat/002-restore-commit at c5f5630. It amends directive 0632 section 4, the first 7c2b3 addendum and M13. Issues #210 (XDL12) and #211 (SWEEP-01). Owner texts: Confirmed on 2026-12-10 (D199), with three of them changed from section C (`restore-cannot-tell`, `restore-finished-at-start`, `restore-finished-at-start-unverified`). The wording of record is `specs/002-foundation/contracts/owner-messages.md`.
 
 ## A. Restore over damaged live data (D197, #210)
 

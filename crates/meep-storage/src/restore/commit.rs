@@ -104,8 +104,8 @@ pub struct Restored {
 
 impl Restored {
     /// `restore-replaced`, or `restore-replaced-unverified` for a copy that did not verify, naming the
-    /// safety copy's folder; `restore-finished-read-only` while a step is left (texts Proposed, 7c2b3
-    /// batch 2).
+    /// safety copy's folder; `restore-finished-read-only` while a step is left (texts Confirmed,
+    /// D199).
     pub fn message(&self) -> OwnerMessage {
         if self.cleanup_pending.is_some() {
             return OwnerMessage {
