@@ -1,7 +1,7 @@
 # PLAN-07: Web server and templates
 
 - **ID:** PLAN-07
-- **Status:** Proposed (planning choice; the owner promotes it to Confirmed)
+- **Status:** Confirmed (owner, 2026-12-10, owner decision D210)
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 001, names)
 

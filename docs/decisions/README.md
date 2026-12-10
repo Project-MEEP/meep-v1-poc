@@ -37,7 +37,7 @@ Naming rules for IDs, files and statuses: [STD-01](STD-01.md) (Confirmed) and [N
 | [PLAN-04](PLAN-04.md) | Per-record keys and crypto-shredding | Proposed | 2026-11-19 |
 | [PLAN-05](PLAN-05.md) | Tamper-evidence for corrections | Proposed | 2026-11-19 |
 | [PLAN-06](PLAN-06.md) | Text normalization and character counting | Proposed | 2026-11-19 |
-| [PLAN-07](PLAN-07.md) | Web server and templates | Proposed | 2026-11-19 |
+| [PLAN-07](PLAN-07.md) | Web server and templates | Confirmed | 2026-11-19 |
 | [PLAN-08](PLAN-08.md) | Interface text | Confirmed | 2026-11-19 |
 | [PLAN-09](PLAN-09.md) | Export formats | Proposed | 2026-11-19 |
 | [PLAN-10](PLAN-10.md) | Design patterns in Rust | Proposed | 2026-11-19 |

@@ -20,7 +20,7 @@ Keystone changes require an explicit confirmation step and raise a toast (UI-02)
 - permanent delete;
 - restoring over an existing store.
 
-The typed confirmation shows an explicit warning that the loss cannot be undone and offers to make a backup first.
+The typed confirmation says plainly what happens to the data and offers to make a backup first. A permanent delete says that the loss cannot be undone. *Corrected 2026-12-10 (D210):* this line gave that warning for all three, but "Replace everything" and a restore over an existing store keep the earlier data as a safety copy (D160), so they say that instead.
 
 **Not keystone:** editing Preferred, Nickname or Also known as entries; adding names; the pronoun opt-in; display settings.
 
