@@ -118,9 +118,10 @@ fn records_in(kit: &Kit, folder: &Path) -> Vec<Record> {
     kit::all(&records)
 }
 
-/// T093, D161 S2, A1 (break CM2: a copy that verified told as one that did not): a confirmed restore replaces the store with the backup's records, keeps the earlier store as a
-/// safety copy named for the second (Q7), leaves nothing else of the restore, keeps both stores'
-/// keychain entries (D161), and says so with `restore-replaced`, naming the copy.
+/// T093, D161 S2, A1 (break CM2: a copy that verified told as one that did not): a confirmed restore
+/// replaces the store with the backup's records, keeps the earlier store as a safety copy named for the
+/// second (Q7), leaves nothing else of the restore but the list of ids (D198), keeps both stores' keychain
+/// entries (D161), and says so with `restore-replaced`, naming the copy.
 #[test]
 fn a_confirmed_restore_replaces_the_store_and_keeps_a_safety_copy() {
     let _serial = serial();

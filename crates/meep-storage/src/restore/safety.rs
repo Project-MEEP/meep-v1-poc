@@ -2,9 +2,9 @@
 //! D161 S2; Q3 as Executive Coordination ruled it). Before the Committed record, Meep checks whether the
 //! earlier store, set aside in `restore.old/`, opens with its own keys: the keychain entry it had before
 //! the restore (kept while the copy is kept, D161) unwraps its slot, the database key opens it, and its
-//! header names the old store. Then SQLite's page checks and the history check run over it. It is opened with `immutable=1`
-//! (`Store::open_immutable`), so the verify writes nothing in the folder: no `-wal`, no `-shm`, no
-//! recovery (V7; test `the_safety_copy_verify_writes_nothing`, break M15). It is the one exception to
+//! header names the old store. Then SQLite's page checks and the history check run over it. It is opened
+//! with `immutable=1` (`Store::open_immutable`), so the verify writes nothing in the folder: no `-wal`, no
+//! `-shm`, no recovery (V7; test `the_safety_copy_verify_writes_nothing`, break M15). It is the one exception to
 //! "no store opened below Committed or Done" (Revision 5 section 2): *the safety copy's verify, opened
 //! immutable=1, proven byte-identical before and after (V7)*.
 //!
