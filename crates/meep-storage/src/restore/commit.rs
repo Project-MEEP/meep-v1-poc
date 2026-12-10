@@ -31,7 +31,7 @@
 
 use super::fs::RestoreFs;
 use super::observe::{DB_FILE, KEYS_FILE, LOG_FILE, folder_path};
-use super::prepare::{Failed, RestoreRefusal};
+use super::prepare::{Failed, RestoreRefusal, Undo};
 use super::record::{self, Hashes, Phase, RecordRead, RestoreRecord, SafetyCopy};
 use super::rollback;
 use super::safety::{SafetyVerify, SqliteSafety};
@@ -208,7 +208,7 @@ pub fn commit_staged(
     if staged.phase != Phase::Staged || staged.staged_files.is_none() {
         return Err(Failed {
             reason: Error::RestoreInconsistent,
-            undone: false,
+            undo: Undo::Unfinished,
         });
     }
     let committed = match swap(ports, dir, staged, stamp) {
@@ -466,13 +466,14 @@ fn roll_back_in_call(
     ours: &RestoreRecord,
     reason: Error,
 ) -> Failed {
-    let undone = match record::read_highest(ports.fs, dir) {
+    let undo = match record::read_highest(ports.fs, dir) {
         Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
-            rollback::undo(ports.fs, dir, ports.keys, &r).is_ok()
+            Undo::of(&rollback::undo(ports.fs, dir, ports.keys, &r))
         }
-        _ => false,
+        Ok(_) => Undo::Contradicted,
+        Err(_) => Undo::Unfinished,
     };
-    Failed { reason, undone }
+    Failed { reason, undo }
 }
 
 /// The UTC second as `YYYYMMDDTHHMMSSZ` (Q7: no colons, valid on Windows).
@@ -511,6 +512,7 @@ pub fn restore_commit(
     let Some(mut parts) = parts else {
         return Err(RestoreRefusal {
             reason: Error::RestoreInconsistent,
+            undo: Undo::Unfinished,
             reopened: None,
         });
     };
@@ -545,15 +547,17 @@ pub fn restore_commit(
         }
         (Err(failed), Some(lock)) => {
             let reopened = failed
-                .undone
+                .undone()
                 .then(|| startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock));
             Err(RestoreRefusal {
                 reason: failed.reason,
+                undo: failed.undo,
                 reopened,
             })
         }
         (_, None) => Err(RestoreRefusal {
             reason: Error::RestoreInconsistent,
+            undo: Undo::Unfinished,
             reopened: None,
         }),
     }

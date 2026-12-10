@@ -315,3 +315,37 @@ fn a_rollback_that_fails_at_start_says_so_not_save_failed() {
     );
     assert_eq!(live(&fs), (old.db.clone(), old.keys.clone()));
 }
+
+/// #164, D199 (break T164b: a failure beside a restore's record named as the store's): whatever step fails at
+/// a start that finds an interrupted or unfinished restore, the owner is told about the restore, never
+/// `save-failed` or `restore-no-hard-links`, whose "nothing was changed" is untrue once a restore has
+/// moved files. Once the fault is gone, the next start finishes.
+#[test]
+fn a_failure_beside_a_restores_record_never_says_nothing_was_changed() {
+    let (old, new) = stores();
+    let names_the_restore = |refused: Error, case: &str| {
+        assert!(
+            matches!(refused, Error::RestoreRecoveryFailed { .. }),
+            "{case}: {refused:?}"
+        );
+    };
+    // The drive cannot read a file the start must identify.
+    let fs = folder(Phase::Swapping, THIS, &old, &new);
+    let keys = ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
+    fs.set_unreadable(Some("restore.old/store.db"));
+    let refused = at_start_with(&fs, root(), &keys, Recovery::NotGiven).unwrap_err();
+    names_the_restore(refused, "reading");
+    fs.set_unreadable(None);
+    let next = at_start_with(&fs, root(), &keys, Recovery::NotGiven);
+    assert_eq!(next, Ok(rolled_back()));
+    // The record adopted on the key path cannot be written: a full disk, or a volume without hard links.
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::Unsupported] {
+        let fs = folder(Phase::Swapping, OTHER, &old, &new);
+        let keys = ModelKeys::new(None, None, &[old.id, new.id]);
+        fs.fail_once_at(0, kind);
+        let refused = at_start_with(&fs, root(), &keys, Recovery::Key(&old.recovery)).unwrap_err();
+        names_the_restore(refused, "adopting");
+        let next = at_start_with(&fs, root(), &keys, Recovery::Key(&old.recovery));
+        assert_eq!(next, Ok(rolled_back()), "{kind:?}");
+    }
+}

@@ -348,7 +348,7 @@ fn model_check_every_injected_failure_rolls_back_in_the_call() {
                 },
                 "{case}"
             );
-            assert!(failed.undone, "{case}: the rollback finished in the call");
+            assert!(failed.undone(), "{case}: the rollback finished in the call");
             holds_with(&fs, &keys.entries(), old, &case, false);
             start_and_check(&fs, &keys.entries(), old, &case);
         }
@@ -365,7 +365,7 @@ fn a_keychain_that_refuses_is_rolled_back_or_left_pending() {
     let keys = ModelKeys::new(Some(&fs), Some(THIS), &[old]);
     keys.refuse_set.set(true);
     let failed = prepare(&fs, &keys, old, false).unwrap_err();
-    assert!(failed.undone);
+    assert!(failed.undone());
     holds(&fs, &keys.entries(), old, "set refused");
     assert_eq!(read_highest(&fs, root()).unwrap(), RecordRead::None);
 
@@ -374,7 +374,7 @@ fn a_keychain_that_refuses_is_rolled_back_or_left_pending() {
     keys.refuse_delete.set(true);
     let failed = prepare(&fs, &keys, old, true).unwrap_err();
     assert_eq!(failed.reason, Error::RestoreMismatch { count: 1 });
-    assert!(failed.undone);
+    assert!(failed.undone());
     holds(&fs, &keys.entries(), old, "delete refused");
     let RecordRead::Valid(done) = read_highest(&fs, root()).unwrap() else {
         panic!("a Done record keeps the keychain work");

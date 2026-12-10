@@ -260,23 +260,23 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     let c = catalog();
     assert_eq!(
         c["restore-record-unreadable"],
-        "A restore was interrupted, and Meep cannot read its notes, so it has not changed anything. Your earlier data is still in the folder. You can restore your latest backup, or follow the recovery guide."
+        "A restore was interrupted, and Meep cannot read its notes, so it has stopped there. Your data is still saved. You can restore your latest backup."
     );
     assert_eq!(
         c["restore-inconsistent"],
-        "A restore was interrupted and its files do not match what Meep recorded, so Meep has not changed anything, to avoid losing data. Restore your latest backup, or follow the recovery guide."
+        "A restore was interrupted and its files do not match what Meep recorded, so Meep has stopped there. Restore your latest backup."
     );
     assert_eq!(
         c["restore-old-stranded"],
-        "Meep found your earlier data set aside in the folder { $folder } by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it. Follow the recovery guide to put it back."
+        "Meep found your earlier data set aside in the folder { $folder } by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it."
     );
     assert_eq!(
         c["restore-other-computer"],
-        "A restore was started on another computer and must be finished there. Open Meep on that computer to finish it. Meep has not changed this computer's copy of your data."
+        "A restore was started on another computer and must be finished there. Open Meep on that computer to finish it."
     );
     assert_eq!(
         c["restore-plan-too-new"],
-        "A restore was started by a newer version of Meep. Nothing was changed. Update Meep to finish it."
+        "A restore was started by a newer version of Meep. Update Meep to finish it."
     );
     assert_eq!(
         c["restore-leftover-folder"],
@@ -286,7 +286,7 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     );
     assert_eq!(
         c["restore-leftover-not-empty"],
-        "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide."
+        "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed."
     );
     assert_eq!(
         c["restore-leftover-store-open"],
@@ -452,5 +452,226 @@ fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
     ];
     for (id, text) in exact {
         assert_eq!(c[id], text, "{id}");
+    }
+}
+
+/// D199, the desk's ruling of 2026-12-10 (break CLM1: the old claim put back). A restore moves the store's
+/// files, so a start that finds an interrupted one cannot say that nothing was changed: the restore may
+/// have moved files before it stopped. These are the texts such a start, or a restore that could not be
+/// undone, can show.
+#[test]
+fn no_text_shown_after_a_restore_moved_files_says_nothing_was_changed() {
+    let c = catalog();
+    for id in [
+        "restore-record-unreadable",
+        "restore-inconsistent",
+        "restore-other-computer",
+        "restore-plan-too-new",
+        "restore-cannot-tell",
+        "restore-ask-old-key",
+        "restore-ask-new-key",
+        "restore-recovery-failed",
+    ] {
+        let text = c[id].to_lowercase();
+        for claim in ["nothing was changed", "not changed", "as it was"] {
+            assert!(!text.contains(claim), "{id} says \"{claim}\"");
+        }
+    }
+}
+
+/// The words with which a text tells the owner that their data was not changed.
+const CLAIMS: [&str; 5] = [
+    "nothing was changed",
+    "nothing has been changed",
+    "not changed",
+    "unchanged",
+    "as it was",
+];
+
+/// Every text that makes such a claim, with the code that proves it: the place that refuses before anything
+/// is written, or that proves each file by its hash, checked text by text on 2026-12-10 (D199). An empty
+/// path: no code shows the text yet. Add a row only after reading the code for every way to the text: a
+/// restore moves files, so "this step changed nothing" is not enough once one may have begun.
+const PROVEN: &[(&str, &str, &str)] = &[
+    (
+        "store-first-run-unproven",
+        "../meep-storage/src/startup.rs",
+        "return Err(Error::StoreFirstRunUnproven);",
+    ),
+    (
+        "store-version-too-new",
+        "../meep-storage/src/store.rs",
+        "return Err(Error::StoreTooNew);",
+    ),
+    (
+        "backup-failed",
+        "../meep-backup/src/writer.rs",
+        "Class::Failed => Error::BackupFailed {",
+    ),
+    (
+        "backup-records-unreadable",
+        "",
+        "not shown yet: the rescue backup is not built",
+    ),
+    (
+        "backup-records-unreadable-interim",
+        "../meep-backup/src/writer.rs",
+        "BackupRecordsLeftOut",
+    ),
+    (
+        "restore-refused",
+        "../meep-backup/src/restore_check.rs",
+        "Checked::Refused(",
+    ),
+    (
+        "restore-version-too-new",
+        "../meep-backup/src/restore_check.rs",
+        "Fault::TooNew => Error::BackupTooNew,",
+    ),
+    (
+        "restore-backup-damaged",
+        "../meep-backup/src/restore_check.rs",
+        "Fault::Damaged => Error::BackupDamaged,",
+    ),
+    (
+        "restore-backup-unreadable",
+        "../meep-backup/src/restore_check.rs",
+        "Fault::Unreadable(_) | Fault::Foreign => Error::BackupUnreadable,",
+    ),
+    (
+        "restore-old-stranded",
+        "../meep-storage/src/restore/at_start.rs",
+        "Action::RefuseOldStranded { folder } => return Err(Error::RestoreOldStranded { folder }),",
+    ),
+    (
+        "restore-leftover-folder",
+        "../meep-storage/src/startup.rs",
+        "Err(Refusal::Failed(Error::RestoreLeftoverFolder { folder }))",
+    ),
+    (
+        "restore-leftover-not-empty",
+        "../meep-storage/src/restore/leftover.rs",
+        "return Err(Error::RestoreLeftoverNotEmpty { folder });",
+    ),
+    (
+        "restore-leftover-store-open",
+        "../meep-storage/src/restore/leftover.rs",
+        "return Err(Error::RestoreLeftoverStoreOpen { folder });",
+    ),
+    (
+        "restore-leftover-remove-failed",
+        "../meep-storage/src/restore/leftover.rs",
+        "Error::RestoreLeftoverRemoveFailed {",
+    ),
+    (
+        "restore-leftovers",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreLeftovers { folder });",
+    ),
+    (
+        "restore-path-too-long",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestorePathTooLong);",
+    ),
+    (
+        "restore-no-computer-id",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreNoComputerId)",
+    ),
+    (
+        "restore-store-busy",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreStoreBusy);",
+    ),
+    (
+        "restore-store-changed",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreStoreChanged);",
+    ),
+    (
+        "restore-not-undone",
+        "../meep-storage/src/restore/prepare.rs",
+        "None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),",
+    ),
+    (
+        "restore-no-hard-links",
+        "../meep-storage/src/restore/prepare.rs",
+        "Err(Error::RestoreNoHardLinks),",
+    ),
+    (
+        "restore-backup-changed",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreBackupChanged);",
+    ),
+    (
+        "restore-mismatch",
+        "../meep-backup/src/restore_compare.rs",
+        "return Err(Error::RestoreMismatch { count });",
+    ),
+    (
+        "restore-no-space",
+        "../meep-storage/src/restore/space.rs",
+        "return Err(Error::RestoreNoSpace {",
+    ),
+    (
+        "restore-replaced",
+        "../meep-storage/src/restore/commit.rs",
+        "prove_exact(fs, &old, &staged.old_files)?;",
+    ),
+    (
+        "restore-replaced-unverified",
+        "../meep-storage/src/restore/commit.rs",
+        "prove_exact(fs, &old, &staged.old_files)?;",
+    ),
+    (
+        "restore-no-safety-copy",
+        "../meep-storage/src/restore/prepare.rs",
+        "Failed::untouched(Error::RestoreNoSafetyCopy)",
+    ),
+    (
+        "restore-undone-at-start",
+        "../meep-storage/src/restore/rollback.rs",
+        "(None, Some(a)) if a == old_hash => {",
+    ),
+    (
+        "restore-finished-at-start-unverified",
+        "../meep-storage/src/restore/commit.rs",
+        "prove_exact(fs, &old, &staged.old_files)?;",
+    ),
+    (
+        "restore-safety-folder-exists",
+        "../meep-storage/src/restore/prepare.rs",
+        "Failed::untouched(Error::RestoreSafetyFolderExists)",
+    ),
+    (
+        "recovery-key-mismatch-group",
+        "../meep-storage/src/restore/confirm.rs",
+        "id: MessageId::RecoveryKeyMismatchGroup,",
+    ),
+    (
+        "save-failed",
+        "../meep-storage/src/restore/at_start.rs",
+        "outcome.map_err(failed_at_start)",
+    ),
+];
+
+/// D199, the desk's condition (break CLM2: a text makes the claim without a row). A text that says nothing
+/// was changed must name the code that makes it true, and that code must still be there.
+#[test]
+fn every_text_that_says_nothing_was_changed_names_its_proof() {
+    let claiming: BTreeSet<String> = catalog()
+        .into_iter()
+        .filter(|(_, text)| {
+            let text = text.to_lowercase();
+            CLAIMS.iter().any(|claim| text.contains(claim))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let proven: BTreeSet<String> = PROVEN.iter().map(|(id, _, _)| id.to_string()).collect();
+    assert_eq!(claiming, proven, "the texts that claim it, and the rows");
+    for (id, path, code) in PROVEN.iter().filter(|(_, path, _)| !path.is_empty()) {
+        let source = fs::read_to_string([env!("CARGO_MANIFEST_DIR"), "/", path].concat())
+            .unwrap_or_else(|e| panic!("{id}: {path}: {e}"));
+        assert!(source.contains(code), "{id}: {path} no longer has `{code}`");
     }
 }

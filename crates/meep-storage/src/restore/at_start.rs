@@ -114,24 +114,34 @@ pub fn at_start_with(
     recovery: Recovery<'_>,
 ) -> Result<Proceed, Error> {
     let record = record::read_highest(fs, dir)?;
-    let observed = observe(fs, dir, &record)?;
+    let outcome = act_on(&record, fs, dir, key_store, recovery);
+    if matches!(record, RecordRead::None) {
+        outcome
+    } else {
+        outcome.map_err(failed_at_start)
+    }
+}
+
+/// The start's part for the `record` it found: look, route (V5), act, and sweep when nothing is left.
+fn act_on(
+    record: &RecordRead,
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    recovery: Recovery<'_>,
+) -> Result<Proceed, Error> {
+    let observed = observe(fs, dir, record)?;
     let (computer, keychain) = match key_store.computer_id() {
         Ok(Some(id)) => (ComputerIdRead::Found(id), KeychainState::Available),
         Ok(None) => (ComputerIdRead::Missing, KeychainState::Available),
         Err(_) => (ComputerIdRead::Missing, KeychainState::Unavailable),
     };
-    let action = route(&record, &observed, computer, keychain);
+    let action = route(record, &observed, computer, keychain);
     // D2: older generations go only after an acting route, never on a refusal (M10).
     if action.acts()
-        && let RecordRead::Valid(r) = &record
+        && let RecordRead::Valid(r) = record
     {
-        let swept = record::remove_below(fs, dir, r.generation);
-        // #164: a recovery that cannot even start names the restore too.
-        if matches!(action, Action::RollBack | Action::RollForward) {
-            swept.map_err(failed_at_start)?;
-        } else {
-            swept?;
-        }
+        record::remove_below(fs, dir, r.generation)?;
     }
     let make_id = || {
         let none_yet = computer == ComputerIdRead::Missing && keychain == KeychainState::Available;
@@ -158,9 +168,9 @@ pub fn at_start_with(
         Action::RefuseTooNew => return Err(Error::RestoreTooNew),
         Action::RefuseOtherComputer => return Err(Error::RestoreOtherComputer),
         Action::RefuseInconsistent => return Err(Error::RestoreInconsistent),
-        Action::RollBack => roll_back(fs, dir, key_store, valid(&record)?)?,
-        Action::RollForward => roll_forward(fs, dir, key_store, valid(&record)?)?,
-        Action::FinishDone => match rollback::finish_done(fs, dir, key_store, valid(&record)?)? {
+        Action::RollBack => roll_back(fs, dir, key_store, valid(record)?)?,
+        Action::RollForward => roll_forward(fs, dir, key_store, valid(record)?)?,
+        Action::FinishDone => match rollback::finish_done(fs, dir, key_store, valid(record)?)? {
             Undone::Clean => Proceed::Normally,
             Undone::KeychainPending { .. } => Proceed::BesideRecord,
         },
@@ -178,7 +188,7 @@ pub fn at_start_with(
                 fs,
                 dir,
                 key_store,
-                valid(&record)?,
+                valid(record)?,
                 computer,
                 keychain,
                 which,
@@ -207,8 +217,9 @@ fn key_for(which: Which) -> RestoreKeyFor {
     }
 }
 
-/// #164: a rollback or roll forward at start that could not finish names the restore
-/// (`restore-recovery-failed`), never `save-failed`; its cause goes to the diagnostic log only.
+/// #164, D199: whatever fails at a start that finds a restore's record names the restore
+/// (`restore-recovery-failed`), never `save-failed` or `restore-no-hard-links`: their "nothing was changed"
+/// is untrue once a restore has moved files. The cause goes to the diagnostic log only.
 fn failed_at_start(e: Error) -> Error {
     match e {
         Error::StoreFailed { cause } | Error::StoreOpenFailed { cause } => {
@@ -226,7 +237,7 @@ fn roll_back(
     key_store: &dyn KeyStore,
     r: &RestoreRecord,
 ) -> Result<Proceed, Error> {
-    match rollback::undo(fs, dir, key_store, r).map_err(failed_at_start)? {
+    match rollback::undo(fs, dir, key_store, r)? {
         Undone::Clean => Ok(Proceed::RolledBack {
             beside_record: false,
         }),

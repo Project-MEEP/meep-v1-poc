@@ -544,7 +544,9 @@ fn a_file_changed_during_the_move_is_never_committed() {
         assert_eq!(refusal.reason, Error::RestoreNoSafetyCopy);
         assert!(refusal.reopened.is_none(), "the rollback cannot finish");
         let message = refusal.message().expect("a message");
-        assert_eq!(message.id, MessageId::RestoreNotUndone);
+        // Never `restore-not-undone`: its "unchanged", and its promise that the next start finishes, are
+        // both untrue of a file that changed. The next start says the same thing (D199).
+        assert_eq!(message.id, MessageId::RestoreInconsistent);
         let clock = case.kit.clock.as_ref();
         let next = startup::start(&case.kit.dir, &case.kit.keys, Recovery::NotGiven, clock);
         let refused = next.map(drop).expect_err("the next start refuses");

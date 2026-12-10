@@ -154,20 +154,46 @@ pub struct Staged {
     pub recovery_key: RecoveryKey,
 }
 
-/// A prepare that did not: why, and whether everything it made is gone. When not, its record stays
-/// and the next start finishes the rollback (N10).
+/// How the in-call rollback of a restore that did not go ahead ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undo {
+    /// Everything the restore made is gone, and the live store's files are as they were.
+    Finished,
+    /// A step failed. The restore's record stays, and the next start finishes the rollback (N10).
+    Unfinished,
+    /// The files, or the record, are not what the restore recorded, so no later start can finish it either.
+    Contradicted,
+}
+
+impl Undo {
+    /// What the rollback answered.
+    pub(crate) fn of(rollback: &Result<Undone, Error>) -> Undo {
+        match rollback {
+            Ok(_) => Undo::Finished,
+            Err(Error::RestoreInconsistent) => Undo::Contradicted,
+            Err(_) => Undo::Unfinished,
+        }
+    }
+}
+
+/// A prepare that did not: why, and how its rollback ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub reason: Error,
-    pub undone: bool,
+    pub undo: Undo,
 }
 
 impl Failed {
     fn untouched(reason: Error) -> Failed {
         Failed {
             reason,
-            undone: true,
+            undo: Undo::Finished,
         }
+    }
+
+    /// Whether everything the restore made is gone.
+    pub fn undone(&self) -> bool {
+        self.undo == Undo::Finished
     }
 }
 
@@ -518,25 +544,31 @@ fn roll_back_in_call(
     reason: Error,
 ) -> Failed {
     store.discard_staged();
-    let undone = match record::read_highest(ports.fs, dir) {
+    let undo = match record::read_highest(ports.fs, dir) {
         // P3 never gave the record its name: only its temporary file can be there, removed by its name.
         Ok(RecordRead::None) => {
             let tmp = dir.join(record::tmp_name(ours.generation));
-            ports.fs.remove_file(&tmp).is_ok() && ports.fs.flush_dir(dir).is_ok()
+            if ports.fs.remove_file(&tmp).is_ok() && ports.fs.flush_dir(dir).is_ok() {
+                Undo::Finished
+            } else {
+                Undo::Unfinished
+            }
         }
         Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
-            rollback::undo_prepare(ports.fs, dir, ports.keys, &r).is_ok()
+            Undo::of(&rollback::undo_prepare(ports.fs, dir, ports.keys, &r))
         }
-        _ => false,
+        Ok(_) => Undo::Contradicted,
+        Err(_) => Undo::Unfinished,
     };
-    Failed { reason, undone }
+    Failed { reason, undo }
 }
 
 /// Why a restore did not go ahead (W4, N10): the reason, and the live store opened again through the
-/// normal start path, or `None` when the rollback could not finish and the next start must (the owner
-/// is told to restart Meep: `message`, `restore-not-undone`).
+/// normal start path, or `None` when the rollback did not finish; `undo` says whether the next start can
+/// finish it (the owner is told to restart Meep: `message`, `restore-not-undone`).
 pub struct RestoreRefusal {
     pub reason: Error,
+    pub undo: Undo,
     pub reopened: Option<Result<OpenStore, Refusal>>,
 }
 
@@ -544,10 +576,13 @@ impl RestoreRefusal {
     /// The owner message for this refusal. When the store was not opened again, because the
     /// restore's own undo could not finish (N10), that is what the owner is told
     /// (`restore-not-undone`), never the reason's "nothing was changed, try again" (the desk's
-    /// condition on #159). When the store was opened again but its start refused, that start's own
-    /// message; otherwise the reason's.
+    /// condition on #159). When the files no longer match the record, that message's "unchanged" and its
+    /// promise that the next start finishes would both be untrue, so the owner is told what the next start
+    /// will say too (`restore-inconsistent`, D199). When the store was opened again but its start refused,
+    /// that start's own message; otherwise the reason's.
     pub fn message(&self) -> Option<OwnerMessage> {
         match &self.reopened {
+            None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),
             None => Some(OwnerMessage {
                 id: MessageId::RestoreNotUndone,
                 args: Vec::new(),
@@ -563,6 +598,7 @@ impl fmt::Debug for RestoreRefusal {
         let reopened = self.reopened.as_ref().map(|r| r.as_ref().err());
         f.debug_struct("RestoreRefusal")
             .field("reason", &self.reason)
+            .field("undo", &self.undo)
             .field("reopened_refusal", &reopened)
             .finish()
     }
@@ -603,6 +639,7 @@ pub fn restore_prepare_with<'a>(
     let mut store =
         SqlitePrepare::new(records, clock.clone()).map_err(|reason| RestoreRefusal {
             reason,
+            undo: Undo::Unfinished,
             reopened: None,
         })?;
     let dir = store.dir().to_path_buf();
@@ -637,10 +674,11 @@ pub fn restore_prepare_with<'a>(
         }),
         Err(failed) => {
             let reopened = failed
-                .undone
+                .undone()
                 .then(|| startup::reopen(&dir, key_store, clock.as_ref(), lock));
             Err(RestoreRefusal {
                 reason: failed.reason,
+                undo: failed.undo,
                 reopened,
             })
         }
@@ -791,14 +829,15 @@ impl Drop for Prepared<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, path_fits};
+    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, Undo, path_fits};
     use meep_core::errors::Error;
     use meep_core::messages::MessageId;
     use std::path::PathBuf;
 
     /// The desk's condition on #159 (D185, D188; break NU1): a refusal whose own undo could not finish
     /// leaves the store unopened, so the owner is told so by name, never shown the reason's "nothing
-    /// was changed, try again" while the data cannot be opened.
+    /// was changed, try again" while the data cannot be opened. One whose files no longer match the record
+    /// (break NU2) is told that instead: no later start can finish it (D199).
     #[test]
     fn a_refusal_that_could_not_reopen_says_so() {
         for reason in [
@@ -806,13 +845,19 @@ mod tests {
             Error::RestoreInconsistent,
             Error::RestoreStoreChanged,
         ] {
-            let refusal = RestoreRefusal {
-                reason: reason.clone(),
-                reopened: None,
-            };
-            let message = refusal.message().expect("a message");
-            assert_eq!(message.id, MessageId::RestoreNotUndone, "{reason:?}");
-            assert!(message.args.is_empty());
+            for (undo, told) in [
+                (Undo::Unfinished, MessageId::RestoreNotUndone),
+                (Undo::Contradicted, MessageId::RestoreInconsistent),
+            ] {
+                let refusal = RestoreRefusal {
+                    reason: reason.clone(),
+                    undo,
+                    reopened: None,
+                };
+                let message = refusal.message().expect("a message");
+                assert_eq!(message.id, told, "{reason:?}");
+                assert!(message.args.is_empty());
+            }
         }
     }
 
