@@ -180,6 +180,27 @@ pub(crate) fn store_id_in(bytes: &[u8]) -> Option<StoreId> {
     decode(bytes).map(|slots| slots.store_id)
 }
 
+/// Whether `recovery_key` opens the recovery slot of the slot file `bytes`, which must name `store_id`
+/// (WDP-7c Y4: the restore's key path checks the key against the slot copy the record's hash
+/// identifies, read through the file-system port). `Ok(false)` for a key that is not this store's.
+pub(crate) fn recovery_opens(
+    bytes: &[u8],
+    store_id: &StoreId,
+    recovery_key: &RecoveryKey,
+) -> Result<bool, Error> {
+    let slots = decode(bytes).ok_or_else(unreadable)?;
+    if slots.store_id != *store_id {
+        return Err(unreadable());
+    }
+    let slot = slots.slot(Method::Recovery).ok_or_else(unreadable)?;
+    let wrap = recovery_wrap_key(recovery_key.secret(), &slots.store_id)?;
+    match open(&slots.store_id, slot, wrap.expose()) {
+        Ok(_) => Ok(true),
+        Err(Error::StoreKeyRejected) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The key ID of every `recovery` slot, in slot order, read without any key (FR-056, owner
 /// decision D37-A). v1.0 has one; listing them all lets an owner holding several printed keys
 /// find the one that fits. A recovery slot without a readable key ID makes the file unreadable.

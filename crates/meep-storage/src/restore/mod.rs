@@ -15,11 +15,18 @@
 //! - `confirm`: D165's type-back of the new recovery key;
 //! - `space`: D168's free-space margin and its port.
 //!
+//! 7c2b3 adds commit and the rest of start recovery (T093, T095, T097; D160, D161 S2, D190):
+//! - `commit`: `restore_commit`, the swap C0 to C2, the safety copy's verify, Committed, F-s1 to F-s3
+//!   and Done, and the roll forward a start runs from a Committed record;
+//! - `safety`: the safety copy's verify, opened `immutable=1` (Q3, M13), and its port;
+//! - `sweep`: M6b, keychain entries no kept store uses, removed at a later start (D190).
+//!
 //! These are public so the integration tests and the model check can drive them over the model;
 //! the shell calls only `startup::start`, and from 7c2b3 the restore calls (prepare is reachable
 //! only from tests until commit exists).
 
 pub mod at_start;
+pub mod commit;
 pub mod confirm;
 pub mod fs;
 pub mod leftover;
@@ -28,7 +35,10 @@ pub mod prepare;
 pub mod record;
 pub mod rollback;
 pub mod route;
+pub mod safety;
 pub mod space;
 mod stage;
+pub mod sweep;
 
+pub use commit::{Restored, restore_commit};
 pub use prepare::{Cancelled, Prepared, RestoreRefusal, restore_prepare};

@@ -4,23 +4,36 @@
 //! asks `route`. It runs on the file-system port, so the model check runs it too.
 //!
 //! In 7c2b1 the no-record and refusal rows are built: a refusal changes nothing in the folder or the
-//! keychain (M10, I32). 7c2b2 builds the rows prepare's half can leave: `RollBack` of a Prepared or
-//! Staged record with nothing moved aside (`rollback::undo_prepare`), and `FinishDone`
-//! (`rollback::finish_done`). A rollback after the swap began, `RollForward` and the key path
-//! (`AskRecoveryKey`) refuse with `RestoreInconsistent` until 7c2b3 builds them; no shipped code
-//! writes a record before 7c2b3 adds commit, so they are reached only by a record a test planted.
+//! keychain (M10, I32). 7c2b2 builds the rows prepare's half can leave. 7c2b3 builds the rest:
+//! - `RollBack` of any phase below Committed, the swap included (`rollback::undo`);
+//! - `RollForward` of a Committed record, checked first against the new store's id in `store.keys`
+//!   (Z7), then F-s1 to F-s3 and Done (`commit::roll_forward`); when an F-step fails the store opens
+//!   read-only and the next start finishes (Z5, DL34 (ii));
+//! - the key path (`AskRecoveryKey`, Y2 to Y4, Z3): with no recovery key it asks for the one the phase
+//!   names (`RestoreCannotTell`), changing nothing; a key is checked against the slot copy the record's
+//!   hash identifies; a wrong key changes nothing (M10); the right one adopts the record (written first,
+//!   with this computer's id), then the keychain gets the id, then the rollback or roll forward runs in
+//!   the same start, and the same key opens the store, so the owner is never asked twice (I40, M11);
+//! - M6b's sweep (`sweep`) once nothing of a restore is left.
+//!
+//! A start whose rollback fails says so (`RestoreRecoveryFailed`, #164), never `save-failed`.
 //!
 //! The computer id (Y1, Z2, Z10): read before routing; made only after routing, only with no record,
 //! only when the keychain answered and held none, and only when the start goes on. Making it is
 //! best effort and silent: a keychain that will not store it never blocks a start.
 
+use super::commit;
 use super::fs::RestoreFs;
-use super::observe::{Observed, observe};
-use super::record::{self, Phase, RecordRead};
+use super::observe::{KEYS_FILE, folder_path, observe};
+use super::record::{self, RecordRead, RestoreRecord};
 use super::rollback::{self, Undone};
-use super::route::{Action, ComputerIdRead, KeychainState, route};
+use super::route::{Action, ComputerIdRead, KeychainState, Which, route};
+use super::sweep;
 use crate::keychain::{ComputerId, KeyStore};
-use meep_core::errors::{Error, RestoreFolder};
+use crate::recovery::RecoveryKey;
+use crate::slots;
+use crate::startup::Recovery;
+use meep_core::errors::{Cause, Error, RestoreFolder, RestoreKeyFor};
 use std::path::Path;
 
 /// How the start goes on after the restore's part.
@@ -28,19 +41,39 @@ use std::path::Path;
 pub enum Proceed {
     /// Nothing of a restore is in the folder.
     Normally,
-    /// The store opens, but another computer's Done record stays beside it (D3). Start-up then
-    /// never makes a new store (N2).
+    /// The store opens, but a Done record stays beside it: another computer's (D3), or one with
+    /// keychain work left (N6). Start-up then never makes a new store (N2).
     BesideRecord,
     /// The store opens, but a stray restore folder stays beside it (Rev 3 R7). Start-up then never
     /// makes a new store, and names the folder so the owner can be offered its removal (N2; item 5).
     BesideStrayFolder(RestoreFolder),
+    /// An interrupted restore was rolled back: the earlier store opens (`restore-undone-at-start`).
+    RolledBack,
+    /// An interrupted restore past its commit point was finished: the new store opens
+    /// (`restore-finished-at-start`).
+    RolledForward,
+    /// A restore past its commit point could not be finished (an F-step failed): the new store opens
+    /// read-only, and the next start finishes (Z5, W2; `restore-finished-read-only`).
+    FinishPending,
 }
 
-/// The restore's part of a start in the store folder `dir`. `Err` is a refusal that changed nothing.
+/// The restore's part of a start in the store folder `dir`. `Err` is a refusal that changed nothing,
+/// or a rollback that could not finish (`RestoreRecoveryFailed`).
 pub fn at_start(
     fs: &dyn RestoreFs,
     dir: &Path,
     key_store: &dyn KeyStore,
+) -> Result<Proceed, Error> {
+    at_start_with(fs, dir, key_store, Recovery::NotGiven)
+}
+
+/// `at_start`, with the owner's answer to the recovery-key prompt for the key path (Y2 to Y4): not
+/// asked yet, the key typed, or no key ("cannot tell", with nothing changed).
+pub fn at_start_with(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    recovery: Recovery<'_>,
 ) -> Result<Proceed, Error> {
     let record = record::read_highest(fs, dir)?;
     let observed = observe(fs, dir, &record)?;
@@ -54,7 +87,13 @@ pub fn at_start(
     if action.acts()
         && let RecordRead::Valid(r) = &record
     {
-        record::remove_below(fs, dir, r.generation)?;
+        let swept = record::remove_below(fs, dir, r.generation);
+        // #164: a recovery that cannot even start names the restore too.
+        if matches!(action, Action::RollBack | Action::RollForward) {
+            swept.map_err(failed_at_start)?;
+        } else {
+            swept?;
+        }
     }
     let make_id = || {
         let none_yet = computer == ComputerIdRead::Missing && keychain == KeychainState::Available;
@@ -63,59 +102,193 @@ pub fn at_start(
             let _ = key_store.set_computer_id(&ComputerId::generate());
         }
     };
-    match action {
+    let proceed = match action {
         Action::OpenNormally => {
             make_id();
-            Ok(if matches!(record, RecordRead::None) {
+            if matches!(record, RecordRead::None) {
                 Proceed::Normally
             } else {
                 Proceed::BesideRecord
-            })
+            }
         }
         Action::LeaveStrayFolder { folder } => {
             make_id();
-            Ok(Proceed::BesideStrayFolder(folder))
+            Proceed::BesideStrayFolder(folder)
         }
-        Action::RefuseOldStranded { folder } => Err(Error::RestoreOldStranded { folder }),
-        Action::RefuseRecordUnreadable => Err(Error::RestoreRecordUnreadable),
-        Action::RefuseTooNew => Err(Error::RestoreTooNew),
-        Action::RefuseOtherComputer => Err(Error::RestoreOtherComputer),
-        Action::RefuseInconsistent => Err(Error::RestoreInconsistent),
-        Action::RollBack => roll_back(fs, dir, key_store, &record, &observed),
-        Action::FinishDone => match &record {
-            RecordRead::Valid(r) => proceed(rollback::finish_done(fs, dir, key_store, r)?),
-            _ => Err(Error::RestoreInconsistent),
+        Action::RefuseOldStranded { folder } => return Err(Error::RestoreOldStranded { folder }),
+        Action::RefuseRecordUnreadable => return Err(Error::RestoreRecordUnreadable),
+        Action::RefuseTooNew => return Err(Error::RestoreTooNew),
+        Action::RefuseOtherComputer => return Err(Error::RestoreOtherComputer),
+        Action::RefuseInconsistent => return Err(Error::RestoreInconsistent),
+        Action::RollBack => roll_back(fs, dir, key_store, valid(&record)?)?,
+        Action::RollForward => roll_forward(fs, dir, key_store, valid(&record)?)?,
+        Action::FinishDone => match rollback::finish_done(fs, dir, key_store, valid(&record)?)? {
+            Undone::Clean => Proceed::Normally,
+            Undone::KeychainPending { .. } => Proceed::BesideRecord,
         },
-        // 7c2b3.
-        Action::AskRecoveryKey(_) | Action::RollForward => Err(Error::RestoreInconsistent),
+        Action::AskRecoveryKey(which) => {
+            let key = match recovery {
+                Recovery::Key(key) => key,
+                Recovery::NotGiven => {
+                    return Err(Error::RestoreCannotTell {
+                        which: Some(key_for(which)),
+                    });
+                }
+                Recovery::Lost => return Err(Error::RestoreCannotTell { which: None }),
+            };
+            adopt(
+                fs,
+                dir,
+                key_store,
+                valid(&record)?,
+                computer,
+                keychain,
+                which,
+                key,
+            )?
+        }
+    };
+    if matches!(
+        proceed,
+        Proceed::Normally | Proceed::RolledBack | Proceed::RolledForward
+    ) {
+        // M6b (D190): best effort and silent; it deletes nothing unless it can tell.
+        let _ = sweep::sweep(fs, dir, key_store);
     }
+    Ok(proceed)
 }
 
-/// Route row RollBack for prepare's half: a Prepared or Staged record, with nothing moved aside into
-/// `restore.old/`, is undone as the in-call rollback undoes it. A rollback after the swap began is
-/// 7c2b3's, and refuses until then.
-fn roll_back(
-    fs: &dyn RestoreFs,
-    dir: &Path,
-    key_store: &dyn KeyStore,
-    record: &RecordRead,
-    observed: &Observed,
-) -> Result<Proceed, Error> {
+fn valid(record: &RecordRead) -> Result<&RestoreRecord, Error> {
     match record {
-        RecordRead::Valid(r)
-            if matches!(r.phase, Phase::Prepared | Phase::Staged) && observed.old.is_none() =>
-        {
-            proceed(rollback::undo_prepare(fs, dir, key_store, r)?)
-        }
+        RecordRead::Valid(r) => Ok(r),
         _ => Err(Error::RestoreInconsistent),
     }
 }
 
-/// How the start goes on after a rollback or a finished Done record: normally, or beside the Done
-/// record that keeps keychain work for the next start (N6).
-fn proceed(undone: Undone) -> Result<Proceed, Error> {
-    Ok(match undone {
-        Undone::Clean => Proceed::Normally,
-        Undone::KeychainPending { .. } => Proceed::BesideRecord,
-    })
+fn key_for(which: Which) -> RestoreKeyFor {
+    match which {
+        Which::Old => RestoreKeyFor::Old,
+        Which::New => RestoreKeyFor::New,
+    }
+}
+
+/// #164: a rollback or roll forward at start that could not finish names the restore
+/// (`restore-recovery-failed`), never `save-failed`; its cause goes to the diagnostic log only.
+fn failed_at_start(e: Error) -> Error {
+    match e {
+        Error::StoreFailed { cause } | Error::StoreOpenFailed { cause } => {
+            Error::RestoreRecoveryFailed { cause }
+        }
+        Error::RestoreNoHardLinks => Error::RestoreRecoveryFailed { cause: Cause::None },
+        other => other,
+    }
+}
+
+/// Route row RollBack: any phase below Committed, the swap included (M8).
+fn roll_back(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    r: &RestoreRecord,
+) -> Result<Proceed, Error> {
+    match rollback::undo(fs, dir, key_store, r).map_err(failed_at_start)? {
+        Undone::Clean => Ok(Proceed::RolledBack),
+        Undone::KeychainPending { .. } => Ok(Proceed::BesideRecord),
+    }
+}
+
+/// Route row RollForward (Z7, V9): the store in the folder must be the new one by its `store_id`, then
+/// F-s1 to F-s3 and Done by presence and fixed name, then the Done record's keychain work. A failed
+/// F-step opens the new store read-only (Z5); a folder that contradicts the record refuses.
+fn roll_forward(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    r: &RestoreRecord,
+) -> Result<Proceed, Error> {
+    let live = fs
+        .read(&dir.join(KEYS_FILE))
+        .ok()
+        .and_then(|bytes| slots::store_id_in(&bytes));
+    if live != Some(r.new_store_id) {
+        return Err(Error::RestoreInconsistent);
+    }
+    // DL34 (ii), Z5: an F-step that fails opens the new store read-only (`restore-finished-read-only`);
+    // only a folder that contradicts the record refuses.
+    match commit::roll_forward(fs, dir, r) {
+        Ok(done) => match rollback::finish_done(fs, dir, key_store, &done) {
+            Ok(Undone::Clean) => Ok(Proceed::RolledForward),
+            Ok(Undone::KeychainPending { .. }) | Err(_) => Ok(Proceed::BesideRecord),
+        },
+        Err((_, Error::RestoreInconsistent)) => Err(Error::RestoreInconsistent),
+        Err(_) => Ok(Proceed::FinishPending),
+    }
+}
+
+/// The key path (Y2 to Y4, Z3, R4: evidence was proven before it is reached): the typed recovery key
+/// is checked against the slot copy the record's hash identifies, for the store the phase names. A
+/// wrong key changes nothing (M10). The right one adopts the record, written first with this
+/// computer's id, then the id goes to the keychain, then the rollback or roll forward runs.
+#[allow(clippy::too_many_arguments)]
+fn adopt(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    r: &RestoreRecord,
+    computer: ComputerIdRead,
+    keychain: KeychainState,
+    which: Which,
+    key: &RecoveryKey,
+) -> Result<Proceed, Error> {
+    let read_failed = |e: std::io::Error| Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    };
+    let (path, store_id) = match which {
+        Which::Old => {
+            let in_dir = dir.join(KEYS_FILE);
+            let aside = folder_path(dir, RestoreFolder::Old).join(KEYS_FILE);
+            let path = if commit::hash_of(fs, &in_dir)? == Some(r.old_files.keys) {
+                in_dir
+            } else if commit::hash_of(fs, &aside)? == Some(r.old_files.keys) {
+                aside
+            } else {
+                return Err(Error::RestoreInconsistent);
+            };
+            (path, r.old_store_id)
+        }
+        Which::New => {
+            let path = dir.join(KEYS_FILE);
+            let staged = r.staged_files.ok_or(Error::RestoreInconsistent)?;
+            if commit::hash_of(fs, &path)? != Some(staged.keys) {
+                return Err(Error::RestoreInconsistent);
+            }
+            (path, r.new_store_id)
+        }
+    };
+    let bytes = fs.read(&path).map_err(read_failed)?;
+    if !slots::recovery_opens(&bytes, &store_id, key)? {
+        return Err(Error::StoreKeyRejected);
+    }
+    let id = match computer {
+        ComputerIdRead::Found(id) => id,
+        ComputerIdRead::Missing => ComputerId::generate(),
+    };
+    let adopted = RestoreRecord {
+        generation: r
+            .generation
+            .checked_add(1)
+            .ok_or(Error::RestoreInconsistent)?,
+        computer_id: id,
+        adopted_by_recovery_key: true,
+        ..r.clone()
+    };
+    record::write_next(fs, dir, &adopted)?;
+    crate::shred::failpoint("restore.record.adopted")?;
+    if computer == ComputerIdRead::Missing && keychain == KeychainState::Available {
+        let _ = key_store.set_computer_id(&id);
+    }
+    match which {
+        Which::Old => roll_back(fs, dir, key_store, &adopted),
+        Which::New => roll_forward(fs, dir, key_store, &adopted),
+    }
 }

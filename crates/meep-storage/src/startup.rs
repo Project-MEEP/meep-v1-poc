@@ -78,6 +78,20 @@ pub struct OpenStore {
     db_key: DbKey,
     lock: StoreLock,
     health: Health,
+    /// What the restore's part of this start did, if the owner is to be told (7c2b3).
+    restore: Option<RestoreOutcome>,
+}
+
+/// What the restore's part of a start did that the owner is told about (7c2b3; texts Proposed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreOutcome {
+    /// `restore-undone-at-start`.
+    RolledBack,
+    /// `restore-finished-at-start`.
+    RolledForward,
+    /// `restore-finished-read-only`: an F-step is left, so the store is read-only until the next start
+    /// finishes it (Z5, W2, DL34 (ii)).
+    FinishPending,
 }
 
 /// What the start-up check found (T079, T080).
@@ -105,13 +119,47 @@ impl OpenStore {
             db_key: data_key.db_key()?,
             lock,
             health: Health::Sound,
+            restore: None,
         })
+    }
+
+    /// Whether a restore past its commit point is still to be finished, so this store is read-only
+    /// until the next start finishes it (Z5, W2; DL34 (ii)).
+    pub fn restore_finish_pending(&self) -> bool {
+        self.restore == Some(RestoreOutcome::FinishPending)
+    }
+
+    /// Record what the restore's part of this start did.
+    fn with_restore(mut self, proceed: Proceed) -> OpenStore {
+        self.restore = match proceed {
+            Proceed::RolledBack => Some(RestoreOutcome::RolledBack),
+            Proceed::RolledForward => Some(RestoreOutcome::RolledForward),
+            Proceed::FinishPending => Some(RestoreOutcome::FinishPending),
+            Proceed::Normally | Proceed::BesideRecord | Proceed::BesideStrayFolder(_) => None,
+        };
+        self
     }
 
     /// The owner's warnings from the start-up check, empty for a sound store (T080, FR-033). A
     /// history that does not verify names its first broken entry and says the store is read-only;
     /// unreadable data has its own message, which says so itself (D72-A, PLAN-26).
     pub fn warnings(&self) -> Vec<OwnerMessage> {
+        let message = |id| OwnerMessage {
+            id,
+            args: Vec::new(),
+        };
+        let restore = match self.restore {
+            None => None,
+            Some(RestoreOutcome::RolledBack) => Some(MessageId::RestoreUndoneAtStart),
+            Some(RestoreOutcome::RolledForward) => Some(MessageId::RestoreFinishedAtStart),
+            Some(RestoreOutcome::FinishPending) => Some(MessageId::RestoreFinishedReadOnly),
+        };
+        let mut out: Vec<OwnerMessage> = restore.map(message).into_iter().collect();
+        out.extend(self.health_warnings());
+        out
+    }
+
+    fn health_warnings(&self) -> Vec<OwnerMessage> {
         let message = |id| OwnerMessage {
             id,
             args: Vec::new(),
@@ -139,6 +187,8 @@ impl OpenStore {
     /// `StoreReadOnly` (D72-A).
     pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
         let access = match self.health {
+            // Z5: a restore with a step left opens read-only until the next start finishes it.
+            Health::Sound if self.restore_finish_pending() => Access::ReadOnly,
             Health::Sound => Access::ReadWrite,
             Health::HistoryBroken { .. } | Health::Unreadable => Access::ReadOnly,
         };
@@ -259,7 +309,14 @@ pub fn start(
     };
     // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
     // and the store files are looked at; a refusal there has changed nothing.
-    let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
+    // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as
+    // any wrong recovery key is, and changes nothing (M10).
+    let proceed = restore::at_start::at_start_with(&StdFs, dir, key_store, recovery).map_err(
+        |e| match e {
+            Error::StoreKeyRejected => Refusal::WrongKey,
+            other => Refusal::Failed(other),
+        },
+    )?;
     if exists(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)? {
         clean_up_first_run(dir, key_store).map_err(Refusal::Failed)?;
     }
@@ -280,7 +337,17 @@ pub fn start(
             Err(Refusal::Failed(Error::StoreExists))
         }
         (false, false) => create(dir, key_store, clock, lock),
-        (true, true) => open(dir, key_store, recovery, clock, lock),
+        (true, true) => open(dir, key_store, recovery, clock, lock).map(|started| match started {
+            Started::Opened(open) => Started::Opened(open.with_restore(proceed)),
+            Started::Recovered {
+                open,
+                keychain_key_stored,
+            } => Started::Recovered {
+                open: open.with_restore(proceed),
+                keychain_key_stored,
+            },
+            created @ Started::Created { .. } => created,
+        }),
         // A store without its slots cannot be opened by anyone, and is kept as it is (D26).
         (true, false) => Err(Refusal::Failed(Error::StoreOpenFailed {
             cause: Cause::None,
@@ -299,9 +366,9 @@ pub(crate) fn reopen(
     clock: &dyn Clock,
     lock: StoreLock,
 ) -> Result<OpenStore, Refusal> {
-    restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
+    let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
     match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
-        Started::Opened(open) => Ok(open),
+        Started::Opened(open) => Ok(open.with_restore(proceed)),
         Started::Created { .. } | Started::Recovered { .. } => {
             Err(Refusal::Failed(Error::RestoreInconsistent))
         }

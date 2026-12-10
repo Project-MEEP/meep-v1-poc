@@ -581,7 +581,17 @@ pub fn restore_prepare_with<'a>(
         keys: key_store,
         space,
     };
-    let prepared = prepare_staged(&ports, &mut store, import, &dir, pin, &confirm);
+    // Q7: the safety copy is named for this second (P2's clock); a folder of that name already there (the
+    // clock set back) refuses, touching nothing, rather than adding a suffix.
+    let stamp = super::commit::utc_stamp(clock.now());
+    let copy = dir.join(super::commit::SAFETY_DIR).join(&stamp);
+    let prepared = match fs.list(&copy) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            prepare_staged(&ports, &mut store, import, &dir, pin, &confirm)
+        }
+        Ok(_) => Err(Failed::untouched(Error::RestoreSafetyFolderExists)),
+        Err(e) => Err(Failed::untouched(io_failed(&e))),
+    };
     let lock = store.into_lock();
     match prepared {
         Ok(staged) => Ok(Prepared {
@@ -593,6 +603,7 @@ pub fn restore_prepare_with<'a>(
             record: staged.record,
             recovery_key: staged.recovery_key,
             shown: Cell::new(false),
+            stamp,
         }),
         Err(failed) => {
             let reopened = failed
@@ -619,6 +630,20 @@ pub struct Prepared<'a> {
     record: RestoreRecord,
     recovery_key: RecoveryKey,
     shown: Cell<bool>,
+    /// The safety copy's name, `YYYYMMDDTHHMMSSZ` from the clock at prepare (Q7).
+    stamp: String,
+}
+
+/// What commit takes over from a `Prepared` (7c2b3): its ports, folder, lock, record and the safety
+/// copy's name. Taking them leaves the `Prepared` without its lock, so its `Drop` does nothing.
+pub(super) struct Parts<'a> {
+    pub fs: &'a dyn RestoreFs,
+    pub keys: &'a dyn KeyStore,
+    pub clock: Arc<dyn Clock>,
+    pub dir: PathBuf,
+    pub lock: Option<StoreLock>,
+    pub record: RestoreRecord,
+    pub stamp: String,
 }
 
 /// What a cancel left (N14, N19): the live store opened again, or why not (a rollback that could not
@@ -637,7 +662,7 @@ impl fmt::Debug for Prepared<'_> {
     }
 }
 
-impl Prepared<'_> {
+impl<'a> Prepared<'a> {
     /// The new recovery key, to be shown once (D155 a). Showing it is remembered: a rollback after it
     /// says the key was not used (N19).
     pub fn recovery_key(&self) -> &RecoveryKey {
@@ -669,6 +694,25 @@ impl Prepared<'_> {
     /// The restore's record, phase Staged.
     pub fn record(&self) -> &RestoreRecord {
         &self.record
+    }
+
+    /// The safety copy's folder this restore will make, `safety/<UTC>` (Q7).
+    pub fn safety_folder(&self) -> String {
+        super::commit::safety_folder(&self.stamp)
+    }
+
+    /// Hand this restore to commit: `None` once cancelled.
+    pub(super) fn into_parts(mut self) -> Option<Parts<'a>> {
+        let lock = self.lock.take()?;
+        Some(Parts {
+            fs: self.fs,
+            keys: self.keys,
+            clock: self.clock.clone(),
+            dir: self.dir.clone(),
+            lock: Some(lock),
+            record: self.record.clone(),
+            stamp: self.stamp.clone(),
+        })
     }
 
     /// Roll the restore back and open the live store again (N14, W4).

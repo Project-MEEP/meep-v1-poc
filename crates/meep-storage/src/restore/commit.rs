@@ -1,0 +1,468 @@
+//! `restore_commit`, the second half of a restore (spec 002 T093, T095, T097; directive 7c2b section 4;
+//! owner decisions D156 a, D160, D161 S2, D165; WDP-7c Revisions 5 and 6). From a prepare recorded as
+//! Staged, with the new recovery key typed back (D165):
+//! - **Swapping** record; an empty `-wal` removed only if it is still 0 bytes, else "store busy" (R3);
+//!   the `-shm` removed by its fixed name (V6).
+//! - **C0** `restore.old/` made and flushed; **C1** `store.db` and `store.keys` moved into it; **C2** the
+//!   staged files moved into the store folder and checked there by hash (N9). Every move is
+//!   `rename_no_replace` (X3): never a replacing rename.
+//! - **The safety copy's verify** (M13, Q3): `restore.old/` opened `immutable=1` with the old keychain
+//!   entry, its checks run, and both files re-checked against the record's hashes (`safety`).
+//! - **Committed**, the commit point, naming the safety copy `safety/<UTC>` (Q7) and its hashes. The old
+//!   store's keychain entry stays while the copy is kept (D161), so it is never pending.
+//! - **F-s1** `safety/` and `safety/<UTC>/` made if absent, each parent flushed; **F-s2** the two old
+//!   files moved into it (identified by fixed name and, where both names exist, by hash); **F-s3**
+//!   `restore.old/` and `restore.staging/` emptied of their fixed names only (Z9) and removed when empty;
+//!   a name outside them stays, with its folder, which the next restore names (V3 b).
+//! - **Done**; the store then opens through the normal start, whose `FinishDone` removes the record once
+//!   its keychain work is done (Z6, V1).
+//!
+//! Before Committed any failure rolls back in the call (`rollback::undo`), and the live store opens
+//! again (W4). After Committed nothing is rolled back: a failed F-step leaves the Committed record, the
+//! new store opens read-only, and the next start finishes (W2, Z5, DL34 (ii)). Start recovery's
+//! `RollForward` runs the same F-steps (`roll_forward`). It all runs over ports, so the model check runs
+//! this same code over the persistence model. No path here deletes a safety copy (M14).
+
+use super::fs::RestoreFs;
+use super::observe::{DB_FILE, KEYS_FILE, folder_path};
+use super::prepare::{Failed, RestoreRefusal};
+use super::record::{self, Hashes, Phase, RecordRead, RestoreRecord, SafetyCopy};
+use super::rollback;
+use super::safety::{SafetyVerify, SqliteSafety};
+use crate::keychain::KeyStore;
+use crate::shred;
+use crate::startup::{self, OpenStore, Refusal};
+use meep_core::errors::{Cause, Error, RestoreFolder};
+use meep_core::messages::{MessageId, OwnerMessage};
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use super::confirm::KeyConfirmed;
+
+/// The folder every safety copy is kept in, inside the store folder (D161 S2).
+pub const SAFETY_DIR: &str = "safety";
+
+/// The store's write-ahead log and shared-memory files, by their fixed names (V6, Z9).
+pub const SIDE_FILES: [&str; 2] = ["store.db-wal", "store.db-shm"];
+
+/// The store's two files, which every move names (V6: never its side files).
+const STORE_FILES: [&str; 2] = [DB_FILE, KEYS_FILE];
+
+/// The ports commit runs over.
+pub struct CommitPorts<'a> {
+    pub fs: &'a dyn RestoreFs,
+    pub keys: &'a dyn KeyStore,
+    pub verify: &'a dyn SafetyVerify,
+}
+
+/// The F-step a commit or a roll forward could not finish; the next start finishes it (W2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupStep {
+    /// F-s1: making `safety/<UTC>/`.
+    SafetyFolder,
+    /// F-s2: moving the old files into it.
+    SafetyMove,
+    /// F-s3: emptying and removing `restore.old/` and `restore.staging/`.
+    Tidy,
+    /// Writing the Done record.
+    Done,
+}
+
+/// What a commit past its commit point left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Committed {
+    /// The Done record is written; only keychain work, if any, is left.
+    Done(RestoreRecord),
+    /// The Committed record stays: `step` failed with `reason`, and the next start finishes.
+    CleanupPending {
+        record: RestoreRecord,
+        step: CleanupStep,
+        reason: Error,
+    },
+}
+
+/// A finished restore (W2): the new store opened, the safety copy's folder, and the F-step still to
+/// finish, if any. When a step is left, the store opens read-only until the next start finishes it
+/// (Z5, DL34 (ii)).
+pub struct Restored {
+    pub open: Result<OpenStore, Refusal>,
+    pub safety_folder: String,
+    pub cleanup_pending: Option<CleanupStep>,
+}
+
+impl Restored {
+    /// `restore-replaced`, naming the safety copy's folder; `restore-finished-read-only` while a step is
+    /// left (texts Proposed, 7c2b3 batch).
+    pub fn message(&self) -> OwnerMessage {
+        match self.cleanup_pending {
+            None => OwnerMessage {
+                id: MessageId::RestoreReplaced,
+                args: vec![("folder", self.safety_folder.clone())],
+            },
+            Some(_) => OwnerMessage {
+                id: MessageId::RestoreFinishedReadOnly,
+                args: Vec::new(),
+            },
+        }
+    }
+}
+
+fn io_failed(e: &io::Error) -> Error {
+    Error::StoreFailed {
+        cause: Cause::Io(e.kind()),
+    }
+}
+
+/// A move whose hard link the volume refused maps to the restore's own refusal (X10).
+fn move_failed(e: &io::Error) -> Error {
+    if meep_durable::links_unsupported(e) {
+        return Error::RestoreNoHardLinks;
+    }
+    io_failed(e)
+}
+
+fn failpoint(name: &str) -> Result<(), Error> {
+    shred::failpoint(name)
+}
+
+/// `record` as the next generation in `phase`.
+fn next(record: &RestoreRecord, phase: Phase) -> Result<RestoreRecord, Error> {
+    Ok(RestoreRecord {
+        generation: record
+            .generation
+            .checked_add(1)
+            .ok_or(Error::RestoreInconsistent)?,
+        phase,
+        ..record.clone()
+    })
+}
+
+/// A file's SHA-256, or `None` when there is no such file.
+pub(crate) fn hash_of(fs: &dyn RestoreFs, path: &Path) -> Result<Option<[u8; 32]>, Error> {
+    match fs.sha256(path) {
+        Ok(h) => Ok(Some(h)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_failed(&e)),
+    }
+}
+
+/// The SHA-256 of a store's two files in `folder`, each `None` when absent.
+fn hashes_in(fs: &dyn RestoreFs, folder: &Path) -> Result<Option<Hashes>, Error> {
+    let db = hash_of(fs, &folder.join(DB_FILE))?;
+    let keys = hash_of(fs, &folder.join(KEYS_FILE))?;
+    Ok(db.zip(keys).map(|(db, keys)| Hashes { db, keys }))
+}
+
+/// The safety copy's folder for `stamp`, `safety/<UTC>` (Q7).
+pub fn safety_folder(stamp: &str) -> String {
+    [SAFETY_DIR, "/", stamp].concat()
+}
+
+/// The path of a safety copy's folder, from the record's `safety/<UTC>`.
+fn safety_path(dir: &Path, folder: &str) -> PathBuf {
+    folder
+        .split('/')
+        .fold(dir.to_path_buf(), |p, part| p.join(part))
+}
+
+/// Commit the restore `staged` records (phase Staged) in the store folder `dir`, naming its safety
+/// copy for `stamp`. The model check's entry; the shell's is `restore_commit`.
+pub fn commit_staged(
+    ports: &CommitPorts<'_>,
+    dir: &Path,
+    staged: &RestoreRecord,
+    stamp: &str,
+) -> Result<Committed, Failed> {
+    if staged.phase != Phase::Staged || staged.staged_files.is_none() {
+        return Err(Failed {
+            reason: Error::RestoreInconsistent,
+            undone: false,
+        });
+    }
+    let committed = match swap(ports, dir, staged, stamp) {
+        Ok(record) => record,
+        Err(reason) => return Err(roll_back_in_call(ports, dir, staged, reason)),
+    };
+    Ok(match roll_forward(ports.fs, dir, &committed) {
+        Ok(done) => Committed::Done(done),
+        Err((step, reason)) => Committed::CleanupPending {
+            record: committed,
+            step,
+            reason,
+        },
+    })
+}
+
+/// Swapping to Committed. Any `Err` is rolled back by the caller.
+fn swap(
+    ports: &CommitPorts<'_>,
+    dir: &Path,
+    staged: &RestoreRecord,
+    stamp: &str,
+) -> Result<RestoreRecord, Error> {
+    let fs = ports.fs;
+    let new_files = staged.staged_files.ok_or(Error::RestoreInconsistent)?;
+    let swapping = next(staged, Phase::Swapping)?;
+    record::write_next(fs, dir, &swapping)?;
+    failpoint("restore.record.swapping")?;
+    // R3, V6: the log goes only while it is still empty; the shared-memory file by its fixed name.
+    let wal = dir.join(SIDE_FILES[0]);
+    match fs.len(&wal) {
+        Ok(0) => fs.remove_file(&wal).map_err(|e| io_failed(&e))?,
+        Ok(_) => return Err(Error::RestoreStoreBusy),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_failed(&e)),
+    }
+    fs.remove_file(&dir.join(SIDE_FILES[1]))
+        .map_err(|e| io_failed(&e))?;
+    fs.flush_dir(dir).map_err(|e| io_failed(&e))?;
+    // C0.
+    let old = folder_path(dir, RestoreFolder::Old);
+    fs.create_dir(&old).map_err(|e| io_failed(&e))?;
+    fs.flush_dir(dir).map_err(|e| io_failed(&e))?;
+    failpoint("restore.old.created")?;
+    // C1.
+    for name in STORE_FILES {
+        fs.rename_no_replace(&dir.join(name), &old.join(name))
+            .map_err(|e| move_failed(&e))?;
+        failpoint("restore.old.moved")?;
+    }
+    // C2, then N9: the new store's files in place, by hash, both stores closed.
+    let staging = folder_path(dir, RestoreFolder::Staging);
+    for name in STORE_FILES {
+        fs.rename_no_replace(&staging.join(name), &dir.join(name))
+            .map_err(|e| move_failed(&e))?;
+        failpoint("restore.new.moved")?;
+    }
+    if hashes_in(fs, dir)? != Some(new_files) {
+        return Err(Error::RestoreInconsistent);
+    }
+    verify_safety_copy(ports, &old, staged)?;
+    failpoint("restore.safety.verified")?;
+    // The commit point. The old store's entry is kept while its copy is (D161): never pending.
+    let mut committed = next(&swapping, Phase::Committed)?;
+    committed.safety = Some(SafetyCopy {
+        folder: safety_folder(stamp),
+        old_store_id: staged.old_store_id,
+        hashes: staged.old_files,
+    });
+    committed
+        .keychain_pending
+        .retain(|id| *id != staged.old_store_id && *id != staged.new_store_id);
+    record::write_next(fs, dir, &committed)?;
+    failpoint("restore.record.committed")?;
+    Ok(committed)
+}
+
+/// M13 (directive 7c2b section 4.4, Q3): the one place that decides whether the earlier store set aside
+/// in `old` is a safety copy, before Committed may be written. It must open with its own keys and its
+/// checks must run (`SafetyVerify`), and both files must still be the old ones by the record's hashes.
+/// Kept in this one function on purpose: an open owner question may change the rule (a store that fails
+/// `quick_check` or the chain check kept byte-identical instead of refused).
+fn verify_safety_copy(
+    ports: &CommitPorts<'_>,
+    old: &Path,
+    staged: &RestoreRecord,
+) -> Result<(), Error> {
+    ports
+        .verify
+        .verify(old, &staged.old_store_id, ports.keys)
+        .map_err(|_| Error::RestoreNoSafetyCopy)?;
+    if hashes_in(ports.fs, old)? != Some(staged.old_files) {
+        return Err(Error::RestoreNoSafetyCopy);
+    }
+    Ok(())
+}
+
+/// F-s1 to F-s3, then Done, for a Committed record (directive 7c2b section 4; start recovery's
+/// `RollForward`, Z7, V9). Every step is by presence and fixed name, so it can be run again after a
+/// crash at any point. On failure, the step and why.
+pub fn roll_forward(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    committed: &RestoreRecord,
+) -> Result<RestoreRecord, (CleanupStep, Error)> {
+    let Some(safety) = committed
+        .safety
+        .as_ref()
+        .filter(|_| committed.phase == Phase::Committed)
+    else {
+        return Err((CleanupStep::SafetyFolder, Error::RestoreInconsistent));
+    };
+    let at = |step: CleanupStep| move |e: Error| (step, e);
+    // F-s1.
+    let root = dir.join(SAFETY_DIR);
+    let copy = safety_path(dir, &safety.folder);
+    ensure_dir(fs, dir, &root).map_err(at(CleanupStep::SafetyFolder))?;
+    ensure_dir(fs, &root, &copy).map_err(at(CleanupStep::SafetyFolder))?;
+    failpoint("restore.safety.created").map_err(at(CleanupStep::SafetyFolder))?;
+    // F-s2.
+    let old = folder_path(dir, RestoreFolder::Old);
+    for (name, hash) in [(DB_FILE, safety.hashes.db), (KEYS_FILE, safety.hashes.keys)] {
+        move_into_safety(fs, &old, &copy, name, hash).map_err(at(CleanupStep::SafetyMove))?;
+    }
+    // F-s3.
+    tidy(fs, dir).map_err(at(CleanupStep::Tidy))?;
+    // Done.
+    let done = next(committed, Phase::Done).map_err(at(CleanupStep::Done))?;
+    record::write_next(fs, dir, &done).map_err(at(CleanupStep::Done))?;
+    failpoint("restore.record.done").map_err(at(CleanupStep::Done))?;
+    Ok(done)
+}
+
+/// Make the folder `path` in `parent` if it is not there, and flush `parent` (folder creation is a name
+/// operation, V10).
+fn ensure_dir(fs: &dyn RestoreFs, parent: &Path, path: &Path) -> Result<(), Error> {
+    match fs.list(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs.create_dir(path).map_err(|e| io_failed(&e))?;
+        }
+        Err(e) => return Err(io_failed(&e)),
+    }
+    fs.flush_dir(parent).map_err(|e| io_failed(&e))
+}
+
+/// F-s2 for one file (V9): moved from `restore.old/` into the copy's folder by its fixed name. Where
+/// both names hold it (a move cut short after its link), the name in `restore.old/` goes, once both are
+/// proven by the record's hash. A file in neither place is not a safety copy: refused, never guessed.
+fn move_into_safety(
+    fs: &dyn RestoreFs,
+    old: &Path,
+    copy: &Path,
+    name: &str,
+    hash: [u8; 32],
+) -> Result<(), Error> {
+    let from = old.join(name);
+    let to = copy.join(name);
+    match (hash_of(fs, &from)?, hash_of(fs, &to)?) {
+        (Some(_), None) => {
+            fs.rename_no_replace(&from, &to)
+                .map_err(|e| move_failed(&e))?;
+            failpoint("restore.safety.moved")
+        }
+        (Some(a), Some(b)) if a == hash && b == hash => {
+            fs.remove_file(&from).map_err(|e| io_failed(&e))?;
+            fs.flush_dir(old).map_err(|e| io_failed(&e))
+        }
+        (None, Some(_)) => Ok(()),
+        _ => Err(Error::RestoreInconsistent),
+    }
+}
+
+/// F-s3 (Z9, V3 b): `restore.old/`'s side files and `restore.staging/`'s fixed names removed, then each
+/// folder removed if empty. A name outside them stays, with its folder.
+fn tidy(fs: &dyn RestoreFs, dir: &Path) -> Result<(), Error> {
+    let old = folder_path(dir, RestoreFolder::Old);
+    match fs.list(&old) {
+        Ok(_) => {
+            for name in SIDE_FILES {
+                fs.remove_file(&old.join(name)).map_err(|e| io_failed(&e))?;
+            }
+            fs.flush_dir(&old).map_err(|e| io_failed(&e))?;
+            rollback::remove_if_empty(fs, dir, &old)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_failed(&e)),
+    }
+    rollback::remove_staging(fs, dir)
+}
+
+/// The in-call rollback before Committed: everything undone from the record on disk (W4). A rollback
+/// that cannot finish leaves the record for the next start.
+fn roll_back_in_call(
+    ports: &CommitPorts<'_>,
+    dir: &Path,
+    ours: &RestoreRecord,
+    reason: Error,
+) -> Failed {
+    let undone = match record::read_highest(ports.fs, dir) {
+        Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
+            rollback::undo(ports.fs, dir, ports.keys, &r).is_ok()
+        }
+        _ => false,
+    };
+    Failed { reason, undone }
+}
+
+/// The UTC second as `YYYYMMDDTHHMMSSZ` (Q7: no colons, valid on Windows).
+pub fn utc_stamp(at: time::OffsetDateTime) -> String {
+    let utc = at.to_offset(time::UtcOffset::UTC);
+    let pad = |n: u32, width: usize| {
+        let digits = n.to_string();
+        ["0".repeat(width.saturating_sub(digits.len())), digits].concat()
+    };
+    let year = u32::try_from(utc.year()).unwrap_or(0);
+    [
+        pad(year, 4),
+        pad(u32::from(u8::from(utc.month())), 2),
+        pad(u32::from(utc.day()), 2),
+        "T".to_string(),
+        pad(u32::from(utc.hour()), 2),
+        pad(u32::from(utc.minute()), 2),
+        pad(u32::from(utc.second()), 2),
+        "Z".to_string(),
+    ]
+    .concat()
+}
+
+/// Commit a prepared restore (directive 7c2b section 4). `confirmed` must be this restore's: the
+/// type-back of its own new key (D165); another's refuses with `RestoreKeyNotConfirmed` and rolls back
+/// (Q6). Before Committed a failure rolls back in the call and the live store opens again; after it, the
+/// new store opens, read-only while an F-step is left (W2, Z5).
+/// The refusal is large because it hands back the opened store itself (W4); it is made once per restore.
+#[allow(clippy::result_large_err)]
+pub fn restore_commit(
+    prepared: super::Prepared<'_>,
+    confirmed: KeyConfirmed,
+) -> Result<Restored, RestoreRefusal> {
+    let checked = prepared.check_confirmed(&confirmed);
+    let parts = prepared.into_parts();
+    let Some(mut parts) = parts else {
+        return Err(RestoreRefusal {
+            reason: Error::RestoreInconsistent,
+            reopened: None,
+        });
+    };
+    let ports = CommitPorts {
+        fs: parts.fs,
+        keys: parts.keys,
+        verify: &SqliteSafety,
+    };
+    let outcome = match checked {
+        Ok(()) => commit_staged(&ports, &parts.dir, &parts.record, &parts.stamp),
+        Err(reason) => Err(roll_back_in_call(&ports, &parts.dir, &parts.record, reason)),
+    };
+    let lock = parts.lock.take();
+    match (outcome, lock) {
+        (Ok(committed), Some(lock)) => {
+            let step = match &committed {
+                Committed::Done(_) => None,
+                Committed::CleanupPending { step, .. } => Some(*step),
+            };
+            let open = startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock);
+            let pending = match &open {
+                Ok(open) if open.restore_finish_pending() => step.or(Some(CleanupStep::Tidy)),
+                _ => None,
+            };
+            Ok(Restored {
+                open,
+                safety_folder: safety_folder(&parts.stamp),
+                cleanup_pending: pending,
+            })
+        }
+        (Err(failed), Some(lock)) => {
+            let reopened = failed
+                .undone
+                .then(|| startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock));
+            Err(RestoreRefusal {
+                reason: failed.reason,
+                reopened,
+            })
+        }
+        (_, None) => Err(RestoreRefusal {
+            reason: Error::RestoreInconsistent,
+            reopened: None,
+        }),
+    }
+}
