@@ -19,7 +19,13 @@
 //! - `commit`: `restore_commit`, the swap C0 to C2, the safety copy's verify, Committed, F-s1 to F-s3
 //!   and Done, and the roll forward a start runs from a Committed record;
 //! - `safety`: the safety copy's verify, opened `immutable=1` (Q3, M13), and its port;
-//! - `sweep`: M6b, keychain entries no kept store uses, removed at a later start (D190).
+//! - `sweep`: M6b, keychain entries no kept store uses, removed at a later start (D190);
+//! - `restored_keys`: the list of store ids a restore here made or replaced, the only ones the sweep may
+//!   remove (D198).
+//!
+//! A damaged live store can be restored over (D197): the earlier store's files, its pending write-ahead
+//! log included, are kept byte for byte, and the record and the kept folder say whether the copy also
+//! verified.
 //!
 //! These are public so the integration tests and the model check can drive them over the model;
 //! the shell calls only `startup::start`, and from 7c2b3 the restore calls (prepare is reachable
@@ -33,6 +39,7 @@ pub mod leftover;
 pub mod observe;
 pub mod prepare;
 pub mod record;
+pub mod restored_keys;
 pub mod rollback;
 pub mod route;
 pub mod safety;

@@ -14,7 +14,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
-use meep_core::restore::{RestoreImport, store_is_empty};
+use meep_core::restore::{LiveHead, RestoreImport, live_head, store_is_empty};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,23 +68,44 @@ impl SqlitePrepare {
 }
 
 impl PrepareStore for SqlitePrepare {
+    /// A snapshot that cannot be taken counts as holding data (D197).
     fn live_is_empty(&self) -> Result<bool, Error> {
-        Ok(store_is_empty(&self.live()?.snapshot()?))
+        Ok(self
+            .live()?
+            .snapshot()
+            .is_ok_and(|snapshot| store_is_empty(&snapshot)))
     }
 
-    fn live_head_seq(&self) -> Result<Option<u64>, Error> {
-        self.live()?.head_seq()
+    /// Read as the preview read it: through a snapshot, by the rule both share (`live_head`).
+    fn live_head(&self, compared_at: Option<u64>) -> Result<LiveHead, Error> {
+        Ok(self
+            .live()?
+            .snapshot()
+            .map_or(LiveHead::Unreadable, |s| live_head(&s, compared_at)))
     }
 
+    /// The header's id. When damage keeps it from being read, the slot file's: start-up refused any
+    /// store whose two ids differ (D197).
     fn live_store_id(&self) -> Result<StoreId, Error> {
-        self.live()?.store_id()
+        self.live()?
+            .store_id()
+            .or_else(|_| slots::read(&self.dir).map(|found| found.store_id))
+    }
+
+    fn live_failed_check(&self) -> bool {
+        self.live.as_ref().is_some_and(Records::failed_check)
     }
 
     /// V6: `wal_checkpoint(TRUNCATE)`, without waiting, then close. A checkpoint a reader blocks is not
-    /// an error here: prepare then finds the log not empty and refuses ("store busy").
+    /// an error here: prepare then finds the log not empty and refuses ("store busy"). A damaged store
+    /// is open read-only and is only closed, so its files stay byte for byte as they are (D197).
     fn close_live(&mut self) -> Result<(), Error> {
-        let store = self.live.take().ok_or_else(failed)?.into_store();
-        let _ = shred::checkpoint(store.conn());
+        let live = self.live.take().ok_or_else(failed)?;
+        let damaged = live.failed_check();
+        let store = live.into_store();
+        if !damaged {
+            let _ = shred::checkpoint(store.conn());
+        }
         drop(store);
         Ok(())
     }

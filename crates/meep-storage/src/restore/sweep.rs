@@ -2,9 +2,10 @@
 //! V10's strict reading (D189), a keychain set or delete can be lost by a power loss even after it
 //! finished, so "exactly one entry per kept store" cannot hold at a crash. M6a holds there: every kept
 //! store opens, with its entry or with the recovery key the owner confirmed. M6b is this sweep: at a
-//! later start that finds nothing of a restore in the folder, an entry whose store id matches no kept
-//! store is removed. The kept stores are the live store (`store.keys` in the store folder) and each
-//! safety copy (`store.keys` in each folder under `safety/`, whatever its name).
+//! later start that finds nothing of a restore in the folder, an entry a restore here made or replaced
+//! (`restored_keys`, owner decision D198) and no kept store uses is removed. The kept stores are the live
+//! store (`store.keys` in the store folder) and each safety copy (`store.keys` in each folder under
+//! `safety/`, whatever its name). An entry no restore here named is another Meep folder's, and stays.
 //!
 //! It deletes only when it can tell: the keychain must list its entries (`KeyStore::store_ids`; a
 //! platform that cannot gets a known-issues row and no sweep, D190), there must be no restore record and
@@ -20,6 +21,7 @@
 use super::fs::RestoreFs;
 use super::observe::{KEYS_FILE, folder_path};
 use super::record::{self, RecordRead};
+use super::restored_keys;
 use crate::keychain::{KeyStore, StoreIds};
 use crate::slots;
 use meep_core::errors::RestoreFolder;
@@ -30,8 +32,8 @@ use std::path::Path;
 /// The folder the safety copies are kept in (D161 S2).
 const SAFETY_DIR: &str = "safety";
 
-/// Remove every listed keychain entry no kept store in `dir` uses. The ids removed; none when it cannot
-/// tell.
+/// Remove every keychain entry that the keychain lists, a restore in `dir` made or replaced, and no kept
+/// store in `dir` uses. The ids removed; none when it cannot tell.
 pub fn sweep(fs: &dyn RestoreFs, dir: &Path, keys: &dyn KeyStore) -> Vec<StoreId> {
     let StoreIds::Listed(listed) = keys.store_ids() else {
         return Vec::new();
@@ -39,9 +41,10 @@ pub fn sweep(fs: &dyn RestoreFs, dir: &Path, keys: &dyn KeyStore) -> Vec<StoreId
     let Some(kept) = kept_stores(fs, dir) else {
         return Vec::new();
     };
+    let ours = restored_keys::listed(fs, dir);
     let mut removed = Vec::new();
     for id in listed {
-        if !kept.contains(&id) && keys.delete(&id).is_ok() {
+        if ours.contains(&id) && !kept.contains(&id) && keys.delete(&id).is_ok() {
             removed.push(id);
         }
     }

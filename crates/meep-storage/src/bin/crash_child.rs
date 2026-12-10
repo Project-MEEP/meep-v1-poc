@@ -257,7 +257,7 @@ impl meep_storage::restore::space::FreeSpace for Plenty {
 /// new store open); REFUSED when the restore refused; STORE_ERROR when the store, the preview or the
 /// archive could not be read. A `terminate` failpoint ends the process with its own code.
 fn restore(dir: &Path, archive: &Path, keychain: &Path, commit: bool) -> ExitCode {
-    use meep_backup::restore_check::restore_preview;
+    use meep_backup::restore_check::{LiveStore, restore_preview};
     use meep_backup::restore_import::StreamingImport;
     use meep_core::fragment::BackupFragment;
     use meep_core::restore::{REPLACE_EVERYTHING, ReplaceConfirmation};
@@ -282,8 +282,13 @@ fn restore(dir: &Path, archive: &Path, keychain: &Path, commit: bool) -> ExitCod
     let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let pin = std::fs::File::open(archive).ok().and_then(|mut file| {
-        let snapshot = records.snapshot().ok()?;
-        restore_preview(&snapshot, &mut file, &fragments).ok()?.pin
+        // D197: a live store that cannot be read is previewed as that, never as an empty one.
+        match records.snapshot() {
+            Ok(snapshot) => restore_preview(&snapshot, &mut file, &fragments),
+            Err(_) => restore_preview(LiveStore::Unreadable, &mut file, &fragments),
+        }
+        .ok()?
+        .pin
     });
     let (Some(pin), Ok(mut file)) = (pin, std::fs::File::open(archive)) else {
         return ExitCode::from(EXIT_STORE_ERROR);

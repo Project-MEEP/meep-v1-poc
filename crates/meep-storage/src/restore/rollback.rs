@@ -17,11 +17,13 @@
 //! its staged hash; then the RollingBack record; then each old file moved back by `rename_no_replace`,
 //! or, where both names hold it (a move cut short after its link), the name in `restore.old/` removed
 //! once both are proven by hash; then the folders by their fixed names, the new store's keychain entry,
-//! and Done. `undo` picks the right one for a record read from disk.
+//! and Done. `undo` picks the right one for a record read from disk. A damaged store's log goes through the
+//! same steps as its other files when the record names it (D197): it comes back only after the new store's
+//! files are gone from the store folder, so an old log never stands beside a new store.
 
-use super::commit::{SIDE_FILES, hash_of};
+use super::commit::{SIDE_FILES, hash_of, move_whole};
 use super::fs::RestoreFs;
-use super::observe::{DB_FILE, KEYS_FILE, folder_path};
+use super::observe::{KEYS_FILE, folder_path};
 use super::record::{self, Phase, RestoreRecord};
 use crate::keychain::KeyStore;
 use crate::slots;
@@ -119,26 +121,17 @@ pub fn undo_swap(
         return Err(Error::RestoreInconsistent);
     }
     let old = folder_path(dir, RestoreFolder::Old);
-    let files = [
-        (
-            DB_FILE,
-            record.old_files.db,
-            record.staged_files.map(|h| h.db),
-        ),
-        (
-            KEYS_FILE,
-            record.old_files.keys,
-            record.staged_files.map(|h| h.keys),
-        ),
-    ];
+    let staged = record.staged_files.map(|h| h.files()).unwrap_or_default();
+    let new_hash_of = |name: &str| staged.iter().find(|(n, _)| *n == name).map(|(_, h)| *h);
+    let files = record.old_files.files();
     // N7, R2: a new file in the store folder goes, by its staged hash, before the RollingBack record is
     // written (which frees the space a full disk needs for that write), only where its old file is
     // proven in `restore.old/`.
-    for (name, old_hash, new_hash) in files {
+    for &(name, old_hash) in &files {
         let in_dir = hash_of(fs, &dir.join(name))?;
         let aside = hash_of(fs, &old.join(name))?;
         if aside == Some(old_hash) && in_dir.is_some() && in_dir != Some(old_hash) {
-            if in_dir != new_hash {
+            if in_dir != new_hash_of(name) {
                 return Err(Error::RestoreInconsistent);
             }
             fs.remove_file(&dir.join(name)).map_err(|e| failed(&e))?;
@@ -161,13 +154,12 @@ pub fn undo_swap(
         rolling
     };
     // The moves back (W1, W5).
-    for (name, old_hash, _) in files {
+    for (name, old_hash) in files {
         let in_dir = hash_of(fs, &dir.join(name))?;
         let aside = hash_of(fs, &old.join(name))?;
         match (in_dir, aside) {
             (None, Some(a)) if a == old_hash => {
-                fs.rename_no_replace(&old.join(name), &dir.join(name))
-                    .map_err(|e| failed(&e))?;
+                move_whole(fs, &old.join(name), &dir.join(name)).map_err(|e| failed(&e))?;
                 failpoint("restore.back.moved")?;
             }
             (Some(d), Some(a)) if d == old_hash && a == old_hash => {

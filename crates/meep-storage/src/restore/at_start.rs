@@ -16,7 +16,9 @@
 //!   the same start, and the same key opens the store, so the owner is never asked twice (I40, M11);
 //! - M6b's sweep (`sweep`) once nothing of a restore is left.
 //!
-//! A start whose rollback fails says so (`RestoreRecoveryFailed`, #164), never `save-failed`.
+//! A start whose rollback fails says so (`RestoreRecoveryFailed`, #164), never `save-failed`. One whose
+//! rollback or roll forward finished says that too, even when keychain work is left and a Done record
+//! stays (addendum 2 section D): the later starts that only retry that work are silent.
 //!
 //! The computer id (Y1, Z2, Z10): read before routing; made only after routing, only with no record,
 //! only when the keychain answered and held none, and only when the start goes on. Making it is
@@ -36,8 +38,16 @@ use crate::startup::Recovery;
 use meep_core::errors::{Cause, Error, RestoreFolder, RestoreKeyFor};
 use std::path::Path;
 
-/// How the start goes on after the restore's part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The safety copy a roll forward left: its folder, and whether it verified (D197).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptCopy {
+    pub folder: String,
+    pub verified: bool,
+}
+
+/// How the start goes on after the restore's part. `beside_record` on an outcome says a Done record with
+/// keychain work left stays beside the store, as `BesideRecord` does when nothing else happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Proceed {
     /// Nothing of a restore is in the folder.
     Normally,
@@ -48,13 +58,41 @@ pub enum Proceed {
     /// makes a new store, and names the folder so the owner can be offered its removal (N2; item 5).
     BesideStrayFolder(RestoreFolder),
     /// An interrupted restore was rolled back: the earlier store opens (`restore-undone-at-start`).
-    RolledBack,
+    RolledBack { beside_record: bool },
     /// An interrupted restore past its commit point was finished: the new store opens
-    /// (`restore-finished-at-start`).
-    RolledForward,
+    /// (`restore-finished-at-start`, or `restore-finished-at-start-unverified`).
+    RolledForward { copy: KeptCopy, beside_record: bool },
     /// A restore past its commit point could not be finished (an F-step failed): the new store opens
     /// read-only, and the next start finishes (Z5, W2; `restore-finished-read-only`).
     FinishPending,
+}
+
+impl Proceed {
+    /// Whether a Done record stays beside the store, so this start must never make a new store (N2) and
+    /// must not sweep.
+    pub fn beside_record(&self) -> bool {
+        matches!(
+            self,
+            Proceed::BesideRecord
+                | Proceed::RolledBack {
+                    beside_record: true
+                }
+                | Proceed::RolledForward {
+                    beside_record: true,
+                    ..
+                }
+        )
+    }
+
+    /// Whether nothing of a restore is left in the store folder, so M6b may sweep.
+    fn nothing_left(&self) -> bool {
+        match self {
+            Proceed::Normally | Proceed::RolledBack { .. } | Proceed::RolledForward { .. } => {
+                !self.beside_record()
+            }
+            Proceed::BesideRecord | Proceed::BesideStrayFolder(_) | Proceed::FinishPending => false,
+        }
+    }
 }
 
 /// The restore's part of a start in the store folder `dir`. `Err` is a refusal that changed nothing,
@@ -148,10 +186,7 @@ pub fn at_start_with(
             )?
         }
     };
-    if matches!(
-        proceed,
-        Proceed::Normally | Proceed::RolledBack | Proceed::RolledForward
-    ) {
+    if proceed.nothing_left() {
         // M6b (D190): best effort and silent; it deletes nothing unless it can tell.
         let _ = sweep::sweep(fs, dir, key_store);
     }
@@ -192,8 +227,12 @@ fn roll_back(
     r: &RestoreRecord,
 ) -> Result<Proceed, Error> {
     match rollback::undo(fs, dir, key_store, r).map_err(failed_at_start)? {
-        Undone::Clean => Ok(Proceed::RolledBack),
-        Undone::KeychainPending { .. } => Ok(Proceed::BesideRecord),
+        Undone::Clean => Ok(Proceed::RolledBack {
+            beside_record: false,
+        }),
+        Undone::KeychainPending { .. } => Ok(Proceed::RolledBack {
+            beside_record: true,
+        }),
     }
 }
 
@@ -216,10 +255,20 @@ fn roll_forward(
     // DL34 (ii), Z5: an F-step that fails opens the new store read-only (`restore-finished-read-only`);
     // only a folder that contradicts the record refuses.
     match commit::roll_forward(fs, dir, r) {
-        Ok(done) => match rollback::finish_done(fs, dir, key_store, &done) {
-            Ok(Undone::Clean) => Ok(Proceed::RolledForward),
-            Ok(Undone::KeychainPending { .. }) | Err(_) => Ok(Proceed::BesideRecord),
-        },
+        Ok(done) => {
+            let clean = matches!(
+                rollback::finish_done(fs, dir, key_store, &done),
+                Ok(Undone::Clean)
+            );
+            let copy = done.safety.ok_or(Error::RestoreInconsistent)?;
+            Ok(Proceed::RolledForward {
+                copy: KeptCopy {
+                    folder: copy.folder,
+                    verified: copy.verified,
+                },
+                beside_record: !clean,
+            })
+        }
         Err((_, Error::RestoreInconsistent)) => Err(Error::RestoreInconsistent),
         Err(_) => Ok(Proceed::FinishPending),
     }

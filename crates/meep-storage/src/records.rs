@@ -334,6 +334,8 @@ pub struct Records {
     checkpoint_owed: AtomicBool,
     checkpoints_failed: AtomicU64,
     snapshot_source: Option<SnapshotSource>,
+    /// The start-up check found this store damaged, so it is open read-only (`startup::Health`).
+    failed_check: bool,
     _lock: Option<StoreLock>,
 }
 
@@ -378,6 +380,7 @@ impl Records {
             checkpoint_owed: AtomicBool::new(access == Access::ReadWrite),
             checkpoints_failed: AtomicU64::new(0),
             snapshot_source: None,
+            failed_check: false,
             _lock: lock,
         };
         records.settle(records.store()?.conn_mut());
@@ -476,9 +479,18 @@ impl Records {
         })
     }
 
-    /// The change log's head seq, read on the record store's own connection (WDP-7c N11).
-    pub(crate) fn head_seq(&self) -> Result<Option<u64>, Error> {
-        Ok(log_store::head(self.store()?.conn())?.map(|head| head.seq))
+    /// The same record store, marked as one whose start-up check failed, when it did.
+    pub(crate) fn with_failed_check(self, failed_check: bool) -> Records {
+        Records {
+            failed_check,
+            ..self
+        }
+    }
+
+    /// Whether the start-up check found this store damaged. A restore then keeps its pending log with
+    /// its other files (owner decision D197).
+    pub(crate) fn failed_check(&self) -> bool {
+        self.failed_check
     }
 
     /// The store's id (its header).

@@ -11,9 +11,12 @@
 //! - **P2, identity and close:** this computer's id read back from its keychain (X4 c); the new store id
 //!   chosen (N5); the live store's head checked against the preview's (N11); the live store
 //!   checkpointed and closed, refusing when its write-ahead log is not empty (V6); its two files hashed.
+//!   A live store whose start-up check failed is closed as it is, and a log it still has is hashed with
+//!   them (owner decision D197).
 //! - **P3:** the record, phase Prepared.
 //! - **P4, staging:** `restore.staging/`, the hard-link probe (X10), the staged store with the new id
-//!   and the backup's account, its key slots, and its keychain entry.
+//!   and the backup's account, its key slots, then both store ids added to `restored-keys/` (D198), and
+//!   the new store's keychain entry.
 //! - **P5, one pass:** the import, in one transaction of the staged store, whose whole-file SHA-256 must
 //!   be the preview's (DL22, DL32); then the history verified, the staged store compared with the backup
 //!   (R7), and closed, with no side file left (N7).
@@ -27,8 +30,9 @@
 
 use super::confirm::{self, KeyConfirmed, KeyMismatch};
 use super::fs::{RestoreFs, StdFs};
-use super::observe::{DB_FILE, KEYS_FILE, Observed, folder_path, observe};
+use super::observe::{DB_FILE, KEYS_FILE, LOG_FILE, Observed, folder_path, observe};
 use super::record::{self, Hashes, Phase, RECORD_PREFIX, RecordRead, RestoreRecord, TMP_SUFFIX};
+use super::restored_keys;
 use super::rollback::{self, LINK_PROBE, LINK_PROBE_2, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, route};
 use super::space::{self, D168_MARGIN, FreeSpace};
@@ -45,7 +49,7 @@ use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::{PreviewPin, ReplaceConfirmation, RestoreImport};
+use meep_core::restore::{LiveHead, PreviewPin, ReplaceConfirmation, RestoreImport};
 use std::cell::Cell;
 use std::fmt;
 use std::io;
@@ -55,18 +59,19 @@ use std::sync::Arc;
 /// The product's file system, for the restore calls the shell makes.
 static STD_FS: StdFs = StdFs;
 
-/// The store's write-ahead log, which must be empty once the live store is closed (V6).
-const WAL_FILE: &str = "store.db-wal";
 /// The staged store's side files, which must be gone once it is closed (N7, I38).
-const SIDE_FILES: [&str; 2] = ["store.db-wal", "store.db-shm"];
+const SIDE_FILES: [&str; 2] = [LOG_FILE, "store.db-shm"];
 
 /// N17: the longest names a restore makes inside the store folder: the staged store's write-ahead log,
-/// the link probe's second name, and a safety copy's key file (7c2b3, `safety/<UTC>/`). The record's
-/// temporary file is measured for its generation.
-const LONGEST_NAMES: [&str; 3] = [
+/// the link probe's second name, a safety copy's files and its mark (`safety/<UTC>/`, D197), and a store
+/// id in `restored-keys/` (D198). The record's temporary file is measured for its generation.
+const LONGEST_NAMES: [&str; 6] = [
     "restore.staging/store.db-wal",
     "restore.staging/link-probe.2",
     "safety/YYYYMMDDTHHMMSSZ/store.keys",
+    "safety/YYYYMMDDTHHMMSSZ/store.db-wal",
+    "safety/YYYYMMDDTHHMMSSZ/did-not-verify",
+    "restored-keys/00000000-0000-4000-8000-000000000000",
 ];
 
 /// N17: the platform's longest path. Windows: `MAX_PATH`, 260 UTF-16 units with the terminating null
@@ -83,13 +88,17 @@ const MAX_PATH_UNITS: usize = 4095;
 /// The database work prepare needs (WDP-7c V10: SQLite's staged build is one opaque, flushed operation).
 /// The product adapter is `stage::SqlitePrepare`; the model check has its own double.
 pub trait PrepareStore {
-    /// FR-017: whether the live store is empty (`meep_core::restore::store_is_empty`).
+    /// FR-017: whether the live store is empty (`meep_core::restore::store_is_empty`). One that cannot
+    /// be read is not (D197).
     fn live_is_empty(&self) -> Result<bool, Error>;
-    /// N11: the live store's change-log head seq.
-    fn live_head_seq(&self) -> Result<Option<u64>, Error>;
+    /// N11: the live store's change-log head, read as the preview read it (`meep_core::restore::live_head`).
+    fn live_head(&self, compared_at: Option<u64>) -> Result<LiveHead, Error>;
     /// The live store's id: the restore's old store.
     fn live_store_id(&self) -> Result<StoreId, Error>;
-    /// P2 (V6): checkpoint the live store, truncating its write-ahead log, and close it.
+    /// Whether the start-up check found the live store damaged, so it is open read-only (D197).
+    fn live_failed_check(&self) -> bool;
+    /// P2 (V6): checkpoint the live store, truncating its write-ahead log, and close it. A damaged one is
+    /// only closed: its log is part of the owner's data.
     fn close_live(&mut self) -> Result<(), Error>;
     /// P4: the staged store in `folder`, with `store_id` and `account`, and its key slots for `keys`.
     fn create_staged(
@@ -194,8 +203,11 @@ pub fn prepare_staged(
 ) -> Result<Staged, Failed> {
     let preflight = preflight(ports, store, dir, pin, confirm).map_err(Failed::untouched)?;
     let ids = identify(ports, store, pin).map_err(Failed::untouched)?;
-    close_live(ports.fs, store, dir).map_err(Failed::untouched)?;
-    let old_files = hash_store(ports.fs, dir).map_err(Failed::untouched)?;
+    let log = close_live(ports.fs, store, dir).map_err(Failed::untouched)?;
+    // A file that cannot be read cannot be kept exactly (M13, D197); nothing is written yet.
+    let old_files = hash_store(ports.fs, dir)
+        .map(|files| Hashes { log, ..files })
+        .map_err(|_| Failed::untouched(Error::RestoreNoSafetyCopy))?;
     let mut record = RestoreRecord {
         generation: preflight.next_generation,
         phase: Phase::Prepared,
@@ -340,13 +352,14 @@ fn path_units(dir: &Path) -> usize {
 }
 
 /// P2: this computer's id read back (X4 c), the live store's head against the preview's (N11), and the
-/// new store id chosen first (N5). Nothing is written.
+/// new store id chosen first (N5). A store that could be read at the preview and cannot now, or the other
+/// way round, has changed too (D197). Nothing is written.
 fn identify(ports: &Ports<'_>, store: &dyn PrepareStore, pin: &PreviewPin) -> Result<Ids, Error> {
     let computer = match ports.keys.computer_id() {
         Ok(Some(id)) => id,
         Ok(None) | Err(_) => return Err(Error::RestoreNoComputerId),
     };
-    if store.live_head_seq()? != pin.head_seq {
+    if store.live_head(pin.compared_at)? != pin.head_seq {
         return Err(Error::RestoreStoreChanged);
     }
     Ok(Ids {
@@ -356,26 +369,40 @@ fn identify(ports: &Ports<'_>, store: &dyn PrepareStore, pin: &PreviewPin) -> Re
     })
 }
 
-/// P2 (V6, R3): close the live store; a write-ahead log left with anything in it refuses.
-fn close_live(fs: &dyn RestoreFs, store: &mut dyn PrepareStore, dir: &Path) -> Result<(), Error> {
+/// P2 (V6, R3): close the live store; a write-ahead log left with anything in it refuses. A damaged
+/// store's log is part of the owner's data instead (D197): its SHA-256, to be set aside with the store.
+fn close_live(
+    fs: &dyn RestoreFs,
+    store: &mut dyn PrepareStore,
+    dir: &Path,
+) -> Result<Option<[u8; 32]>, Error> {
+    let damaged = store.live_failed_check();
     store.close_live()?;
-    let wal = match fs.len(&dir.join(WAL_FILE)) {
+    let log = dir.join(LOG_FILE);
+    let wal = match fs.len(&log) {
         Ok(len) => len,
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(io_failed(&e)),
+        Err(_) => return Err(Error::RestoreNoSafetyCopy),
     };
+    if wal > 0 && damaged {
+        return fs
+            .sha256(&log)
+            .map(Some)
+            .map_err(|_| Error::RestoreNoSafetyCopy);
+    }
     if wal > 0 {
         return Err(Error::RestoreStoreBusy);
     }
-    Ok(())
+    Ok(None)
 }
 
-/// The SHA-256 of a store's two files in `folder` (V6: never its side files).
+/// The SHA-256 of a closed store's two files in `folder`. Its log is never among them (V6, N7).
 fn hash_store(fs: &dyn RestoreFs, folder: &Path) -> Result<Hashes, Error> {
     let hash = |name: &str| fs.sha256(&folder.join(name)).map_err(|e| io_failed(&e));
     Ok(Hashes {
         db: hash(DB_FILE)?,
         keys: hash(KEYS_FILE)?,
+        log: None,
     })
 }
 
@@ -405,6 +432,9 @@ fn stage(
     probe_links(fs, &staging)?;
     let keys = NewKeys::generate();
     store.create_staged(&staging, record.new_store_id, pin.account_id, &keys)?;
+    // D198: both ids listed, durably, before the new entry exists.
+    restored_keys::add(fs, dir, &[record.old_store_id, record.new_store_id])?;
+    failpoint("restore.restored_keys.listed")?;
     ports.keys.set(&record.new_store_id, &keys.keychain_key)?;
     failpoint("restore.keychain.set")?;
     // P5: one pass, whose whole-file hash must be the preview's.
@@ -795,5 +825,15 @@ mod tests {
         let at = |len: usize| PathBuf::from("a".repeat(len));
         assert!(path_fits(&at(room), 1));
         assert!(!path_fits(&at(room + 1), 1));
+    }
+
+    /// N17, D197, D198 (break PATH2: the list's names not measured): the longest name a restore now makes
+    /// is a store id in `restored-keys/`: that folder's 13 characters, a separator and the id's 36. A store
+    /// folder with room for exactly those 50 fits; one unit longer does not.
+    #[test]
+    fn a_listed_store_id_is_the_longest_name() {
+        let at = |len: usize| PathBuf::from("a".repeat(len));
+        assert!(path_fits(&at(MAX_PATH_UNITS - 1 - 50), 1));
+        assert!(!path_fits(&at(MAX_PATH_UNITS - 50), 1));
     }
 }
