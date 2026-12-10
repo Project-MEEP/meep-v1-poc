@@ -11,9 +11,10 @@
 //!   read-only and the next start finishes (Z5, DL34 (ii));
 //! - the key path (`AskRecoveryKey`, Y2 to Y4, Z3): with no recovery key it asks for the one the phase
 //!   names (`RestoreCannotTell`), changing nothing; a key is checked against the slot copy the record's
-//!   hash identifies; a wrong key changes nothing (M10); the right one adopts the record (written first,
-//!   with this computer's id), then the keychain gets the id, then the rollback or roll forward runs in
-//!   the same start, and the same key opens the store, so the owner is never asked twice (I40, M11);
+//!   hash identifies, or a committed restore's rewritten one (Y4, #227); a wrong key changes nothing
+//!   (M10); the right one adopts the record (written first, with this computer's id), then the keychain
+//!   gets the id, then the rollback or roll forward runs in the same start, and the same key opens the
+//!   store, so the owner is never asked twice (I40, M11);
 //! - M6b's sweep (`sweep`) once nothing of a restore is left.
 //!
 //! A start whose rollback fails says so (`RestoreRecoveryFailed`, #164), never `save-failed`. One whose
@@ -30,7 +31,7 @@ use super::observe::{KEYS_FILE, folder_path, observe};
 use super::record::{self, RecordRead, RestoreRecord};
 use super::rollback::{self, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, Which, route};
-use super::sweep;
+use super::{safety, sweep};
 use crate::keychain::{ComputerId, KeyStore};
 use crate::recovery::RecoveryKey;
 use crate::slots;
@@ -285,27 +286,19 @@ fn roll_forward(
     }
 }
 
-/// The key path (Y2 to Y4, Z3, R4: evidence was proven before it is reached): the typed recovery key
-/// is checked against the slot copy the record's hash identifies, for the store the phase names. A
-/// wrong key changes nothing (M10). The right one adopts the record, written first with this
-/// computer's id, then the id goes to the keychain, then the rollback or roll forward runs.
-#[allow(clippy::too_many_arguments)]
-fn adopt(
+/// Y4: the typed key is checked against the slot copy the record's hash identifies, for the store the
+/// phase names. One case has no such copy and is still this restore's (#227): committed, with the new
+/// store's slots rewritten since by a start that could not finish (`check_rewritten_slots`). Reads only.
+fn check_key(
     fs: &dyn RestoreFs,
     dir: &Path,
-    key_store: &dyn KeyStore,
     r: &RestoreRecord,
-    computer: ComputerIdRead,
-    keychain: KeychainState,
     which: Which,
     key: &RecoveryKey,
-) -> Result<Proceed, Error> {
-    let read_failed = |e: std::io::Error| Error::StoreOpenFailed {
-        cause: Cause::Io(e.kind()),
-    };
+) -> Result<(), Error> {
+    let in_dir = dir.join(KEYS_FILE);
     let (path, store_id) = match which {
         Which::Old => {
-            let in_dir = dir.join(KEYS_FILE);
             let aside = folder_path(dir, RestoreFolder::Old).join(KEYS_FILE);
             let path = if commit::hash_of(fs, &in_dir)? == Some(r.old_files.keys) {
                 in_dir
@@ -317,18 +310,76 @@ fn adopt(
             (path, r.old_store_id)
         }
         Which::New => {
-            let path = dir.join(KEYS_FILE);
             let staged = r.staged_files.ok_or(Error::RestoreInconsistent)?;
-            if commit::hash_of(fs, &path)? != Some(staged.keys) {
-                return Err(Error::RestoreInconsistent);
+            if commit::hash_of(fs, &in_dir)? != Some(staged.keys) {
+                return check_rewritten_slots(&read_slots(fs, &in_dir)?, dir, r, key);
             }
-            (path, r.new_store_id)
+            (in_dir, r.new_store_id)
         }
     };
-    let bytes = fs.read(&path).map_err(read_failed)?;
-    if !slots::recovery_opens(&bytes, &store_id, key)? {
-        return Err(Error::StoreKeyRejected);
+    if slots::recovery_opens(&read_slots(fs, &path)?, &store_id, key)? {
+        Ok(())
+    } else {
+        Err(Error::StoreKeyRejected)
     }
+}
+
+fn read_slots(fs: &dyn RestoreFs, path: &Path) -> Result<Vec<u8>, Error> {
+    fs.read(path).map_err(|e| Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    })
+}
+
+/// Y4 as amended by #227: the new store's slot file, whose hash is no longer the recorded one. A start with
+/// the recovery key rewraps the keychain slot (FR-004) even when the restore's tidying could not finish. In
+/// place of the hash, all of this is proven before anything is written: the file names the new store, the
+/// typed key opens it, and the key inside opens the restored store, whose checks pass. A key that does not
+/// open it is asked for again, never called wrong: with the file changed, Meep cannot tell a wrong key from
+/// a damaged file, except where the file names the typed key's own ID and still does not open.
+///
+/// An earlier slot file of the same store with the same data key inside passes. That is harmless while a
+/// store has one recovery key for life; review this before anything changes a store's recovery key.
+fn check_rewritten_slots(
+    bytes: &[u8],
+    dir: &Path,
+    r: &RestoreRecord,
+    key: &RecoveryKey,
+) -> Result<(), Error> {
+    if slots::store_id_in(bytes) != Some(r.new_store_id) {
+        return Err(Error::RestoreInconsistent);
+    }
+    let data_key = match slots::recovery_unwraps(bytes, &r.new_store_id, key) {
+        Ok(data_key) => data_key,
+        Err(Error::StoreKeyRejected) if !slots::names_recovery_key(bytes, key) => {
+            return Err(Error::RestoreCannotTell {
+                which: Some(RestoreKeyFor::New),
+            });
+        }
+        Err(_) => return Err(Error::RestoreInconsistent),
+    };
+    if safety::store_opens_and_passes(dir, &r.new_store_id, &data_key) {
+        Ok(())
+    } else {
+        Err(Error::RestoreInconsistent)
+    }
+}
+
+/// The key path (Y2 to Y4, Z3, R4: evidence was proven before it is reached): the typed recovery key
+/// is checked against the slot copy of the store the phase names (`check_key`). A wrong key
+/// changes nothing (M10). The right one adopts the record, written first with this computer's id, then the
+/// id goes to the keychain, then the rollback or roll forward runs.
+#[allow(clippy::too_many_arguments)]
+fn adopt(
+    fs: &dyn RestoreFs,
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    r: &RestoreRecord,
+    computer: ComputerIdRead,
+    keychain: KeychainState,
+    which: Which,
+    key: &RecoveryKey,
+) -> Result<Proceed, Error> {
+    check_key(fs, dir, r, which, key)?;
     let id = match computer {
         ComputerIdRead::Found(id) => id,
         ComputerIdRead::Missing => ComputerId::generate(),

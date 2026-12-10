@@ -188,17 +188,34 @@ pub(crate) fn recovery_opens(
     store_id: &StoreId,
     recovery_key: &RecoveryKey,
 ) -> Result<bool, Error> {
+    match recovery_unwraps(bytes, store_id, recovery_key) {
+        Ok(_) => Ok(true),
+        Err(Error::StoreKeyRejected) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The data key in the recovery slot of the slot file `bytes`, which must name `store_id`;
+/// `StoreKeyRejected` when `recovery_key` does not open that slot.
+pub(crate) fn recovery_unwraps(
+    bytes: &[u8],
+    store_id: &StoreId,
+    recovery_key: &RecoveryKey,
+) -> Result<DataKey, Error> {
     let slots = decode(bytes).ok_or_else(unreadable)?;
     if slots.store_id != *store_id {
         return Err(unreadable());
     }
     let slot = slots.slot(Method::Recovery).ok_or_else(unreadable)?;
     let wrap = recovery_wrap_key(recovery_key.secret(), &slots.store_id)?;
-    match open(&slots.store_id, slot, wrap.expose()) {
-        Ok(_) => Ok(true),
-        Err(Error::StoreKeyRejected) => Ok(false),
-        Err(e) => Err(e),
-    }
+    open(&slots.store_id, slot, wrap.expose())
+}
+
+/// Whether the recovery slot of the slot file `bytes` names `recovery_key` by its key ID (FR-056).
+pub(crate) fn names_recovery_key(bytes: &[u8], recovery_key: &RecoveryKey) -> bool {
+    decode(bytes)
+        .and_then(|slots| slots.slot(Method::Recovery)?.key_id.clone())
+        .is_some_and(|id| id == recovery_key.key_id().stored())
 }
 
 /// The key ID of every `recovery` slot, in slot order, read without any key (FR-056, owner

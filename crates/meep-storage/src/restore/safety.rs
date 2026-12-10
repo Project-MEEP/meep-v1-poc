@@ -16,6 +16,7 @@
 //! The check is a port (`SafetyVerify`), so the model check runs commit over a double.
 
 use crate::keychain::KeyStore;
+use crate::keys::DataKey;
 use crate::log_store;
 use crate::slots;
 use crate::sql;
@@ -73,6 +74,17 @@ fn checked(
     }
     during();
     Ok(checks_pass(&store))
+}
+
+/// Whether the store in the folder `dir` is `store_id`'s, opens with `data_key`, and passes M13's checks
+/// (#227). On a read-only connection, so the store and a pending log stay as they are, and the log is part
+/// of what is checked. Any failure is `false`.
+pub(crate) fn store_opens_and_passes(dir: &Path, store_id: &StoreId, data_key: &DataKey) -> bool {
+    let proven = || -> Result<bool, Error> {
+        let store = Store::open_read_only(dir, &data_key.db_key()?)?;
+        Ok(store.header()?.store_id == *store_id && checks_pass(&store))
+    };
+    proven().unwrap_or(false)
 }
 
 /// M13's checks (directive 7c2b section 4.4): SQLCipher's page check finds no page that fails,

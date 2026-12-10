@@ -200,6 +200,24 @@ fn the_key_path_never_asks_twice() {
     );
 }
 
+/// #227, the key path's part of Z7 (Y4): a committed restore whose store
+/// folder holds another store's slot file is refused with any key, and nothing changes.
+#[test]
+fn the_key_path_of_a_committed_restore_refuses_another_stores_slots() {
+    let (old, new) = stores();
+    let fs = folder(Phase::Committed, THIS, &old, &new);
+    fs.put("store.keys", &old.keys);
+    let before = fs.tree();
+    let keys = ModelKeys::new(None, None, &[old.id, new.id]);
+    for key in [&old.recovery, &new.recovery] {
+        assert_eq!(
+            at_start_with(&fs, root(), &keys, Recovery::Key(key)),
+            Err(Error::RestoreInconsistent)
+        );
+        assert_eq!(fs.tree(), before, "nothing changed");
+    }
+}
+
 /// Z7, V9 (Z7-DEFER, #202; break Z7: the store id not checked): a Committed record is rolled forward
 /// only when the store folder holds the new store by its `store_id`; otherwise the start refuses and
 /// changes nothing.
@@ -287,7 +305,7 @@ fn a_recovery_with_keychain_work_left_still_says_what_it_did() {
     }
 }
 
-/// #226 (breaks FL1, FL2: the folder that keeps the file not flushed before the other name goes): a start
+/// #226 (break FL1: the safety copy's folder not flushed before the other name goes): a start
 /// that finishes or undoes a restore stops at any step, by a failed step or a kill, with no power loss; the
 /// next start runs over the names it left. A power loss at any point of that next start loses no file of
 /// the earlier store.
