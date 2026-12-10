@@ -131,7 +131,11 @@ mod tests {
     /// counted, so the length check still fails.
     #[test]
     fn an_over_long_paste_is_counted_not_stored() {
-        let pasted = format!("{}x7 9", "1".repeat(PRINTED_DIGITS));
+        let pasted: String = "1"
+            .repeat(PRINTED_DIGITS)
+            .chars()
+            .chain("x7 9".chars())
+            .collect();
         let typed = typed_digits(&pasted);
         assert_eq!(typed.len, PRINTED_DIGITS + 3);
         assert_eq!(typed.stored().len(), PRINTED_DIGITS);
