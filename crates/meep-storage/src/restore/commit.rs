@@ -1,6 +1,9 @@
 //! `restore_commit`, the second half of a restore (spec 002 T093, T095, T097; directive 7c2b section 4;
 //! owner decisions D156 a, D160, D161 S2, D165, D197; WDP-7c Revisions 5 and 6). From a prepare recorded as
 //! Staged, with the new recovery key typed back (D165):
+//! - **The live files proven again**, before any record or move: every file the record names still has its
+//!   recorded hash, so one that changed or became unreadable since prepare is found with nothing moved and
+//!   the rollback from Staged finishes in the call (D197, DMG-02).
 //! - **Swapping** record; an empty `-wal` removed only if it is still 0 bytes, else "store busy" (R3);
 //!   the `-shm` removed by its fixed name (V6).
 //! - **C0** `restore.old/` made and flushed; **C1** `store.db` and `store.keys` moved into it, and a
@@ -161,12 +164,24 @@ pub(crate) fn hash_of(fs: &dyn RestoreFs, path: &Path) -> Result<Option<[u8; 32]
     }
 }
 
-/// The SHA-256 of a store's files in `folder`, its log included when one is there; `None` when a file
-/// every store has is absent.
+/// The length of the write-ahead log in `folder`: 0 when there is none.
+fn log_len(fs: &dyn RestoreFs, folder: &Path) -> io::Result<u64> {
+    match fs.len(&folder.join(LOG_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        len => len,
+    }
+}
+
+/// The SHA-256 of a store's files in `folder`, as a record names them: its log only when it holds anything;
+/// `None` when a file every store has is absent.
 fn hashes_in(fs: &dyn RestoreFs, folder: &Path) -> Result<Option<Hashes>, Error> {
     let db = hash_of(fs, &folder.join(DB_FILE))?;
     let keys = hash_of(fs, &folder.join(KEYS_FILE))?;
-    let log = hash_of(fs, &folder.join(LOG_FILE))?;
+    let log = if log_len(fs, folder).map_err(|e| io_failed(&e))? == 0 {
+        None
+    } else {
+        hash_of(fs, &folder.join(LOG_FILE))?
+    };
     Ok(db.zip(keys).map(|(db, keys)| Hashes { db, keys, log }))
 }
 
@@ -219,6 +234,11 @@ fn swap(
 ) -> Result<RestoreRecord, Error> {
     let fs = ports.fs;
     let new_files = staged.staged_files.ok_or(Error::RestoreInconsistent)?;
+    // R3: a sound store's log with anything in it is "store busy", not a changed file.
+    if staged.old_files.log.is_none() && log_len(fs, dir).is_ok_and(|len| len > 0) {
+        return Err(Error::RestoreStoreBusy);
+    }
+    prove_exact(fs, dir, &staged.old_files)?;
     let swapping = next(staged, Phase::Swapping)?;
     record::write_next(fs, dir, &swapping)?;
     failpoint("restore.record.swapping")?;
@@ -252,7 +272,7 @@ fn swap(
         return Err(Error::RestoreInconsistent);
     }
     let verified = safety_copy_verifies(ports, &old, staged);
-    prove_safety_copy(fs, &old, &staged.old_files)?;
+    prove_exact(fs, &old, &staged.old_files)?;
     failpoint("restore.safety.verified")?;
     // The commit point. The old store's entry is kept while its copy is (D161): never pending.
     let mut committed = next(&swapping, Phase::Committed)?;
@@ -321,10 +341,11 @@ fn safety_copy_verifies(ports: &CommitPorts<'_>, old: &Path, staged: &RestoreRec
     staged.old_files.log.is_none() && ports.verify.verify(old, &staged.old_store_id, ports.keys)
 }
 
-/// M13 (D197): no restore reaches Committed unless every file of the earlier store is set aside in `old`
-/// byte for byte, proven by the record's hashes. The one place that decides it.
-fn prove_safety_copy(fs: &dyn RestoreFs, old: &Path, recorded: &Hashes) -> Result<(), Error> {
-    match hashes_in(fs, old) {
+/// M13 (D197): the earlier store's files in `folder` are exactly the recorded ones, proven by hash. The one
+/// place that decides it, asked twice: of the store folder before anything moves, and of `restore.old/`
+/// before Committed, which no restore reaches without it.
+fn prove_exact(fs: &dyn RestoreFs, folder: &Path, recorded: &Hashes) -> Result<(), Error> {
+    match hashes_in(fs, folder) {
         Ok(Some(found)) if found == *recorded => Ok(()),
         Ok(_) | Err(_) => Err(Error::RestoreNoSafetyCopy),
     }

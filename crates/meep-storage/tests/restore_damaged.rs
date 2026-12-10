@@ -462,7 +462,7 @@ fn a_file_changed_since_prepare_is_found_before_anything_moves() {
     }
 }
 
-/// Section D item 4 (breaks PC1, PC2): a file the drive can no longer read at commit is found the same way,
+/// Section D item 4 (breaks PC1b, PC2b): a file the drive can no longer read at commit is found the same way,
 /// with nothing moved, for a sound store and for a damaged one, its log included.
 #[test]
 fn a_file_unreadable_since_prepare_is_found_before_anything_moves() {
