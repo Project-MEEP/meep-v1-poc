@@ -66,16 +66,14 @@ fn open(dir: &Path, fill: u8, create: bool) -> Records {
 
 /// Run `crash_child delete` on record `id` with the failpoints in `spec`; its exit code.
 fn run_delete(dir: &Path, fill: u8, id: RecordId, spec: &str) -> i32 {
-    std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-        .arg("delete")
-        .arg(dir)
-        .arg(fill.to_string())
-        .arg(id.to_string())
-        .env(meep_core::failpoint::FAILPOINTS_ENV, spec)
-        .status()
-        .expect("start crash_child")
-        .code()
-        .expect("crash_child exited with a code")
+    support::exit_code(
+        std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
+            .arg("delete")
+            .arg(dir)
+            .arg(fill.to_string())
+            .arg(id.to_string())
+            .env(meep_core::failpoint::FAILPOINTS_ENV, spec),
+    )
 }
 
 /// What the store holds for record `id`: its content when it reads, its key rows, its record rows,

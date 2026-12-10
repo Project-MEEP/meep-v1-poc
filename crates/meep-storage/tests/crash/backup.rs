@@ -6,7 +6,7 @@
 //! durability rests on the sync, link and folder-sync order, which review checks. Synthetic values
 //! only.
 
-use super::support::child_exit;
+use super::support::{self, child_exit};
 use meep_backup::verify::verify_file;
 use meep_backup::write_backup;
 use meep_core::address::Address;
@@ -119,16 +119,21 @@ fn plant(target: &Path) -> Vec<PathBuf> {
 
 /// Run the child's backup with `spec`; return its exit code and whether it printed `saved`.
 fn run_backup(store: &Path, target: &Path, spec: &str) -> (i32, bool) {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-        .arg("backup")
-        .arg(store)
-        .arg(FILL.to_string())
-        .arg(target)
-        .arg(FIRST)
-        .arg("save")
-        .env(meep_core::failpoint::FAILPOINTS_ENV, spec)
-        .output()
-        .expect("start crash_child");
+    let out = support::launch(
+        std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
+            .arg("backup")
+            .arg(store)
+            .arg(FILL.to_string())
+            .arg(target)
+            .arg(FIRST)
+            .arg("save")
+            .env(meep_core::failpoint::FAILPOINTS_ENV, spec)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )
+    .wait_with_output()
+    .expect("read what crash_child wrote");
     let saw_saved = String::from_utf8_lossy(&out.stdout)
         .lines()
         .any(|l| l == "saved");

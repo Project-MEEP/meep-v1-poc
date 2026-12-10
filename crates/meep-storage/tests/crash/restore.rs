@@ -10,7 +10,7 @@
 #![allow(clippy::panic)]
 
 use super::damage_kit;
-use super::support::child_exit;
+use super::support::{self, child_exit};
 use meep_backup::build_archive;
 use meep_core::address::Address;
 use meep_core::clock::SystemClock;
@@ -24,7 +24,7 @@ use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey, St
 use meep_storage::restore::fs::StdFs;
 use meep_storage::restore::record::{Phase, RecordRead, read_highest};
 use meep_storage::slots;
-use meep_storage::startup::{self, Recovery, Started};
+use meep_storage::startup::{self, Started};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ fn row() -> Row {
     let keychain = tmp.path().join("keychain.json");
     let archive = tmp.path().join("backup.zip");
     let keys = FileKeyStore::at(&keychain);
-    let open = match startup::start(&dir, &keys, Recovery::NotGiven, &SystemClock).unwrap() {
+    let open = match support::start(&dir, &keys, &SystemClock).unwrap() {
         Started::Created { open, .. } => open,
         _ => panic!("a first run creates the store"),
     };
@@ -138,17 +138,15 @@ fn child(row: &Row, spec: &str) -> i32 {
 
 /// Run the child's `op` (`restore`, `restore-commit` or `restore-start`) with the failpoints in `spec`.
 fn child_op(row: &Row, op: &str, spec: &str) -> i32 {
-    std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-        .arg(op)
-        .arg(&row.dir)
-        .arg("0")
-        .arg(&row.archive)
-        .arg(&row.keychain)
-        .env(meep_core::failpoint::FAILPOINTS_ENV, spec)
-        .status()
-        .unwrap()
-        .code()
-        .unwrap()
+    support::exit_code(
+        std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
+            .arg(op)
+            .arg(&row.dir)
+            .arg("0")
+            .arg(&row.archive)
+            .arg(&row.keychain)
+            .env(meep_core::failpoint::FAILPOINTS_ENV, spec),
+    )
 }
 
 /// The names of the restore in the store folder.
@@ -176,7 +174,7 @@ fn left(row: &Row) -> (Option<Phase>, bool) {
 /// and the keychain holds the live store's entry only.
 fn next_start_rolls_back(row: &Row) {
     let keys = FileKeyStore::at(&row.keychain);
-    match startup::start(&row.dir, &keys, Recovery::NotGiven, &SystemClock) {
+    match support::start(&row.dir, &keys, &SystemClock) {
         Ok(Started::Opened(open)) => assert_eq!(all(&records_of(open)), row.live),
         Ok(_) => panic!("the live store opens with its own key"),
         Err(refusal) => panic!("start refused: {refusal:?}"),
@@ -259,7 +257,7 @@ fn a_prepared_restore_dropped_by_the_child_leaves_nothing() {
 /// the keychain holds the new store's entry and the safety copy's (D161).
 fn next_start_rolls_forward(row: &Row) {
     let keys = FileKeyStore::at(&row.keychain);
-    let new = match startup::start(&row.dir, &keys, Recovery::NotGiven, &SystemClock) {
+    let new = match support::start(&row.dir, &keys, &SystemClock) {
         Ok(Started::Opened(open)) => {
             assert_eq!(all(&records_of(open)), row.in_backup);
             slots::read(&row.dir).unwrap().store_id
@@ -468,7 +466,7 @@ fn damaged_row() -> (Row, BTreeMap<String, Vec<u8>>) {
 
 /// What a start in this process tells the owner.
 fn told(row: &Row, keys: &dyn KeyStore) -> Vec<OwnerMessage> {
-    match startup::start(&row.dir, keys, Recovery::NotGiven, &SystemClock) {
+    match support::start(&row.dir, keys, &SystemClock) {
         Ok(Started::Opened(open)) => open.warnings(),
         Ok(_) => panic!("the store opens with its own key"),
         Err(refusal) => panic!("start refused: {refusal:?}"),
@@ -519,9 +517,10 @@ fn next_start_keeps_the_damaged_store(row: &Row, files: &BTreeMap<String, Vec<u8
     assert!(!row.dir.join(damage_kit::LOG).exists());
     assert!(restore_names(&row.dir).is_empty());
     // The new store opens sound, with the backup's records.
-    match startup::start(&row.dir, &keys, Recovery::NotGiven, &SystemClock) {
+    match support::start(&row.dir, &keys, &SystemClock) {
         Ok(Started::Opened(open)) => assert_eq!(all(&records_of(open)), row.in_backup),
-        _ => panic!("the new store opens with its own key"),
+        Ok(_) => panic!("the new store opens with its own key"),
+        Err(refusal) => panic!("start refused: {refusal:?}"),
     }
 }
 

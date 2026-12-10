@@ -10,7 +10,7 @@ use meep_core::clock::Clock;
 use meep_core::messages::MessageId;
 use meep_storage::keychain::KeyStore;
 use meep_storage::records::Records;
-use meep_storage::startup::{self, Recovery, Started};
+use meep_storage::startup::Started;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -48,7 +48,7 @@ pub fn records(
     keys: &dyn KeyStore,
     clock: &Arc<dyn Clock>,
 ) -> Option<(Records, Vec<MessageId>)> {
-    match startup::start(dir, keys, Recovery::NotGiven, clock.as_ref()) {
+    match super::support::start(dir, keys, clock.as_ref()) {
         Ok(Started::Opened(open)) => {
             let told = open.warnings().iter().map(|m| m.id).collect();
             Some((open.into_records(clock.clone()).ok()?, told))

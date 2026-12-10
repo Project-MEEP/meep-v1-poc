@@ -2,8 +2,12 @@
 //! Each test target includes it with `mod support;`; not every target uses every helper.
 #![allow(dead_code)]
 
-use meep_core::clock::{FixedClock, parse_rfc3339};
+use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
+use meep_storage::keychain::KeyStore;
+use meep_storage::startup::{self, Recovery, Refusal, Started};
 use meep_storage::store::{DbKey, Store};
+use std::process::{Child, Command};
+use std::sync::{Mutex, PoisonError};
 
 pub mod scan;
 #[cfg(feature = "in-memory-key-store")]
@@ -85,6 +89,45 @@ pub fn unwrap_record_key(
     key
 }
 
+/// Held while this test binary launches a process, and while it starts a store.
+static LAUNCH_OR_START: Mutex<()> = Mutex::new(());
+
+/// Run `f` while no other test of this binary launches a process or starts a store. On Linux a process
+/// being launched holds a copy of every open file until its exec closes them, the store's lock included,
+/// so a store just closed here can look open ("already open") to the next start. `lock.rs` waits for the
+/// same effect.
+fn alone<T>(f: impl FnOnce() -> T) -> T {
+    // A test that failed while it held this has nothing half-done in it.
+    let _held = LAUNCH_OR_START
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    f()
+}
+
+/// Launch `command`. It has its own program, and no copy of this one's files, when this returns.
+pub fn launch(command: &mut Command) -> Child {
+    alone(|| command.spawn()).expect("start the child process")
+}
+
+/// Launch `command`, wait for it to end, and return its exit code.
+pub fn exit_code(command: &mut Command) -> i32 {
+    launch(command)
+        .wait()
+        .expect("wait for the child process")
+        .code()
+        .expect("the child process exited with a code")
+}
+
+/// Start the store in `dir` with the key this computer keeps, as every later run does. For a test binary
+/// that also launches processes.
+pub fn start(
+    dir: &std::path::Path,
+    keys: &dyn KeyStore,
+    at: &dyn Clock,
+) -> Result<Started, Refusal> {
+    alone(|| startup::start(dir, keys, Recovery::NotGiven, at))
+}
+
 /// Exit codes of `crash_child` (see `src/bin/crash_child.rs`).
 pub mod child_exit {
     pub const OK: i32 = 0;
@@ -100,21 +143,19 @@ pub mod child_exit {
 /// (`name=action;…`, empty for none), and return its exit code.
 #[cfg(feature = "failpoints")]
 pub fn run_child(op: &str, dir: &std::path::Path, fill: u8, spec: &str) -> i32 {
-    std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-        .arg(op)
-        .arg(dir)
-        .arg(fill.to_string())
-        .env(meep_core::failpoint::FAILPOINTS_ENV, spec)
-        .status()
-        .expect("start crash_child")
-        .code()
-        .expect("crash_child exited with a code")
+    exit_code(
+        Command::new(env!("CARGO_BIN_EXE_crash_child"))
+            .arg(op)
+            .arg(dir)
+            .arg(fill.to_string())
+            .env(meep_core::failpoint::FAILPOINTS_ENV, spec),
+    )
 }
 
 /// A second process holding the store open (the two-process helper for the lock tests).
 #[cfg(feature = "failpoints")]
 pub struct HeldStore {
-    child: std::process::Child,
+    child: Child,
 }
 
 #[cfg(feature = "failpoints")]
@@ -122,15 +163,15 @@ impl HeldStore {
     /// Start a child that opens the store at `dir` with `key(fill)` and wait until it has.
     pub fn start(dir: &std::path::Path, fill: u8) -> HeldStore {
         use std::io::BufRead;
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-            .arg("hold")
-            .arg(dir)
-            .arg(fill.to_string())
-            .env(meep_core::failpoint::FAILPOINTS_ENV, "")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("start crash_child hold");
+        let mut child = launch(
+            Command::new(env!("CARGO_BIN_EXE_crash_child"))
+                .arg("hold")
+                .arg(dir)
+                .arg(fill.to_string())
+                .env(meep_core::failpoint::FAILPOINTS_ENV, "")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()),
+        );
         let stdout = child.stdout.take().expect("child stdout");
         let mut line = String::new();
         std::io::BufReader::new(stdout)
