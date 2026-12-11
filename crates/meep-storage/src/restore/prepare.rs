@@ -295,6 +295,8 @@ fn preflight(
         (Action::RefuseRecordUnreadable, _) => return Err(Error::RestoreRecordUnreadable),
         (Action::RefuseTooNew, _) => return Err(Error::RestoreTooNew),
         (Action::RefuseOtherComputer, _) => return Err(Error::RestoreOtherComputer),
+        // The last restore's tidying is still to finish, and the store is open read-only until then (Z5).
+        (Action::RollForward, _) => return Err(Error::StoreReadOnly),
         _ => return Err(Error::RestoreInconsistent),
     };
     if let Some(folder) = leftover(&observed) {
@@ -518,6 +520,8 @@ fn probe_links(fs: &dyn RestoreFs, staging: &Path) -> Result<(), Error> {
     match linked {
         Err(e) if meep_durable::links_unsupported(&e) => Err(Error::RestoreNoHardLinks),
         Err(e) => Err(io_failed(&e)),
+        // A folder that does not flush now would not at the swap either.
+        Ok(moved) if !moved.flushed => Err(Error::StoreFailed { cause: Cause::None }),
         Ok(_) => removed.map_err(|e| io_failed(&e)),
     }
 }
@@ -547,19 +551,23 @@ fn roll_back_in_call(
     reason: Error,
 ) -> Failed {
     store.discard_staged();
-    let undo = match record::read_highest(ports.fs, dir) {
-        // P3 never gave the record its name: only its temporary file can be there, removed by its name.
-        Ok(RecordRead::None) => {
-            let tmp = dir.join(record::tmp_name(ours.generation));
-            if ports.fs.remove_file(&tmp).is_ok() && ports.fs.flush_dir(dir).is_ok() {
-                Undo::Finished
-            } else {
-                Undo::Unfinished
-            }
+    // P3 never gave the record its name: only its temporary file can be there, removed by its name.
+    let only_temporary = || {
+        let tmp = dir.join(record::tmp_name(ours.generation));
+        if ports.fs.remove_file(&tmp).is_ok() && ports.fs.flush_dir(dir).is_ok() {
+            Undo::Finished
+        } else {
+            Undo::Unfinished
         }
+    };
+    let undo = match record::read_highest(ports.fs, dir) {
+        Ok(RecordRead::None) => only_temporary(),
         Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
             Undo::of(&rollback::undo_prepare(ports.fs, dir, ports.keys, &r))
         }
+        // An earlier restore's Done record, whose keychain work is still to do, stays for the next start.
+        Ok(RecordRead::Valid(r)) if r.generation < ours.generation => only_temporary(),
+        Ok(RecordRead::Unreadable) => Undo::Unknown,
         Ok(_) => Undo::Contradicted,
         Err(_) => Undo::Unfinished,
     };
@@ -573,6 +581,31 @@ pub struct RestoreRefusal {
     pub reason: Error,
     pub undo: Undo,
     pub reopened: Option<Result<OpenStore, Refusal>>,
+    /// `restore-key-not-used`, when the new recovery key had been shown and everything is undone (N19).
+    pub key_not_used: Option<OwnerMessage>,
+}
+
+/// What the owner is told when a restore's own undo did not finish, so the store was not opened again.
+fn not_undone_message(undo: Undo) -> Option<OwnerMessage> {
+    match undo {
+        Undo::Contradicted => Error::RestoreInconsistent.message(),
+        Undo::Unknown => Error::RestoreRecordUnreadable.message(),
+        Undo::Finished | Undo::Unfinished => Some(OwnerMessage {
+            id: MessageId::RestoreNotUndone,
+            args: Vec::new(),
+        }),
+    }
+}
+
+/// What the owner is told when everything is undone and the store is open again. A reason whose own text
+/// says the store could not be read, or that Meep has stopped at files that do not match, is untrue by then:
+/// it came from the restore's own files, so the owner is told that nothing was saved or changed.
+fn undone_message(reason: &Error) -> Option<OwnerMessage> {
+    match reason {
+        Error::StoreOpenFailed { cause } => Error::StoreFailed { cause: *cause }.message(),
+        Error::RestoreInconsistent => Error::StoreFailed { cause: Cause::None }.message(),
+        other => other.message(),
+    }
 }
 
 impl RestoreRefusal {
@@ -587,14 +620,9 @@ impl RestoreRefusal {
     /// that start's own message; otherwise the reason's.
     pub fn message(&self) -> Option<OwnerMessage> {
         match &self.reopened {
-            None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),
-            None if self.undo == Undo::Unknown => Error::RestoreRecordUnreadable.message(),
-            None => Some(OwnerMessage {
-                id: MessageId::RestoreNotUndone,
-                args: Vec::new(),
-            }),
+            None => not_undone_message(self.undo),
             Some(Err(refusal)) => Some(refusal.message()),
-            Some(Ok(_)) => self.reason.message(),
+            Some(Ok(_)) => undone_message(&self.reason),
         }
     }
 }
@@ -647,6 +675,7 @@ pub fn restore_prepare_with<'a>(
             reason,
             undo: Undo::Unfinished,
             reopened: None,
+            key_not_used: None,
         })?;
     let dir = store.dir().to_path_buf();
     let ports = Ports {
@@ -686,6 +715,7 @@ pub fn restore_prepare_with<'a>(
                 reason: failed.reason,
                 undo: failed.undo,
                 reopened,
+                key_not_used: None,
             })
         }
     }
@@ -718,14 +748,28 @@ pub(super) struct Parts<'a> {
     pub lock: Option<StoreLock>,
     pub record: RestoreRecord,
     pub stamp: String,
+    /// `restore-key-not-used`, when the new key has been shown: for the owner if commit undoes it all.
+    pub key_not_used: Option<OwnerMessage>,
 }
 
-/// What a cancel left (N14, N19): the live store opened again, or why not (a rollback that could not
-/// finish leaves its record, which the next start finishes); and, when the new key had been shown,
-/// `restore-key-not-used` naming it, so the owner can discard it.
+/// What a cancel left (N14, N19): how the undo ended; the live store opened again, or `None` when the undo
+/// did not finish (its record stays, and the next start finishes); and, when everything is undone and the new
+/// key had been shown, `restore-key-not-used` naming it, so the owner can discard it.
 pub struct Cancelled {
-    pub reopened: Result<OpenStore, Refusal>,
+    pub undo: Undo,
+    pub reopened: Option<Result<OpenStore, Refusal>>,
     pub key_not_used: Option<OwnerMessage>,
+}
+
+impl Cancelled {
+    /// Why the store is not open, if it is not: the undo did not finish, or the store's own refusal.
+    pub fn message(&self) -> Option<OwnerMessage> {
+        match &self.reopened {
+            None => not_undone_message(self.undo),
+            Some(Err(refusal)) => Some(refusal.message()),
+            Some(Ok(_)) => None,
+        }
+    }
 }
 
 impl fmt::Debug for Prepared<'_> {
@@ -786,21 +830,20 @@ impl<'a> Prepared<'a> {
             lock: Some(lock),
             record: self.record.clone(),
             stamp: self.stamp.clone(),
+            key_not_used: self.key_not_used(),
         })
     }
 
     /// Roll the restore back and open the live store again (N14, W4).
     pub fn cancel(mut self) -> Cancelled {
-        let undone = self.undo();
-        let key_not_used = self.key_not_used();
-        let reopened = match (undone, self.lock.take()) {
-            (Ok(_), Some(lock)) => startup::reopen(&self.dir, self.keys, self.clock.as_ref(), lock),
-            (Err(e), _) => Err(Refusal::Failed(e)),
-            (Ok(_), None) => Err(Refusal::Failed(Error::RestoreInconsistent)),
-        };
+        let undo = self.undo();
+        let undone = undo == Undo::Finished;
+        let lock = self.lock.take().filter(|_| undone);
         Cancelled {
-            reopened,
-            key_not_used,
+            undo,
+            reopened: lock
+                .map(|lock| startup::reopen(&self.dir, self.keys, self.clock.as_ref(), lock)),
+            key_not_used: self.key_not_used().filter(|_| undone),
         }
     }
 
@@ -813,12 +856,14 @@ impl<'a> Prepared<'a> {
     }
 
     /// Undo this restore from its record on disk.
-    fn undo(&self) -> Result<Undone, Error> {
-        match record::read_highest(self.fs, &self.dir)? {
-            RecordRead::Valid(r) if r.new_store_id == self.record.new_store_id => {
-                rollback::undo_prepare(self.fs, &self.dir, self.keys, &r)
+    fn undo(&self) -> Undo {
+        match record::read_highest(self.fs, &self.dir) {
+            Ok(RecordRead::Valid(r)) if r.new_store_id == self.record.new_store_id => {
+                Undo::of(&rollback::undo_prepare(self.fs, &self.dir, self.keys, &r))
             }
-            _ => Err(Error::RestoreInconsistent),
+            Ok(RecordRead::Unreadable) => Undo::Unknown,
+            Ok(_) => Undo::Contradicted,
+            Err(_) => Undo::Unfinished,
         }
     }
 }
@@ -835,8 +880,8 @@ impl Drop for Prepared<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, Undo, path_fits};
-    use meep_core::errors::Error;
+    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, Undo, path_fits, undone_message};
+    use meep_core::errors::{Cause, Error};
     use meep_core::messages::MessageId;
     use std::path::PathBuf;
 
@@ -861,11 +906,29 @@ mod tests {
                     reason: reason.clone(),
                     undo,
                     reopened: None,
+                    key_not_used: None,
                 };
                 let message = refusal.message().expect("a message");
                 assert_eq!(message.id, told, "{reason:?}");
                 assert!(message.args.is_empty());
             }
+        }
+    }
+
+    /// The independent review of #215, F6 and F12 (break UM1): everything is undone and the store is open, so
+    /// no reason is told as a data file that cannot be read, nor as a stop at files that do not match.
+    #[test]
+    fn an_undone_restore_never_says_the_open_store_cannot_be_read() {
+        for (reason, told) in [
+            (
+                Error::StoreOpenFailed { cause: Cause::None },
+                MessageId::SaveFailed,
+            ),
+            (Error::RestoreInconsistent, MessageId::SaveFailed),
+            (Error::RestoreStoreChanged, MessageId::RestoreStoreChanged),
+        ] {
+            let message = undone_message(&reason).expect("a message");
+            assert_eq!(message.id, told, "{reason:?}");
         }
     }
 

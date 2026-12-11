@@ -591,7 +591,7 @@ const PROVEN: &[(&str, &str, &str)] = &[
     (
         "restore-not-undone",
         "../meep-storage/src/restore/prepare.rs",
-        "None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),",
+        "Undo::Contradicted => Error::RestoreInconsistent.message(),",
     ),
     (
         "restore-no-hard-links",

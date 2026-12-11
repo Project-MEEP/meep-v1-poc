@@ -57,7 +57,7 @@ use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::commit::{CleanupStep, CommitPorts, Committed, commit_staged};
 use meep_storage::restore::fs::RestoreFs;
 use meep_storage::restore::prepare::{NewKeys, Ports, PrepareStore, Undo, prepare_staged};
-use meep_storage::restore::record::{Phase, RecordRead, file_name, read_highest};
+use meep_storage::restore::record::{Phase, RecordRead, RestoreRecord, file_name, read_highest};
 use meep_storage::restore::rollback;
 use meep_storage::restore::safety::SafetyVerify;
 use meep_storage::restore::space::FreeSpace;
@@ -715,6 +715,26 @@ fn a_done_record_naming_a_kept_store_never_deletes_its_entry() {
     assert!(!keys.entries().contains(&gone));
 }
 
+/// The record of a restore prepared over `fs`, ready to commit.
+fn staged(fs: &ModelFs, keys: &ModelKeys<'_>, damaged: bool) -> RestoreRecord {
+    let ports = Ports {
+        fs,
+        keys,
+        space: &Room,
+    };
+    let mut store = ModelStore {
+        fs,
+        mismatch: false,
+        damaged,
+    };
+    let pin = pin(damaged);
+    let mut import = ModelImport(pin);
+    let confirm = ReplaceConfirmation::Typed(REPLACE_EVERYTHING.to_string());
+    prepare_staged(&ports, &mut store, &mut import, root(), &pin, &confirm)
+        .unwrap()
+        .record
+}
+
 /// How the steps of a commit fail in `what_the_owner_is_told_agrees_with_every_later_start`.
 #[derive(Debug, Clone, Copy)]
 enum Failing {
@@ -727,8 +747,8 @@ enum Failing {
 /// #228, D199 (breaks TL1: a committed restore undone; TL2: an unread record called unfinished; TL3: the
 /// record not made durable before the restore goes on): a commit whose step fails tells the owner something
 /// that every later start bears out. For a failure at every step, once and from then on; with the record
-/// readable, or not while the commit runs; and with the next start on the folder as it is, or on any disk
-/// a power loss leaves:
+/// readable, or not while the commit runs; and with the next start on the folder as it is, on any disk a
+/// power loss leaves, or on any disk left by a power loss at any point of a first next start (break RB2):
 /// - finished, or undone in the call or still to undo: that store is the one the next start opens;
 /// - a record that could not be made durable or could not be read: either store, and the text says neither;
 /// - the files called contradicted: never, since nothing here changes a file behind Meep's back.
@@ -742,23 +762,7 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                 for step in 0.. {
                     let fs = start_folder(damaged);
                     let keys = ModelKeys::new(None, Some(THIS), &start_entries());
-                    let ports = Ports {
-                        fs: &fs,
-                        keys: &keys,
-                        space: &Room,
-                    };
-                    let mut store = ModelStore {
-                        fs: &fs,
-                        mismatch: false,
-                        damaged,
-                    };
-                    let pin = pin(damaged);
-                    let mut import = ModelImport(pin);
-                    let confirm = ReplaceConfirmation::Typed(REPLACE_EVERYTHING.to_string());
-                    let staged =
-                        prepare_staged(&ports, &mut store, &mut import, root(), &pin, &confirm)
-                            .unwrap()
-                            .record;
+                    let staged = staged(&fs, &keys, damaged);
                     let name = unread.map(|phase| {
                         let later = if phase == Phase::Swapping { 1 } else { 2 };
                         file_name(staged.generation + later)
@@ -795,6 +799,13 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                     either += usize::from(expect == Expect::Either);
                     let entries: Vec<StoreId> = keys.entries().into_iter().collect();
                     let mut folders = fs.crash_states();
+                    for cut in 0..20 {
+                        let again = fs.clone();
+                        let keys = ModelKeys::new(None, Some(THIS), &entries);
+                        again.crash_after(cut);
+                        let _ = at_start(&again, root(), &keys);
+                        folders.extend(again.crash_states());
+                    }
                     folders.push(fs);
                     for folder in folders {
                         let keys = ModelKeys::new(None, Some(THIS), &entries);
@@ -808,6 +819,8 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                         };
                         assert!(is == Expect::New || *live == f.old.db, "{case}");
                         assert!(expect == Expect::Either || is == expect, "{case}: {is:?}");
+                        let copy = folder.tree().contains_key(&copy_path("store.db"));
+                        assert!(is == Expect::Old || copy, "{case}: no safety copy");
                     }
                     if matches!(told, Ok(Committed::Done(_))) && step > 60 {
                         break;
@@ -817,4 +830,39 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
         }
     }
     assert!(either > 0, "the cases where Meep cannot tell are reached");
+}
+
+/// The independent review of #215, F2 (break CD1: a move into place counted though its folder did not flush):
+/// one step of a commit fails, and the power goes at any later step. Every disk that leaves opens at the next
+/// start: the Committed record is never there without the files it relies on.
+#[test]
+fn a_failed_step_and_then_a_power_loss_leave_a_store_that_opens() {
+    for step in 0..60 {
+        for lost_at in step..70 {
+            let fs = start_folder(false);
+            let keys = ModelKeys::new(None, Some(THIS), &start_entries());
+            let staged = staged(&fs, &keys, false);
+            fs.fail_once_at(step, io::ErrorKind::Other);
+            fs.crash_after(lost_at);
+            let verify = ModelVerify(&fs);
+            let ports = CommitPorts {
+                fs: &fs,
+                keys: &keys,
+                verify: &verify,
+            };
+            let _ = commit_staged(&ports, root(), &staged, STAMP);
+            let entries: Vec<StoreId> = keys.entries().into_iter().collect();
+            for disk in fs.crash_states() {
+                let keys = ModelKeys::new(None, Some(THIS), &entries);
+                let next = at_start(&disk, root(), &keys);
+                assert!(
+                    next.is_ok(),
+                    "step {step}, power lost at {lost_at}: {next:?}"
+                );
+            }
+            if !fs.crashed() {
+                break;
+            }
+        }
+    }
 }

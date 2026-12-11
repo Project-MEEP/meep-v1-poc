@@ -30,11 +30,11 @@ use meep_core::restore::{
 use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
 use meep_storage::restore::prepare::{
-    Failed, NewKeys, Ports, PrepareStore, Staged, prepare_staged,
+    Failed, NewKeys, Ports, PrepareStore, Staged, Undo, prepare_staged,
 };
 use meep_storage::restore::record::{Phase, RecordRead, encode, file_name, read_highest};
 use meep_storage::restore::space::{D168_MARGIN, FreeSpace};
-use model_fs::ModelFs;
+use model_fs::{ModelFs, Op};
 use model_keys::ModelKeys;
 use restore_kit::{NEW_DB, NEW_KEYS, OLD_DB, OLD_KEYS, THIS};
 use std::cell::Cell;
@@ -340,13 +340,20 @@ fn model_check_every_injected_failure_rolls_back_in_the_call() {
             let keys = ModelKeys::new(Some(&fs), Some(THIS), &[old]);
             fs.fail_once_at(index, kind);
             let case = format!("step {index} fails with {kind:?}");
-            let failed = prepare(&fs, &keys, old, false).expect_err(&case);
-            assert_eq!(
-                failed.reason,
-                Error::StoreFailed {
-                    cause: Cause::Io(kind)
-                },
-                "{case}"
+            let Err(failed) = prepare(&fs, &keys, old, false) else {
+                // A move's old name that could not go: it is removed again by its name, so nothing failed.
+                assert!(matches!(fs.log()[index - 1], Op::FlushDir(_)), "{case}");
+                start_and_check(&fs, &keys.entries(), old, &case);
+                continue;
+            };
+            // A move whose folder flush failed says only that it did, not why.
+            let causes = [Cause::Io(kind), Cause::None];
+            assert!(
+                causes
+                    .map(|cause| Error::StoreFailed { cause })
+                    .contains(&failed.reason),
+                "{case}: {:?}",
+                failed.reason
             );
             assert!(failed.undone(), "{case}: the rollback finished in the call");
             holds_with(&fs, &keys.entries(), old, &case, false);
@@ -407,6 +414,28 @@ fn a_partly_finished_done_record_is_carried_above_its_rewrite() {
     assert!(staged.record.keychain_pending.contains(&stays));
     assert!(!staged.record.keychain_pending.contains(&gone));
     assert!(!keys.entries().contains(&gone));
+}
+
+/// The independent review of #215, F3 (break ED1: an older record called contradicted): an earlier restore's
+/// Done record is still there when a new restore fails at any step. That restore is undone in the call; the
+/// older record is never taken for a sign that the files do not match.
+#[test]
+fn a_failed_prepare_beside_an_earlier_done_record_is_undone() {
+    for index in 0..steps_to_staged() {
+        let fs = live_folder();
+        let (old, stays) = (StoreId::new(), StoreId::new());
+        let mut done = restore_kit::record(3, Phase::Done, THIS);
+        done.keychain_pending = vec![stays];
+        fs.put(&file_name(3), &encode(&done).unwrap());
+        let keys = ModelKeys::new(Some(&fs), Some(THIS), &[old, stays]);
+        keys.refuse_delete_of.borrow_mut().insert(stays);
+        fs.fail_once_at(index, io::ErrorKind::StorageFull);
+        if let Err(failed) = prepare(&fs, &keys, old, false) {
+            assert_eq!(failed.undo, Undo::Finished, "step {index}: {failed:?}");
+            let next = at_start(&fs, root(), &keys);
+            assert_eq!(next, Ok(Proceed::BesideRecord), "step {index}");
+        }
+    }
 }
 
 /// The other side (break FD2): when every delete fails, nothing is rewritten, so prepare writes at the

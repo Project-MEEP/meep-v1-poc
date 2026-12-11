@@ -145,7 +145,7 @@ fn every_leftover_a_restore_can_make_is_still_swept() {
 
     let prepared = prepare(&kit, records, &bytes).expect("prepared");
     let cancelled = prepared.record().new_store_id;
-    drop(prepared.cancel().reopened.expect("opens"));
+    drop(prepared.cancel().reopened.expect("undone").expect("opens"));
     kit.keys.set(&cancelled, &key()).unwrap();
     drop(kit.records());
     assert_eq!(kit.keys.store_ids(), sorted(vec![old, elsewhere]));

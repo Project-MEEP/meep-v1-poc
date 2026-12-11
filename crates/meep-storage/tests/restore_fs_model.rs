@@ -127,10 +127,10 @@ fn a_crash_point_stops_every_later_step() {
     let fs = ModelFs::new(root());
     fs.put("a", b"A");
     fs.crash_after(3);
-    assert!(
-        fs.rename_no_replace(&root().join("a"), &root().join("b"))
-            .is_err()
-    );
+    let moved = fs
+        .rename_no_replace(&root().join("a"), &root().join("b"))
+        .unwrap();
+    assert!(moved.linked && !moved.source_kept && !moved.flushed);
     assert_eq!(
         fs.log(),
         [

@@ -114,7 +114,14 @@ pub fn at_start_with(
     key_store: &dyn KeyStore,
     recovery: Recovery<'_>,
 ) -> Result<Proceed, Error> {
-    let record = record::read_highest(fs, dir)?;
+    let record = record::read_highest(fs, dir).map_err(|e| {
+        // A record the drive does not read is still a restore's: its failure is named as such too.
+        if record::is_listed(fs, dir) {
+            failed_at_start(e)
+        } else {
+            e
+        }
+    })?;
     let outcome = act_on(&record, fs, dir, key_store, recovery);
     if matches!(record, RecordRead::None) {
         outcome
@@ -257,10 +264,7 @@ fn roll_forward(
     key_store: &dyn KeyStore,
     r: &RestoreRecord,
 ) -> Result<Proceed, Error> {
-    let live = fs
-        .read(&dir.join(KEYS_FILE))
-        .ok()
-        .and_then(|bytes| slots::store_id_in(&bytes));
+    let live = slots::store_id_in(&read_slots(fs, &dir.join(KEYS_FILE))?);
     if live != Some(r.new_store_id) {
         return Err(Error::RestoreInconsistent);
     }
@@ -357,7 +361,7 @@ fn check_rewritten_slots(
         }
         Err(_) => return Err(Error::RestoreInconsistent),
     };
-    if safety::store_opens_and_passes(dir, &r.new_store_id, &data_key) {
+    if safety::store_opens_and_passes(dir, &r.new_store_id, &data_key)? {
         Ok(())
     } else {
         Err(Error::RestoreInconsistent)

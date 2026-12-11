@@ -276,8 +276,13 @@ fn swap(
     // C2, then N9: the new store's files in place, by hash, both stores closed.
     let staging = folder_path(dir, RestoreFolder::Staging);
     for name in STAGED_FILES {
-        fs.rename_no_replace(&staging.join(name), &dir.join(name))
+        let moved = fs
+            .rename_no_replace(&staging.join(name), &dir.join(name))
             .map_err(|e| move_failed(&e))?;
+        // Committed must never outlive a name it relies on. A name left in staging is F-s3's.
+        if !moved.flushed {
+            return Err(Error::StoreFailed { cause: Cause::None });
+        }
         failpoint("restore.new.moved")?;
     }
     if hashes_in(fs, dir)? != Some(new_files) {
@@ -552,6 +557,7 @@ pub fn restore_commit(
             reason: Error::RestoreInconsistent,
             undo: Undo::Unfinished,
             reopened: None,
+            key_not_used: None,
         });
     };
     let ports = CommitPorts {
@@ -571,7 +577,8 @@ pub fn restore_commit(
                 Committed::CleanupPending { record, step, .. } => (record, Some(*step)),
             };
             let verified = record.safety.as_ref().is_some_and(|copy| copy.verified);
-            let open = startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock);
+            let open = startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock)
+                .map(OpenStore::restore_told);
             let pending = match &open {
                 Ok(open) if open.restore_finish_pending() => step.or(Some(CleanupStep::Tidy)),
                 Ok(_) => None,
@@ -591,6 +598,7 @@ pub fn restore_commit(
                 .undone()
                 .then(|| startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock));
             Err(RestoreRefusal {
+                key_not_used: parts.key_not_used.filter(|_| failed.undone()),
                 reason: failed.reason,
                 undo: failed.undo,
                 reopened,
@@ -600,6 +608,7 @@ pub fn restore_commit(
             reason: Error::RestoreInconsistent,
             undo: Undo::Unfinished,
             reopened: None,
+            key_not_used: None,
         }),
     }
 }

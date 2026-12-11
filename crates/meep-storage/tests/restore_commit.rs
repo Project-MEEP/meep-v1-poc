@@ -224,7 +224,7 @@ fn a_confirmation_for_another_prepare_is_refused_and_rolled_back() {
     let shown = first.recovery_key().printed();
     let stale = first.confirm_recovery_key(&shown).expect("typed back");
     let cancelled = first.cancel();
-    let records = kit.records_of(cancelled.reopened.expect("opened again"));
+    let records = kit.records_of(cancelled.reopened.expect("undone").expect("opened again"));
     let second = prepare(&kit, records, &bytes).expect("second prepared");
     let refusal = match restore_commit(second, stale) {
         Err(refusal) => refusal,
@@ -464,4 +464,88 @@ fn an_unfinished_restore_that_did_not_open_claims_neither() {
             assert_eq!(restored.message().id, MessageId::RestoreReplaced);
         }
     }
+}
+
+/// N19 (break KN1: a refused commit silent about the key): by commit the owner has saved the new recovery key
+/// and typed it back. A commit that is undone says that key was not used, and which it is.
+#[test]
+fn a_commit_that_is_undone_names_the_key_not_used() {
+    let _serial = serial();
+    let (kit, records, bytes, _) = kit_with_backup();
+    let prepared = prepare(&kit, records, &bytes).expect("prepared");
+    let key_id = prepared.recovery_key().key_id();
+    let refusal = {
+        let _failing = armed(
+            "restore.new.moved",
+            Action::Error(io::ErrorKind::StorageFull),
+        );
+        match commit(prepared) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("undone"),
+        }
+    };
+    assert!(matches!(refusal.reopened, Some(Ok(_))), "{refusal:?}");
+    assert_eq!(
+        refusal.key_not_used,
+        Some(OwnerMessage {
+            id: MessageId::RestoreKeyNotUsed,
+            args: vec![("key_id", key_id.to_string())],
+        })
+    );
+}
+
+/// The independent review of #215, F5 (break CN1: a failed undo called undone): a cancel whose undo cannot
+/// finish says so (`restore-not-undone`), and does not say that the restore was undone or that the key is of
+/// no use; the next start finishes the undo.
+#[test]
+fn a_cancel_that_could_not_undo_says_so() {
+    let _serial = serial();
+    let (kit, records, bytes, _) = kit_with_backup();
+    let live = kit::all(&records);
+    let prepared = prepare(&kit, records, &bytes).expect("prepared");
+    let _ = prepared.recovery_key();
+    let cancelled = {
+        let _failing = armed(
+            "restore.record.removed",
+            Action::Error(io::ErrorKind::StorageFull),
+        );
+        prepared.cancel()
+    };
+    assert!(cancelled.reopened.is_none());
+    assert_eq!(cancelled.key_not_used, None);
+    let told = cancelled.message().expect("told");
+    assert_eq!(told.id, MessageId::RestoreNotUndone);
+    match startup::start(&kit.dir, &kit.keys, Recovery::NotGiven, kit.clock.as_ref()) {
+        Ok(Started::Opened(open)) => assert_eq!(kit::all(&kit.records_of(open)), live),
+        _ => panic!("the next start opens the store"),
+    }
+}
+
+/// The independent review of #215, F8 (breaks AG1: called files that do not match; AG2: the finished
+/// restore not told): a restore is started while the last one's tidying is still to do, with the store open
+/// read-only. It is refused for that reason. The store then opens again, which finishes the last restore, and
+/// the owner is told that.
+#[test]
+fn another_restore_while_the_last_is_unfinished_is_refused_as_read_only() {
+    let _serial = serial();
+    let (kit, records, bytes, _) = kit_with_backup();
+    let prepared = prepare(&kit, records, &bytes).expect("prepared");
+    let restored = {
+        let _stuck = armed(
+            "restore.safety.moved",
+            Action::Error(io::ErrorKind::StorageFull),
+        );
+        commit(prepared).expect("committed")
+    };
+    let records = kit.records_of(restored.open.expect("opens read-only"));
+    kit.clock.set(kit.clock.now() + time::Duration::seconds(2));
+    let refusal = match prepare(&kit, records, &bytes) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("the last restore is not finished"),
+    };
+    assert_eq!(refusal.reason, Error::StoreReadOnly);
+    let open = refusal.reopened.expect("untouched").expect("opens");
+    assert!(!open.restore_finish_pending());
+    let told: Vec<MessageId> = open.warnings().into_iter().map(|m| m.id).collect();
+    assert_eq!(told, [MessageId::RestoreFinishedAtStart]);
 }

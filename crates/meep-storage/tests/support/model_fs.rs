@@ -599,16 +599,23 @@ impl RestoreFs for ModelFs {
     }
 
     /// meep-durable's order (WDP-7c Revision 4, X3): link, flush the target's folder, remove the
-    /// source, flush the source's folder; each its own step.
+    /// source, flush the source's folder; each its own step. As there, an error is returned only while
+    /// the new name does not exist; from then on the result says what did not work.
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
         self.link(from, to)?;
-        self.flush_dir(to.parent().unwrap_or(&self.root))?;
-        self.remove_file(from)?;
-        self.flush_dir(from.parent().unwrap_or(&self.root))?;
+        if self.flush_dir(to.parent().unwrap_or(&self.root)).is_err() {
+            return Ok(Moved {
+                linked: true,
+                source_kept: true,
+                flushed: false,
+            });
+        }
+        let source_kept = self.remove_file(from).is_err();
+        let flushed = source_kept || self.flush_dir(from.parent().unwrap_or(&self.root)).is_ok();
         Ok(Moved {
             linked: true,
-            source_kept: false,
-            flushed: true,
+            source_kept,
+            flushed,
         })
     }
 }

@@ -242,6 +242,15 @@ pub fn read_highest(fs: &dyn RestoreFs, dir: &Path) -> Result<RecordRead, Error>
     Ok(decode(&bytes, generation))
 }
 
+/// Whether the folder `dir` lists a record of any generation, read or not.
+pub fn is_listed(fs: &dyn RestoreFs, dir: &Path) -> bool {
+    fs.list(dir).is_ok_and(|names| {
+        names
+            .iter()
+            .any(|name| matches!(classify(name), Name::Generation(_)))
+    })
+}
+
 /// Write `record` as its generation, then remove every older one (Revision 5 section 1, V1). It
 /// refuses, writing nothing, when the folder already holds that generation or a higher one, or a
 /// name it cannot place: a new generation must be the highest, or it would never be read (V2).
@@ -269,8 +278,11 @@ pub fn write_next(fs: &dyn RestoreFs, dir: &Path, record: &RestoreRecord) -> Res
 }
 
 /// Remove every generation below `generation`, and every temporary record file at or below it, each
-/// by its exact name, then flush the folder (V1). Nothing else in the folder is touched.
+/// by its exact name, then flush the folder (V1). Nothing else in the folder is touched. The folder is
+/// flushed first too: a stop may have left `generation`'s own name unflushed, and until it is durable an
+/// older record may be the only one a power loss keeps.
 pub fn remove_below(fs: &dyn RestoreFs, dir: &Path, generation: u64) -> Result<(), Error> {
+    fs.flush_dir(dir).map_err(|e| write_failed(&e))?;
     let mut stale: Vec<PathBuf> = Vec::new();
     for name in fs.list(dir).map_err(|e| write_failed(&e))? {
         let goes = match classify(&name) {

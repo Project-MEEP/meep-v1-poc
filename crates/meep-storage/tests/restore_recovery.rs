@@ -305,16 +305,19 @@ fn a_recovery_with_keychain_work_left_still_says_what_it_did() {
     }
 }
 
-/// #226 (break FL1: the safety copy's folder not flushed before the other name goes): a start
-/// that finishes or undoes a restore stops at any step, by a failed step or a kill, with no power loss; the
-/// next start runs over the names it left. A power loss at any point of that next start loses no file of
-/// the earlier store.
+/// #226 (breaks FL1: the safety copy's folder not flushed before the other name goes; RB1: older record
+/// generations removed before the newest one's name is flushed): a start that finishes or undoes a restore
+/// stops at any step, by a failed step or a kill, with no power loss; the next start runs over the names it
+/// left. After a power loss at any point of that next start, no file of the earlier store is lost, and one
+/// more start opens a whole store: never a refusal, and never the new store without its safety copy.
 #[test]
 fn a_move_cut_short_never_costs_the_earlier_store_a_file() {
     let (old, new) = stores();
     let keys = || ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
     let start = |fs: &ModelFs| at_start_with(fs, root(), &keys(), Recovery::NotGiven);
-    for phase in [Phase::Swapping, Phase::Committed] {
+    let copy = ["safety/", STAMP, "/store.db"].concat();
+    let mut wrong = std::collections::BTreeSet::new();
+    for phase in [Phase::Swapping, Phase::Committed, Phase::RollingBack] {
         let whole = folder(phase, THIS, &old, &new);
         start(&whole).unwrap();
         let steps = whole.steps();
@@ -332,15 +335,26 @@ fn a_move_cut_short_never_costs_the_earlier_store_a_file() {
                 for disk in fs.crash_states() {
                     let tree = disk.tree();
                     for (name, bytes) in [("store.db", &old.db), ("store.keys", &old.keys)] {
-                        assert!(
-                            tree.iter().any(|(n, b)| n.ends_with(name) && b == bytes),
-                            "{phase:?}: {name} lost (stopped at {stopped_at}, killed {killed}, power lost at {lost_at})"
-                        );
+                        if !tree.iter().any(|(n, b)| n.ends_with(name) && b == bytes) {
+                            wrong
+                                .insert(format!("{phase:?}, stopped at {stopped_at}: {name} lost"));
+                        }
+                    }
+                    let next = start(&disk);
+                    let tree = disk.tree();
+                    let is_old = tree.get("store.db") == Some(&old.db);
+                    let is_new = tree.get("store.db") == Some(&new.db);
+                    let whole = is_old || (is_new && tree.get(&copy) == Some(&old.db));
+                    if next.is_err() || !whole {
+                        wrong.insert(format!(
+                            "{phase:?}, stopped at {stopped_at}: then {next:?}, whole {whole}"
+                        ));
                     }
                 }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// #164 (break T164: the failure reported as a store failure): a start whose rollback cannot finish
@@ -403,5 +417,33 @@ fn a_failure_beside_a_restores_record_never_says_nothing_was_changed() {
         names_the_restore(refused, "adopting");
         let next = at_start_with(&fs, root(), &keys, Recovery::Key(&old.recovery));
         assert_eq!(next, Ok(rolled_back()), "{kind:?}");
+    }
+}
+
+/// The independent review of #215, F4 and F9 (breaks UR1, UR2: a failed read told as an unread data file, or
+/// as files that do not match): the drive does not read the restore's record, or the slot file a roll forward
+/// looks at. The owner is told about the restore, never that the data file was not changed, nor to restore a
+/// backup; nothing is changed; and once the drive reads again, the start finishes.
+#[test]
+fn a_restores_file_that_does_not_read_is_told_as_the_restores() {
+    let (old, new) = stores();
+    for (phase, file, then) in [
+        (Phase::Swapping, "store.restore.3", rolled_back()),
+        (Phase::Committed, "store.restore.3", rolled_forward()),
+        (Phase::Committed, "store.keys", rolled_forward()),
+    ] {
+        let fs = folder(phase, THIS, &old, &new);
+        let keys = ModelKeys::new(None, Some(THIS), &[old.id, new.id]);
+        let before = fs.tree();
+        fs.set_unreadable(Some(file));
+        let refused = at_start_with(&fs, root(), &keys, Recovery::NotGiven).unwrap_err();
+        assert!(
+            matches!(refused, Error::RestoreRecoveryFailed { .. }),
+            "{phase:?}, {file}: {refused:?}"
+        );
+        fs.set_unreadable(None);
+        assert_eq!(fs.tree(), before);
+        let next = at_start_with(&fs, root(), &keys, Recovery::NotGiven);
+        assert_eq!(next, Ok(then), "{phase:?}, {file}");
     }
 }

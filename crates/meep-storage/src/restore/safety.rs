@@ -78,13 +78,18 @@ fn checked(
 
 /// Whether the store in the folder `dir` is `store_id`'s, opens with `data_key`, and passes M13's checks
 /// (#227). On a read-only connection, so the store and a pending log stay as they are, and the log is part
-/// of what is checked. Any failure is `false`.
-pub(crate) fn store_opens_and_passes(dir: &Path, store_id: &StoreId, data_key: &DataKey) -> bool {
-    let proven = || -> Result<bool, Error> {
-        let store = Store::open_read_only(dir, &data_key.db_key()?)?;
-        Ok(store.header()?.store_id == *store_id && checks_pass(&store))
+/// of what is checked. A store the key does not open is `false`; one the drive does not read is an error,
+/// which says nothing about the key or the store.
+pub(crate) fn store_opens_and_passes(
+    dir: &Path,
+    store_id: &StoreId,
+    data_key: &DataKey,
+) -> Result<bool, Error> {
+    let store = match Store::open_read_only(dir, &data_key.db_key()?) {
+        Err(Error::StoreKeyRejected) => return Ok(false),
+        opened => opened?,
     };
-    proven().unwrap_or(false)
+    Ok(store.header()?.store_id == *store_id && checks_pass(&store))
 }
 
 /// M13's checks (directive 7c2b section 4.4): SQLCipher's page check finds no page that fails,

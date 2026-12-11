@@ -327,16 +327,17 @@ fn stale_generations_are_all_swept_after_an_acting_route() {
             beside_record: false
         })
     );
-    let swept: Vec<Op> = [
+    // The newest record's name is flushed before any older record goes, and the removals after.
+    let flush = || std::iter::once(Op::FlushDir(String::new()));
+    let removed = [
         "store.restore.1",
         "store.restore.2",
         "store.restore.2.tmp",
         "store.restore.3.tmp",
     ]
     .iter()
-    .map(|n| Op::Remove((*n).to_string()))
-    .chain(std::iter::once(Op::FlushDir(String::new())))
-    .collect();
+    .map(|n| Op::Remove((*n).to_string()));
+    let swept: Vec<Op> = flush().chain(removed).chain(flush()).collect();
     assert_eq!(fs.log()[..swept.len()], swept[..]);
     assert_eq!(
         fs.list(dir()).unwrap(),

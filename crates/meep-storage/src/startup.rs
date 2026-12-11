@@ -155,6 +155,15 @@ impl OpenStore {
         self.restore == Some(RestoreOutcome::FinishPending)
     }
 
+    /// The call that opened this store tells the owner how its own restore ended, so the store shows no
+    /// start-up message about it as well.
+    pub(crate) fn restore_told(self) -> OpenStore {
+        OpenStore {
+            restore_told: true,
+            ..self
+        }
+    }
+
     /// Record what the restore's part of this start did.
     fn with_restore(mut self, proceed: Proceed) -> OpenStore {
         self.restore = match proceed {
@@ -382,8 +391,7 @@ pub fn start(
 /// Open the store again after a restore that did not go ahead, under the lock the restore held (WDP-7c
 /// W4, N10, N14): the restore's part of the start first, as every start does, so a Done record a
 /// rollback left has its keychain work retried, then the normal open with the key kept on this
-/// computer. A store whose files are gone is never created here. The restore call tells the owner how it
-/// ended, so the store opened here shows no start-up message about it as well.
+/// computer. A store whose files are gone is never created here.
 pub(crate) fn reopen(
     dir: &Path,
     key_store: &dyn KeyStore,
@@ -392,10 +400,7 @@ pub(crate) fn reopen(
 ) -> Result<OpenStore, Refusal> {
     let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
     match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
-        Started::Opened(open) => Ok(OpenStore {
-            restore_told: true,
-            ..open.with_restore(proceed)
-        }),
+        Started::Opened(open) => Ok(open.with_restore(proceed)),
         Started::Created { .. } | Started::Recovered { .. } => {
             Err(Refusal::Failed(Error::RestoreInconsistent))
         }

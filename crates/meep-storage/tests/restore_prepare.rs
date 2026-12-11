@@ -796,7 +796,7 @@ fn cancel_and_drop_roll_back_and_reopen() {
         "the new store's entry is set"
     );
     let cancelled = prepared.cancel();
-    let records = kit.records_of(cancelled.reopened.expect("opened again"));
+    let records = kit.records_of(cancelled.reopened.expect("undone").expect("opened again"));
     assert_eq!(kit::all(&records), live);
     nothing_left(&kit, &before);
 
@@ -842,7 +842,7 @@ fn a_rollback_after_the_key_was_shown_names_the_key_not_used() {
             args: vec![("key_id", key_id.to_string())],
         })
     );
-    let records = kit.records_of(cancelled.reopened.unwrap());
+    let records = kit.records_of(cancelled.reopened.unwrap().unwrap());
     let prepared = prepare(
         &kit,
         records,
