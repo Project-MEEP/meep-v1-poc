@@ -22,6 +22,7 @@
 //! content, and nothing personal.
 
 use super::fs::RestoreFs;
+use super::observe::{DB_FILE, KEYS_FILE, LOG_FILE};
 use crate::keychain::ComputerId;
 use data_encoding::HEXLOWER;
 use meep_core::errors::{Cause, Error};
@@ -38,7 +39,8 @@ pub const RECORD_PREFIX: &str = "store.restore.";
 /// A record being written, before it has its own name (R5: never read as a record).
 pub const TMP_SUFFIX: &str = ".tmp";
 
-/// The record's own format version (N21).
+/// The record's own format version (N21). Still 1.0 with the log's hash and `verified` (D197): no
+/// release has written a record, so there is none without them to read.
 pub const RECORD_FORMAT: FormatVersion = FormatVersion::new(1, 0);
 
 /// What the restore is about to do (Revision 5 section 2): each phase is written before its step,
@@ -85,21 +87,38 @@ impl Phase {
     }
 }
 
-/// The SHA-256 of a store's two files, `store.db` and `store.keys`: exactly the store's files, since
-/// its `-wal` and `-shm` are never evidence (V6).
+/// The SHA-256 of a store's files: `store.db` and `store.keys`, and its write-ahead log only for a
+/// damaged store set aside with a log still pending, whose log is part of the owner's data (owner
+/// decision D197). A sound store's log is empty before a restore goes on (R3), and its `-shm` is never
+/// evidence (V6).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hashes {
     pub db: [u8; 32],
     pub keys: [u8; 32],
+    pub log: Option<[u8; 32]>,
 }
 
-/// The safety copy a Committed record names (owner decisions D160, D161 S2; M13).
+impl Hashes {
+    /// Each file of the store these hashes name, by its fixed name, the log last. Every move, proof and
+    /// rollback of a store's files goes through this one list, so the log is never treated apart.
+    pub fn files(&self) -> Vec<(&'static str, [u8; 32])> {
+        [(DB_FILE, self.db), (KEYS_FILE, self.keys)]
+            .into_iter()
+            .chain(self.log.map(|log| (LOG_FILE, log)))
+            .collect()
+    }
+}
+
+/// The safety copy a Committed record names (owner decisions D160, D161 S2, D197; M13).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SafetyCopy {
     /// `safety/<UTC>`, the UTC as `YYYYMMDDTHHMMSSZ` (directive 7c2b, Q7).
     pub folder: String,
     pub old_store_id: StoreId,
     pub hashes: Hashes,
+    /// Whether the copy also opened and passed its checks. One that did not is kept all the same,
+    /// byte for byte, and marked (D197).
+    pub verified: bool,
 }
 
 /// One generation of the record.
@@ -275,8 +294,12 @@ fn hex(bytes: &[u8]) -> Value {
 
 fn hashes_value(h: &Hashes) -> Value {
     let mut m = Map::new();
-    m.insert("store.db".into(), hex(&h.db));
-    m.insert("store.keys".into(), hex(&h.keys));
+    m.insert(DB_FILE.into(), hex(&h.db));
+    m.insert(KEYS_FILE.into(), hex(&h.keys));
+    m.insert(
+        LOG_FILE.into(),
+        h.log.as_ref().map_or(Value::Null, |log| hex(log)),
+    );
     Value::Object(m)
 }
 
@@ -321,6 +344,7 @@ fn members(record: &RestoreRecord) -> Map<String, Value> {
             c.insert("folder".into(), Value::String(s.folder.clone()));
             c.insert("old_store_id".into(), id_value(&s.old_store_id));
             c.insert("hashes".into(), hashes_value(&s.hashes));
+            c.insert("verified".into(), Value::Bool(s.verified));
             Value::Object(c)
         }),
     );
@@ -391,12 +415,16 @@ fn hash_of(v: Option<&Value>) -> Option<[u8; 32]> {
 
 fn hashes_of(v: Option<&Value>) -> Option<Hashes> {
     let m = v?.as_object()?;
-    if m.len() != 2 {
+    if m.len() != 3 {
         return None;
     }
     Some(Hashes {
-        db: hash_of(m.get("store.db"))?,
-        keys: hash_of(m.get("store.keys"))?,
+        db: hash_of(m.get(DB_FILE))?,
+        keys: hash_of(m.get(KEYS_FILE))?,
+        log: match m.get(LOG_FILE)? {
+            Value::Null => None,
+            log => Some(hash_of(Some(log))?),
+        },
     })
 }
 
@@ -422,13 +450,14 @@ fn safety_of(v: Option<&Value>) -> Option<Option<SafetyCopy>> {
         Value::Null => Some(None),
         Value::Object(c) => {
             let folder = c.get("folder")?.as_str()?;
-            if c.len() != 3 || !safety_folder(folder) {
+            if c.len() != 4 || !safety_folder(folder) {
                 return None;
             }
             Some(Some(SafetyCopy {
                 folder: folder.to_string(),
                 old_store_id: id_of(c.get("old_store_id"))?,
                 hashes: hashes_of(c.get("hashes"))?,
+                verified: c.get("verified")?.as_bool()?,
             }))
         }
         _ => None,
@@ -443,7 +472,8 @@ fn fields(m: &Map<String, Value>) -> Option<RestoreRecord> {
         .ok()?;
     let staged_files = match m.get("staged_files")? {
         Value::Null => None,
-        v => Some(hashes_of(Some(v))?),
+        // A staged store is closed with no log (N7), so a record that names one is not Meep's.
+        v => Some(hashes_of(Some(v)).filter(|h| h.log.is_none())?),
     };
     let keychain_pending = m
         .get("keychain_pending")?

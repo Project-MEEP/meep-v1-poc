@@ -1,0 +1,100 @@
+//! The safety copy's verify (directive 7c2b section 4.4; M13 as amended by owner decision D197; D160,
+//! D161 S2; Q3 as Executive Coordination ruled it). Before the Committed record, Meep checks whether the
+//! earlier store, set aside in `restore.old/`, opens with its own keys: the keychain entry it had before
+//! the restore (kept while the copy is kept, D161) unwraps its slot, the database key opens it, and its
+//! header names the old store. Then SQLite's page checks and the history check run over it. It is opened
+//! with `immutable=1` (`Store::open_immutable`), so the verify writes nothing in the folder: no `-wal`, no
+//! `-shm`, no recovery (V7; test `the_safety_copy_verify_writes_nothing`, break M15). It is the one exception to
+//! "no store opened below Committed or Done" (Revision 5 section 2): *the safety copy's verify, opened
+//! immutable=1, proven byte-identical before and after (V7)*.
+//!
+//! The answer is `verified`, true or false, and never a refusal (D197): a copy that does not open with
+//! its own keys, has a page that fails, does not answer `ok` to `quick_check`, or whose history does not
+//! verify, is kept byte for byte and marked as not verified. What a restore does need is the proof that
+//! the copy is exact, by hash, which commit takes through the file-system port.
+//!
+//! The check is a port (`SafetyVerify`), so the model check runs commit over a double.
+
+use crate::keychain::KeyStore;
+use crate::keys::DataKey;
+use crate::log_store;
+use crate::slots;
+use crate::sql;
+use crate::store::Store;
+use meep_core::errors::Error;
+use meep_core::ids::StoreId;
+use std::path::Path;
+
+/// The verify of a safety copy in `folder` (directive 7c2b section 4.4).
+pub trait SafetyVerify {
+    /// Whether the store in `folder` opens with the keychain entry of `old_store_id` and its checks
+    /// pass. Writes nothing. Any failure is `false`.
+    fn verify(&self, folder: &Path, old_store_id: &StoreId, keys: &dyn KeyStore) -> bool;
+}
+
+/// The product adapter: SQLite, opened `immutable=1`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SqliteSafety;
+
+impl SafetyVerify for SqliteSafety {
+    fn verify(&self, folder: &Path, old_store_id: &StoreId, keys: &dyn KeyStore) -> bool {
+        verify_safety_copy_with(folder, old_store_id, keys, &mut || {})
+    }
+}
+
+/// The verify, with `during` called while the copy is open, so a test can look at the folder then
+/// (break M15: an open that is not immutable makes its side files there while it is open, and removes
+/// them as it closes).
+pub fn verify_safety_copy_with(
+    folder: &Path,
+    old_store_id: &StoreId,
+    keys: &dyn KeyStore,
+    during: &mut dyn FnMut(),
+) -> bool {
+    checked(folder, old_store_id, keys, during).unwrap_or(false)
+}
+
+/// The same answer, with a step that failed as its error.
+fn checked(
+    folder: &Path,
+    old_store_id: &StoreId,
+    keys: &dyn KeyStore,
+    during: &mut dyn FnMut(),
+) -> Result<bool, Error> {
+    let found = slots::read(folder)?;
+    if found.store_id != *old_store_id {
+        return Ok(false);
+    }
+    let Some(data_key) = slots::unwrap_with_keychain(folder, keys)? else {
+        return Ok(false);
+    };
+    let store = Store::open_immutable(folder, &data_key.db_key()?)?;
+    if store.header()?.store_id != *old_store_id {
+        return Ok(false);
+    }
+    during();
+    Ok(checks_pass(&store))
+}
+
+/// Whether the store in the folder `dir` is `store_id`'s, opens with `data_key`, and passes M13's checks
+/// (#227). On a read-only connection, so the store and a pending log stay as they are, and the log is part
+/// of what is checked. Any failure is `false`.
+pub(crate) fn store_opens_and_passes(dir: &Path, store_id: &StoreId, data_key: &DataKey) -> bool {
+    let proven = || -> Result<bool, Error> {
+        let store = Store::open_read_only(dir, &data_key.db_key()?)?;
+        Ok(store.header()?.store_id == *store_id && checks_pass(&store))
+    };
+    proven().unwrap_or(false)
+}
+
+/// M13's checks (directive 7c2b section 4.4): SQLCipher's page check finds no page that fails,
+/// `quick_check` answers `ok`, and the history verifies from its genesis entry (DL35).
+fn checks_pass(store: &Store) -> bool {
+    let conn = store.conn();
+    let text = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
+    let pages = sql::query_rows(conn, "PRAGMA cipher_integrity_check", [], text);
+    let quick = sql::query_rows(conn, "PRAGMA quick_check", [], text);
+    matches!(pages, Ok(rows) if rows.is_empty())
+        && matches!(quick, Ok(rows) if rows == ["ok"])
+        && log_store::verify_store(conn).is_ok()
+}

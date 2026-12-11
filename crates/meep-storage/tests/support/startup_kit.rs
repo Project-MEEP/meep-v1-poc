@@ -4,7 +4,7 @@
 use super::clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
-use meep_storage::keychain::{InMemoryKeyStore, KeyStore, KeychainKey};
+use meep_storage::keychain::{ComputerId, InMemoryKeyStore, KeyStore, KeychainKey};
 use meep_storage::keys::DataKey;
 use meep_storage::lock::LOCK_FILE;
 use meep_storage::recovery::RecoveryKey;
@@ -53,6 +53,20 @@ impl KeyStore for Keys {
 
     fn delete(&self, store_id: &StoreId) -> Result<(), Error> {
         self.inner.delete(store_id)
+    }
+
+    fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
+        if self.refuse_get.get() {
+            return Err(Error::StoreOpenFailed { cause: Cause::None });
+        }
+        self.inner.computer_id()
+    }
+
+    fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
+        if self.refuse_set.get() {
+            return Err(Error::StoreOpenFailed { cause: Cause::None });
+        }
+        self.inner.set_computer_id(id)
     }
 }
 

@@ -58,8 +58,10 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (D170 B1); 63 `restore-no-space` (D170 B4); 64 `restore-key-not-used` (D167 B12); 65
     // `recovery-key-confirm` (D170 B7); 66 `recovery-key-mismatch-group` (D170 B8); 67
     // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
-    // (the desk's condition on #159's fix round).
-    assert_eq!(MessageId::ALL.len(), 68);
+    // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
+    // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
+    // `restore-live-unreadable`.
+    assert_eq!(MessageId::ALL.len(), 81);
 }
 
 #[test]
@@ -258,23 +260,23 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     let c = catalog();
     assert_eq!(
         c["restore-record-unreadable"],
-        "A restore was interrupted, and Meep cannot read its notes, so it has not changed anything. Your earlier data is still in the folder. You can restore your latest backup, or follow the recovery guide."
+        "A restore was interrupted, and Meep cannot read its notes, so it has stopped there. Your data is still saved. You can restore your latest backup."
     );
     assert_eq!(
         c["restore-inconsistent"],
-        "A restore was interrupted and its files do not match what Meep recorded, so Meep has not changed anything, to avoid losing data. Restore your latest backup, or follow the recovery guide."
+        "A restore was interrupted and its files do not match what Meep recorded, so Meep has stopped there. Restore your latest backup."
     );
     assert_eq!(
         c["restore-old-stranded"],
-        "Meep found your earlier data set aside in the folder { $folder } by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it. Follow the recovery guide to put it back."
+        "Meep found your earlier data set aside in the folder { $folder } by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it."
     );
     assert_eq!(
         c["restore-other-computer"],
-        "A restore was started on another computer and must be finished there. Open Meep on that computer to finish it. Meep has not changed this computer's copy of your data."
+        "A restore was started on another computer and must be finished there. Open Meep on that computer to finish it."
     );
     assert_eq!(
         c["restore-plan-too-new"],
-        "A restore was started by a newer version of Meep. Nothing was changed. Update Meep to finish it."
+        "A restore was started by a newer version of Meep. Update Meep to finish it."
     );
     assert_eq!(
         c["restore-leftover-folder"],
@@ -284,7 +286,7 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
     );
     assert_eq!(
         c["restore-leftover-not-empty"],
-        "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed. Follow the recovery guide."
+        "The folder { $folder } is not empty, so Meep did not remove it. Nothing was changed."
     );
     assert_eq!(
         c["restore-leftover-store-open"],
@@ -327,7 +329,7 @@ fn the_owner_confirmed_restore_prepare_texts_are_exact() {
         ),
         (
             "restore-mismatch",
-            "Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed. Please report this: it is a fault in Meep.",
+            "Meep checked your restored data against the backup before using it, and they did not match, so it did not restore. Nothing was changed.",
         ),
         (
             "restore-backup-changed",
@@ -385,5 +387,291 @@ fn the_remove_leftover_label_is_the_same_in_both_texts() {
         "restore-leftovers",
     ] {
         assert_eq!(c[id].matches(&quoted).count(), 1, "{id}: {}", c[id]);
+    }
+}
+
+/// 7c2b3 (directive 7c2b sections 4 and 9; addendum 7c2b3 section 4): the texts commit, the safety copy,
+/// Done and start recovery show, with the three D197 adds for damaged live data. The owner
+/// confirmed each word for word on 2026-12-10 (D199).
+#[test]
+fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
+    let c = catalog();
+    let exact = [
+        (
+            "restore-replaced",
+            "Meep restored your backup. Your earlier data was kept, unchanged, as a safety copy in the folder { $folder }, and Meep never deletes it. Keep your old recovery key for as long as you keep that copy: you may need it to open the copy.",
+        ),
+        (
+            "restore-no-safety-copy",
+            "Meep could not keep an exact copy of your current data, so it did not restore. Nothing was changed. Check that the drive that holds your data is connected and working, then try again.",
+        ),
+        (
+            "restore-cannot-tell",
+            "A restore was interrupted, and Meep needs a recovery key to go on, so it has stopped there. Your data is still saved. If you started the restore on another computer, open Meep there. Otherwise, find your recovery key, then open Meep again.",
+        ),
+        (
+            "restore-ask-old-key",
+            "A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. That data is still saved. Type the recovery key you had before the restore to undo it.",
+        ),
+        (
+            "restore-ask-new-key",
+            "A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Your data is still saved. Type the new recovery key the restore showed you to finish it.",
+        ),
+        (
+            "restore-undone-at-start",
+            "A restore was interrupted, so Meep undid it when it started. Your data is as it was before the restore.",
+        ),
+        (
+            "restore-finished-at-start",
+            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy in the folder { $folder }. Keep your old recovery key for as long as you keep that copy.",
+        ),
+        (
+            "restore-recovery-failed",
+            "A restore was interrupted, and Meep could not finish putting your data in order when it started, so it has not opened it. Your data is still saved in its folder. Close Meep and open it again. If this keeps happening, do not move or delete anything in that folder.",
+        ),
+        (
+            "restore-finished-read-only",
+            "Meep restored your backup, but could not finish tidying up because there is not enough free space, so your data is open read-only for now. Free up some space, then close Meep and open it again.",
+        ),
+        (
+            "restore-safety-folder-exists",
+            "A safety copy from this exact moment already exists, which can happen when your computer's clock changes, so Meep did not start this restore. Nothing was changed. Wait a minute, then try again.",
+        ),
+        (
+            "restore-replaced-unverified",
+            "Meep restored your backup. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.",
+        ),
+        (
+            "restore-finished-at-start-unverified",
+            "A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.",
+        ),
+        (
+            "restore-live-unreadable",
+            "Some of your current data could not be read, so Meep cannot say how much this restore would change. Before it restores, Meep keeps your current data exactly as it is now.",
+        ),
+    ];
+    for (id, text) in exact {
+        assert_eq!(c[id], text, "{id}");
+    }
+}
+
+/// D199, the desk's ruling of 2026-12-10 (break CLM1: the old claim put back). A restore moves the store's
+/// files, so a start that finds an interrupted one cannot say that nothing was changed: the restore may
+/// have moved files before it stopped. These are the texts such a start, or a restore that could not be
+/// undone, can show.
+#[test]
+fn no_text_shown_after_a_restore_moved_files_says_nothing_was_changed() {
+    let c = catalog();
+    for id in [
+        "restore-record-unreadable",
+        "restore-inconsistent",
+        "restore-other-computer",
+        "restore-plan-too-new",
+        "restore-cannot-tell",
+        "restore-ask-old-key",
+        "restore-ask-new-key",
+        "restore-recovery-failed",
+    ] {
+        let text = c[id].to_lowercase();
+        for claim in ["nothing was changed", "not changed", "as it was"] {
+            assert!(!text.contains(claim), "{id} says \"{claim}\"");
+        }
+    }
+}
+
+/// The words with which a text tells the owner that their data was not changed.
+const CLAIMS: [&str; 5] = [
+    "nothing was changed",
+    "nothing has been changed",
+    "not changed",
+    "unchanged",
+    "as it was",
+];
+
+/// Every text that makes such a claim, with the code that proves it: the place that refuses before anything
+/// is written, or that proves each file by its hash, checked text by text on 2026-12-10 (D199). An empty
+/// path: no code shows the text yet. Add a row only after reading the code for every way to the text: a
+/// restore moves files, so "this step changed nothing" is not enough once one may have begun.
+const PROVEN: &[(&str, &str, &str)] = &[
+    (
+        "store-first-run-unproven",
+        "../meep-storage/src/startup.rs",
+        "return Err(Error::StoreFirstRunUnproven);",
+    ),
+    (
+        "store-version-too-new",
+        "../meep-storage/src/store.rs",
+        "return Err(Error::StoreTooNew);",
+    ),
+    (
+        "backup-failed",
+        "../meep-backup/src/writer.rs",
+        "Class::Failed => Error::BackupFailed {",
+    ),
+    (
+        "backup-records-unreadable",
+        "",
+        "not shown yet: the rescue backup is not built",
+    ),
+    (
+        "backup-records-unreadable-interim",
+        "../meep-backup/src/writer.rs",
+        "BackupRecordsLeftOut",
+    ),
+    (
+        "restore-refused",
+        "../meep-backup/src/restore_check.rs",
+        "Checked::Refused(",
+    ),
+    (
+        "restore-version-too-new",
+        "../meep-backup/src/restore_check.rs",
+        "Fault::TooNew => Error::BackupTooNew,",
+    ),
+    (
+        "restore-backup-damaged",
+        "../meep-backup/src/restore_check.rs",
+        "Fault::Damaged => Error::BackupDamaged,",
+    ),
+    (
+        "restore-backup-unreadable",
+        "../meep-backup/src/restore_check.rs",
+        "Fault::Unreadable(_) | Fault::Foreign => Error::BackupUnreadable,",
+    ),
+    (
+        "restore-old-stranded",
+        "../meep-storage/src/restore/at_start.rs",
+        "Action::RefuseOldStranded { folder } => return Err(Error::RestoreOldStranded { folder }),",
+    ),
+    (
+        "restore-leftover-folder",
+        "../meep-storage/src/startup.rs",
+        "Err(Refusal::Failed(Error::RestoreLeftoverFolder { folder }))",
+    ),
+    (
+        "restore-leftover-not-empty",
+        "../meep-storage/src/restore/leftover.rs",
+        "return Err(Error::RestoreLeftoverNotEmpty { folder });",
+    ),
+    (
+        "restore-leftover-store-open",
+        "../meep-storage/src/restore/leftover.rs",
+        "return Err(Error::RestoreLeftoverStoreOpen { folder });",
+    ),
+    (
+        "restore-leftover-remove-failed",
+        "../meep-storage/src/restore/leftover.rs",
+        "Error::RestoreLeftoverRemoveFailed {",
+    ),
+    (
+        "restore-leftovers",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreLeftovers { folder });",
+    ),
+    (
+        "restore-path-too-long",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestorePathTooLong);",
+    ),
+    (
+        "restore-no-computer-id",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreNoComputerId)",
+    ),
+    (
+        "restore-store-busy",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreStoreBusy);",
+    ),
+    (
+        "restore-store-changed",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreStoreChanged);",
+    ),
+    (
+        "restore-not-undone",
+        "../meep-storage/src/restore/prepare.rs",
+        "None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),",
+    ),
+    (
+        "restore-no-hard-links",
+        "../meep-storage/src/restore/prepare.rs",
+        "Err(Error::RestoreNoHardLinks),",
+    ),
+    (
+        "restore-backup-changed",
+        "../meep-storage/src/restore/prepare.rs",
+        "return Err(Error::RestoreBackupChanged);",
+    ),
+    (
+        "restore-mismatch",
+        "../meep-backup/src/restore_compare.rs",
+        "return Err(Error::RestoreMismatch { count });",
+    ),
+    (
+        "restore-no-space",
+        "../meep-storage/src/restore/space.rs",
+        "return Err(Error::RestoreNoSpace {",
+    ),
+    (
+        "restore-replaced",
+        "../meep-storage/src/restore/commit.rs",
+        "prove_exact(fs, &old, &staged.old_files)?;",
+    ),
+    (
+        "restore-replaced-unverified",
+        "../meep-storage/src/restore/commit.rs",
+        "prove_exact(fs, &old, &staged.old_files)?;",
+    ),
+    (
+        "restore-no-safety-copy",
+        "../meep-storage/src/restore/prepare.rs",
+        "Failed::untouched(Error::RestoreNoSafetyCopy)",
+    ),
+    (
+        "restore-undone-at-start",
+        "../meep-storage/src/restore/rollback.rs",
+        "(None, Some(a)) if a == old_hash => {",
+    ),
+    (
+        "restore-finished-at-start-unverified",
+        "../meep-storage/src/restore/commit.rs",
+        "prove_exact(fs, &old, &staged.old_files)?;",
+    ),
+    (
+        "restore-safety-folder-exists",
+        "../meep-storage/src/restore/prepare.rs",
+        "Failed::untouched(Error::RestoreSafetyFolderExists)",
+    ),
+    (
+        "recovery-key-mismatch-group",
+        "../meep-storage/src/restore/confirm.rs",
+        "id: MessageId::RecoveryKeyMismatchGroup,",
+    ),
+    (
+        "save-failed",
+        "../meep-storage/src/restore/at_start.rs",
+        "outcome.map_err(failed_at_start)",
+    ),
+];
+
+/// D199, the desk's condition (break CLM2: a text makes the claim without a row). A text that says nothing
+/// was changed must name the code that makes it true, and that code must still be there.
+#[test]
+fn every_text_that_says_nothing_was_changed_names_its_proof() {
+    let claiming: BTreeSet<String> = catalog()
+        .into_iter()
+        .filter(|(_, text)| {
+            let text = text.to_lowercase();
+            CLAIMS.iter().any(|claim| text.contains(claim))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let proven: BTreeSet<String> = PROVEN.iter().map(|(id, _, _)| id.to_string()).collect();
+    assert_eq!(claiming, proven, "the texts that claim it, and the rows");
+    for (id, path, code) in PROVEN.iter().filter(|(_, path, _)| !path.is_empty()) {
+        let source = fs::read_to_string([env!("CARGO_MANIFEST_DIR"), "/", path].concat())
+            .unwrap_or_else(|e| panic!("{id}: {path}: {e}"));
+        assert!(source.contains(code), "{id}: {path} no longer has `{code}`");
     }
 }

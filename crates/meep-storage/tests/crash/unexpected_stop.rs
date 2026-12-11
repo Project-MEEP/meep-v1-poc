@@ -15,7 +15,7 @@ use meep_storage::keychain::{KeyStore, KeychainKey};
 use meep_storage::keys::DataKey;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::slots;
-use meep_storage::startup::{self, OpenStore, Recovery, Started};
+use meep_storage::startup::{OpenStore, Started};
 use meep_storage::store::Store;
 use std::path::Path;
 use std::sync::Arc;
@@ -72,7 +72,7 @@ fn first_run_store() -> (tempfile::TempDir, u8, OneKey) {
 }
 
 fn start(dir: &Path, keys: &OneKey) -> OpenStore {
-    match startup::start(dir, keys, Recovery::NotGiven, &support::clock()).unwrap() {
+    match support::start(dir, keys, &support::clock()).unwrap() {
         Started::Opened(open) => open,
         _ => panic!("a later run opens with the key on this computer"),
     }

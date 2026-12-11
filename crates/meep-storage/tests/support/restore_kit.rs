@@ -29,6 +29,7 @@ pub fn old_hashes() -> Hashes {
     Hashes {
         db: sha(OLD_DB),
         keys: sha(OLD_KEYS),
+        log: None,
     }
 }
 
@@ -36,6 +37,7 @@ pub fn new_hashes() -> Hashes {
     Hashes {
         db: sha(NEW_DB),
         keys: sha(NEW_KEYS),
+        log: None,
     }
 }
 

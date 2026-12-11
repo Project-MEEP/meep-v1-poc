@@ -24,7 +24,8 @@ use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{FormatVersion, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::restore::{
-    Imported, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation, RestoreImport, StoreData,
+    Imported, LiveHead, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation, RestoreImport,
+    StoreData,
 };
 use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
@@ -63,8 +64,11 @@ impl PrepareStore for ModelStore<'_> {
     fn live_is_empty(&self) -> Result<bool, Error> {
         Ok(false)
     }
-    fn live_head_seq(&self) -> Result<Option<u64>, Error> {
-        Ok(Some(7))
+    fn live_head(&self, _: Option<u64>) -> Result<LiveHead, Error> {
+        Ok(LiveHead::At(Some(7)))
+    }
+    fn live_failed_check(&self) -> bool {
+        false
     }
     fn live_store_id(&self) -> Result<StoreId, Error> {
         Ok(self.old)
@@ -148,7 +152,8 @@ impl FreeSpace for Room {
 fn pin() -> PreviewPin {
     PreviewPin {
         archive_sha256: [0x5e; 32],
-        head_seq: Some(7),
+        head_seq: LiveHead::At(Some(7)),
+        compared_at: Some(5),
         account_id: AccountId::new(),
         known_data_bytes: 4096,
     }
@@ -203,8 +208,9 @@ fn prepare_kept(fs: &ModelFs, keys: &ModelKeys<'_>, old: StoreId) -> Result<Stag
 }
 
 /// What every outcome must leave, after its start: the live store's files as they were (M8); nothing of
-/// the restore beside them but, at most, a Done record; the live store's keychain entry kept (Z1); and
-/// every other entry listed by that record, so none is orphaned (M6).
+/// the restore beside them but `restored-keys/` with empty files in it (D198) and, at most, a Done record;
+/// the live store's keychain entry kept (Z1); and every other entry listed by that record, so none is
+/// orphaned (M6).
 fn holds(fs: &ModelFs, entries: &BTreeSet<StoreId>, old: StoreId, case: &str) {
     holds_with(fs, entries, old, case, true);
 }
@@ -237,6 +243,7 @@ fn holds_with(
     let others: Vec<&String> = tree
         .keys()
         .filter(|n| *n != "store.db" && *n != "store.keys" && !n.ends_with(".tmp"))
+        .filter(|n| !n.starts_with("restored-keys/") || !tree[*n].is_empty())
         .collect();
     assert!(entries.contains(&old), "{case}: the live entry is kept");
     let extra: BTreeSet<StoreId> = entries.iter().copied().filter(|id| *id != old).collect();
@@ -270,7 +277,11 @@ fn start_and_check(fs: &ModelFs, entries: &BTreeSet<StoreId>, old: StoreId, case
     let keys = ModelKeys::new(None, Some(THIS), &list);
     let first = at_start(fs, root(), &keys);
     assert!(
-        matches!(first, Ok(Proceed::Normally | Proceed::BesideRecord)),
+        // 7c2b3: a start that rolls back says so (`RolledBack`); changed on purpose.
+        matches!(
+            first,
+            Ok(Proceed::Normally | Proceed::BesideRecord | Proceed::RolledBack { .. })
+        ),
         "{case}: {first:?}"
     );
     holds(fs, &keys.entries(), old, case);
@@ -337,7 +348,7 @@ fn model_check_every_injected_failure_rolls_back_in_the_call() {
                 },
                 "{case}"
             );
-            assert!(failed.undone, "{case}: the rollback finished in the call");
+            assert!(failed.undone(), "{case}: the rollback finished in the call");
             holds_with(&fs, &keys.entries(), old, &case, false);
             start_and_check(&fs, &keys.entries(), old, &case);
         }
@@ -354,7 +365,7 @@ fn a_keychain_that_refuses_is_rolled_back_or_left_pending() {
     let keys = ModelKeys::new(Some(&fs), Some(THIS), &[old]);
     keys.refuse_set.set(true);
     let failed = prepare(&fs, &keys, old, false).unwrap_err();
-    assert!(failed.undone);
+    assert!(failed.undone());
     holds(&fs, &keys.entries(), old, "set refused");
     assert_eq!(read_highest(&fs, root()).unwrap(), RecordRead::None);
 
@@ -363,7 +374,7 @@ fn a_keychain_that_refuses_is_rolled_back_or_left_pending() {
     keys.refuse_delete.set(true);
     let failed = prepare(&fs, &keys, old, true).unwrap_err();
     assert_eq!(failed.reason, Error::RestoreMismatch { count: 1 });
-    assert!(failed.undone);
+    assert!(failed.undone());
     holds(&fs, &keys.entries(), old, "delete refused");
     let RecordRead::Valid(done) = read_highest(&fs, root()).unwrap() else {
         panic!("a Done record keeps the keychain work");

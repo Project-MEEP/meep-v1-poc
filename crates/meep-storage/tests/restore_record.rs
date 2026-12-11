@@ -12,7 +12,7 @@ mod restore_kit;
 
 use meep_core::errors::Error;
 use meep_core::ids::StoreId;
-use meep_storage::restore::at_start::at_start;
+use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
 use meep_storage::restore::record::{
     self, Hashes, Phase, RecordRead, RestoreRecord, SafetyCopy, file_name,
@@ -269,6 +269,7 @@ fn a_refusing_start_deletes_no_generation() {
     lost.old_files = Hashes {
         db: [0xAB; 32],
         keys: [0xCD; 32],
+        log: None,
     };
     let cases: Vec<(
         &str,
@@ -303,9 +304,9 @@ fn a_refusing_start_deletes_no_generation() {
 }
 
 /// V1 amended by D2: after an acting route, every generation below the chosen one is removed by
-/// its exact name, and every temporary record file at or below it, and the folder is flushed.
-/// Nothing else is touched. (In 7c2b1 the acting rows are not built yet, so the start then
-/// refuses with `RestoreInconsistent`.)
+/// its exact name, and every temporary record file at or below it, and the folder is flushed, before
+/// anything else. Nothing else is touched. (7c2b3: the route then acts, so the start rolls the restore
+/// back, its own record included; changed on purpose from 7c2b1's stand-in refusal.)
 #[test]
 fn stale_generations_are_all_swept_after_an_acting_route() {
     let fs = with_old_store();
@@ -320,20 +321,29 @@ fn stale_generations_are_all_swept_after_an_acting_route() {
     fs.put("store.db.bak", b"decoy");
     let keys = IdKeys::with(Some(THIS));
     fs.clear_log();
-    assert_eq!(at_start(&fs, dir(), &keys), Err(Error::RestoreInconsistent));
-    let names = fs.list(dir()).unwrap();
     assert_eq!(
-        names,
-        [
-            "store.db",
-            "store.db.bak",
-            "store.keys",
-            "store.restore.3",
-            "store.restore.4.tmp"
-        ]
+        at_start(&fs, dir(), &keys),
+        Ok(Proceed::RolledBack {
+            beside_record: false
+        })
     );
-    assert_eq!(fs.log().last(), Some(&Op::FlushDir(String::new())));
-    assert_eq!(keys.calls(), ["computer_id"]);
+    let swept: Vec<Op> = [
+        "store.restore.1",
+        "store.restore.2",
+        "store.restore.2.tmp",
+        "store.restore.3.tmp",
+    ]
+    .iter()
+    .map(|n| Op::Remove((*n).to_string()))
+    .chain(std::iter::once(Op::FlushDir(String::new())))
+    .collect();
+    assert_eq!(fs.log()[..swept.len()], swept[..]);
+    assert_eq!(
+        fs.list(dir()).unwrap(),
+        ["store.db", "store.db.bak", "store.keys"]
+    );
+    assert_eq!(fs.read(&dir().join("store.db.bak")).unwrap(), b"decoy");
+    assert_eq!(keys.calls(), ["computer_id", "delete"]);
 }
 
 /// V2: a new generation must be the highest, or it would never be read. A write at or below a
@@ -361,7 +371,8 @@ fn a_write_that_would_not_be_the_highest_generation_is_refused() {
 }
 
 /// Rev 5 section 1: a record keeps every field exactly, through its write and its read, in every
-/// phase.
+/// phase. D197 (breaks RC11, RC12: the log's hash, or `verified`, not written): with and without the
+/// hash of a damaged store's log, and for a copy that verified and one that did not.
 #[test]
 fn a_record_round_trips_every_field() {
     for (i, phase) in [
@@ -378,13 +389,30 @@ fn a_record_round_trips_every_field() {
         let fs = model();
         let mut r = restore_kit::record(u64::MAX - 10 + i as u64, phase, OTHER);
         r.adopted_by_recovery_key = true;
+        let damaged = i % 2 == 1;
+        r.old_files.log = damaged.then_some([0x10; 32]);
         r.keychain_pending = vec![StoreId::new(), StoreId::new()];
         r.safety = Some(SafetyCopy {
             folder: "safety/20261208T235959Z".to_string(),
             old_store_id: r.old_store_id,
-            hashes: restore_kit::old_hashes(),
+            hashes: r.old_files,
+            verified: !damaged,
         });
         record::write_next(&fs, dir(), &r).unwrap();
         assert_eq!(highest(&fs), RecordRead::Valid(r), "{phase:?}");
     }
+}
+
+/// N7, D197 (break RC13: a staged store's log hash accepted): a staged store is closed with no log, so a
+/// record that names one is not one Meep wrote, and is unreadable rather than half-understood.
+#[test]
+fn a_record_whose_staged_store_names_a_log_is_unreadable() {
+    let fs = model();
+    let mut r = restore_kit::record(1, Phase::Staged, THIS);
+    r.staged_files = Some(Hashes {
+        log: Some([0x10; 32]),
+        ..restore_kit::new_hashes()
+    });
+    fs.put(&file_name(1), &record::encode(&r).unwrap());
+    assert_eq!(highest(&fs), RecordRead::Unreadable);
 }

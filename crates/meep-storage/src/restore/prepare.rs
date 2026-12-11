@@ -11,9 +11,12 @@
 //! - **P2, identity and close:** this computer's id read back from its keychain (X4 c); the new store id
 //!   chosen (N5); the live store's head checked against the preview's (N11); the live store
 //!   checkpointed and closed, refusing when its write-ahead log is not empty (V6); its two files hashed.
+//!   A live store whose start-up check failed is closed as it is, and a log it still has is hashed with
+//!   them (owner decision D197).
 //! - **P3:** the record, phase Prepared.
 //! - **P4, staging:** `restore.staging/`, the hard-link probe (X10), the staged store with the new id
-//!   and the backup's account, its key slots, and its keychain entry.
+//!   and the backup's account, its key slots, then both store ids added to `restored-keys/` (D198), and
+//!   the new store's keychain entry.
 //! - **P5, one pass:** the import, in one transaction of the staged store, whose whole-file SHA-256 must
 //!   be the preview's (DL22, DL32); then the history verified, the staged store compared with the backup
 //!   (R7), and closed, with no side file left (N7).
@@ -27,8 +30,9 @@
 
 use super::confirm::{self, KeyConfirmed, KeyMismatch};
 use super::fs::{RestoreFs, StdFs};
-use super::observe::{DB_FILE, KEYS_FILE, Observed, folder_path, observe};
+use super::observe::{DB_FILE, KEYS_FILE, LOG_FILE, Observed, folder_path, observe};
 use super::record::{self, Hashes, Phase, RECORD_PREFIX, RecordRead, RestoreRecord, TMP_SUFFIX};
+use super::restored_keys;
 use super::rollback::{self, LINK_PROBE, LINK_PROBE_2, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, route};
 use super::space::{self, D168_MARGIN, FreeSpace};
@@ -45,7 +49,7 @@ use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::{PreviewPin, ReplaceConfirmation, RestoreImport};
+use meep_core::restore::{LiveHead, PreviewPin, ReplaceConfirmation, RestoreImport};
 use std::cell::Cell;
 use std::fmt;
 use std::io;
@@ -55,18 +59,19 @@ use std::sync::Arc;
 /// The product's file system, for the restore calls the shell makes.
 static STD_FS: StdFs = StdFs;
 
-/// The store's write-ahead log, which must be empty once the live store is closed (V6).
-const WAL_FILE: &str = "store.db-wal";
 /// The staged store's side files, which must be gone once it is closed (N7, I38).
-const SIDE_FILES: [&str; 2] = ["store.db-wal", "store.db-shm"];
+const SIDE_FILES: [&str; 2] = [LOG_FILE, "store.db-shm"];
 
 /// N17: the longest names a restore makes inside the store folder: the staged store's write-ahead log,
-/// the link probe's second name, and a safety copy's key file (7c2b3, `safety/<UTC>/`). The record's
-/// temporary file is measured for its generation.
-const LONGEST_NAMES: [&str; 3] = [
+/// the link probe's second name, a safety copy's files and its mark (`safety/<UTC>/`, D197), and a store
+/// id in `restored-keys/` (D198). The record's temporary file is measured for its generation.
+const LONGEST_NAMES: [&str; 6] = [
     "restore.staging/store.db-wal",
     "restore.staging/link-probe.2",
     "safety/YYYYMMDDTHHMMSSZ/store.keys",
+    "safety/YYYYMMDDTHHMMSSZ/store.db-wal",
+    "safety/YYYYMMDDTHHMMSSZ/did-not-verify",
+    "restored-keys/00000000-0000-4000-8000-000000000000",
 ];
 
 /// N17: the platform's longest path. Windows: `MAX_PATH`, 260 UTF-16 units with the terminating null
@@ -83,13 +88,17 @@ const MAX_PATH_UNITS: usize = 4095;
 /// The database work prepare needs (WDP-7c V10: SQLite's staged build is one opaque, flushed operation).
 /// The product adapter is `stage::SqlitePrepare`; the model check has its own double.
 pub trait PrepareStore {
-    /// FR-017: whether the live store is empty (`meep_core::restore::store_is_empty`).
+    /// FR-017: whether the live store is empty (`meep_core::restore::store_is_empty`). One that cannot
+    /// be read is not (D197).
     fn live_is_empty(&self) -> Result<bool, Error>;
-    /// N11: the live store's change-log head seq.
-    fn live_head_seq(&self) -> Result<Option<u64>, Error>;
+    /// N11: the live store's change-log head, read as the preview read it (`meep_core::restore::live_head`).
+    fn live_head(&self, compared_at: Option<u64>) -> Result<LiveHead, Error>;
     /// The live store's id: the restore's old store.
     fn live_store_id(&self) -> Result<StoreId, Error>;
-    /// P2 (V6): checkpoint the live store, truncating its write-ahead log, and close it.
+    /// Whether the start-up check found the live store damaged, so it is open read-only (D197).
+    fn live_failed_check(&self) -> bool;
+    /// P2 (V6): checkpoint the live store, truncating its write-ahead log, and close it. A damaged one is
+    /// only closed: its log is part of the owner's data.
     fn close_live(&mut self) -> Result<(), Error>;
     /// P4: the staged store in `folder`, with `store_id` and `account`, and its key slots for `keys`.
     fn create_staged(
@@ -145,20 +154,46 @@ pub struct Staged {
     pub recovery_key: RecoveryKey,
 }
 
-/// A prepare that did not: why, and whether everything it made is gone. When not, its record stays
-/// and the next start finishes the rollback (N10).
+/// How the in-call rollback of a restore that did not go ahead ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undo {
+    /// Everything the restore made is gone, and the live store's files are as they were.
+    Finished,
+    /// A step failed. The restore's record stays, and the next start finishes the rollback (N10).
+    Unfinished,
+    /// The files, or the record, are not what the restore recorded, so no later start can finish it either.
+    Contradicted,
+}
+
+impl Undo {
+    /// What the rollback answered.
+    pub(crate) fn of(rollback: &Result<Undone, Error>) -> Undo {
+        match rollback {
+            Ok(_) => Undo::Finished,
+            Err(Error::RestoreInconsistent) => Undo::Contradicted,
+            Err(_) => Undo::Unfinished,
+        }
+    }
+}
+
+/// A prepare that did not: why, and how its rollback ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub reason: Error,
-    pub undone: bool,
+    pub undo: Undo,
 }
 
 impl Failed {
     fn untouched(reason: Error) -> Failed {
         Failed {
             reason,
-            undone: true,
+            undo: Undo::Finished,
         }
+    }
+
+    /// Whether everything the restore made is gone.
+    pub fn undone(&self) -> bool {
+        self.undo == Undo::Finished
     }
 }
 
@@ -194,8 +229,11 @@ pub fn prepare_staged(
 ) -> Result<Staged, Failed> {
     let preflight = preflight(ports, store, dir, pin, confirm).map_err(Failed::untouched)?;
     let ids = identify(ports, store, pin).map_err(Failed::untouched)?;
-    close_live(ports.fs, store, dir).map_err(Failed::untouched)?;
-    let old_files = hash_store(ports.fs, dir).map_err(Failed::untouched)?;
+    let log = close_live(ports.fs, store, dir).map_err(Failed::untouched)?;
+    // A file that cannot be read cannot be kept exactly (M13, D197); nothing is written yet.
+    let old_files = hash_store(ports.fs, dir)
+        .map(|files| Hashes { log, ..files })
+        .map_err(|_| Failed::untouched(Error::RestoreNoSafetyCopy))?;
     let mut record = RestoreRecord {
         generation: preflight.next_generation,
         phase: Phase::Prepared,
@@ -340,13 +378,14 @@ fn path_units(dir: &Path) -> usize {
 }
 
 /// P2: this computer's id read back (X4 c), the live store's head against the preview's (N11), and the
-/// new store id chosen first (N5). Nothing is written.
+/// new store id chosen first (N5). A store that could be read at the preview and cannot now, or the other
+/// way round, has changed too (D197). Nothing is written.
 fn identify(ports: &Ports<'_>, store: &dyn PrepareStore, pin: &PreviewPin) -> Result<Ids, Error> {
     let computer = match ports.keys.computer_id() {
         Ok(Some(id)) => id,
         Ok(None) | Err(_) => return Err(Error::RestoreNoComputerId),
     };
-    if store.live_head_seq()? != pin.head_seq {
+    if store.live_head(pin.compared_at)? != pin.head_seq {
         return Err(Error::RestoreStoreChanged);
     }
     Ok(Ids {
@@ -356,26 +395,40 @@ fn identify(ports: &Ports<'_>, store: &dyn PrepareStore, pin: &PreviewPin) -> Re
     })
 }
 
-/// P2 (V6, R3): close the live store; a write-ahead log left with anything in it refuses.
-fn close_live(fs: &dyn RestoreFs, store: &mut dyn PrepareStore, dir: &Path) -> Result<(), Error> {
+/// P2 (V6, R3): close the live store; a write-ahead log left with anything in it refuses. A damaged
+/// store's log is part of the owner's data instead (D197): its SHA-256, to be set aside with the store.
+fn close_live(
+    fs: &dyn RestoreFs,
+    store: &mut dyn PrepareStore,
+    dir: &Path,
+) -> Result<Option<[u8; 32]>, Error> {
+    let damaged = store.live_failed_check();
     store.close_live()?;
-    let wal = match fs.len(&dir.join(WAL_FILE)) {
+    let log = dir.join(LOG_FILE);
+    let wal = match fs.len(&log) {
         Ok(len) => len,
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(io_failed(&e)),
+        Err(_) => return Err(Error::RestoreNoSafetyCopy),
     };
+    if wal > 0 && damaged {
+        return fs
+            .sha256(&log)
+            .map(Some)
+            .map_err(|_| Error::RestoreNoSafetyCopy);
+    }
     if wal > 0 {
         return Err(Error::RestoreStoreBusy);
     }
-    Ok(())
+    Ok(None)
 }
 
-/// The SHA-256 of a store's two files in `folder` (V6: never its side files).
+/// The SHA-256 of a closed store's two files in `folder`. Its log is never among them (V6, N7).
 fn hash_store(fs: &dyn RestoreFs, folder: &Path) -> Result<Hashes, Error> {
     let hash = |name: &str| fs.sha256(&folder.join(name)).map_err(|e| io_failed(&e));
     Ok(Hashes {
         db: hash(DB_FILE)?,
         keys: hash(KEYS_FILE)?,
+        log: None,
     })
 }
 
@@ -405,6 +458,9 @@ fn stage(
     probe_links(fs, &staging)?;
     let keys = NewKeys::generate();
     store.create_staged(&staging, record.new_store_id, pin.account_id, &keys)?;
+    // D198: both ids listed, durably, before the new entry exists.
+    restored_keys::add(fs, dir, &[record.old_store_id, record.new_store_id])?;
+    failpoint("restore.restored_keys.listed")?;
     ports.keys.set(&record.new_store_id, &keys.keychain_key)?;
     failpoint("restore.keychain.set")?;
     // P5: one pass, whose whole-file hash must be the preview's.
@@ -488,25 +544,31 @@ fn roll_back_in_call(
     reason: Error,
 ) -> Failed {
     store.discard_staged();
-    let undone = match record::read_highest(ports.fs, dir) {
+    let undo = match record::read_highest(ports.fs, dir) {
         // P3 never gave the record its name: only its temporary file can be there, removed by its name.
         Ok(RecordRead::None) => {
             let tmp = dir.join(record::tmp_name(ours.generation));
-            ports.fs.remove_file(&tmp).is_ok() && ports.fs.flush_dir(dir).is_ok()
+            if ports.fs.remove_file(&tmp).is_ok() && ports.fs.flush_dir(dir).is_ok() {
+                Undo::Finished
+            } else {
+                Undo::Unfinished
+            }
         }
         Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
-            rollback::undo_prepare(ports.fs, dir, ports.keys, &r).is_ok()
+            Undo::of(&rollback::undo_prepare(ports.fs, dir, ports.keys, &r))
         }
-        _ => false,
+        Ok(_) => Undo::Contradicted,
+        Err(_) => Undo::Unfinished,
     };
-    Failed { reason, undone }
+    Failed { reason, undo }
 }
 
 /// Why a restore did not go ahead (W4, N10): the reason, and the live store opened again through the
-/// normal start path, or `None` when the rollback could not finish and the next start must (the owner
-/// is told to restart Meep: `message`, `restore-not-undone`).
+/// normal start path, or `None` when the rollback did not finish; `undo` says whether the next start can
+/// finish it (the owner is told to restart Meep: `message`, `restore-not-undone`).
 pub struct RestoreRefusal {
     pub reason: Error,
+    pub undo: Undo,
     pub reopened: Option<Result<OpenStore, Refusal>>,
 }
 
@@ -514,10 +576,13 @@ impl RestoreRefusal {
     /// The owner message for this refusal. When the store was not opened again, because the
     /// restore's own undo could not finish (N10), that is what the owner is told
     /// (`restore-not-undone`), never the reason's "nothing was changed, try again" (the desk's
-    /// condition on #159). When the store was opened again but its start refused, that start's own
-    /// message; otherwise the reason's.
+    /// condition on #159). When the files no longer match the record, that message's "unchanged" and its
+    /// promise that the next start finishes would both be untrue, so the owner is told what the next start
+    /// will say too (`restore-inconsistent`, D199). When the store was opened again but its start refused,
+    /// that start's own message; otherwise the reason's.
     pub fn message(&self) -> Option<OwnerMessage> {
         match &self.reopened {
+            None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),
             None => Some(OwnerMessage {
                 id: MessageId::RestoreNotUndone,
                 args: Vec::new(),
@@ -533,6 +598,7 @@ impl fmt::Debug for RestoreRefusal {
         let reopened = self.reopened.as_ref().map(|r| r.as_ref().err());
         f.debug_struct("RestoreRefusal")
             .field("reason", &self.reason)
+            .field("undo", &self.undo)
             .field("reopened_refusal", &reopened)
             .finish()
     }
@@ -573,6 +639,7 @@ pub fn restore_prepare_with<'a>(
     let mut store =
         SqlitePrepare::new(records, clock.clone()).map_err(|reason| RestoreRefusal {
             reason,
+            undo: Undo::Unfinished,
             reopened: None,
         })?;
     let dir = store.dir().to_path_buf();
@@ -581,7 +648,17 @@ pub fn restore_prepare_with<'a>(
         keys: key_store,
         space,
     };
-    let prepared = prepare_staged(&ports, &mut store, import, &dir, pin, &confirm);
+    // Q7: the safety copy is named for this second (P2's clock); a folder of that name already there (the
+    // clock set back) refuses, touching nothing, rather than adding a suffix.
+    let stamp = super::commit::utc_stamp(clock.now());
+    let copy = dir.join(super::commit::SAFETY_DIR).join(&stamp);
+    let prepared = match fs.list(&copy) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            prepare_staged(&ports, &mut store, import, &dir, pin, &confirm)
+        }
+        Ok(_) => Err(Failed::untouched(Error::RestoreSafetyFolderExists)),
+        Err(e) => Err(Failed::untouched(io_failed(&e))),
+    };
     let lock = store.into_lock();
     match prepared {
         Ok(staged) => Ok(Prepared {
@@ -593,13 +670,15 @@ pub fn restore_prepare_with<'a>(
             record: staged.record,
             recovery_key: staged.recovery_key,
             shown: Cell::new(false),
+            stamp,
         }),
         Err(failed) => {
             let reopened = failed
-                .undone
+                .undone()
                 .then(|| startup::reopen(&dir, key_store, clock.as_ref(), lock));
             Err(RestoreRefusal {
                 reason: failed.reason,
+                undo: failed.undo,
                 reopened,
             })
         }
@@ -619,6 +698,20 @@ pub struct Prepared<'a> {
     record: RestoreRecord,
     recovery_key: RecoveryKey,
     shown: Cell<bool>,
+    /// The safety copy's name, `YYYYMMDDTHHMMSSZ` from the clock at prepare (Q7).
+    stamp: String,
+}
+
+/// What commit takes over from a `Prepared` (7c2b3): its ports, folder, lock, record and the safety
+/// copy's name. Taking them leaves the `Prepared` without its lock, so its `Drop` does nothing.
+pub(super) struct Parts<'a> {
+    pub fs: &'a dyn RestoreFs,
+    pub keys: &'a dyn KeyStore,
+    pub clock: Arc<dyn Clock>,
+    pub dir: PathBuf,
+    pub lock: Option<StoreLock>,
+    pub record: RestoreRecord,
+    pub stamp: String,
 }
 
 /// What a cancel left (N14, N19): the live store opened again, or why not (a rollback that could not
@@ -637,7 +730,7 @@ impl fmt::Debug for Prepared<'_> {
     }
 }
 
-impl Prepared<'_> {
+impl<'a> Prepared<'a> {
     /// The new recovery key, to be shown once (D155 a). Showing it is remembered: a rollback after it
     /// says the key was not used (N19).
     pub fn recovery_key(&self) -> &RecoveryKey {
@@ -669,6 +762,25 @@ impl Prepared<'_> {
     /// The restore's record, phase Staged.
     pub fn record(&self) -> &RestoreRecord {
         &self.record
+    }
+
+    /// The safety copy's folder this restore will make, `safety/<UTC>` (Q7).
+    pub fn safety_folder(&self) -> String {
+        super::commit::safety_folder(&self.stamp)
+    }
+
+    /// Hand this restore to commit: `None` once cancelled.
+    pub(super) fn into_parts(mut self) -> Option<Parts<'a>> {
+        let lock = self.lock.take()?;
+        Some(Parts {
+            fs: self.fs,
+            keys: self.keys,
+            clock: self.clock.clone(),
+            dir: self.dir.clone(),
+            lock: Some(lock),
+            record: self.record.clone(),
+            stamp: self.stamp.clone(),
+        })
     }
 
     /// Roll the restore back and open the live store again (N14, W4).
@@ -717,14 +829,15 @@ impl Drop for Prepared<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, path_fits};
+    use super::{LONGEST_NAMES, MAX_PATH_UNITS, RestoreRefusal, Undo, path_fits};
     use meep_core::errors::Error;
     use meep_core::messages::MessageId;
     use std::path::PathBuf;
 
     /// The desk's condition on #159 (D185, D188; break NU1): a refusal whose own undo could not finish
     /// leaves the store unopened, so the owner is told so by name, never shown the reason's "nothing
-    /// was changed, try again" while the data cannot be opened.
+    /// was changed, try again" while the data cannot be opened. One whose files no longer match the record
+    /// (break NU2) is told that instead: no later start can finish it (D199).
     #[test]
     fn a_refusal_that_could_not_reopen_says_so() {
         for reason in [
@@ -732,13 +845,19 @@ mod tests {
             Error::RestoreInconsistent,
             Error::RestoreStoreChanged,
         ] {
-            let refusal = RestoreRefusal {
-                reason: reason.clone(),
-                reopened: None,
-            };
-            let message = refusal.message().expect("a message");
-            assert_eq!(message.id, MessageId::RestoreNotUndone, "{reason:?}");
-            assert!(message.args.is_empty());
+            for (undo, told) in [
+                (Undo::Unfinished, MessageId::RestoreNotUndone),
+                (Undo::Contradicted, MessageId::RestoreInconsistent),
+            ] {
+                let refusal = RestoreRefusal {
+                    reason: reason.clone(),
+                    undo,
+                    reopened: None,
+                };
+                let message = refusal.message().expect("a message");
+                assert_eq!(message.id, told, "{reason:?}");
+                assert!(message.args.is_empty());
+            }
         }
     }
 
@@ -751,5 +870,15 @@ mod tests {
         let at = |len: usize| PathBuf::from("a".repeat(len));
         assert!(path_fits(&at(room), 1));
         assert!(!path_fits(&at(room + 1), 1));
+    }
+
+    /// N17, D197, D198 (break PATH2: the list's names not measured): the longest name a restore now makes
+    /// is a store id in `restored-keys/`: that folder's 13 characters, a separator and the id's 36. A store
+    /// folder with room for exactly those 50 fits; one unit longer does not.
+    #[test]
+    fn a_listed_store_id_is_the_longest_name() {
+        let at = |len: usize| PathBuf::from("a".repeat(len));
+        assert!(path_fits(&at(MAX_PATH_UNITS - 1 - 50), 1));
+        assert!(!path_fits(&at(MAX_PATH_UNITS - 50), 1));
     }
 }

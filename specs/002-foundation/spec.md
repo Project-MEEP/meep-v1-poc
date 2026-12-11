@@ -38,6 +38,8 @@
 ### Session 2026-12-09
 
 - Q: FR-018 says restoring then re-exporting gives an equal backup, checked in tests. Is it checked on a real restore? → A: Yes, on every restore (build criterion R7, XDL11; Executive Coordination's design review of 7c2a Q3): before the restore is recorded as Staged, its staged store is read back and re-exported, and compared with the backup record by record (id, address, provenance, both times, content hash) and by count; any difference refuses the restore before anything is swapped (`E-RESTORE-MISMATCH`, D170 B1). Built in 7c2b2.
+- Q: SC-005 and T095 say an interrupted restore leaves "the store exactly as it was before". What does a restore past its commit point leave? → A: The old store exactly, or the complete new store, never a mix (D156 a). From the Committed record on, the next start finishes the restore; before it, it rolls back. The earlier store is kept as a safety copy, byte for byte and proven by hash, and never deleted by a restore (D160, D161 S2; M13, M14); the restore's record and the kept folder say whether the copy also verified, so a damaged store can be restored over without losing it (D197). Built in 7c2b3, proven by the generated model check M1 to M15 and the kill rows.
+- Q: CHK035 says "Replace everything" leaves nothing recoverable. Does it still? → A: No: superseded by D160. The earlier store is kept as a safety copy until the owner removes it.
 
 ### Session 2026-12-05
 

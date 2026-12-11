@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use meep_backup::build_archive;
-use meep_backup::restore_check::{Preview, restore_preview};
+use meep_backup::restore_check::{LiveStore, Preview, restore_preview};
 use meep_core::address::Address;
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::{Cause, Error};
@@ -16,8 +16,10 @@ use meep_core::ids::{RecordId, StoreId};
 use meep_core::ports::{Provenance, Record, RecordStore};
 use meep_core::restore::{PreviewPin, ReplaceConfirmation};
 use meep_core::testing::SampleFragment;
-use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey};
+use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey, StoreIds};
+use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
+use meep_storage::recovery::RecoveryKey;
 use meep_storage::restore::space::FreeSpace;
 use meep_storage::slots;
 use meep_storage::startup::{self, OpenStore, Recovery, Started};
@@ -106,6 +108,10 @@ impl KeyStore for LogKeys {
     fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
         self.inner.set_computer_id(id)
     }
+
+    fn store_ids(&self) -> StoreIds {
+        KeyStore::store_ids(&self.inner)
+    }
 }
 
 /// A volume with far more room than any test needs (D168).
@@ -159,6 +165,39 @@ impl Kit {
         kit
     }
 
+    /// `new`, made under the data key `bytes` so a test can reach inside the store: laid out directly as a
+    /// first run leaves it (as `startup_kit::made_store`), then started once, which makes this computer's id.
+    pub fn with_data_key(bytes: [u8; 32]) -> Kit {
+        let tmp = tempfile::tempdir().expect("temporary folder");
+        let dir = tmp.path().join("store");
+        std::fs::create_dir(&dir).expect("store folder");
+        let keys = LogKeys::at(&tmp.path().join("keychain.json"));
+        let clock = clock();
+        let data_key = DataKey::from_bytes(bytes);
+        let store = Store::create(&dir, &data_key.db_key().expect("db key"), clock.as_ref());
+        let id = store.expect("store").header().expect("header").store_id;
+        let keychain: [u8; 32] = rand::random();
+        slots::create(
+            &dir,
+            &id,
+            &data_key,
+            &KeychainKey::from_bytes(keychain),
+            &RecoveryKey::generate(),
+            clock.as_ref(),
+        )
+        .expect("slots");
+        keys.set(&id, &KeychainKey::from_bytes(keychain))
+            .expect("keychain entry");
+        let kit = Kit {
+            dir,
+            keys,
+            clock,
+            _tmp: tmp,
+        };
+        drop(kit.records());
+        kit
+    }
+
     /// Start the store and take its record store, with the sample addresses registered.
     pub fn records(&self) -> Records {
         let open = match startup::start(
@@ -177,11 +216,7 @@ impl Kit {
     /// The record store of a store `open`ed again (after a refused or cancelled restore).
     pub fn records_of(&self, open: OpenStore) -> Records {
         let records = open.into_records(self.clock.clone()).expect("record store");
-        for address in [NOTES, TASKS] {
-            records
-                .register_address(Address::parse(address).expect("address"))
-                .expect("register");
-        }
+        register(&records);
         records
     }
 
@@ -197,6 +232,36 @@ impl Kit {
         out
     }
 
+    /// `listing`, with the one thing a rolled-back restore may leave taken out: `restored-keys/`, holding
+    /// only empty files named by a store id (D198). Anything else in it fails here.
+    pub fn listing_but_restored_keys(&self) -> BTreeMap<String, [u8; 32]> {
+        let empty: [u8; 32] = Sha256::digest(b"").into();
+        let mut out = self.listing();
+        out.retain(|name, hash| match name.strip_prefix("restored-keys/") {
+            None => true,
+            Some("") => false,
+            Some(id) => {
+                assert!(id.parse::<StoreId>().is_ok(), "not a store id: {name}");
+                assert_eq!(*hash, empty, "not empty: {name}");
+                false
+            }
+        });
+        out
+    }
+
+    /// The store ids `restored-keys/` names (D198).
+    pub fn restored_keys(&self) -> Vec<StoreId> {
+        let Ok(entries) = std::fs::read_dir(self.dir.join("restored-keys")) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<StoreId> = entries
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .map(|name| name.parse().expect("a store id"))
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// The restore's own names in the store folder: a record generation, its temporary file, or a
     /// restore folder.
     pub fn restore_names(&self) -> Vec<String> {
@@ -209,6 +274,15 @@ impl Kit {
     /// The live store's id.
     pub fn store_id(&self) -> StoreId {
         slots::read(&self.dir).expect("slot file").store_id
+    }
+}
+
+/// Register the sample addresses on `records`.
+pub fn register(records: &Records) {
+    for address in [NOTES, TASKS] {
+        records
+            .register_address(Address::parse(address).expect("address"))
+            .expect("register");
     }
 }
 
@@ -275,15 +349,16 @@ pub fn backup(records: &Records) -> Vec<u8> {
     build_archive(&records.snapshot().expect("snapshot"), &fragments, README).expect("archive")
 }
 
-/// The preview of restoring `bytes` into `records`, by the product's own preview.
+/// The preview of restoring `bytes` into `records`, by the product's own preview. A live store whose
+/// snapshot cannot be taken is passed as that, as the shell passes it (D197).
 pub fn preview(records: &Records, bytes: &[u8]) -> Preview {
     let (notes, tasks) = fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
-    restore_preview(
-        &records.snapshot().expect("snapshot"),
-        &mut std::io::Cursor::new(bytes.to_vec()),
-        &fragments,
-    )
+    let source = &mut std::io::Cursor::new(bytes.to_vec());
+    match records.snapshot() {
+        Ok(snapshot) => restore_preview(&snapshot, source, &fragments),
+        Err(_) => restore_preview(LiveStore::Unreadable, source, &fragments),
+    }
     .expect("preview")
 }
 

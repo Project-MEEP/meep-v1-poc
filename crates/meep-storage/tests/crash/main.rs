@@ -5,6 +5,8 @@
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "../support/damage_kit.rs"]
+mod damage_kit;
 #[path = "../support/mod.rs"]
 mod support;
 

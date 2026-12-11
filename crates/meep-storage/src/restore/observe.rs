@@ -1,7 +1,9 @@
 //! What start-up sees of a restore on disk (WDP-7c Revision 5 section 3, the `observed` input of
 //! `route`): each of the store's two files, `store.db` and `store.keys`, in the store folder, in
 //! `restore.old/` and in `restore.staging/`, and whether each restore folder is there. Nothing else
-//! is evidence: never `-wal` or `-shm` (V6), never any other name.
+//! is evidence: never `-shm`, never any other name (V6). The one addition (owner decision D197): the
+//! write-ahead log of a damaged earlier store, only when the record names its hash, since it is then one
+//! of the earlier store's files.
 //!
 //! A file is identified by SHA-256 only where the hashes are still valid: while the record is below
 //! Committed, no store has been opened since they were taken (Revision 5 section 2, X1, X2). From
@@ -19,6 +21,8 @@ use std::path::Path;
 pub const DB_FILE: &str = "store.db";
 /// The store's key-slot file.
 pub const KEYS_FILE: &str = "store.keys";
+/// The store's write-ahead log.
+pub const LOG_FILE: &str = "store.db-wal";
 
 /// The folder of `folder`, inside the store folder.
 pub fn folder_path(dir: &Path, folder: RestoreFolder) -> std::path::PathBuf {
@@ -64,13 +68,22 @@ pub struct StoreFiles<T> {
     pub keys: T,
 }
 
+/// The earlier store's write-ahead log, where the record names one (D197): in the store folder, and in
+/// `restore.old/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LogFile {
+    pub dir: DirFile,
+    pub old: OldFile,
+}
+
 /// Everything `route` decides on, besides the record and the computer id. A restore folder that is
-/// not there is `None`.
+/// not there is `None`, and so is the log when the record names none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Observed {
     pub dir: StoreFiles<DirFile>,
     pub old: Option<StoreFiles<OldFile>>,
     pub staging: Option<StoreFiles<StagedFile>>,
+    pub log: Option<LogFile>,
 }
 
 fn read_failed(e: &io::Error) -> Error {
@@ -94,6 +107,21 @@ fn names(fs: &dyn RestoreFs, path: &Path) -> Result<Option<Vec<String>>, Error> 
 struct Known {
     old: Option<Hashes>,
     new: Option<Hashes>,
+}
+
+/// Where the log whose recorded hash is `hash` stands now. No staged store has a log, so only the old
+/// hash can identify it.
+fn log_file(fs: &dyn RestoreFs, dir: &Path, hash: [u8; 32]) -> Result<LogFile, Error> {
+    let seen = |folder: &Path| match fs.sha256(&folder.join(LOG_FILE)) {
+        Ok(found) if found == hash => Ok(Seen::Old),
+        Ok(_) => Ok(Seen::Unknown),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Seen::Absent),
+        Err(e) => Err(read_failed(&e)),
+    };
+    Ok(LogFile {
+        dir: in_dir(seen(dir)?),
+        old: in_old(seen(&folder_path(dir, RestoreFolder::Old))?),
+    })
 }
 
 /// What one file is: absent, or present and matching the old hash, the new hash, or neither.
@@ -205,5 +233,10 @@ pub fn observe(fs: &dyn RestoreFs, dir: &Path, record: &RecordRead) -> Result<Ob
             db: in_staging(f.db),
             keys: in_staging(f.keys),
         }),
+        log: known
+            .old
+            .and_then(|old| old.log)
+            .map(|hash| log_file(fs, dir, hash))
+            .transpose()?,
     })
 }

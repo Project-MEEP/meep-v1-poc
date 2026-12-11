@@ -74,17 +74,15 @@ fn two_saved() -> (tempfile::TempDir, u8, RecordId, RecordId) {
 
 /// Run `crash_child apply`, updating `first` and deleting `second`; its exit code.
 fn run_apply(dir: &Path, fill: u8, first: RecordId, second: RecordId, spec: &str) -> i32 {
-    std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
-        .arg("apply")
-        .arg(dir)
-        .arg(fill.to_string())
-        .arg(first.to_string())
-        .arg(second.to_string())
-        .env(meep_core::failpoint::FAILPOINTS_ENV, spec)
-        .status()
-        .expect("start crash_child")
-        .code()
-        .expect("crash_child exited with a code")
+    support::exit_code(
+        std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
+            .arg("apply")
+            .arg(dir)
+            .arg(fill.to_string())
+            .arg(first.to_string())
+            .arg(second.to_string())
+            .env(meep_core::failpoint::FAILPOINTS_ENV, spec),
+    )
 }
 
 /// What the store holds: the first record's content, whether the second still reads, and the

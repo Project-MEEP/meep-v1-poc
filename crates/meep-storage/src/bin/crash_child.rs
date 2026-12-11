@@ -13,7 +13,8 @@
 //! and `apply` open the store under the data key of 32 fill bytes with the record store, where the
 //! `delete.*` (T067), `save.*` (T058), `update.*` and `apply.*` (T057) failpoints fire. `save`
 //! saves one record at the fixture address; `apply` runs one batch that updates the first record,
-//! deletes the second and saves a new one. `restore` (7c2b2's kill rows) is described at `fn restore`.
+//! deletes the second and saves a new one. `restore` (7c2b2's kill rows) is described at `fn restore`;
+//! `restore-commit` and `restore-start` (7c2b3's) at `fn restore` and `fn restore_start`.
 
 #![forbid(unsafe_code)]
 
@@ -70,11 +71,18 @@ fn main() -> ExitCode {
             };
         }
         "save" => return exit(save(dir, fill)),
-        "restore" => {
+        "restore" | "restore-commit" => {
             let (Some(archive), Some(keychain)) = (args.get(4), args.get(5)) else {
                 return ExitCode::from(EXIT_USAGE);
             };
-            return restore(dir, Path::new(archive), Path::new(keychain));
+            let commit = op == "restore-commit";
+            return restore(dir, Path::new(archive), Path::new(keychain), commit);
+        }
+        "restore-start" => {
+            let Some(keychain) = args.get(5) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            return restore_start(dir, Path::new(keychain));
         }
         "backup" => {
             let (Some(target), Some(as_of)) = (args.get(4), args.get(5)) else {
@@ -240,15 +248,16 @@ impl meep_storage::restore::space::FreeSpace for Plenty {
     }
 }
 
-/// The restore's kill rows (directive 7c2b, 7c2b2). Usage: `crash_child restore <absolute store dir>
-/// <key fill byte> <archive file> <keychain file>`. Start the store with the keychain kept in
-/// `keychain` (test-only `FileKeyStore`), preview `archive`, and prepare restoring it, where the
-/// `restore.*` failpoints fire. Exit codes: OK when prepare reached Staged (the
-/// `Prepared` is then dropped, which rolls it back); REFUSED when prepare refused; STORE_ERROR when the
-/// store, the preview or the archive could not be read. A `terminate` failpoint ends the process with
-/// its own code.
-fn restore(dir: &Path, archive: &Path, keychain: &Path) -> ExitCode {
-    use meep_backup::restore_check::restore_preview;
+/// The restore's kill rows (directive 7c2b, 7c2b2 and 7c2b3). Usage: `crash_child restore <absolute
+/// store dir> <key fill byte> <archive file> <keychain file>`, or `restore-commit` with the same
+/// arguments. Start the store with the keychain kept in `keychain` (test-only `FileKeyStore`), preview
+/// `archive`, and prepare restoring it, where the `restore.*` failpoints fire. `restore` then drops the
+/// `Prepared`, which rolls it back; `restore-commit` types the new key back as shown (D165) and commits.
+/// Exit codes: OK when prepare reached Staged (and, with `restore-commit`, the commit returned with the
+/// new store open); REFUSED when the restore refused; STORE_ERROR when the store, the preview or the
+/// archive could not be read. A `terminate` failpoint ends the process with its own code.
+fn restore(dir: &Path, archive: &Path, keychain: &Path, commit: bool) -> ExitCode {
+    use meep_backup::restore_check::{LiveStore, restore_preview};
     use meep_backup::restore_import::StreamingImport;
     use meep_core::fragment::BackupFragment;
     use meep_core::restore::{REPLACE_EVERYTHING, ReplaceConfirmation};
@@ -273,8 +282,13 @@ fn restore(dir: &Path, archive: &Path, keychain: &Path) -> ExitCode {
     let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let pin = std::fs::File::open(archive).ok().and_then(|mut file| {
-        let snapshot = records.snapshot().ok()?;
-        restore_preview(&snapshot, &mut file, &fragments).ok()?.pin
+        // D197: a live store that cannot be read is previewed as that, never as an empty one.
+        match records.snapshot() {
+            Ok(snapshot) => restore_preview(&snapshot, &mut file, &fragments),
+            Err(_) => restore_preview(LiveStore::Unreadable, &mut file, &fragments),
+        }
+        .ok()?
+        .pin
     });
     let (Some(pin), Ok(mut file)) = (pin, std::fs::File::open(archive)) else {
         return ExitCode::from(EXIT_STORE_ERROR);
@@ -290,10 +304,33 @@ fn restore(dir: &Path, archive: &Path, keychain: &Path) -> ExitCode {
         clock,
         &Plenty,
     ) {
+        Ok(prepared) if commit => {
+            let shown = prepared.recovery_key().printed();
+            let Ok(confirmed) = prepared.confirm_recovery_key(&shown) else {
+                return ExitCode::from(EXIT_REFUSED);
+            };
+            match meep_storage::restore::restore_commit(prepared, confirmed) {
+                Ok(restored) if restored.open.is_ok() => ExitCode::from(EXIT_OK),
+                _ => ExitCode::from(EXIT_REFUSED),
+            }
+        }
         Ok(prepared) => {
             drop(prepared);
             ExitCode::from(EXIT_OK)
         }
+        Err(_) => ExitCode::from(EXIT_REFUSED),
+    }
+}
+
+/// 7c2b3's kill rows inside recovery. Usage: `crash_child restore-start <absolute store dir> <key fill
+/// byte> - <keychain file>`: a start with the keychain kept in `keychain`, where the recovery's
+/// `restore.*` failpoints fire. OK when the store opened; REFUSED when the start refused.
+fn restore_start(dir: &Path, keychain: &Path) -> ExitCode {
+    use meep_storage::keychain::FileKeyStore;
+    use meep_storage::startup::{self, Recovery};
+    let keys = FileKeyStore::at(keychain);
+    match startup::start(dir, &keys, Recovery::NotGiven, &SystemClock) {
+        Ok(_) => ExitCode::from(EXIT_OK),
         Err(_) => ExitCode::from(EXIT_REFUSED),
     }
 }

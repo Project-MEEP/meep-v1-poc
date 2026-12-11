@@ -59,6 +59,18 @@ impl ComputerId {
     }
 }
 
+/// What a keychain could list of its store entries (7c2b3, M6b, owner decision D190): every store id
+/// that has an entry under this Meep's service, or "cannot tell". Never the computer id's entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreIds {
+    /// The ids of every store entry the keychain listed. An entry the keychain could not name is left
+    /// out: the listing is used only to delete entries, so a missing id is only an entry kept.
+    Listed(Vec<StoreId>),
+    /// The keychain cannot list its entries (a store without search, `NotSupportedByStore`), or the
+    /// listing failed: nothing is deleted on it.
+    CannotTell,
+}
+
 /// The keychain entry name of the computer id (WDP-7c N16). Permanent once shipped. It cannot be
 /// taken for a store's entry, whose name is a hyphenated UUID.
 pub const COMPUTER_ID_ENTRY: &str = "meep-computer-id";
@@ -89,6 +101,13 @@ pub trait KeyStore {
     /// Keep `id` as this computer's id, replacing any held.
     fn set_computer_id(&self, _id: &ComputerId) -> Result<(), Error> {
         Err(keychain_failed())
+    }
+
+    /// The store ids with an entry in this keychain, for M6b's sweep of entries no kept store uses
+    /// (7c2b3, D190). The provided default is "cannot tell", so a key store that cannot list never has
+    /// an entry deleted by the sweep.
+    fn store_ids(&self) -> StoreIds {
+        StoreIds::CannotTell
     }
 }
 
@@ -203,6 +222,41 @@ impl KeyStore for OsKeyStore {
             .set_secret(&id.0)
             .map_err(|_| keychain_failed())
     }
+
+    /// keyring-core 1.1.0's store `search` (`CredentialStoreApi::search`, optional: a store without it
+    /// answers `NotSupportedByStore`, read here as "cannot tell"). Each platform's store, checked in its
+    /// source for the versions in `Cargo.lock`, implements it:
+    /// - Windows, windows-native-keyring-store 1.1.0 (`store.rs` line 135, behind its default `search`
+    ///   feature): every generic credential, filtered by an optional `pattern`; the specifiers are read
+    ///   back from the target name. The spec is empty and the service is matched here.
+    /// - macOS, apple-native-keyring-store 1.0.2 (`keychain.rs` line 254): `service` and `user` match
+    ///   the item's service and account.
+    /// - Linux, zbus-secret-service-keyring-store 1.0.1 (`store.rs` line 112): the spec is the Secret
+    ///   Service attributes, `service` among them; locked items are unlocked first, which may prompt.
+    ///
+    /// Only entries whose service is this one and whose user is a store id are listed: never the
+    /// computer id's entry (`meep-computer-id`), nothing of another service.
+    fn store_ids(&self) -> StoreIds {
+        if keyring::Entry::store_status().is_err() {
+            return StoreIds::CannotTell;
+        }
+        #[cfg(windows)]
+        let spec: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        #[cfg(not(windows))]
+        let spec = std::collections::HashMap::from([("service", self.service)]);
+        let Ok(entries) = keyring_core::Entry::search(&spec) else {
+            return StoreIds::CannotTell;
+        };
+        let mut ids: Vec<StoreId> = entries
+            .iter()
+            .filter_map(|entry| entry.get_specifiers())
+            .filter(|(service, user)| service == self.service && user != COMPUTER_ID_ENTRY)
+            .filter_map(|(_, user)| user.parse().ok())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        StoreIds::Listed(ids)
+    }
 }
 
 #[cfg(feature = "in-memory-key-store")]
@@ -216,7 +270,7 @@ pub use file::FileKeyStore;
 /// `failpoints` feature, so a release build never has it (FOUND-07).
 #[cfg(feature = "failpoints")]
 mod file {
-    use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId};
+    use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId, StoreIds};
     use data_encoding::HEXLOWER;
     use meep_core::errors::Cause;
     use serde_json::{Map, Value};
@@ -333,12 +387,19 @@ mod file {
             );
             self.save(doc)
         }
+
+        fn store_ids(&self) -> StoreIds {
+            match FileKeyStore::store_ids(self) {
+                Ok(ids) => StoreIds::Listed(ids),
+                Err(_) => StoreIds::CannotTell,
+            }
+        }
     }
 }
 
 #[cfg(feature = "in-memory-key-store")]
 mod in_memory {
-    use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId};
+    use super::{ComputerId, Error, KeyStore, KeychainKey, StoreId, StoreIds};
     use meep_core::errors::Cause;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -393,6 +454,17 @@ mod in_memory {
         fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
             *self.computer.try_borrow_mut().map_err(|_| busy())? = Some(*id);
             Ok(())
+        }
+
+        fn store_ids(&self) -> StoreIds {
+            match self.entries.try_borrow() {
+                Ok(entries) => {
+                    let mut ids: Vec<StoreId> = entries.keys().copied().collect();
+                    ids.sort();
+                    StoreIds::Listed(ids)
+                }
+                Err(_) => StoreIds::CannotTell,
+            }
         }
     }
 }
