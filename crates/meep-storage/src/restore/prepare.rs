@@ -889,7 +889,7 @@ mod tests {
     /// leaves the store unopened, so the owner is told so by name, never shown the reason's "nothing
     /// was changed, try again" while the data cannot be opened. One whose files no longer match the record
     /// (break NU2) is told that instead: no later start can finish it (D199). One whose record could not be
-    /// read (break NU3) is told just that: Meep cannot tell whether the restore had committed (#228).
+    /// read (break NU4) is told just that: Meep cannot tell whether the restore had committed (#228).
     #[test]
     fn a_refusal_that_could_not_reopen_says_so() {
         for reason in [
