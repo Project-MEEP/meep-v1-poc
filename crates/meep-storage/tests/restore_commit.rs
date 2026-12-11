@@ -494,31 +494,23 @@ fn a_commit_that_is_undone_names_the_key_not_used() {
     );
 }
 
-/// The independent review of #215, F5 (break CN1: a failed undo called undone): a cancel whose undo cannot
-/// finish says so (`restore-not-undone`), and does not say that the restore was undone or that the key is of
-/// no use; the next start finishes the undo.
+/// The independent review of #215, F6 (break UM2: the reason told as it is): the password store refuses the
+/// new store's key, so the restore is undone, and the owner's data is open and sound. The owner is told that
+/// nothing was saved or changed, never that Meep cannot read the data file.
 #[test]
-fn a_cancel_that_could_not_undo_says_so() {
+fn a_key_that_cannot_be_kept_is_not_told_as_an_unread_data_file() {
     let _serial = serial();
     let (kit, records, bytes, _) = kit_with_backup();
     let live = kit::all(&records);
-    let prepared = prepare(&kit, records, &bytes).expect("prepared");
-    let _ = prepared.recovery_key();
-    let cancelled = {
-        let _failing = armed(
-            "restore.record.removed",
-            Action::Error(io::ErrorKind::StorageFull),
-        );
-        prepared.cancel()
+    kit.keys.refuse_set.set(true);
+    let refusal = match prepare(&kit, records, &bytes) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("the key cannot be kept"),
     };
-    assert!(cancelled.reopened.is_none());
-    assert_eq!(cancelled.key_not_used, None);
-    let told = cancelled.message().expect("told");
-    assert_eq!(told.id, MessageId::RestoreNotUndone);
-    match startup::start(&kit.dir, &kit.keys, Recovery::NotGiven, kit.clock.as_ref()) {
-        Ok(Started::Opened(open)) => assert_eq!(kit::all(&kit.records_of(open)), live),
-        _ => panic!("the next start opens the store"),
-    }
+    assert!(matches!(refusal.reason, Error::StoreOpenFailed { .. }));
+    assert_eq!(refusal.message().expect("told").id, MessageId::SaveFailed);
+    let open = refusal.reopened.expect("undone").expect("opens");
+    assert_eq!(kit::all(&kit.records_of(open)), live);
 }
 
 /// The independent review of #215, F8 (breaks AG1: called files that do not match; AG2: the finished
@@ -544,6 +536,8 @@ fn another_restore_while_the_last_is_unfinished_is_refused_as_read_only() {
         Ok(_) => panic!("the last restore is not finished"),
     };
     assert_eq!(refusal.reason, Error::StoreReadOnly);
+    // The store opened writable, so it is not called read-only (break AG3).
+    assert_eq!(refusal.message().expect("told").id, MessageId::SaveFailed);
     let open = refusal.reopened.expect("untouched").expect("opens");
     assert!(!open.restore_finish_pending());
     let told: Vec<MessageId> = open.warnings().into_iter().map(|m| m.id).collect();

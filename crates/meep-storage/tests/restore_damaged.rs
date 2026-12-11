@@ -765,3 +765,39 @@ fn each_damaged_store_opens_read_only_with_its_own_warning() {
         assert_eq!(store_bytes(&case.kit.dir), files, "{damage:?}: untouched");
     }
 }
+
+/// The independent review of #215, F5 (break CN1: a failed undo called undone): a cancel whose undo cannot
+/// finish says so (`restore-not-undone`), and does not say that the restore was undone or that the new key is of
+/// no use. The restore's record and staged files are still there, and the next start finishes the undo.
+#[test]
+fn a_cancel_that_could_not_undo_says_so() {
+    let _serial = serial();
+    let case = Case::sound(rand::random());
+    let files = store_bytes(&case.kit.dir);
+    let fs = FaultyFs::waiting("restore.staging/store.keys", Fault::RemoveFails);
+    let prepared = case.prepared(&fs);
+    let _ = prepared.recovery_key();
+    fs.begin();
+    let cancelled = prepared.cancel();
+    assert!(fs.fired());
+    assert!(cancelled.reopened.is_none());
+    assert_eq!(cancelled.key_not_used, None);
+    let told = cancelled.message().expect("told");
+    assert_eq!(told.id, MessageId::RestoreNotUndone);
+    let staged = case.kit.dir.join("restore.staging").join(KEYS);
+    assert!(staged.exists(), "something is left to undo");
+    match startup::start(
+        &case.kit.dir,
+        &case.kit.keys,
+        Recovery::NotGiven,
+        case.kit.clock.as_ref(),
+    ) {
+        Ok(Started::Opened(open)) => {
+            let told: Vec<MessageId> = open.warnings().into_iter().map(|m| m.id).collect();
+            assert_eq!(told, [MessageId::RestoreUndoneAtStart]);
+        }
+        _ => panic!("the next start opens the store"),
+    }
+    assert!(!staged.exists());
+    assert_eq!(store_bytes(&case.kit.dir), files);
+}

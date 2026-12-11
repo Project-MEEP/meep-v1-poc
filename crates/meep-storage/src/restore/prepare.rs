@@ -597,13 +597,20 @@ fn not_undone_message(undo: Undo) -> Option<OwnerMessage> {
     }
 }
 
-/// What the owner is told when everything is undone and the store is open again. A reason whose own text
-/// says the store could not be read, or that Meep has stopped at files that do not match, is untrue by then:
-/// it came from the restore's own files, so the owner is told that nothing was saved or changed.
-fn undone_message(reason: &Error) -> Option<OwnerMessage> {
+/// What the owner is told when everything is undone and the store is open again, `read_only` while an earlier
+/// restore is still to finish. A reason whose own text says that the store could not be read or opened, that its
+/// history does not verify, or that Meep has stopped at files that do not match, is untrue by then: it came from
+/// the restore's own files. So is "read-only" once the store opened writable. The owner is then told that nothing
+/// was saved or changed, and to try again.
+fn undone_message(reason: &Error, read_only: bool) -> Option<OwnerMessage> {
+    let nothing_saved = |cause| Error::StoreFailed { cause }.message();
     match reason {
-        Error::StoreOpenFailed { cause } => Error::StoreFailed { cause: *cause }.message(),
-        Error::RestoreInconsistent => Error::StoreFailed { cause: Cause::None }.message(),
+        Error::StoreOpenFailed { cause } => nothing_saved(*cause),
+        Error::RestoreInconsistent
+        | Error::StoreKeyRejected
+        | Error::StoreMissing
+        | Error::ChainBroken { .. } => nothing_saved(Cause::None),
+        Error::StoreReadOnly if !read_only => nothing_saved(Cause::None),
         other => other.message(),
     }
 }
@@ -622,7 +629,7 @@ impl RestoreRefusal {
         match &self.reopened {
             None => not_undone_message(self.undo),
             Some(Err(refusal)) => Some(refusal.message()),
-            Some(Ok(_)) => undone_message(&self.reason),
+            Some(Ok(open)) => undone_message(&self.reason, open.restore_finish_pending()),
         }
     }
 }
@@ -919,15 +926,26 @@ mod tests {
     /// no reason is told as a data file that cannot be read, nor as a stop at files that do not match.
     #[test]
     fn an_undone_restore_never_says_the_open_store_cannot_be_read() {
-        for (reason, told) in [
+        let unread = Error::StoreOpenFailed { cause: Cause::None };
+        for (reason, read_only, told) in [
+            (unread, false, MessageId::SaveFailed),
+            (Error::RestoreInconsistent, false, MessageId::SaveFailed),
+            (Error::StoreKeyRejected, false, MessageId::SaveFailed),
+            (Error::StoreMissing, false, MessageId::SaveFailed),
             (
-                Error::StoreOpenFailed { cause: Cause::None },
+                Error::ChainBroken { first_seq: 2 },
+                false,
                 MessageId::SaveFailed,
             ),
-            (Error::RestoreInconsistent, MessageId::SaveFailed),
-            (Error::RestoreStoreChanged, MessageId::RestoreStoreChanged),
+            (Error::StoreReadOnly, false, MessageId::SaveFailed),
+            (Error::StoreReadOnly, true, MessageId::StoreReadOnly),
+            (
+                Error::RestoreStoreChanged,
+                false,
+                MessageId::RestoreStoreChanged,
+            ),
         ] {
-            let message = undone_message(&reason).expect("a message");
+            let message = undone_message(&reason, read_only).expect("a message");
             assert_eq!(message.id, told, "{reason:?}");
         }
     }

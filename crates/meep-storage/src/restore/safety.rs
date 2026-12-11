@@ -78,8 +78,8 @@ fn checked(
 
 /// Whether the store in the folder `dir` is `store_id`'s, opens with `data_key`, and passes M13's checks
 /// (#227). On a read-only connection, so the store and a pending log stay as they are, and the log is part
-/// of what is checked. A store the key does not open is `false`; one the drive does not read is an error,
-/// which says nothing about the key or the store.
+/// of what is checked. A store the key does not open is `false`, and so is one whose checks fail, whatever the
+/// reason; one that could not be opened at all is an error, which says nothing about the key or the store.
 pub(crate) fn store_opens_and_passes(
     dir: &Path,
     store_id: &StoreId,
@@ -102,4 +102,38 @@ fn checks_pass(store: &Store) -> bool {
     matches!(pages, Ok(rows) if rows.is_empty())
         && matches!(quick, Ok(rows) if rows == ["ok"])
         && log_store::verify_store(conn).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DataKey, Error, Store, StoreId, store_opens_and_passes};
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// #227, the independent review of #215, F9 (break SO1: a store that could not be opened called another
+    /// key's): only a key that does not open the store, or another store's id, is an answer. A store that could
+    /// not be opened at all, here a folder where the file must be, is an error.
+    #[test]
+    fn a_store_that_could_not_be_opened_is_no_answer_about_the_key() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path();
+        let clock = FixedClock::new(parse_rfc3339("2026-12-09T10:11:12Z").expect("time"));
+        let key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(dir, &key.db_key().expect("key"), &clock).expect("store");
+        let id = store.header().expect("header").store_id;
+        drop(store);
+        let other = DataKey::from_bytes([0xA5; 32]);
+        assert_eq!(store_opens_and_passes(dir, &id, &key), Ok(true));
+        assert_eq!(store_opens_and_passes(dir, &id, &other), Ok(false));
+        assert_eq!(
+            store_opens_and_passes(dir, &StoreId::new(), &key),
+            Ok(false)
+        );
+        std::fs::remove_file(dir.join("store.db")).expect("removed");
+        std::fs::create_dir(dir.join("store.db")).expect("folder");
+        let unopened = store_opens_and_passes(dir, &id, &key);
+        assert!(
+            matches!(unopened, Err(Error::StoreOpenFailed { .. })),
+            "{unopened:?}"
+        );
+    }
 }

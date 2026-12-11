@@ -21,6 +21,8 @@ pub enum Fault {
     /// Moving the file away is reported as made but not flushed, and the new name does not last: what a
     /// power loss leaves of a move whose folder flush failed.
     MoveNotDurable,
+    /// Removing the file fails; nothing is changed.
+    RemoveFails,
     /// The file moves as it should, and another program then makes a write-ahead log where it was.
     LogAppears,
     /// The file moves as it should, and one of its bytes changes on the way.
@@ -98,6 +100,12 @@ impl RestoreFs for FaultyFs {
         StdFs.write_new(path, bytes)
     }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if self
+            .fault_at(path, |f| matches!(f, Fault::RemoveFails))
+            .is_some()
+        {
+            return Err(io::Error::other("synthetic: the file cannot be removed"));
+        }
         StdFs.remove_file(path)
     }
     fn create_dir(&self, path: &Path) -> io::Result<()> {
