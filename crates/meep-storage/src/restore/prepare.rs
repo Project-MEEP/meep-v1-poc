@@ -163,6 +163,9 @@ pub enum Undo {
     Unfinished,
     /// The files, or the record, are not what the restore recorded, so no later start can finish it either.
     Contradicted,
+    /// The restore's record could not be read after a step failed, so nothing more was done: Meep cannot tell
+    /// whether the restore had already committed (#228).
+    Unknown,
 }
 
 impl Undo {
@@ -578,11 +581,14 @@ impl RestoreRefusal {
     /// (`restore-not-undone`), never the reason's "nothing was changed, try again" (the desk's
     /// condition on #159). When the files no longer match the record, that message's "unchanged" and its
     /// promise that the next start finishes would both be untrue, so the owner is told what the next start
-    /// will say too (`restore-inconsistent`, D199). When the store was opened again but its start refused,
+    /// will say too (`restore-inconsistent`, D199). When the restore's record could not be read, Meep cannot
+    /// tell whether the restore had committed, so the owner is told just that (`restore-record-unreadable`,
+    /// #228). When the store was opened again but its start refused,
     /// that start's own message; otherwise the reason's.
     pub fn message(&self) -> Option<OwnerMessage> {
         match &self.reopened {
             None if self.undo == Undo::Contradicted => Error::RestoreInconsistent.message(),
+            None if self.undo == Undo::Unknown => Error::RestoreRecordUnreadable.message(),
             None => Some(OwnerMessage {
                 id: MessageId::RestoreNotUndone,
                 args: Vec::new(),
@@ -837,7 +843,8 @@ mod tests {
     /// The desk's condition on #159 (D185, D188; break NU1): a refusal whose own undo could not finish
     /// leaves the store unopened, so the owner is told so by name, never shown the reason's "nothing
     /// was changed, try again" while the data cannot be opened. One whose files no longer match the record
-    /// (break NU2) is told that instead: no later start can finish it (D199).
+    /// (break NU2) is told that instead: no later start can finish it (D199). One whose record could not be
+    /// read (break NU3) is told just that: Meep cannot tell whether the restore had committed (#228).
     #[test]
     fn a_refusal_that_could_not_reopen_says_so() {
         for reason in [
@@ -848,6 +855,7 @@ mod tests {
             for (undo, told) in [
                 (Undo::Unfinished, MessageId::RestoreNotUndone),
                 (Undo::Contradicted, MessageId::RestoreInconsistent),
+                (Undo::Unknown, MessageId::RestoreRecordUnreadable),
             ] {
                 let refusal = RestoreRefusal {
                     reason: reason.clone(),

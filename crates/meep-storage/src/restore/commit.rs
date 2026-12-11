@@ -68,6 +68,9 @@ pub struct CommitPorts<'a> {
 /// The F-step a commit or a roll forward could not finish; the next start finishes it (W2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CleanupStep {
+    /// Making the Committed record durable and removing the older ones, after a step failed just past the
+    /// commit point (#228).
+    Record,
     /// F-s1: making `safety/<UTC>/`.
     SafetyFolder,
     /// F-s2: moving the old files into it, and marking a copy that did not verify.
@@ -105,13 +108,18 @@ pub struct Restored {
 impl Restored {
     /// `restore-replaced`, or `restore-replaced-unverified` for a copy that did not verify, naming the
     /// safety copy's folder; `restore-finished-read-only` while a step is left (texts Confirmed,
-    /// D199).
+    /// D199). While a step is left and the store did not open, neither is true yet, so the owner is told why
+    /// it did not open, as the next start will say (#228).
     pub fn message(&self) -> OwnerMessage {
-        if self.cleanup_pending.is_some() {
-            return OwnerMessage {
-                id: MessageId::RestoreFinishedReadOnly,
-                args: Vec::new(),
-            };
+        match (&self.open, self.cleanup_pending) {
+            (_, None) => {}
+            (Err(refusal), Some(_)) => return refusal.message(),
+            (Ok(_), Some(_)) => {
+                return OwnerMessage {
+                    id: MessageId::RestoreFinishedReadOnly,
+                    args: Vec::new(),
+                };
+            }
         }
         let id = if self.verified {
             MessageId::RestoreReplaced
@@ -211,21 +219,25 @@ pub fn commit_staged(
             undo: Undo::Unfinished,
         });
     }
-    let committed = match swap(ports, dir, staged, stamp) {
-        Ok(record) => record,
-        Err(reason) => return Err(roll_back_in_call(ports, dir, staged, reason)),
-    };
-    Ok(match roll_forward(ports.fs, dir, &committed) {
+    match swap(ports, dir, staged, stamp) {
+        Ok(committed) => Ok(finish(ports.fs, dir, committed)),
+        Err(reason) => after_failure(ports, dir, staged, reason),
+    }
+}
+
+/// The steps after the commit point, for a durable Committed record.
+fn finish(fs: &dyn RestoreFs, dir: &Path, committed: RestoreRecord) -> Committed {
+    match roll_forward(fs, dir, &committed) {
         Ok(done) => Committed::Done(done),
         Err((step, reason)) => Committed::CleanupPending {
             record: committed,
             step,
             reason,
         },
-    })
+    }
 }
 
-/// Swapping to Committed. Any `Err` is rolled back by the caller.
+/// Swapping to Committed. After an `Err` the record on disk says how far it came (`after_failure`).
 fn swap(
     ports: &CommitPorts<'_>,
     dir: &Path,
@@ -461,22 +473,45 @@ fn tidy(fs: &dyn RestoreFs, dir: &Path) -> Result<(), Error> {
     rollback::remove_staging(fs, dir)
 }
 
-/// The in-call rollback before Committed: everything undone from the record on disk (W4). A rollback
-/// that cannot finish leaves the record for the next start.
-fn roll_back_in_call(
+/// A step failed with `reason`: go on from the record on disk, read once (W4, #228).
+/// - Below Committed, everything is undone; a rollback that cannot finish leaves the record for the next start.
+/// - Committed: its name was there before the step failed, so the restore stands. It is made durable first, as
+///   a start does: without that, a power loss could bring the Swapping record back after the earlier files
+///   have moved on.
+/// - A record that cannot be read says neither, so nothing is done and nothing is claimed.
+fn after_failure(
     ports: &CommitPorts<'_>,
     dir: &Path,
     ours: &RestoreRecord,
     reason: Error,
-) -> Failed {
+) -> Result<Committed, Failed> {
     let undo = match record::read_highest(ports.fs, dir) {
         Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
+            if r.phase == Phase::Committed {
+                return Ok(match record::remove_below(ports.fs, dir, r.generation) {
+                    Ok(()) => finish(ports.fs, dir, r),
+                    Err(reason) => Committed::CleanupPending {
+                        record: r,
+                        step: CleanupStep::Record,
+                        reason,
+                    },
+                });
+            }
             Undo::of(&rollback::undo(ports.fs, dir, ports.keys, &r))
         }
+        Ok(RecordRead::Unreadable) | Err(_) => Undo::Unknown,
         Ok(_) => Undo::Contradicted,
-        Err(_) => Undo::Unfinished,
     };
-    Failed { reason, undo }
+    Err(Failed { reason, undo })
+}
+
+/// Whether no step of a committed restore is left: its record is Done, or gone.
+fn tidied(fs: &dyn RestoreFs, dir: &Path) -> bool {
+    match record::read_highest(fs, dir) {
+        Ok(RecordRead::None) => true,
+        Ok(RecordRead::Valid(r)) => r.phase == Phase::Done,
+        _ => false,
+    }
 }
 
 /// The UTC second as `YYYYMMDDTHHMMSSZ` (Q7: no colons, valid on Windows).
@@ -526,7 +561,7 @@ pub fn restore_commit(
     };
     let outcome = match checked {
         Ok(()) => commit_staged(&ports, &parts.dir, &parts.record, &parts.stamp),
-        Err(reason) => Err(roll_back_in_call(&ports, &parts.dir, &parts.record, reason)),
+        Err(reason) => after_failure(&ports, &parts.dir, &parts.record, reason),
     };
     let lock = parts.lock.take();
     match (outcome, lock) {
@@ -539,7 +574,10 @@ pub fn restore_commit(
             let open = startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock);
             let pending = match &open {
                 Ok(open) if open.restore_finish_pending() => step.or(Some(CleanupStep::Tidy)),
-                _ => None,
+                Ok(_) => None,
+                // The start may have finished the step before its open was refused.
+                Err(_) if tidied(parts.fs, &parts.dir) => None,
+                Err(_) => step,
             };
             Ok(Restored {
                 open,

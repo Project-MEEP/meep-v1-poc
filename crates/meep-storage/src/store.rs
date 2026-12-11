@@ -351,18 +351,24 @@ impl Store {
 /// The `file:` URI of `path` with `immutable=1` (sqlite.org/uri.html): the path with `/` separators,
 /// every byte outside the unreserved set and `/` and `:` percent-encoded, so `?`, `#` and `%` in a
 /// folder name are never read as URI syntax. A drive path (`C:/...`) gets the empty authority, as
-/// SQLite's Windows example does. `None` for a path that is not valid UTF-8 or not absolute.
+/// SQLite's Windows example does. Only on Windows is a backslash a separator; elsewhere it is part of a
+/// name, encoded like any other byte (#229). `None` for a path that is not valid Unicode on Windows.
 fn immutable_uri(path: &Path) -> Option<String> {
+    immutable_uri_of(path_bytes(path)?, cfg!(windows))
+}
+
+/// `immutable_uri` for the path's bytes, where a backslash separates folders or does not.
+fn immutable_uri_of(bytes: &[u8], backslash_separates: bool) -> Option<String> {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let text = path.to_str()?;
+    let separator = |b: u8| b == b'/' || (backslash_separates && b == b'\\');
     let mut out: Vec<u8> = b"file://".to_vec();
-    if !text.starts_with('/') && !text.starts_with('\\') {
+    if !bytes.first().is_some_and(|b| separator(*b)) {
         out.push(b'/');
     }
-    for b in text.bytes() {
+    for &b in bytes {
         match b {
-            b'\\' => out.push(b'/'),
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+            b if separator(b) => out.push(b'/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' => {
                 out.push(b);
             }
             _ => {
@@ -374,6 +380,19 @@ fn immutable_uri(path: &Path) -> Option<String> {
     }
     out.extend_from_slice(b"?immutable=1");
     String::from_utf8(out).ok()
+}
+
+/// The path as SQLite takes it: its bytes on Unix, where a name may be any bytes but `/` and 0; UTF-8 on
+/// Windows.
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Option<&[u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(path.as_os_str().as_bytes())
+}
+
+#[cfg(not(unix))]
+fn path_bytes(path: &Path) -> Option<&[u8]> {
+    path.to_str().map(str::as_bytes)
 }
 
 /// Prove the key on a read-only connection, which closes before this returns.
@@ -777,6 +796,24 @@ fn trace(step: &'static str) {
 mod tests {
     use super::*;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// #229 (breaks URI1: a backslash always a separator; URI2: never one): on Windows a backslash separates
+    /// folders; elsewhere it is part of a name, and is encoded like every other byte outside the unreserved
+    /// set, valid UTF-8 or not. The expected strings are sqlite.org/uri.html's rules applied by hand.
+    #[test]
+    fn a_backslash_separates_folders_on_windows_only() {
+        for (path, separates, uri) in [
+            (&br"C:\a b\store.db"[..], true, "file:///C:/a%20b/store.db"),
+            (br"/a\b/store.db", false, "file:///a%5Cb/store.db"),
+            (b"/a?b#c%41/s.db", false, "file:///a%3Fb%23c%2541/s.db"),
+            (b"/n\xff/s.db", false, "file:///n%FF/s.db"),
+        ] {
+            assert_eq!(
+                super::immutable_uri_of(path, separates),
+                Some([uri, "?immutable=1"].concat())
+            );
+        }
+    }
 
     fn clock() -> FixedClock {
         FixedClock::new(parse_rfc3339("2026-11-28T07:30:00Z").unwrap())

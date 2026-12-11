@@ -403,3 +403,65 @@ fn a_failed_f_step_returns_cleanup_pending_and_the_next_start_finishes() {
     assert!(folder.join("store.db").exists());
     assert!(kit.restore_names().is_empty(), "{:?}", kit.restore_names());
 }
+
+/// #228 (break TL5): a step that fails just past the commit point does not make a restore that happened
+/// look like one that did not. The call goes on, the new store opens, and the owner is told it was restored.
+#[test]
+fn a_failure_just_after_the_commit_point_finishes_the_restore() {
+    let _serial = serial();
+    let (kit, records, bytes, in_backup) = kit_with_backup();
+    let old_files = store_files(&kit.dir);
+    let prepared = prepare(&kit, records, &bytes).expect("prepared");
+    let folder = kit.dir.join(prepared.safety_folder());
+    let restored = {
+        let _failing = armed(
+            "restore.record.committed",
+            Action::Error(io::ErrorKind::StorageFull),
+        );
+        commit(prepared).expect("the restore stands")
+    };
+    assert_eq!(restored.message().id, MessageId::RestoreReplaced);
+    assert_eq!(restored.cleanup_pending, None);
+    let open = restored.open.expect("the new store opens");
+    assert!(open.warnings().is_empty());
+    assert_eq!(kit::all(&kit.records_of(open)), in_backup);
+    assert_eq!(store_files(&folder), old_files);
+    assert!(kit.restore_names().is_empty(), "{:?}", kit.restore_names());
+}
+
+/// #228, D199 (break TL4: the copy called kept while its move is still to do): the earlier files could not
+/// be moved into the safety copy, and the new store did not open either, because its keychain entry is gone.
+/// The owner is not told that the copy is in its folder, nor that the data is open: only why it is not. With
+/// nothing left to move, the same refused open still says the restore happened.
+#[test]
+fn an_unfinished_restore_that_did_not_open_claims_neither() {
+    let _serial = serial();
+    for stuck in [true, false] {
+        let (kit, records, bytes, _) = kit_with_backup();
+        let old_id = kit.store_id();
+        let prepared = prepare(&kit, records, &bytes).expect("prepared");
+        let folder = kit.dir.join(prepared.safety_folder());
+        for id in kit.keys.store_ids().into_iter().filter(|id| *id != old_id) {
+            kit.keys.delete(&id).expect("deleted");
+        }
+        let restored = {
+            let _stuck = stuck.then(|| {
+                armed(
+                    "restore.safety.created",
+                    Action::Error(io::ErrorKind::StorageFull),
+                )
+            });
+            commit(prepared).expect("committed")
+        };
+        let refusal = restored.open.as_ref().err().expect("the key is gone");
+        if stuck {
+            assert!(!folder.join("store.db").exists(), "not moved yet");
+            assert_eq!(restored.cleanup_pending, Some(CleanupStep::SafetyFolder));
+            assert_eq!(restored.message(), refusal.message());
+        } else {
+            assert!(folder.join("store.db").exists());
+            assert_eq!(restored.cleanup_pending, None);
+            assert_eq!(restored.message().id, MessageId::RestoreReplaced);
+        }
+    }
+}

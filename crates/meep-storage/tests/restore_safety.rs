@@ -116,3 +116,39 @@ fn a_copy_that_is_not_the_old_store_does_not_verify() {
     ));
     assert_eq!(listing(&old), before);
 }
+
+/// Folder names only Unix allows: with a backslash, and on Linux one that is not UTF-8 (macOS refuses it).
+#[cfg(unix)]
+fn unix_names() -> Vec<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let names = [r"back\slash", r"\first", r"both\a?b=1"].map(std::ffi::OsString::from);
+    let not_utf8 = std::ffi::OsString::from_vec(b"not-utf8-\xff".to_vec());
+    let linux = cfg!(target_os = "linux").then_some(not_utf8);
+    names.into_iter().chain(linux).collect()
+}
+
+#[cfg(not(unix))]
+fn unix_names() -> Vec<std::ffi::OsString> {
+    Vec::new()
+}
+
+/// #229: a sound copy verifies whatever the folder's name
+/// holds. On Unix a backslash is part of a name, not a separator, and on Linux a name need not be UTF-8.
+/// Beside each stands the folder that name would give if it were misread, without a store.
+#[test]
+fn a_copy_verifies_whatever_the_folder_is_called() {
+    let names = ["plain", "a b#c%41&d+e", "é"].map(std::ffi::OsString::from);
+    for name in names.into_iter().chain(unix_names()) {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join(&name);
+        std::fs::create_dir(&folder).unwrap();
+        let misread = name.to_string_lossy().replace('\\', "/");
+        std::fs::create_dir_all(tmp.path().join(misread.trim_start_matches('/'))).unwrap();
+        let keys = InMemoryKeyStore::new();
+        let (old, id) = set_aside(&folder, &keys);
+        assert!(
+            verify_safety_copy_with(&old, &id, &keys, &mut || {}),
+            "{name:?}"
+        );
+    }
+}

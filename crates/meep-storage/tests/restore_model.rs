@@ -54,10 +54,10 @@ use meep_core::restore::{
 };
 use meep_storage::keychain::KeyStore;
 use meep_storage::restore::at_start::{Proceed, at_start};
-use meep_storage::restore::commit::{CommitPorts, commit_staged};
+use meep_storage::restore::commit::{CleanupStep, CommitPorts, Committed, commit_staged};
 use meep_storage::restore::fs::RestoreFs;
-use meep_storage::restore::prepare::{NewKeys, Ports, PrepareStore, prepare_staged};
-use meep_storage::restore::record::{Phase, RecordRead, read_highest};
+use meep_storage::restore::prepare::{NewKeys, Ports, PrepareStore, Undo, prepare_staged};
+use meep_storage::restore::record::{Phase, RecordRead, file_name, read_highest};
 use meep_storage::restore::rollback;
 use meep_storage::restore::safety::SafetyVerify;
 use meep_storage::restore::space::FreeSpace;
@@ -713,4 +713,108 @@ fn a_done_record_naming_a_kept_store_never_deletes_its_entry() {
         "M2: the live store's entry"
     );
     assert!(!keys.entries().contains(&gone));
+}
+
+/// How the steps of a commit fail in `what_the_owner_is_told_agrees_with_every_later_start`.
+#[derive(Debug, Clone, Copy)]
+enum Failing {
+    /// One step fails; the drive then works again.
+    Once,
+    /// Every step from there on fails.
+    FromThenOn,
+}
+
+/// #228, D199 (breaks TL1: a committed restore undone; TL2: an unread record called unfinished; TL3: the
+/// record not made durable before the restore goes on): a commit whose step fails tells the owner something
+/// that every later start bears out. For a failure at every step, once and from then on; with the record
+/// readable, or not while the commit runs; and with the next start on the folder as it is, or on any disk
+/// a power loss leaves:
+/// - finished, or undone in the call or still to undo: that store is the one the next start opens;
+/// - a record that could not be made durable or could not be read: either store, and the text says neither;
+/// - the files called contradicted: never, since nothing here changes a file behind Meep's back.
+#[test]
+fn what_the_owner_is_told_agrees_with_every_later_start() {
+    let f = fixture();
+    let mut either = 0;
+    for damaged in [false, true] {
+        for failing in [Failing::Once, Failing::FromThenOn] {
+            for unread in [None, Some(Phase::Swapping), Some(Phase::Committed)] {
+                for step in 0.. {
+                    let fs = start_folder(damaged);
+                    let keys = ModelKeys::new(None, Some(THIS), &start_entries());
+                    let ports = Ports {
+                        fs: &fs,
+                        keys: &keys,
+                        space: &Room,
+                    };
+                    let mut store = ModelStore {
+                        fs: &fs,
+                        mismatch: false,
+                        damaged,
+                    };
+                    let pin = pin(damaged);
+                    let mut import = ModelImport(pin);
+                    let confirm = ReplaceConfirmation::Typed(REPLACE_EVERYTHING.to_string());
+                    let staged =
+                        prepare_staged(&ports, &mut store, &mut import, root(), &pin, &confirm)
+                            .unwrap()
+                            .record;
+                    let name = unread.map(|phase| {
+                        let later = if phase == Phase::Swapping { 1 } else { 2 };
+                        file_name(staged.generation + later)
+                    });
+                    fs.set_unreadable(name.as_deref());
+                    match failing {
+                        Failing::Once => fs.fail_once_at(step, io::ErrorKind::StorageFull),
+                        Failing::FromThenOn => fs.crash_after(step),
+                    }
+                    let verify = ModelVerify(&fs);
+                    let ports = CommitPorts {
+                        fs: &fs,
+                        keys: &keys,
+                        verify: &verify,
+                    };
+                    let told = commit_staged(&ports, root(), &staged, STAMP);
+                    fs.crash_after(usize::MAX);
+                    fs.set_unreadable(None);
+                    let case = format!(
+                        "damaged {damaged}, {failing:?}, {unread:?} unread, step {step}: {told:?}"
+                    );
+                    let expect = match &told {
+                        Ok(Committed::CleanupPending {
+                            step: CleanupStep::Record,
+                            ..
+                        }) => Expect::Either,
+                        Ok(_) => Expect::New,
+                        Err(failed) => match failed.undo {
+                            Undo::Finished | Undo::Unfinished => Expect::Old,
+                            Undo::Unknown => Expect::Either,
+                            Undo::Contradicted => panic!("{case}"),
+                        },
+                    };
+                    either += usize::from(expect == Expect::Either);
+                    let entries: Vec<StoreId> = keys.entries().into_iter().collect();
+                    let mut folders = fs.crash_states();
+                    folders.push(fs);
+                    for folder in folders {
+                        let keys = ModelKeys::new(None, Some(THIS), &entries);
+                        let next = at_start(&folder, root(), &keys);
+                        assert!(next.is_ok(), "{case}: {next:?}");
+                        let live = &folder.tree()["store.db"];
+                        let is = if live == NEW_DB {
+                            Expect::New
+                        } else {
+                            Expect::Old
+                        };
+                        assert!(is == Expect::New || *live == f.old.db, "{case}");
+                        assert!(expect == Expect::Either || is == expect, "{case}: {is:?}");
+                    }
+                    if matches!(told, Ok(Committed::Done(_))) && step > 60 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(either > 0, "the cases where Meep cannot tell are reached");
 }
