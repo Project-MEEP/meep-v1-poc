@@ -331,7 +331,11 @@ fn classify(e: &Error) -> Class {
         | Error::RestoreMismatch { .. }
         | Error::RestoreNoSpace { .. }
         | Error::RestoreKeyNotConfirmed
-        | Error::RestoreNeedsReplaceEverything => Class::Failed,
+        | Error::RestoreNeedsReplaceEverything
+        | Error::RestoreNoSafetyCopy
+        | Error::RestoreCannotTell { .. }
+        | Error::RestoreSafetyFolderExists
+        | Error::RestoreRecoveryFailed { .. } => Class::Failed,
     }
 }
 

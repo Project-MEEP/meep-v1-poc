@@ -46,14 +46,41 @@ pub trait RestoreImport {
     fn compare(&self, staged: &dyn Snapshot) -> Result<(), Error>;
 }
 
+/// The live store's change-log head, as a restore's preview and its prepare each read it (N11). A store
+/// whose data cannot be read is its own state (owner decision D197): never "empty", never "no head".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveHead {
+    /// The head's seq; `None` for a store with no head.
+    At(Option<u64>),
+    /// The store's snapshot cannot be taken, or its history cannot be read where the preview
+    /// compares it.
+    Unreadable,
+}
+
+/// The live store's head through `snapshot`: one rule for the preview (`meep-backup`) and prepare
+/// (`meep-storage`), so both read the same rows and meet the same damage. `compared_at` is the backup's
+/// head seq, the entry the preview compares the two histories at. An empty store, or one with no head,
+/// is never compared, so nothing is read there.
+pub fn live_head(snapshot: &dyn Snapshot, compared_at: Option<u64>) -> LiveHead {
+    let head = snapshot.log_head().map(|head| head.seq);
+    let compared = compared_at.filter(|_| head.is_some() && !store_is_empty(snapshot));
+    match compared.map(|seq| snapshot.log_hash_at(seq)) {
+        Some(Err(_)) => LiveHead::Unreadable,
+        Some(Ok(_)) | None => LiveHead::At(head),
+    }
+}
+
 /// What the preview a restore was confirmed on pins (N11; the streaming design, section 5), so
 /// prepare restores exactly the archive and the store the owner saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewPin {
     /// The whole-file SHA-256 the preview's one read took.
     pub archive_sha256: [u8; 32],
-    /// The live store's change-log head seq at the preview; `None` for a store with no head.
-    pub head_seq: Option<u64>,
+    /// The live store's change-log head at the preview, or that it could not be read (D197).
+    pub head_seq: LiveHead,
+    /// The backup's change-log head seq, where the preview compared the two histories, so prepare reads
+    /// the live store's head by the same rule (`live_head`); `None` for a backup that records no head.
+    pub compared_at: Option<u64>,
     /// The account the backup's store data names, which the staged store is made with (P4).
     pub account_id: AccountId,
     /// The size of the known fragments' data the manifest lists: the staged store's estimate for

@@ -31,6 +31,17 @@ pub enum RestoreFolder {
     Staging,
 }
 
+/// Which store's recovery key the start of an interrupted restore asks for, when this computer's
+/// keychain cannot tell that the restore is this computer's (WDP-7c Revision 4 Y2 to Y4): the earlier
+/// store's, to undo it, or the restored store's, to finish it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RestoreKeyFor {
+    /// The recovery key the owner had before the restore (a rollback).
+    Old,
+    /// The new recovery key the restore showed and the owner typed back (a roll forward).
+    New,
+}
+
 impl RestoreFolder {
     /// The folder's name inside the store folder.
     pub const fn name(self) -> &'static str {
@@ -292,6 +303,31 @@ pub enum Error {
     /// A restore into a store that holds data was asked without the typed "Replace everything"
     /// (FR-017, T143, NAMES-07, DL18). Nothing is changed.
     RestoreNeedsReplaceEverything,
+    /// 7c2b3 (M13 as amended by owner decision D197): Meep could not keep an exact copy of the earlier
+    /// store: a file could not be read to hash it (refused before anything was written), could not be set
+    /// aside, or did not match its recorded hash once it was (rolled back in the call). Nothing is
+    /// changed. Damage in the store never causes it: a copy that does not verify is kept and marked.
+    /// Text Confirmed (D199).
+    RestoreNoSafetyCopy,
+    /// 7c2b3 (Y2 to Y4, R4): an interrupted restore's start cannot tell from this computer's keychain
+    /// that the restore is this computer's (no computer id, a keychain that cannot be asked, or an
+    /// adopted record from another id), so it asks for the recovery key of the store `which` names
+    /// (`restore-ask-old-key`, `restore-ask-new-key`), or, when the owner has no key to give (`None`),
+    /// says it cannot tell (`restore-cannot-tell`). Nothing is changed until a key is proven. Texts
+    /// Confirmed (D199).
+    RestoreCannotTell {
+        which: Option<RestoreKeyFor>,
+    },
+    /// 7c2b3 (directive 7c2b Q7): the safety folder this restore would make, named for this second,
+    /// already exists (the clock was set back), so the restore is refused before anything is written.
+    /// Text Confirmed (D199).
+    RestoreSafetyFolderExists,
+    /// 7c2b3 (known issue #164): a start found an interrupted restore and could not finish rolling it
+    /// back or forward, so the store is not opened; the record stays and the next start tries again. `cause` goes to the
+    /// diagnostic log only. Replaces `save-failed` there. Text Confirmed (D199).
+    RestoreRecoveryFailed {
+        cause: Cause,
+    },
 }
 
 /// A byte count in plain units for an owner text (D170 B4: "for example 1.2 GB"): decimal units,
@@ -411,6 +447,17 @@ impl Error {
             Error::RestoreNeedsReplaceEverything => {
                 (MessageId::RestoreNeedsReplaceEverything, Vec::new())
             }
+            Error::RestoreNoSafetyCopy => (MessageId::RestoreNoSafetyCopy, Vec::new()),
+            Error::RestoreCannotTell {
+                which: Some(RestoreKeyFor::Old),
+            } => (MessageId::RestoreAskOldKey, Vec::new()),
+            Error::RestoreCannotTell {
+                which: Some(RestoreKeyFor::New),
+            } => (MessageId::RestoreAskNewKey, Vec::new()),
+            Error::RestoreCannotTell { which: None } => (MessageId::RestoreCannotTell, Vec::new()),
+            Error::RestoreSafetyFolderExists => (MessageId::RestoreSafetyFolderExists, Vec::new()),
+            // #164: never `save-failed` for a start's unfinished recovery; the cause is logged only.
+            Error::RestoreRecoveryFailed { .. } => (MessageId::RestoreRecoveryFailed, Vec::new()),
             Error::KindExists
             | Error::UnknownKind
             | Error::DetailRefused { .. }
@@ -485,6 +532,10 @@ impl Error {
             Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
             Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
             Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
+            Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
+            Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
+            Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",
+            Error::RestoreRecoveryFailed { .. } => "E-RESTORE-RECOVERY-FAILED",
         }
     }
 
@@ -535,7 +586,11 @@ impl Error {
             | Error::RestoreMismatch { .. }
             | Error::RestoreNoSpace { .. }
             | Error::RestoreKeyNotConfirmed
-            | Error::RestoreNeedsReplaceEverything => None,
+            | Error::RestoreNeedsReplaceEverything
+            | Error::RestoreNoSafetyCopy
+            | Error::RestoreCannotTell { .. }
+            | Error::RestoreSafetyFolderExists
+            | Error::RestoreRecoveryFailed { .. } => None,
         }
     }
 
@@ -546,7 +601,8 @@ impl Error {
             Error::StoreFailed { cause }
             | Error::StoreOpenFailed { cause }
             | Error::BackupFailed { cause }
-            | Error::RestoreLeftoverRemoveFailed { cause, .. } => *cause,
+            | Error::RestoreLeftoverRemoveFailed { cause, .. }
+            | Error::RestoreRecoveryFailed { cause } => *cause,
             Error::AddressInvalid { .. }
             | Error::StoreReadOnly
             | Error::Stale
@@ -587,7 +643,10 @@ impl Error {
             | Error::RestoreMismatch { .. }
             | Error::RestoreNoSpace { .. }
             | Error::RestoreKeyNotConfirmed
-            | Error::RestoreNeedsReplaceEverything => Cause::None,
+            | Error::RestoreNeedsReplaceEverything
+            | Error::RestoreNoSafetyCopy
+            | Error::RestoreCannotTell { .. }
+            | Error::RestoreSafetyFolderExists => Cause::None,
         }
     }
 }

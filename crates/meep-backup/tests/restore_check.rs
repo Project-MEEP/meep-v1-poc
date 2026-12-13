@@ -9,8 +9,8 @@ mod support;
 
 use meep_backup::build_archive;
 use meep_backup::restore_check::{
-    ArchiveSource, Checked, History, PROBLEM_LIMIT, Preview, ProblemReport, UNKNOWN_FRAGMENT,
-    check_backup, restore_preview, store_is_empty,
+    ArchiveSource, Checked, History, LiveStore, PROBLEM_LIMIT, Preview, ProblemReport,
+    UNKNOWN_FRAGMENT, check_backup, restore_preview, store_is_empty,
 };
 use meep_backup::verify::verify_bytes;
 use meep_core::change_log::ChainHash;
@@ -19,6 +19,7 @@ use meep_core::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Resto
 use meep_core::ids::AccountId;
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
+use meep_core::restore::LiveHead;
 use meep_core::testing::{FakeStore, SampleFragment};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -931,8 +932,11 @@ fn the_preview_pins_the_file_the_live_head_and_the_account() {
     assert_eq!(pin.archive_sha256, digest);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(found.file_sha256, hex);
-    assert_eq!(pin.head_seq, live.snapshot().log_head().map(|h| h.seq));
-    assert_eq!(pin.head_seq, Some(3));
+    assert_eq!(
+        pin.head_seq,
+        LiveHead::At(live.snapshot().log_head().map(|h| h.seq))
+    );
+    assert_eq!(pin.head_seq, LiveHead::At(Some(3)));
     let manifest = support::json(&bytes, "manifest.json");
     assert_eq!(
         pin.account_id.to_string(),
@@ -948,12 +952,117 @@ fn the_preview_pins_the_file_the_live_head_and_the_account() {
         })
         .map(|f| f["size"].as_u64().unwrap())
         .sum();
+    assert_eq!(
+        pin.compared_at,
+        manifest["change_log_head"]["seq"].as_u64(),
+        "the entry the two histories are compared at"
+    );
+    assert!(pin.compared_at.is_some());
     assert_eq!(pin.known_data_bytes, data_sizes);
     assert!(data_sizes > 0);
 
     let refused = preview(&live, &with_store_data(&bytes, b"[]"));
     assert!(matches!(refused.checked, Checked::Refused(_)));
     assert_eq!(refused.pin, None);
+}
+
+/// A stand-in snapshot that opened and lists, but whose history cannot be read (D197), as a damaged page
+/// of the change log leaves it. Created directly in the test; the fake has no damage.
+struct HistoryUnread<'a>(&'a dyn Snapshot);
+
+impl Snapshot for HistoryUnread<'_> {
+    fn as_of(&self) -> time::OffsetDateTime {
+        self.0.as_of()
+    }
+    fn list(&self, address_prefix: Option<&str>) -> Vec<meep_core::ports::Envelope> {
+        self.0.list(address_prefix)
+    }
+    fn read(&self, id: meep_core::ids::RecordId) -> Result<meep_core::ports::Record, Error> {
+        self.0.read(id)
+    }
+    fn account_id(&self) -> AccountId {
+        self.0.account_id()
+    }
+    fn log_head(&self) -> Option<LogHead> {
+        self.0.log_head()
+    }
+    fn log_hash_at(&self, _: u64) -> Result<Option<ChainHash>, Error> {
+        Err(Error::StoreFailed {
+            cause: Cause::Sqlite(11),
+        })
+    }
+    fn left_out(&self) -> u64 {
+        self.0.left_out()
+    }
+    fn key_destroyed(&self) -> &[meep_core::ids::RecordId] {
+        self.0.key_destroyed()
+    }
+}
+
+/// What the preview says of a live store it cannot read: its own answer and text, the typed
+/// confirmation, and a pin that says so. Never "cannot compare", which says the histories differ.
+fn says_unreadable(preview: &Preview) {
+    assert_eq!(preview.checked, Checked::Ready);
+    assert!(preview.needs_replace_everything);
+    assert_eq!(preview.history, Some(History::LiveUnreadable));
+    let message = preview.history.unwrap().message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreLiveUnreadable);
+    assert!(message.args.is_empty());
+    assert_eq!(preview.pin.unwrap().head_seq, LiveHead::Unreadable);
+}
+
+/// D197, XDL12 (break LU1: a live store that cannot be read counts as empty): a live store whose snapshot
+/// cannot be taken is previewed as unreadable. "Replace everything" is needed, and nothing is said about
+/// how far back the backup goes.
+#[test]
+fn a_live_store_that_cannot_be_read_is_previewed_as_unreadable() {
+    let (notes, tasks) = support::fragments();
+    let preview = restore_preview(
+        LiveStore::Unreadable,
+        &mut source(&sample()),
+        &[&notes, &tasks],
+    )
+    .unwrap();
+    says_unreadable(&preview);
+    // A refused backup is still refused, with no comparison and no pin (7c2a Q2).
+    let refused = restore_preview(
+        LiveStore::Unreadable,
+        &mut source(&with_store_data(&sample(), b"[]")),
+        &[&notes, &tasks],
+    )
+    .unwrap();
+    assert!(matches!(refused.checked, Checked::Refused(_)));
+    assert!(refused.needs_replace_everything);
+    assert_eq!(refused.history, None);
+    assert_eq!(refused.pin, None);
+}
+
+/// D197, amending 7c2a Q4 (break LU2: a history read that fails shown as "cannot compare"): a snapshot
+/// that opened, but whose history cannot be read, gives the same answer as one that did not open.
+#[test]
+fn a_history_read_that_fails_is_previewed_as_unreadable() {
+    let (store, _) = support::store(2);
+    let bytes = backup_of(&store);
+    let inner = store.snapshot();
+    let (notes, tasks) = support::fragments();
+    let preview = restore_preview(
+        &HistoryUnread(&inner),
+        &mut source(&bytes),
+        &[&notes, &tasks],
+    )
+    .unwrap();
+    says_unreadable(&preview);
+    // An empty store's history is never compared, so nothing of it is read.
+    let (empty, _) = support::store(0);
+    let inner = empty.snapshot();
+    let preview = restore_preview(
+        &HistoryUnread(&inner),
+        &mut source(&bytes),
+        &[&notes, &tasks],
+    )
+    .unwrap();
+    assert_eq!(preview.history, Some(History::Empty));
+    assert_eq!(preview.pin.unwrap().head_seq, LiveHead::At(Some(0)));
 }
 
 /// N1, D91-B (break: the writer's verify skips the store data): a file the writer made must be

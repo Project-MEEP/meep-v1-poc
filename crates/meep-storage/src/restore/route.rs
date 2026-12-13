@@ -242,14 +242,19 @@ fn evidence_holds(phase: Phase, observed: &Observed) -> bool {
 }
 
 /// W1 with W5 and N7: each old file is proven by its hash in the store folder or in
-/// `restore.old/`, and nothing unidentified stands where the rollback would act. Staging holds
-/// only what the restore made, deleted by fixed names (N12, Z9), so it is no evidence here.
+/// `restore.old/`, and nothing unidentified stands where the rollback would act. A damaged store's log
+/// is one of those files when the record names it (D197). Staging holds only what the restore made,
+/// deleted by fixed names (N12, Z9), so it is no evidence here.
 fn old_store_proven(observed: &Observed) -> bool {
     let aside = observed.old.unwrap_or(StoreFiles {
         db: OldFile::Absent,
         keys: OldFile::Absent,
     });
-    old_file_proven(observed.dir.db, aside.db) && old_file_proven(observed.dir.keys, aside.keys)
+    old_file_proven(observed.dir.db, aside.db)
+        && old_file_proven(observed.dir.keys, aside.keys)
+        && observed
+            .log
+            .is_none_or(|log| old_file_proven(log.dir, log.old))
 }
 
 fn old_file_proven(in_dir: DirFile, aside: OldFile) -> bool {

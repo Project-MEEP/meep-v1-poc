@@ -10,7 +10,7 @@ mod restore_kit;
 
 use meep_core::errors::RestoreFolder;
 use meep_storage::restore::at_start::{Proceed, at_start};
-use meep_storage::restore::observe::{DirFile, Observed, OldFile, StagedFile, StoreFiles};
+use meep_storage::restore::observe::{DirFile, LogFile, Observed, OldFile, StagedFile, StoreFiles};
 use meep_storage::restore::record::{self, Phase, RecordRead};
 use meep_storage::restore::route::{
     Action, ComputerIdRead, KeychainState, Row, Which, first_match, route,
@@ -101,6 +101,7 @@ fn observations() -> Vec<Observed> {
                         dir: StoreFiles { db, keys },
                         old,
                         staging,
+                        log: None,
                     });
                 }
             }
@@ -118,6 +119,7 @@ fn intact() -> Observed {
         },
         old: None,
         staging: None,
+        log: None,
     }
 }
 
@@ -129,6 +131,7 @@ fn present() -> Observed {
         },
         old: None,
         staging: None,
+        log: None,
     }
 }
 
@@ -197,6 +200,7 @@ fn a_too_new_record_refuses_first() {
             keys: OldFile::Present,
         }),
         staging: None,
+        log: None,
     };
     for computer in computers() {
         assert_eq!(
@@ -279,6 +283,7 @@ fn evidence_that_contradicts_the_phase_refuses() {
         },
         old: None,
         staging: None,
+        log: None,
     };
     let lost = Observed {
         dir: StoreFiles {
@@ -290,6 +295,7 @@ fn evidence_that_contradicts_the_phase_refuses() {
             keys: OldFile::Absent,
         }),
         staging: None,
+        log: None,
     };
     let aside_unidentified = Observed {
         dir: StoreFiles {
@@ -301,6 +307,7 @@ fn evidence_that_contradicts_the_phase_refuses() {
             keys: OldFile::Present,
         }),
         staging: None,
+        log: None,
     };
     for phase in ROLLBACK_PHASES {
         for observed in [&unidentified, &lost, &aside_unidentified] {
@@ -318,6 +325,7 @@ fn evidence_that_contradicts_the_phase_refuses() {
         },
         old: None,
         staging: None,
+        log: None,
     };
     assert_eq!(
         first(&valid(Phase::Committed, false), &half, here()),
@@ -373,6 +381,7 @@ fn a_provable_old_store_rolls_back() {
                     dir: StoreFiles { db: d, keys: d },
                     old: Some(StoreFiles { db: o, keys: o }),
                     staging,
+                    log: None,
                 };
                 assert_eq!(
                     first(&valid(phase, false), &observed, here()),
@@ -423,6 +432,7 @@ fn a_stranded_store_file_refuses_and_names_its_folder() {
             },
             old,
             staging,
+            log: None,
         };
     let keys_aside = Some(StoreFiles {
         db: OldFile::Absent,
@@ -509,6 +519,7 @@ fn the_escalation_row_refuses_what_no_row_covers() {
         },
         old: None,
         staging: None,
+        log: None,
     };
     assert_eq!(
         first(&valid(Phase::Done, false), &half, here()),
@@ -528,6 +539,7 @@ fn evidence_refusals_come_before_the_key_path() {
         },
         old: None,
         staging: None,
+        log: None,
     };
     assert_eq!(
         first(
@@ -593,6 +605,7 @@ fn observe_identifies_by_hash_only_below_committed() {
             db: StagedFile::Present,
             keys: StagedFile::New,
         }),
+        log: None,
     };
     let unhashed = Observed {
         dir: StoreFiles {
@@ -607,6 +620,7 @@ fn observe_identifies_by_hash_only_below_committed() {
             db: StagedFile::Present,
             keys: StagedFile::Present,
         }),
+        log: None,
     };
     for phase in [Phase::Staged, Phase::Swapping, Phase::RollingBack] {
         assert_eq!(
@@ -621,5 +635,78 @@ fn observe_identifies_by_hash_only_below_committed() {
         RecordRead::None,
     ] {
         assert_eq!(observe(&fs, dir, &read).unwrap(), unhashed, "{read:?}");
+    }
+}
+
+/// D197 (break RT17: the log not part of the evidence): a record that names a damaged store's log needs
+/// it proven as it needs the other two files: by its hash, in the store folder or in `restore.old/`.
+/// Anything else contradicts the phase, before a recovery key is asked for (R4).
+#[test]
+fn a_recorded_log_is_proven_like_the_other_files() {
+    let with = |dir: DirFile, old: OldFile| Observed {
+        log: Some(LogFile { dir, old }),
+        ..intact()
+    };
+    for phase in ROLLBACK_PHASES {
+        for (dir, old) in [
+            (DirFile::Old, OldFile::Absent),
+            (DirFile::Old, OldFile::Old),
+            (DirFile::Absent, OldFile::Old),
+        ] {
+            assert_eq!(
+                first(&valid(phase, false), &with(dir, old), here()),
+                (Row::RollBack, Action::RollBack),
+                "{phase:?} {dir:?} {old:?}"
+            );
+        }
+        for (dir, old) in [
+            (DirFile::Absent, OldFile::Absent),
+            (DirFile::Present, OldFile::Old),
+            (DirFile::Present, OldFile::Absent),
+            (DirFile::Absent, OldFile::Present),
+        ] {
+            for computer in [here(), (ComputerIdRead::Missing, KeychainState::Available)] {
+                assert_eq!(
+                    first(&valid(phase, false), &with(dir, old), computer),
+                    (Row::Contradicted, Action::RefuseInconsistent),
+                    "{phase:?} {dir:?} {old:?}"
+                );
+            }
+        }
+    }
+}
+
+/// D197, V6 (break OB3: the log looked at whatever the record says): `observe` looks at a log only where
+/// the record names its hash and hashes are still valid; otherwise it is never evidence.
+#[test]
+fn observe_sees_the_log_only_when_the_record_names_it() {
+    use meep_storage::restore::observe::observe;
+    use restore_kit::{OLD_DB, OLD_KEYS, sha};
+    const LOG: &[u8] = b"synthetic old store.db-wal";
+    let dir = Path::new("store");
+    let fs = ModelFs::new(dir);
+    fs.put("store.db", OLD_DB);
+    fs.put("store.keys", OLD_KEYS);
+    fs.put("store.db-wal", b"another log");
+    fs.put_dir("restore.old");
+    fs.put("restore.old/store.db-wal", LOG);
+    let mut naming = restore_kit::record(2, Phase::Swapping, THIS);
+    naming.old_files.log = Some(sha(LOG));
+    assert_eq!(
+        observe(&fs, dir, &RecordRead::Valid(naming.clone()))
+            .unwrap()
+            .log,
+        Some(LogFile {
+            dir: DirFile::Present,
+            old: OldFile::Old
+        })
+    );
+    naming.phase = Phase::Committed;
+    for read in [
+        RecordRead::Valid(naming),
+        valid(Phase::Swapping, false),
+        RecordRead::None,
+    ] {
+        assert_eq!(observe(&fs, dir, &read).unwrap().log, None, "{read:?}");
     }
 }

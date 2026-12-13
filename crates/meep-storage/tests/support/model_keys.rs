@@ -8,13 +8,17 @@
 use super::model_fs::ModelFs;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
-use meep_storage::keychain::{ComputerId, KeyStore, KeychainKey};
+use meep_storage::keychain::{ComputerId, KeyStore, KeychainKey, StoreIds};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct ModelKeys<'a> {
     fs: Option<&'a ModelFs>,
-    computer: Option<ComputerId>,
+    computer: RefCell<Option<ComputerId>>,
+    /// `computer_id` fails, as a keychain that cannot be asked (D27-A).
+    pub unavailable: Cell<bool>,
+    /// `store_ids` answers "cannot tell" (a platform whose store has no search, D190).
+    pub cannot_list: Cell<bool>,
     /// What the running process sees.
     entries: RefCell<BTreeSet<StoreId>>,
     /// What a crash keeps for sure: the entries before the first call.
@@ -41,7 +45,9 @@ impl<'a> ModelKeys<'a> {
         let entries: BTreeSet<StoreId> = entries.iter().copied().collect();
         ModelKeys {
             fs,
-            computer,
+            computer: RefCell::new(computer),
+            unavailable: Cell::new(false),
+            cannot_list: Cell::new(false),
             durable: entries.clone(),
             entries: RefCell::new(entries),
             calls: RefCell::new(Vec::new()),
@@ -53,6 +59,11 @@ impl<'a> ModelKeys<'a> {
 
     pub fn entries(&self) -> BTreeSet<StoreId> {
         self.entries.borrow().clone()
+    }
+
+    /// The computer id the keychain holds now.
+    pub fn computer(&self) -> Option<ComputerId> {
+        *self.computer.borrow()
     }
 
     pub fn calls(&self) -> Vec<(StoreId, bool)> {
@@ -129,10 +140,25 @@ impl KeyStore for ModelKeys<'_> {
 
     fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
         self.alive()?;
-        Ok(self.computer)
+        if self.unavailable.get() {
+            return Err(failed());
+        }
+        Ok(*self.computer.borrow())
     }
 
-    fn set_computer_id(&self, _id: &ComputerId) -> Result<(), Error> {
-        self.alive()
+    fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {
+        self.alive()?;
+        if self.unavailable.get() {
+            return Err(failed());
+        }
+        *self.computer.borrow_mut() = Some(*id);
+        Ok(())
+    }
+
+    fn store_ids(&self) -> StoreIds {
+        if self.alive().is_err() || self.cannot_list.get() {
+            return StoreIds::CannotTell;
+        }
+        StoreIds::Listed(self.entries.borrow().iter().copied().collect())
     }
 }

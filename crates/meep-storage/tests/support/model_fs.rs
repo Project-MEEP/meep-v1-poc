@@ -76,6 +76,8 @@ pub struct ModelFs {
     refused: Cell<bool>,
     /// One step to fail, by its index from the last `crash_after` (or the start), and how.
     fail_at: Cell<Option<(usize, io::ErrorKind)>>,
+    /// A file whose content the drive cannot read, by relative path.
+    unreadable: RefCell<Option<String>>,
 }
 
 const ROOT: NodeId = 0;
@@ -99,6 +101,7 @@ impl ModelFs {
             steps: Cell::new(0),
             refused: Cell::new(false),
             fail_at: Cell::new(None),
+            unreadable: RefCell::new(None),
         }
     }
 
@@ -122,6 +125,11 @@ impl ModelFs {
     pub fn fail_once_at(&self, index: usize, kind: io::ErrorKind) {
         self.steps.set(0);
         self.fail_at.set(Some((index, kind)));
+    }
+
+    /// From now on the drive cannot read the content of `rel`; with `None` it reads every file again.
+    pub fn set_unreadable(&self, rel: Option<&str>) {
+        *self.unreadable.borrow_mut() = rel.map(str::to_string);
     }
 
     /// Whether the crash budget has refused a step: the process is gone, so nothing else it holds (its
@@ -306,6 +314,7 @@ impl ModelFs {
                 steps: Cell::new(0),
                 refused: Cell::new(false),
                 fail_at: Cell::new(None),
+                unreadable: RefCell::new(self.unreadable.borrow().clone()),
                 writes: RefCell::new(Vec::new()),
             });
         }
@@ -499,6 +508,9 @@ impl RestoreFs for ModelFs {
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let id = self.file(path)?;
+        if self.unreadable.borrow().as_deref() == Some(self.rel_text(path).as_str()) {
+            return Err(io::Error::other("model: the drive cannot read it"));
+        }
         match &self.nodes.borrow()[id] {
             Node::File { content, .. } => Ok(content.clone()),
             Node::Folder => Err(io::Error::new(io::ErrorKind::IsADirectory, "model")),
@@ -587,16 +599,23 @@ impl RestoreFs for ModelFs {
     }
 
     /// meep-durable's order (WDP-7c Revision 4, X3): link, flush the target's folder, remove the
-    /// source, flush the source's folder; each its own step.
+    /// source, flush the source's folder; each its own step. As there, an error is returned only while
+    /// the new name does not exist; from then on the result says what did not work.
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
         self.link(from, to)?;
-        self.flush_dir(to.parent().unwrap_or(&self.root))?;
-        self.remove_file(from)?;
-        self.flush_dir(from.parent().unwrap_or(&self.root))?;
+        if self.flush_dir(to.parent().unwrap_or(&self.root)).is_err() {
+            return Ok(Moved {
+                linked: true,
+                source_kept: true,
+                flushed: false,
+            });
+        }
+        let source_kept = self.remove_file(from).is_err();
+        let flushed = source_kept || self.flush_dir(from.parent().unwrap_or(&self.root)).is_ok();
         Ok(Moved {
             linked: true,
-            source_kept: false,
-            flushed: true,
+            source_kept,
+            flushed,
         })
     }
 }

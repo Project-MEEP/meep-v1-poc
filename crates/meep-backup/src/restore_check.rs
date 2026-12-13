@@ -16,9 +16,9 @@ use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::PreviewPin;
 /// The one rule for an "empty" store, shared with prepare (FR-017, T143).
 pub use meep_core::restore::store_is_empty;
+use meep_core::restore::{LiveHead, PreviewPin, live_head};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -205,6 +205,9 @@ pub enum History {
     /// A different account, a different entry at the backup's head, or a backup head past the live
     /// one. A rescue backup, which records no head, reads this way too (7c2a Q9).
     CannotCompare,
+    /// The live store's data could not be read, so nothing can be said about how far back the backup
+    /// goes (owner decision D197). Never `CannotCompare`: that text says the histories differ.
+    LiveUnreadable,
 }
 
 impl History {
@@ -218,6 +221,7 @@ impl History {
                 vec![("count", count.to_string())],
             ),
             History::CannotCompare => (MessageId::RestoreCannotCompare, Vec::new()),
+            History::LiveUnreadable => (MessageId::RestoreLiveUnreadable, Vec::new()),
         };
         Some(OwnerMessage { id, args })
     }
@@ -226,7 +230,8 @@ impl History {
 /// Compare `manifest`'s recorded head with the live store (WDP-7c R5, item 12): "back" and "same"
 /// need the same account and the backup's head entry in the live log. The live log's stored hash
 /// is trusted, as verified at open and checked at every write (DL35; 7c2a Q5). A read that fails is
-/// its error, so the preview is refused, never shown as "cannot compare" (D152; 7c2a Q4).
+/// its error, never shown as "cannot compare" (D152; 7c2a Q4): the preview then says the live store
+/// could not be read (D197, which amends Q4's refused preview).
 pub fn history(snapshot: &dyn Snapshot, manifest: &Manifest) -> Result<History, Error> {
     if store_is_empty(snapshot) {
         return Ok(History::Empty);
@@ -244,6 +249,50 @@ pub fn history(snapshot: &dyn Snapshot, manifest: &Manifest) -> Result<History, 
         0 => History::Same,
         n => History::Back(n),
     })
+}
+
+/// The live store as the caller could read it for a preview (owner decision D197). A store whose
+/// snapshot cannot be taken is `Unreadable`: the caller says so, and never passes an empty one in its
+/// place. A snapshot that opened converts by reference.
+#[derive(Clone, Copy)]
+pub enum LiveStore<'a> {
+    Read(&'a dyn Snapshot),
+    Unreadable,
+}
+
+impl<'a, S: Snapshot> From<&'a S> for LiveStore<'a> {
+    fn from(snapshot: &'a S) -> LiveStore<'a> {
+        LiveStore::Read(snapshot)
+    }
+}
+
+impl LiveStore<'_> {
+    /// Whether the store may hold data, which "Replace everything" must then be typed to replace. One
+    /// that cannot be read counts as holding it (D197).
+    fn holds_data(&self) -> bool {
+        match self {
+            LiveStore::Read(snapshot) => !store_is_empty(*snapshot),
+            LiveStore::Unreadable => true,
+        }
+    }
+
+    /// How `manifest`'s history compares with this store's, and the head prepare must find again. A
+    /// store that cannot be read, or a history read that fails on one that opened, is the same answer.
+    fn compare(&self, manifest: &Manifest) -> (History, LiveHead) {
+        const UNREADABLE: (History, LiveHead) = (History::LiveUnreadable, LiveHead::Unreadable);
+        let LiveStore::Read(snapshot) = self else {
+            return UNREADABLE;
+        };
+        match history(*snapshot, manifest) {
+            Ok(history) => (history, live_head(*snapshot, compared_at(manifest))),
+            Err(_) => UNREADABLE,
+        }
+    }
+}
+
+/// The log entry the two histories are compared at: the backup's head.
+fn compared_at(manifest: &Manifest) -> Option<u64> {
+    manifest.change_log_head.as_ref().map(|head| head.seq)
 }
 
 /// What a restore of this backup into this store would do, before anything is confirmed or
@@ -264,30 +313,33 @@ pub struct Preview {
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
     pub file_sha256: String,
-    /// What prepare must find again (N11): this file's SHA-256, the live store's head, the backup's
-    /// account and the known fragments' data size (D168's estimate). `None` when the check refused
+    /// What prepare must find again (N11): this file's SHA-256, the live store's head (or that it could
+    /// not be read), the backup's account and the known fragments' data size (D168's estimate). `None` when the check refused
     /// the backup, which can never be restored.
     pub pin: Option<PreviewPin>,
 }
 
 /// Preview a restore: read `source` once, as a stream, check it once, and from that one check say
 /// whether it can be restored, how its history compares, and whether the live store is empty (R6).
-/// Writes nothing.
-pub fn restore_preview(
-    snapshot: &dyn Snapshot,
+/// `live` is a snapshot of the live store, or `LiveStore::Unreadable` when none could be taken: damage
+/// never refuses the preview (owner decision D197). Writes nothing.
+pub fn restore_preview<'a>(
+    live: impl Into<LiveStore<'a>>,
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Preview, Error> {
+    let live = live.into();
     let found = check_once(source, fragments)?;
-    let history = match &found.checked {
-        Checked::Ready => Some(history(snapshot, &found.manifest)?),
+    let compared = match &found.checked {
+        Checked::Ready => Some(live.compare(&found.manifest)),
         Checked::Refused(_) => None,
     };
-    let pin = match (&found.checked, &found.store) {
-        (Checked::Ready, Some(store)) => Some(PreviewPin {
+    let pin = match (compared, &found.store) {
+        (Some((_, head_seq)), Some(store)) => Some(PreviewPin {
             archive_sha256: layout::sha256_from_hex(&found.file_sha256)
                 .ok_or(Error::BackupDamaged)?,
-            head_seq: snapshot.log_head().map(|head| head.seq),
+            head_seq,
+            compared_at: compared_at(&found.manifest),
             account_id: store.account_id,
             known_data_bytes: known_data_bytes(&found.manifest, fragments),
         }),
@@ -295,8 +347,8 @@ pub fn restore_preview(
     };
     Ok(Preview {
         checked: found.checked,
-        needs_replace_everything: !store_is_empty(snapshot),
-        history,
+        needs_replace_everything: live.holds_data(),
+        history: compared.map(|(history, _)| history),
         warnings: found.warnings,
         file_sha256: found.file_sha256,
         pin,
