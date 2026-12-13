@@ -321,6 +321,80 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Open the existing encrypted store in `dir` with SQLite's `immutable=1` URI parameter (7c2b3,
+    /// directive 7c2b Q3 as Executive Coordination ruled it): SQLite then treats the file as unable to
+    /// change, so it takes no lock, runs no recovery, and creates no `-wal` or `-shm` file
+    /// (sqlite.org/uri.html, "immutable"). The safety copy's verify is the one store opened below
+    /// Committed, and this is why it may be: nothing in its folder is written (V7; test
+    /// `the_safety_copy_verify_writes_nothing`, break M15). The key, the header and the format are proven
+    /// as `open_read_only` proves them.
+    pub(crate) fn open_immutable(dir: &Path, key: &DbKey) -> Result<Store, Error> {
+        crate::test_features::check(&crate::test_features::BuildProfile::current())?;
+        require_absolute(dir)?;
+        let path = dir.join(STORE_FILE);
+        if !exists(&path)? {
+            return Err(Error::StoreMissing);
+        }
+        let uri = immutable_uri(&path).ok_or(Error::StoreOpenFailed { cause: Cause::None })?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
+        let conn = read_only_checked(connect(Path::new(&uri), flags)?, Some(key))?;
+        Ok(Store {
+            conn,
+            _made: SideFiles(Vec::new()),
+        })
+    }
+}
+
+/// The `file:` URI of `path` with `immutable=1` (sqlite.org/uri.html): the path with `/` separators,
+/// every byte outside the unreserved set and `/` and `:` percent-encoded, so `?`, `#` and `%` in a
+/// folder name are never read as URI syntax. A drive path (`C:/...`) gets the empty authority, as
+/// SQLite's Windows example does. Only on Windows is a backslash a separator; elsewhere it is part of a
+/// name, encoded like any other byte (#229). `None` for a path that is not valid Unicode on Windows.
+fn immutable_uri(path: &Path) -> Option<String> {
+    immutable_uri_of(path_bytes(path)?, cfg!(windows))
+}
+
+/// `immutable_uri` for the path's bytes, where a backslash separates folders or does not.
+fn immutable_uri_of(bytes: &[u8], backslash_separates: bool) -> Option<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let separator = |b: u8| b == b'/' || (backslash_separates && b == b'\\');
+    let mut out: Vec<u8> = b"file://".to_vec();
+    if !bytes.first().is_some_and(|b| separator(*b)) {
+        out.push(b'/');
+    }
+    for &b in bytes {
+        match b {
+            b if separator(b) => out.push(b'/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' => {
+                out.push(b);
+            }
+            _ => {
+                out.push(b'%');
+                out.push(HEX[usize::from(b >> 4)]);
+                out.push(HEX[usize::from(b & 0x0f)]);
+            }
+        }
+    }
+    out.extend_from_slice(b"?immutable=1");
+    String::from_utf8(out).ok()
+}
+
+/// The path as SQLite takes it: its bytes on Unix, where a name may be any bytes but `/` and 0; UTF-8 on
+/// Windows.
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Option<&[u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(path.as_os_str().as_bytes())
+}
+
+#[cfg(not(unix))]
+fn path_bytes(path: &Path) -> Option<&[u8]> {
+    path.to_str().map(str::as_bytes)
+}
+
 /// Prove the key on a read-only connection, which closes before this returns.
 fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
     read_only_connection(path, key).map(drop)
@@ -329,7 +403,11 @@ fn prove_read_only(path: &Path, key: Option<&DbKey>) -> Result<(), Error> {
 /// A read-only connection with the key proven, the header present and the format readable.
 fn read_only_connection(path: &Path, key: Option<&DbKey>) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = connect(path, flags)?;
+    read_only_checked(connect(path, flags)?, key)
+}
+
+/// `conn`, a read-only connection, with the key proven, the header present and the format readable.
+fn read_only_checked(conn: Connection, key: Option<&DbKey>) -> Result<Connection, Error> {
     prove(&conn, key).map_err(|e| match e {
         Start::NotADatabase(_) => Error::StoreKeyRejected,
         Start::Failed(c) => Error::StoreOpenFailed { cause: c },
@@ -718,6 +796,24 @@ fn trace(step: &'static str) {
 mod tests {
     use super::*;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// #229 (breaks URI1: a backslash always a separator; URI2: never one): on Windows a backslash separates
+    /// folders; elsewhere it is part of a name, and is encoded like every other byte outside the unreserved
+    /// set, valid UTF-8 or not. The expected strings are sqlite.org/uri.html's rules applied by hand.
+    #[test]
+    fn a_backslash_separates_folders_on_windows_only() {
+        for (path, separates, uri) in [
+            (&br"C:\a b\store.db"[..], true, "file:///C:/a%20b/store.db"),
+            (br"/a\b/store.db", false, "file:///a%5Cb/store.db"),
+            (b"/a?b#c%41/s.db", false, "file:///a%3Fb%23c%2541/s.db"),
+            (b"/n\xff/s.db", false, "file:///n%FF/s.db"),
+        ] {
+            assert_eq!(
+                super::immutable_uri_of(path, separates),
+                Some([uri, "?immutable=1"].concat())
+            );
+        }
+    }
 
     fn clock() -> FixedClock {
         FixedClock::new(parse_rfc3339("2026-11-28T07:30:00Z").unwrap())
