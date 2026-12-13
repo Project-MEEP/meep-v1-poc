@@ -151,11 +151,11 @@ mod tests {
             .collect()
     }
 
-    /// #234 (WDP-7c Y4, I33; break SF1: the side files kept): proof 2 opens the restored store read-only, which may make its side files while
-    /// it is open, and removes them as it closes. A crash while it is open leaves the folder as it is then:
-    /// that state is checked here. Only `store.db-wal` and `store.db-shm` are added, the log empty and the shared-memory
-    /// file SQLite's own index, which it rebuilds, and every file already there is byte for byte as it was. The store then
-    /// opens as before.
+    /// #234 (WDP-7c Y4, I33; break SF1: the side files kept): proof 2 opens the restored store read-only,
+    /// which may make its side files while it is open, and removes them as it closes. A crash while it is
+    /// open leaves the folder as it is then: that state is checked here. Only `store.db-wal` and
+    /// `store.db-shm` are added, the log empty and the shared-memory file SQLite's own index, which it
+    /// rebuilds; every file already there is byte for byte as it was. The store then opens as before.
     #[test]
     fn a_crash_during_proof_two_leaves_only_side_files() {
         let folder = tempfile::tempdir().expect("temporary folder");
