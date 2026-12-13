@@ -108,6 +108,8 @@ fn checks_pass(store: &Store) -> bool {
 mod tests {
     use super::{DataKey, Error, Store, StoreId, store_opens_and_passes};
     use meep_core::clock::{FixedClock, parse_rfc3339};
+    use std::collections::BTreeMap;
+    use std::path::Path;
 
     /// #227, the independent review of #215, F9 (break SO1: a store that could not be opened called another
     /// key's): only a key that does not open the store, or another store's id, is an answer. A store that could
@@ -134,6 +136,71 @@ mod tests {
         assert!(
             matches!(unopened, Err(Error::StoreOpenFailed { .. })),
             "{unopened:?}"
+        );
+    }
+
+    /// Every file in `dir`, by name, with its bytes.
+    fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .expect("folder")
+            .map(|e| {
+                let e = e.expect("entry");
+                let bytes = std::fs::read(e.path()).expect("file");
+                (e.file_name().to_string_lossy().into_owned(), bytes)
+            })
+            .collect()
+    }
+
+    /// #234 (WDP-7c Y4, I33; break SF1: the side files kept): proof 2 opens the restored store read-only,
+    /// which may make its side files while it is open, and removes them as it closes. A crash while it is
+    /// open leaves the folder as it is then: that state is checked here. Only `store.db-wal` and
+    /// `store.db-shm` are added, the log empty and the shared-memory file SQLite's own index, which it
+    /// rebuilds; every file already there is byte for byte as it was. The store then opens as before.
+    #[test]
+    fn a_crash_during_proof_two_leaves_only_side_files() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().to_path_buf();
+        let clock = FixedClock::new(parse_rfc3339("2026-12-09T10:11:12Z").expect("time"));
+        let key = DataKey::from_bytes([0x5A; 32]);
+        let store = Store::create(&dir, &key.db_key().expect("key"), &clock).expect("store");
+        let id = store.header().expect("header").store_id;
+        drop(store);
+        let before = files(&dir);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(BTreeMap::new()));
+        let (inside, at) = (seen.clone(), dir.clone());
+        crate::store::open_hook::set_during_open(move || *inside.borrow_mut() = files(&at));
+        assert_eq!(store_opens_and_passes(&dir, &id, &key), Ok(true));
+        crate::store::open_hook::set_during_open(|| {});
+        let crashed = seen.borrow().clone();
+        assert!(
+            !crashed.is_empty(),
+            "the folder was seen while the store was open"
+        );
+        for (name, bytes) in &before {
+            assert_eq!(crashed.get(name), Some(bytes), "{name} unchanged");
+        }
+        let added: Vec<(&String, usize)> = crashed
+            .iter()
+            .filter(|(name, _)| !before.contains_key(*name))
+            .map(|(name, bytes)| (name, bytes.len()))
+            .collect();
+        for (name, len) in &added {
+            assert!(
+                ["store.db-wal", "store.db-shm"].contains(&name.as_str()),
+                "{name}"
+            );
+            if name.as_str() == "store.db-wal" {
+                assert_eq!(*len, 0, "the log holds nothing");
+            }
+        }
+        assert_eq!(files(&dir), before, "the close removed what the open made");
+        for (name, bytes) in &crashed {
+            std::fs::write(dir.join(name), bytes).expect("crash state");
+        }
+        assert_eq!(
+            store_opens_and_passes(&dir, &id, &key),
+            Ok(true),
+            "opens after"
         );
     }
 }
