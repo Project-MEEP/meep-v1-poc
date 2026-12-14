@@ -53,6 +53,15 @@ async fn assert_headers_refused(method: &str, extra: impl FnOnce(SocketAddrV4) -
     assert_refused(&reply, &reference);
 }
 
+/// `Sec-Fetch-Site: same-origin` and the exact `Origin`, so that a state-changing method (OPTIONS,
+/// CONNECT) passes the fetch-metadata check and only the rule under test can refuse it.
+fn same_origin_lines(address: SocketAddrV4) -> String {
+    format!(
+        "Sec-Fetch-Site: same-origin\r\nOrigin: {}\r\n",
+        origin(address)
+    )
+}
+
 /// The refusal body is the English `request-refused` text.
 #[tokio::test]
 async fn the_refusal_is_403_with_the_request_refused_text() {
@@ -137,7 +146,10 @@ async fn absolute_form_target_is_refused() {
 #[tokio::test]
 async fn asterisk_form_target_is_refused() {
     let (address, reference) = server().await;
-    let raw = format!("OPTIONS * HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let raw = format!(
+        "OPTIONS * HTTP/1.1\r\nHost: {address}\r\n{}Connection: close\r\n\r\n",
+        same_origin_lines(address)
+    );
     let reply = send(address, raw).await;
     assert_refused(&reply, &reference);
 }
@@ -145,7 +157,10 @@ async fn asterisk_form_target_is_refused() {
 #[tokio::test]
 async fn authority_form_target_is_refused() {
     let (address, reference) = server().await;
-    let raw = format!("CONNECT {address} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let raw = format!(
+        "CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n{}Connection: close\r\n\r\n",
+        same_origin_lines(address)
+    );
     let reply = send(address, raw).await;
     assert_refused(&reply, &reference);
 }
