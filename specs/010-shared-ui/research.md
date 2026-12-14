@@ -69,7 +69,7 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 | Q-D | A notice that can't be saved shows until Meep closes, and says so (D209) | FR-041, T036 |
 | Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves | FR-042, T021 |
 | Q-F | A "Close Meep" button on every page (D206) | FR-039, T012 |
-| Q-G | PLAN-07 (`askama`) is confirmed (D210) | Its own small PR, with two outdated notes |
+| Q-G | PLAN-07 (`askama`) is confirmed (D210) | #239 (merged): PLAN-07 Confirmed, with the two outdated notes corrected |
 
 **Ruled by the desk (class S, 2026-12-10)**
 
