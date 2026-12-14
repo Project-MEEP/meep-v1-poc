@@ -117,6 +117,17 @@ mod listening {
         assert_eq!(used.len(), 2);
     }
 
+    /// A second listener on Meep's exact address and port, with default options, is refused by
+    /// the operating system, on every system (security review of S1, L4; Windows: enhanced socket
+    /// security, which Meep relies on instead of `SO_EXCLUSIVEADDRUSE`, see local-access.md).
+    #[tokio::test]
+    async fn a_second_listener_on_meeps_exact_address_is_refused() {
+        let meep = launch(&mut HashSet::new()).await;
+        assert!(TcpListener::bind(meep).is_err());
+        let reply = send(meep, request("GET", meep, &[])).await;
+        assert_eq!(reply.body_text(), DUMMY_BODY);
+    }
+
     /// Another program listening on all addresses on Meep's port, after Meep started: requests to
     /// Meep's exact address still reach Meep (N3). Linux refuses the wildcard bind outright, and
     /// that is asserted there. Windows allows it beside Meep's specific bind (observed on Windows

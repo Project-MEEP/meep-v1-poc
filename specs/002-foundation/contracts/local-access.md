@@ -72,7 +72,14 @@ They are set by the outermost layer, which replaces any value an inner route gav
 
 ## Not covered in v1.0 (FOUND-02, FOUND-11)
 
-**Accepted, Windows socket reuse (independent security review of S1, 2026-12-13, L4).** Meep does not set `SO_EXCLUSIVEADDRUSE` on Windows: it needs unsafe code, and every Meep crate forbids it. Observed on Windows 11 Pro build 26300 on 2026-12-13, not proven for other builds: a same-user bind on Meep's exact address and port was refused, with `SO_REUSEADDR` (error 10013) and without it (10048); a bind on `0.0.0.0` with Meep's port was allowed, and every request to Meep's exact address still reached Meep. A program that does take the address is what the page check of SHELL's third PR answers.
+**Windows socket reuse (independent security review of S1, 2026-12-13, L4).** Meep does not set `SO_EXCLUSIVEADDRUSE`. On Windows 7 and later it is not needed to stop a second program taking Meep's address and port:
+- Meep's listener binds one specific address with no socket options. `tokio` 1.54.1 binds through `mio` 1.2.5, which sets `SO_REUSEADDR` on Unix only and deliberately not on Windows (its source cites the page below).
+- Microsoft's tables for Windows Server 2003 and later ("Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE", enhanced socket security), row "first bind: default options, specific address": a second bind on the same specific address and port fails, for the same user and for a different user, with default options (`WSAEADDRINUSE`), with `SO_REUSEADDR` (`WSAEACCES`) and with `SO_EXCLUSIVEADDRUSE` (`WSAEADDRINUSE`). The row for a first bind with `SO_EXCLUSIVEADDRUSE` on a specific address gives the same results, so setting it would change nothing here.
+- A bind on the wildcard address with Meep's port succeeds under both rows. Connections to Meep's exact address still go to the more specific listener, Meep.
+- Observed on Windows 11 Pro build 26300 on 2026-12-13, same user: the second bind on the exact address was refused with `SO_REUSEADDR` (10013) and without it (10048); the wildcard bind was allowed, and every request to Meep's address reached Meep. `tests/binding.rs` asserts the plain second bind fails, on every system.
+- The random address and the exact `Host` check do not provide this protection. The address can be seen in the system's list of ports in use, and the `Host` check runs inside Meep, which a program that took the address would bypass. The protection is the operating system's bind rule.
+- Not tested yet: a bind by a second real account. It is a SHELL pass condition, planned on GitHub's Windows and Linux machines with S2.
+- If `SO_EXCLUSIVEADDRUSE` is ever wanted anyway, it needs a new crate (for example `socket2`) or unsafe code, which every Meep crate forbids. Either is an owner decision, like question Q4.
 
 Other operating-system accounts are blocked at the port by the launch-token exchange above. The same account, and administrator or root access, are out of scope. The documentation says anyone using the owner's operating-system account can see everything.
 
