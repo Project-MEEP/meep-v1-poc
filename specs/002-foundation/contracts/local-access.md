@@ -1,33 +1,52 @@
 # Contract: Local access rules
 
-R5, FR-020, FR-021, FOUND-02, PLAN-25, SEC-05. Meep is reachable only from the owner's own machine, with no sign-in in v1.0.
+R5, FR-020, FR-021, FOUND-02, PLAN-25, SEC-05, D203 (option C, 2026-12-10). Meep is reachable only from the owner's own machine, with no sign-in in v1.0.
 
 ## Binding
 
-- The server listens on the loopback address only: `127.0.0.1`, and `::1` where IPv6 loopback is available. It never binds `0.0.0.0` or any other interface, so another machine on the network cannot connect (FR-020).
-- The port is chosen by the operating system at start (ephemeral) and shown to the owner in the address Meep opens; a fixed port can be added later without changing these rules.
-- Binding to a non-loopback address is a startup error, not a setting.
+Rewritten 2026-12-13 for the fresh address (owner decision D203, SHELL S1; `crates/meep-web/src/address.rs`).
+
+- Every launch listens on a **fresh loopback address**: a random `127.x.y.z`, chosen evenly from 127.0.0.2 to 127.255.255.254 by rejection sampling from the system's random source, never twice in one run. Never `127.0.0.1`, never `127.255.255.255`, never `::1` (IPv6 is dropped by D203), never `0.0.0.0` or any other interface, so another machine on the network cannot connect (FR-020).
+- The port is chosen by the operating system (port 0, ephemeral). After binding, the bound address is read back and its IP must be the one asked for; otherwise the listener is closed and the try counts as failed.
+- Up to five fresh addresses are tried; then the start fails with an error. There is no fallback to `127.0.0.1` or any other address.
+- The address is not printed for the owner: a typed address has no session cookie (T113 as amended by D203).
+- macOS: Meep does not launch, and opens no listener, until option B is tested on a Mac (D203, question Q7). macOS answers only on `127.0.0.1` by default.
+- The system random source is wired with S2 (`meep-web` names no random crate until question Q4 is answered); S1 takes the source as an argument.
 
 ## Accepted requests
 
-A request is accepted only if all of these hold; otherwise it is refused with status 403 and the owner-visible message `request-refused` (FR-021):
+Rewritten 2026-12-13 for the raw `Host` rule, proxy signs and the `Upgrade` and worker refusals (D203, SHELL S1; `crates/meep-web/src/guard.rs`). The checks run as one layer in front of every route and the router's fallback, before routing.
+
+A request is accepted only if all of these hold; otherwise it gets **the one refusal** (below) with the owner-visible message `request-refused` (FR-021):
 
 | Check | Rule |
 |---|---|
-| Host | The `Host` header names the loopback address or `localhost` with the server's own port. This also blocks web pages that point another domain name at the loopback address (DNS rebinding). |
-| Origin and fetch metadata | For any request that reads sensitive data through a script or changes state: if `Origin` is present it equals the server's own origin; if `Sec-Fetch-Site` is present it is `same-origin` or `none`. A missing `Origin` on a state-changing request is refused. |
-| Session token | State-changing requests carry the per-session anti-forgery token (below). |
-| Session cookie | Every request carries the cookie issued by the launch-token exchange; without it the request is refused (FR-052). |
+| Host | Exactly one `Host` header, byte-equal to this launch's `<ip>:<port>`. Refused: `localhost`, `127.0.0.1`, `[::1]`, any other 127 address, the right IP with another port, no port, a trailing dot, a space inside, a missing `Host` (HTTP/1.0 included) and a repeated `Host`. This also blocks web pages that point a domain name at the address (DNS rebinding). |
+| Request target | Origin-form only (a path starting with `/`). Absolute-form (`http://...` in the request line, which is what a client sends to a proxy), authority-form and asterisk-form are refused. |
+| Proxy signs | Any `Via`, `Forwarded` or `X-Forwarded-*` header is refused (SHELL work order N2.1). |
+| Upgrade and workers | Any `Upgrade` header (WebSocket and the rest) and any `Service-Worker` request header are refused (F8). |
+| Origin and fetch metadata | On every route: if `Sec-Fetch-Site` is present it is `same-origin` or `none`; if `Origin` is present it equals exactly `http://<ip>:<port>` of this launch (`null` refused). A state-changing request (any method but GET and HEAD) without `Sec-Fetch-Site` must carry that exact `Origin`. A repeated `Origin` or `Sec-Fetch-Site` is refused. |
+| HTTP/2 | Not served. The server speaks HTTP/1 only (axum's `http2` feature is off; the lock file has no `h2` crate). |
+| Session token | Changes with S2. State-changing requests carry the per-session anti-forgery token (below). |
+| Session cookie | Changes with S2. Every request carries the cookie issued by the launch-token exchange; without it the request is refused (FR-052). |
+
+**The one refusal:** status 403, the English text of `request-refused` (`text/plain; charset=utf-8`), the response headers below and `Connection: close` (the project's own choice, so that an HTTP/1.0 refusal and an HTTP/1.1 one carry the same headers). It is the same bytes for every cause, apart from the `Date` header the HTTP library adds and the version in the status line, which follows the request's. Never a redirect; it never echoes the address, the `Host`, the path or any other request value, and no request value is logged.
+
+Changes with S2 (D203: the exchange becomes POST only and answers with a page that moves on by itself; S1 has no exchange route, so no route is exempt yet).
 
 **One narrow exemption (SEC-05, FR-052, owner decision T153, 2026-11-20):** the exchange route accepts a request that carries no cookie yet, may carry `Origin: null` (a page opened from a file) and may carry `Sec-Fetch-Site: cross-site`, because the launch file is a page opened from disk; for this route only, the cookie check, the `Origin: null` refusal and the `Sec-Fetch-Site: cross-site` refusal do not apply, while the `Host` check still does. It is GET only, changes no data, accepts only a valid, unused, unexpired token, and redirects to a clean URL. No other route has this exemption.
 
 ## Session token
+
+Changes with S2 (D203: the cookie is limited to the random path part, and the cookie and the form token are each compared with Meep's own secret).
 
 - At start Meep creates a random 256-bit session secret kept only in memory.
 - The cookie (`HttpOnly`, `SameSite=Strict`, no `Domain`) and the anti-forgery token are issued only through the launch-token exchange below, never to an ordinary page load. The token is embedded in each form or sent in a request header; a state-changing request must present both and they must match (double submit).
 - The token is not a sign-in and does not identify the owner. It only stops other web pages from making Meep act (FR-021).
 
 ## Launch token (FR-052, FOUND-11)
+
+Changes with S2 (D203: the token travels in a form, the file is never under `store_dir`, and a wrong owner or mode stops the launch).
 
 - Each launch creates a cryptographically random token, **one-time**, that **expires 60 seconds after launch**. It is never passed on a command line and never left in a URL.
 - Meep writes a launch file readable only by the current operating-system user that redirects into Meep. Windows: under `%LOCALAPPDATA%\Meep`, which inherits the per-user permissions. Linux and macOS: a file with mode 0600 in a directory with mode 0700. Never a shared temporary folder.
@@ -38,17 +57,40 @@ A request is accepted only if all of these hold; otherwise it is refused with st
 
 ## Responses
 
-All responses, in particular every response that contains record data (FR-057), send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and the content security policy `default-src 'self'` with no inline script and no inline style needing `unsafe-inline`, so other sites cannot embed or load Meep content. The server sends **no CORS headers** at all (SEC-05). Templates escape output by default; `|safe` is forbidden by CI.
+Rewritten 2026-12-13 (D203 clause table, SHELL S1; `crates/meep-web/src/headers.rs`). Every response, refusals and the router's own errors included, and in particular every response that contains record data (FR-057), sends exactly:
+
+| Header | Value |
+|---|---|
+| `Cache-Control` | `no-store` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Content-Security-Policy` | `default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'` |
+| `Referrer-Policy` | `same-origin` |
+
+They are set by the outermost layer, which replaces any value an inner route gave, so no route can omit or weaken them. No inline script and no inline style needing `unsafe-inline`. The server sends **no CORS headers** at all: there is no CORS layer, and the outer layer removes any `Access-Control-*` header (SEC-05). Templates escape output by default; `|safe` is forbidden by CI.
+
+**Known exception (independent security review of S1, 2026-12-13, accepted):** the HTTP library's own answers to a request it cannot parse (for example a status 400 for a malformed request line; an HTTP/2 preface gets no answer, the connection is reset) are written before any route or layer runs and carry none of these headers; they carry no body and no record data.
 
 ## Not covered in v1.0 (FOUND-02, FOUND-11)
+
+**Windows socket reuse (independent security review of S1, 2026-12-13, L4).** Meep does not set `SO_EXCLUSIVEADDRUSE`. On Windows 7 and later it is not needed to stop a second program taking Meep's address and port:
+- Meep's listener binds one specific address with no socket options. `tokio` 1.54.1 binds through `mio` 1.2.5, which sets `SO_REUSEADDR` on Unix only and deliberately not on Windows (its source cites the page below).
+- Microsoft's tables for Windows Server 2003 and later ("Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE", enhanced socket security), row "first bind: default options, specific address": a second bind on the same specific address and port fails, for the same user and for a different user, with default options (`WSAEADDRINUSE`), with `SO_REUSEADDR` (`WSAEACCES`) and with `SO_EXCLUSIVEADDRUSE` (`WSAEADDRINUSE`). The row for a first bind with `SO_EXCLUSIVEADDRUSE` on a specific address gives the same results, so setting it would change nothing here.
+- A bind on the wildcard address with Meep's port succeeds under both rows. That connections to Meep's exact address then still go to Meep, the more specific listener, is **observed on Windows 11 Pro build 26300, not documented** on that page.
+- Observed on Windows 11 Pro build 26300 on 2026-12-13, same user: the second bind on the exact address was refused with `SO_REUSEADDR` (10013) and without it (10048); the wildcard bind was allowed, and every request to Meep's address reached Meep. `tests/binding.rs` asserts the plain second bind fails, on every system.
+- The random address and the exact `Host` check do not provide this protection. The address can be seen in the system's list of ports in use, and the `Host` check runs inside Meep, which a program that took the address would bypass. The protection is the operating system's bind rule.
+- Not tested yet: a bind by a second real account. It is a SHELL pass condition, planned on GitHub's Windows and Linux machines with S2.
+- **Known deviation:** the same page says "All server applications must set SO_EXCLUSIVEADDRUSE". Meep relies on the operating system's default instead. Reason: setting the option needs unsafe code, which every Meep crate forbids (`forbid(unsafe_code)`), or a new crate such as `socket2`, which `meep-web` does not name. By the tables above, the default already refuses a second bind on Meep's specific address and port. Following the guidance would mean adding `socket2` or allowing unsafe code, and either is an owner question like Q4. Until the owner decides, the deviation stands.
 
 Other operating-system accounts are blocked at the port by the launch-token exchange above. The same account, and administrator or root access, are out of scope. The documentation says anyone using the owner's operating-system account can see everything.
 
 ## Tests (FR-020, FR-021, SC-006)
 
-Also (FR-052): a reused token, an expired token and a missing or wrong token are refused; the exemption applies to no other route; the token is absent from logs and from the final URL.
+Rewritten 2026-12-13 for SHELL S1 (D203). The launch, token and cookie tests change with S2.
 
-- A connection attempt to the machine's network address is refused.
-- A request with a wrong `Host`, a foreign `Origin`, `Sec-Fetch-Site: cross-site`, or no token on a state-changing request gets 403.
-- A normal same-origin request with the token succeeds with no sign-in.
-- These are Rust integration tests against the router itself using tower `oneshot` with forged `Host`, `Origin` and `Sec-Fetch-Site` headers; no browser is needed (SEC-05). Browser-level tests stay with spec 010.
+Also (FR-052, changes with S2): a reused token, an expired token and a missing or wrong token are refused; the exemption applies to no other route; the token is absent from logs and from the final URL.
+
+- Binding (`crates/meep-web/tests/binding.rs`, `src/address.rs`): Meep listens on the picked `127.x.y.z` only, on an ephemeral port; `127.0.0.1` on Meep's port and the machine's network address do not reach Meep; two launches never share an address; a read-back mismatch is a failed try; after five failed tries the start fails with nothing bound and `127.0.0.1` never tried; another program listening on all addresses does not take Meep's requests; macOS returns the unsupported error. The address picker's range, no-repeat rule, rejection sampling and spread are unit tests with a fixed source.
+- Requests (`crates/meep-web/tests/request_checks.rs`): every refusal case in the table above gets 403 and is byte-identical to one reference refusal; the accepted cases (a GET with the exact `Host` only, a GET with `Sec-Fetch-Site: none`, a POST with `Sec-Fetch-Site: same-origin` and the exact `Origin`, a POST with the exact `Origin` only) succeed with no sign-in; an HTTP/2 preface is not answered as HTTP/2. The token parts change with S2.
+- Responses (`crates/meep-web/tests/response_headers.rs`): the four headers exactly, on an accepted response, a refusal and the router's own 404; no `Access-Control-*` header; an inner route cannot weaken them; the refusal has no `Location` and does not show the address, port or path.
+- These are Rust integration tests that send raw HTTP/1.x over a real socket to a server bound with `bind_fresh` and dummy routes. Raw requests are needed because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface cannot be sent through tower `oneshot`, and S1 adds no dependency; no browser is needed (SEC-05). Browser-level tests stay with spec 010.
+- No egress (`crates/meep-web/tests/no_egress.rs`): no crate in the `deny.toml` ban list is in `Cargo.lock` (FR-027). The check that Meep makes no outbound connection when started comes with S2, when `main` starts the server.
