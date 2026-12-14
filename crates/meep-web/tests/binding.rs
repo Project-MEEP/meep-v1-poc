@@ -93,7 +93,13 @@ mod listening {
     #[tokio::test]
     async fn the_machines_network_address_cannot_reach_meep() {
         let Some(network) = non_loopback_address() else {
-            println!("skipped: this machine has no non-loopback IPv4 address");
+            // CI machines always have one, so a skip there would hide the test (security review
+            // of S1, 2026-12-13, L5). Locally the skip is printed.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI machine has no non-loopback IPv4 address: the test would not run"
+            );
+            println!("SKIPPED: this machine has no non-loopback IPv4 address");
             return;
         };
         let meep = launch(&mut HashSet::new()).await;
@@ -111,13 +117,14 @@ mod listening {
         assert_eq!(used.len(), 2);
     }
 
-    /// Another program listening on all addresses, before Meep starts and after, on Meep's port:
-    /// requests to Meep's exact address still reach Meep (N3). Whether the system lets the other
-    /// program bind Meep's port at all differs by platform (Windows allows a wildcard bind beside
-    /// a specific one; Linux refuses it), so that is printed, not asserted.
+    /// Another program listening on all addresses on Meep's port, after Meep started: requests to
+    /// Meep's exact address still reach Meep (N3). Linux refuses the wildcard bind outright, and
+    /// that is asserted there. Windows allows it beside Meep's specific bind (observed on Windows
+    /// 11 Pro build 26300, 2026-12-13), so there it is printed and the requests are what is
+    /// asserted. A wildcard listener started before Meep does not apply: Meep binds port 0, and
+    /// the system picks a port no listener holds.
     #[tokio::test]
     async fn a_wildcard_listener_does_not_take_requests_for_meeps_address() {
-        let before = TcpListener::bind("0.0.0.0:0").expect("a wildcard listener");
         let mut used = HashSet::new();
         let meep = launch(&mut used).await;
         let after = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, meep.port()));
@@ -125,12 +132,15 @@ mod listening {
             "wildcard bind on Meep's port after Meep: {}",
             if after.is_ok() { "allowed" } else { "refused" }
         );
+        #[cfg(target_os = "linux")]
+        assert!(
+            after.is_err(),
+            "Linux must refuse a wildcard bind on Meep's port"
+        );
         for _ in 0..3 {
             let reply = send(meep, request("GET", meep, &[])).await;
             assert_eq!(reply.body_text(), DUMMY_BODY);
         }
-        // The earlier wildcard listener's own port did not move Meep off its address.
-        assert!(before.local_addr().unwrap().port() != 0);
         let raw = exchange_raw(SocketAddr::V4(meep), request("GET", meep, &[]).into_bytes())
             .await
             .unwrap();

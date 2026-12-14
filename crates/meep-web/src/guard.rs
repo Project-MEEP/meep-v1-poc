@@ -59,6 +59,12 @@ impl Launch {
     /// F8: `Sec-Fetch-Site`, when present, is `same-origin` or `none`; `Origin`, when present, is
     /// exactly this launch's origin (`null` refused). A state-changing request (any method but
     /// GET and HEAD) without `Sec-Fetch-Site` must carry the exact `Origin`.
+    ///
+    /// What this does not prove (independent security review of S1, 2026-12-13, L1): a GET or
+    /// HEAD with neither header passes, and a state-changing request with `Sec-Fetch-Site: none`
+    /// and no `Origin` passes. A browser sends `none` only for a request the user started, but a
+    /// local program can send any header. So `none` is never proof of a user-made change: S2's
+    /// form token (FR-052) is what a state-changing request must also carry.
     fn fetch_metadata_allows(&self, method: &Method, headers: &HeaderMap) -> bool {
         let site = match optional_value(headers, "sec-fetch-site") {
             Ok(site) => site,

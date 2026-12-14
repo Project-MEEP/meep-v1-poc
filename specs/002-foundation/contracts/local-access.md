@@ -68,9 +68,11 @@ Rewritten 2026-12-13 (D203 clause table, SHELL S1; `crates/meep-web/src/headers.
 
 They are set by the outermost layer, which replaces any value an inner route gave, so no route can omit or weaken them. No inline script and no inline style needing `unsafe-inline`. The server sends **no CORS headers** at all: there is no CORS layer, and the outer layer removes any `Access-Control-*` header (SEC-05). Templates escape output by default; `|safe` is forbidden by CI.
 
-The HTTP library's own answers to a request it cannot parse (for example a status 400 for a malformed request line; an HTTP/2 preface gets no answer, the connection is reset) are written before any route or layer runs and carry none of these headers; they carry no body and no record data.
+**Known exception (independent security review of S1, 2026-12-13, accepted):** the HTTP library's own answers to a request it cannot parse (for example a status 400 for a malformed request line; an HTTP/2 preface gets no answer, the connection is reset) are written before any route or layer runs and carry none of these headers; they carry no body and no record data.
 
 ## Not covered in v1.0 (FOUND-02, FOUND-11)
+
+**Accepted, Windows socket reuse (independent security review of S1, 2026-12-13, L4).** Meep does not set `SO_EXCLUSIVEADDRUSE` on Windows: it needs unsafe code, and every Meep crate forbids it. Observed on Windows 11 Pro build 26300 on 2026-12-13, not proven for other builds: a same-user bind on Meep's exact address and port was refused, with `SO_REUSEADDR` (error 10013) and without it (10048); a bind on `0.0.0.0` with Meep's port was allowed, and every request to Meep's exact address still reached Meep. A program that does take the address is what the page check of SHELL's third PR answers.
 
 Other operating-system accounts are blocked at the port by the launch-token exchange above. The same account, and administrator or root access, are out of scope. The documentation says anyone using the owner's operating-system account can see everything.
 
