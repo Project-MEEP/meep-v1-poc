@@ -38,7 +38,7 @@ meep-backup = { path = "../meep-backup", version = "0.0.0", optional = true }
 # SQLCipher: vendored OpenSSL on Windows; bundled elsewhere, which uses the system OpenSSL on Linux
 # and Apple CommonCrypto on macOS (T038, PLAN-14; checked by tests/cipher_build.rs).
 [target.'cfg(windows)'.dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(not(windows))'.dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
