@@ -75,7 +75,12 @@ fn the_first_stores_a_process_opens_at_once_do_not_fail() {
                         .output()
                         .unwrap();
                     if !out.status.success() {
-                        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                        let text = format!(
+                            "{}\nstdout: {}\nstderr: {}",
+                            out.status,
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr)
+                        );
                         failed.lock().unwrap().push((lane, text));
                     }
                 }
