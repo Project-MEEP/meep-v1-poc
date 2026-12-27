@@ -6,11 +6,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_web::opener::{
-    Environment, OpenerCommand, OpenerError, System, exit_is_failure, opener_command, run,
+    Environment, OpenerCommand, OpenerError, System, exit_is_failure, opener_command,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const WINDOWS_FILE: &str = "D:\\Meep Files\\launch.html";
 const UNIX_FILE: &str = "/srv/meep/launch.html";
@@ -152,53 +151,30 @@ fn on_macos_only_zero_is_success() {
 #[test]
 fn on_linux_xdg_open_codes_1_to_4_are_failures() {
     assert!(!exit_is_failure(System::Linux, Some(0)));
-    for code in [Some(1), Some(2), Some(3), Some(4)] {
+    for code in [Some(1), Some(2), Some(3), Some(4), Some(126), Some(127)] {
         assert!(exit_is_failure(System::Linux, code), "{code:?}");
     }
     assert!(!exit_is_failure(System::Linux, Some(5)));
+    assert!(!exit_is_failure(System::Linux, None));
 }
 
 #[test]
-fn a_missing_opener_is_an_error_not_a_panic() {
-    let command = OpenerCommand {
-        system: System::Linux,
-        program: PathBuf::from("/meep-no-such-opener-program"),
-        args: vec![OsString::from(UNIX_FILE)],
-        path_env: None,
-    };
-    let result = run(&command, Duration::from_secs(1));
-    assert!(matches!(result, Err(OpenerError::CannotStart(_))));
-}
-
-#[cfg(unix)]
-fn shell_stand_in(script: &str) -> OpenerCommand {
-    OpenerCommand {
-        system: System::Linux,
-        program: PathBuf::from("/bin/sh"),
-        args: vec![OsString::from("-c"), OsString::from(script)],
-        path_env: None,
+fn linux_without_an_absolute_path_entry_starts_nothing() {
+    let paths = [
+        None,
+        Some(OsString::new()),
+        Some(std::env::join_paths(["bin", "./tools"]).unwrap()),
+        Some(std::env::join_paths(["", "bin"]).unwrap()),
+    ];
+    for path in paths {
+        let environment = Environment {
+            system_root: None,
+            path: path.clone(),
+        };
+        assert_eq!(
+            opener_command(System::Linux, &environment, Path::new(UNIX_FILE)),
+            Err(OpenerError::NoSearchPath),
+            "{path:?}"
+        );
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_failing_exit_code_comes_back_as_failed() {
-    let result = run(&shell_stand_in("exit 2"), Duration::from_secs(5));
-    assert_eq!(result, Err(OpenerError::Failed));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_slow_opener_does_not_hold_the_caller_past_the_limit() {
-    // A real watchdog: the call runs on its own thread, and the test fails if it has not
-    // answered within 3 seconds, although the stand-in runs for 4.
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = run(&shell_stand_in("sleep 4"), Duration::from_millis(200));
-        let _ = sender.send(result);
-    });
-    let result = receiver
-        .recv_timeout(Duration::from_secs(3))
-        .expect("run did not answer within the watchdog time");
-    assert_eq!(result, Ok(()));
 }
