@@ -334,26 +334,57 @@ fn an_empty_folder_removal_is_flushed() {
     );
 }
 
-// F1, FR-052, FOUND-11, N8: the private folder check. Mode bits and links are Unix; the
-// break rows PF1 to PF4 are caught only there.
+// F1, FR-052, FOUND-11, N8: the private folder check. On Windows and macOS permissions are not judged and
+// the answer is `NotJudged` after the other checks, so a good folder is never called private there.
+
+/// A `..` is refused before anything is looked at or created, on every system.
+#[test]
+fn a_parent_dir_in_the_path_is_refused_and_creates_nothing() {
+    use meep_durable::{PrivateFolderError, private_folder};
+    let dir = tempfile::tempdir().unwrap();
+    let sneaky = dir.path().join("a").join("..").join("private");
+    fs::create_dir(dir.path().join("a")).unwrap();
+    let err = private_folder(&sneaky).unwrap_err();
+    assert!(matches!(err, PrivateFolderError::ParentDir), "{err:?}");
+    assert!(!dir.path().join("private").exists());
+}
+
 #[cfg(unix)]
 mod private_folder_check {
-    use meep_durable::{PrivateFolderError, private_folder};
+    use meep_durable::{ModeOwnerAncestorsJudged, PrivateFolderError, private_folder};
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
 
-    fn mode_of(path: &std::path::Path) -> u32 {
+    fn mode_of(path: &Path) -> u32 {
         fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn make_dir(path: &Path, mode: u32) {
+        fs::create_dir(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A good folder: judged on Linux; on macOS the answer is `NotJudged` (an inherited ACL is not seen).
+    fn accepted(result: Result<ModeOwnerAncestorsJudged, PrivateFolderError>) {
+        if cfg!(target_os = "macos") {
+            assert!(
+                matches!(result, Err(PrivateFolderError::NotJudged)),
+                "{result:?}"
+            );
+        } else {
+            let _judged = result.unwrap();
+        }
     }
 
     #[test]
     fn a_new_private_folder_is_0700() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("private");
-        private_folder(&folder).unwrap();
+        accepted(private_folder(&folder));
         assert_eq!(mode_of(&folder), 0o700);
         // Accepted again, and the probe file is gone.
-        private_folder(&folder).unwrap();
+        accepted(private_folder(&folder));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
 
@@ -361,8 +392,7 @@ mod private_folder_check {
     fn a_wider_mode_is_refused_and_left_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("wide");
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        make_dir(&folder, 0o755);
         let err = private_folder(&folder).unwrap_err();
         assert!(matches!(err, PrivateFolderError::TooWide(0o755)), "{err:?}");
         assert_eq!(mode_of(&folder), 0o755);
@@ -372,8 +402,7 @@ mod private_folder_check {
     fn a_link_in_the_folders_place_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
-        fs::create_dir(&real).unwrap();
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        make_dir(&real, 0o700);
         let link = dir.path().join("link");
         symlink(&real, &link).unwrap();
         let err = private_folder(&link).unwrap_err();
@@ -393,43 +422,96 @@ mod private_folder_check {
     fn a_trailing_slash_does_not_hide_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
-        fs::create_dir(&real).unwrap();
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        make_dir(&real, 0o700);
         let link = dir.path().join("link");
         symlink(&real, &link).unwrap();
-        let with_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+        let with_slash = PathBuf::from(format!("{}/", link.display()));
         let err = private_folder(&with_slash).unwrap_err();
         assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
     }
 
-    fn folder_in_parent_with_mode(mode: u32) -> Result<(), PrivateFolderError> {
+    /// The folder it lives in: others can write to it, so it is refused, and no folder is made.
+    #[test]
+    fn a_parent_others_can_write_to_is_refused_and_leaves_no_folder() {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("parent");
-        fs::create_dir(&parent).unwrap();
-        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
-        private_folder(&parent.join("private"))
+        make_dir(&parent, 0o777);
+        let err = private_folder(&parent.join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+        assert!(!parent.join("private").exists());
     }
 
+    /// A shared temporary folder (sticky, others may write) as the parent: others could block the name.
     #[test]
-    fn a_parent_others_can_write_to_is_refused() {
-        let err = folder_in_parent_with_mode(0o777).unwrap_err();
-        assert!(matches!(err, PrivateFolderError::UnsafeParent), "{err:?}");
-    }
-
-    #[test]
-    fn a_parent_with_the_sticky_bit_is_taken() {
-        folder_in_parent_with_mode(0o1777).unwrap();
+    fn a_sticky_parent_others_can_write_to_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        make_dir(&parent, 0o1777);
+        let err = private_folder(&parent.join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+        assert!(!parent.join("private").exists());
     }
 
     #[test]
     fn a_parent_only_its_owner_can_write_to_is_taken() {
-        folder_in_parent_with_mode(0o755).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        make_dir(&parent, 0o755);
+        accepted(private_folder(&parent.join("private")));
+    }
+
+    /// Higher up: a folder others can write to, without the sticky bit, lets them swap the one below it.
+    #[test]
+    fn a_higher_ancestor_others_can_write_to_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let high = dir.path().join("high");
+        let mid = high.join("mid");
+        make_dir(&high, 0o777);
+        make_dir(&mid, 0o700);
+        let err = private_folder(&mid.join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+        assert!(!mid.join("private").exists());
+    }
+
+    /// Higher up, a sticky shared folder (as /tmp is) is fine: others cannot rename what is not theirs.
+    #[test]
+    fn a_higher_sticky_ancestor_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let high = dir.path().join("high");
+        let mid = high.join("mid");
+        make_dir(&high, 0o1777);
+        make_dir(&mid, 0o700);
+        accepted(private_folder(&mid.join("private")));
+    }
+
+    /// A link on the way, owned by this user, is followed and its target judged too.
+    #[test]
+    fn a_link_on_the_way_to_an_unsafe_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let high = dir.path().join("high");
+        make_dir(&high, 0o777);
+        make_dir(&high.join("mid"), 0o700);
+        let link = dir.path().join("link");
+        symlink(&high, &link).unwrap();
+        let err = private_folder(&link.join("mid").join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+    }
+
+    /// The same link to a safe target is taken: a link as such is not the fault.
+    #[test]
+    fn a_link_on_the_way_to_a_safe_folder_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let safe = dir.path().join("safe");
+        make_dir(&safe, 0o700);
+        let link = dir.path().join("link");
+        symlink(&safe, &link).unwrap();
+        accepted(private_folder(&link.join("private")));
     }
 }
 
 // Where permissions are not judged (Windows today) the function fails closed after the link and
 // folder checks. The break row for this is caught only on Windows.
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod private_folder_check_not_judged {
     use meep_durable::{PrivateFolderError, private_folder};
     use std::fs;
@@ -452,24 +534,28 @@ mod private_folder_check_not_judged {
         assert!(matches!(err, PrivateFolderError::NotAFolder), "{err:?}");
     }
 
-    /// A junction needs no rights (`mklink /J`); if it cannot be made here the test does nothing.
+    /// A junction needs no rights (`mklink /J`). If it cannot be made here the test fails and says so:
+    /// a silent pass would hide that the case did not run.
     #[test]
     fn a_junction_in_the_folders_place_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
         fs::create_dir(&real).unwrap();
         let link = dir.path().join("link");
-        let made = std::process::Command::new("cmd")
+        let output = std::process::Command::new("cmd")
             .arg("/C")
             .arg("mklink")
             .arg("/J")
             .arg(&link)
             .arg(&real)
             .output()
-            .is_ok_and(|o| o.status.success());
-        if !made {
-            return;
-        }
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mklink /J failed, so this case did not run: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         let err = private_folder(&link).unwrap_err();
         assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
     }
