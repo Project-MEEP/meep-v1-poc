@@ -6,6 +6,7 @@
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use std::fmt;
+use std::sync::{Arc, LazyLock};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -116,8 +117,40 @@ pub trait KeyStore {
 /// would orphan every existing entry.
 pub const KEYCHAIN_SERVICE: &str = "meep";
 
-/// The operating system's keychain, through `keyring` 4.2.0 (T048; FR-005, PLAN-15, FOUND-12):
-/// the Windows Credential Manager, the macOS login keychain, or the Secret Service on Linux.
+/// Whether this platform's keychain opened. The first call opens it and makes it `keyring-core`'s
+/// store; the answer then stays the same until Meep restarts.
+pub fn keychain_opened() -> bool {
+    static OPENED: LazyLock<bool> = LazyLock::new(|| match platform_store() {
+        Ok(store) => {
+            keyring_core::set_default_store(store);
+            true
+        }
+        Err(_) => false,
+    });
+    *OPENED
+}
+
+/// The Windows Credential Manager.
+#[cfg(windows)]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    Ok(windows_native_keyring_store::Store::new()?)
+}
+
+/// The macOS login keychain.
+#[cfg(target_os = "macos")]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    Ok(apple_native_keyring_store::keychain::Store::new()?)
+}
+
+/// The Secret Service of the person's session, over D-Bus.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    Ok(zbus_secret_service_keyring_store::Store::new()?)
+}
+
+/// The operating system's keychain, through `keyring-core` and one store crate per platform (T048;
+/// FR-005, PLAN-15, FOUND-12): the Windows Credential Manager, the macOS login keychain, or the
+/// Secret Service on Linux.
 /// On Windows the entry is written with `Local` persistence, so it never roams to the owner's
 /// logon sessions on other computers (owner decision D21-A).
 ///
@@ -145,8 +178,7 @@ impl OsKeyStore {
 
     /// The entry named `user` under this service.
     fn named(&self, user: &str) -> Result<keyring_core::Entry, Error> {
-        // `keyring`'s `v1` feature picks and registers the platform store on first use.
-        if keyring::Entry::store_status().is_err() {
+        if !keychain_opened() {
             return Err(keychain_failed());
         }
         #[cfg(windows)]
@@ -231,13 +263,13 @@ impl KeyStore for OsKeyStore {
     ///   back from the target name. The spec is empty and the service is matched here.
     /// - macOS, apple-native-keyring-store 1.0.2 (`keychain.rs` line 254): `service` and `user` match
     ///   the item's service and account.
-    /// - Linux, zbus-secret-service-keyring-store 1.0.1 (`store.rs` line 112): the spec is the Secret
+    /// - Linux, zbus-secret-service-keyring-store 2.0.0 (`store.rs` line 123): the spec is the Secret
     ///   Service attributes, `service` among them; locked items are unlocked first, which may prompt.
     ///
     /// Only entries whose service is this one and whose user is a store id are listed: never the
     /// computer id's entry (`meep-computer-id`), nothing of another service.
     fn store_ids(&self) -> StoreIds {
-        if keyring::Entry::store_status().is_err() {
+        if !keychain_opened() {
             return StoreIds::CannotTell;
         }
         #[cfg(windows)]

@@ -13,8 +13,7 @@ workspace = true
 meep-core = { path = "../meep-core", version = "0.0.0" }
 # Folder flushes, one owner for both crates (WDP-7c Revision 3, N1).
 meep-durable = { path = "../meep-durable", version = "0.0.0" }
-keyring = "4.2.0"
-# Windows keychain entries are written with `Local` persistence (owner D21-A, PLAN-15, T048).
+# The keychain API; the platform store crates are below, one per platform (PLAN-15, T048).
 keyring-core = "1.1.0"
 # `zeroize`: the cipher wipes its copy of a slot's wrapping key when dropped (T149, FOUND-12).
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
@@ -38,16 +37,32 @@ meep-backup = { path = "../meep-backup", version = "0.0.0", optional = true }
 # SQLCipher: vendored OpenSSL on Windows; bundled elsewhere, which uses the system OpenSSL on Linux
 # and Apple CommonCrypto on macOS (T038, PLAN-14; checked by tests/cipher_build.rs).
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1.1.0"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(not(windows))'.dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+
+# The keychain of macOS and of Linux. The `keyring` crate, which picks one of these stores, is not
+# used: its Linux store holds zbus at version 5, and RUSTSEC-2026-0724 is fixed in 6.9.0 (PLAN-15).
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
 # Test-only flush records, to show the first run and the rewrap flush their folder (FOUND-07).
 meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe"] }
 # The saved-envelope property test (T055), as in meep-core.
 proptest = "1.12.0"
+
+# The password store of the Linux keychain tests (tests/fake_secret_service): a Secret Service on a
+# message bus of its own, since a Linux CI runner has none.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "service"] }
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
 
 [features]
 # Test-only features: never default, never in a release build or artifact (FOUND-07).
