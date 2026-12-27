@@ -388,4 +388,89 @@ mod private_folder_check {
         let err = private_folder(&file).unwrap_err();
         assert!(matches!(err, PrivateFolderError::NotAFolder), "{err:?}");
     }
+
+    #[test]
+    fn a_trailing_slash_does_not_hide_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("link");
+        symlink(&real, &link).unwrap();
+        let with_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+        let err = private_folder(&with_slash).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
+    }
+
+    fn folder_in_parent_with_mode(mode: u32) -> Result<(), PrivateFolderError> {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
+        private_folder(&parent.join("private"))
+    }
+
+    #[test]
+    fn a_parent_others_can_write_to_is_refused() {
+        let err = folder_in_parent_with_mode(0o777).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeParent), "{err:?}");
+    }
+
+    #[test]
+    fn a_parent_with_the_sticky_bit_is_taken() {
+        folder_in_parent_with_mode(0o1777).unwrap();
+    }
+
+    #[test]
+    fn a_parent_only_its_owner_can_write_to_is_taken() {
+        folder_in_parent_with_mode(0o755).unwrap();
+    }
+}
+
+// Where permissions are not judged (Windows today) the function fails closed after the link and
+// folder checks. The break row for this is caught only on Windows.
+#[cfg(not(unix))]
+mod private_folder_check_not_judged {
+    use meep_durable::{PrivateFolderError, private_folder};
+    use std::fs;
+
+    #[test]
+    fn a_new_folder_is_made_but_not_called_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("private");
+        let err = private_folder(&folder).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::NotJudged), "{err:?}");
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_file_in_the_folders_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"synthetic").unwrap();
+        let err = private_folder(&file).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::NotAFolder), "{err:?}");
+    }
+
+    /// A junction needs no rights (`mklink /J`); if it cannot be made here the test does nothing.
+    #[test]
+    fn a_junction_in_the_folders_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !made {
+            return;
+        }
+        let err = private_folder(&link).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
+    }
 }
