@@ -44,14 +44,38 @@ fn code_of(path: &Path) -> String {
 }
 
 /// The only lines of `random.rs` (outside its tests) that may name `rand`, `SysRng`, `SysError` or
-/// `TryRng`, as exact trimmed lines. The propagating call is one of them: a version that drops the
-/// error, or falls back to another generator, is a different line and fails the test.
+/// `TryRng`, as exact trimmed lines, and the bodies that must stay as they are (`PINNED`). This
+/// checks spellings, not what runs: a call that reaches `rand` through a macro, a re-export or a
+/// crate-level rename in `Cargo.toml` is not seen; the break list and the independent security
+/// review cover what a text check cannot.
 const ALLOWED_LINES: [&str; 4] = [
     "pub struct RandomError(SysError);",
     "use rand::TryRng;",
     "use rand::rngs::{SysError, SysRng};",
     "SysRng.try_fill_bytes(dst).map_err(RandomError)",
 ];
+
+/// Bodies, whitespace collapsed, that must appear as written: the system source's whole impl, the
+/// public secret's draw, and the two draws of the address.
+const PINNED: [(&str, &str); 4] = [
+    (
+        "random.rs",
+        "impl Source for System { fn fill(&mut self, dst: &mut [u8]) -> Result<(), RandomError> { SysRng.try_fill_bytes(dst).map_err(RandomError) } }",
+    ),
+    (
+        "random.rs",
+        "pub fn generate() -> Result<Self, RandomError> { Self::generate_from(&mut System) }",
+    ),
+    (
+        "random.rs",
+        "let mut bytes = [0_u8; SECRET_BYTES]; source.fill(&mut bytes)?; Ok(Self(bytes))",
+    ),
+    ("address.rs", "bind_fresh_from(&mut System, used).await"),
+];
+
+fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 const RAND_TOKENS: [&str; 4] = ["rand", "SysRng", "SysError", "TryRng"];
 
@@ -68,6 +92,12 @@ fn production_uses_the_system_source() {
     assert!(files.len() > 3, "the sources were found");
     for file in files {
         let code = code_of(&file);
+        assert!(!code.contains("rand as"), "{} renames rand", file.display());
+        for (name, body) in PINNED {
+            if file.file_name().is_some_and(|f| f == name) {
+                assert!(collapsed(&code).contains(body), "{name} lost: {body}");
+            }
+        }
         if file.file_name().is_some_and(|name| name == "random.rs") {
             let production = code.split("#[cfg(test)]").next().unwrap();
             for line in production.lines().map(str::trim) {
