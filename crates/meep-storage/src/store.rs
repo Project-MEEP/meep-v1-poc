@@ -14,6 +14,7 @@ use meep_core::ids::{AccountId, StoreId};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -658,8 +659,19 @@ fn initialize(
     Ok(conn)
 }
 
+/// Finish the engine's one-time set-up before any connection is opened (#162). In SQLCipher 4.20 and
+/// 4.21 `sqlite3_initialize` marks itself done and lets go of its mutex before it runs SQLCipher's own
+/// set-up, so a second thread that opens a store in between reaches the key step while that set-up is
+/// unfinished and gets SQLITE_ERROR. Opening and closing one in-memory connection under a `Once` makes
+/// every first open wait for the whole set-up. Every connection of this crate is opened by `connect`.
+pub fn set_up_once() {
+    static SET_UP: Once = Once::new();
+    SET_UP.call_once(|| drop(Connection::open_in_memory()));
+}
+
 /// Open a connection to the store file: the sequence's first step.
 fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
+    set_up_once();
     create_step(OpenStep::Connect, || {
         Connection::open_with_flags(path, flags)
     })

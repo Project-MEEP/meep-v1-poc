@@ -52,6 +52,7 @@ pub fn keyed(dir: &std::path::Path, data_key: &[u8; 32]) -> rusqlite::Connection
     hkdf::Hkdf::<sha2::Sha256>::new(None, data_key)
         .expand(meep_storage::keys::DB_KEY_LABEL, &mut db_key)
         .expect("derive the database key");
+    meep_storage::store::set_up_once();
     let conn = rusqlite::Connection::open(dir.join(STORE_FILE)).expect("open the store file");
     let hex = data_encoding::HEXLOWER.encode(&db_key);
     conn.execute_batch(&format!(
@@ -96,7 +97,7 @@ static LAUNCH_OR_START: Mutex<()> = Mutex::new(());
 /// being launched holds a copy of every open file until its exec closes them, the store's lock included,
 /// so a store just closed here can look open ("already open") to the next start. `lock.rs` waits for the
 /// same effect.
-fn alone<T>(f: impl FnOnce() -> T) -> T {
+pub fn alone<T>(f: impl FnOnce() -> T) -> T {
     // A test that failed while it held this has nothing half-done in it.
     let _held = LAUNCH_OR_START
         .lock()
@@ -104,9 +105,30 @@ fn alone<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Launch `command`. It has its own program, and no copy of this one's files, when this returns.
+/// Launch `command`. It has its own program, and no copy of this one's files, when this returns:
+/// `crash_child` writes `running` before anything else, and the mutex is held until that line has
+/// been read (#223). On Linux the child can hold copies of our open files, the store's lock among
+/// them, for about 1 ms after `spawn` returns. Children still run in parallel: only the start is
+/// serialized. The child's stdin and stdout are piped; the line is read byte by byte, so whatever the
+/// child writes after it is still there for the caller to read.
 pub fn launch(command: &mut Command) -> Child {
-    alone(|| command.spawn()).expect("start the child process")
+    use std::io::Read;
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    alone(|| {
+        let mut child = command.spawn().expect("start the child process");
+        let out = child.stdout.as_mut().expect("the child's stdout");
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while line.last() != Some(&b'\n') {
+            let read = out.read(&mut byte).expect("read the child's stdout");
+            assert_eq!(read, 1, "the child ended before it wrote `running`");
+            line.push(byte[0]);
+        }
+        assert_eq!(line, b"running\n", "the first line of the child");
+        child
+    })
 }
 
 /// Launch `command`, wait for it to end, and return its exit code.
