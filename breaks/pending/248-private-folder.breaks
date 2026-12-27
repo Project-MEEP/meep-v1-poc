@@ -1,0 +1,6 @@
+# Slice 1, private folder check. PF1 to PF4 are caught only on Linux and macOS (mode bits, links and user IDs do not exist on Windows).
+# ID | cargo test selector | test | file | perl substitution
+PF1 | -p meep-durable --test durable | a_new_private_folder_is_0700 | crates/meep-durable/src/lib.rs | s/builder\.mode\(0o700\)/builder.mode(0o755)/
+PF2 | -p meep-durable --test durable | a_wider_mode_is_refused_and_left_as_it_was | crates/meep-durable/src/lib.rs | s/mode & 0o077 == 0/true/
+PF3 | -p meep-durable --test durable | a_link_in_the_folders_place_is_refused | crates/meep-durable/src/lib.rs | s/let meta = fs::symlink_metadata\(path\)/let meta = fs::metadata(path)/
+PF4 | -p meep-durable --lib | another_owner_is_refused | crates/meep-durable/src/lib.rs | s/folder_uid == new_file_uid/true/
