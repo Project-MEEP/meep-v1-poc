@@ -497,6 +497,61 @@ mod private_folder_check {
         assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
     }
 
+    /// A link whose target goes through a folder others can write to is refused, though the target is safe.
+    #[test]
+    fn a_link_through_a_writable_folder_to_a_safe_target_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("open");
+        make_dir(&open, 0o777);
+        let safe = open.join("safe");
+        make_dir(&safe, 0o700);
+        let link = dir.path().join("link");
+        symlink(&safe, &link).unwrap();
+        let err = private_folder(&link.join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+    }
+
+    /// Two links: the first stands in a safe folder, the middle one in a folder others can write to, and the
+    /// last target is safe. The middle link could be repointed by whoever may write there.
+    #[test]
+    fn a_chain_of_links_whose_middle_one_stands_in_a_writable_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let safe = dir.path().join("safe");
+        make_dir(&safe, 0o700);
+        let open = dir.path().join("open");
+        make_dir(&open, 0o777);
+        let middle = open.join("middle");
+        symlink(&safe, &middle).unwrap();
+        let first = dir.path().join("first");
+        symlink(&middle, &first).unwrap();
+        let err = private_folder(&first.join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+    }
+
+    /// A chain of links whose whole route is safe is taken, with absolute and relative targets.
+    #[test]
+    fn a_chain_of_links_on_a_safe_route_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let safe = dir.path().join("safe");
+        make_dir(&safe, 0o700);
+        symlink("safe", dir.path().join("middle")).unwrap();
+        symlink(dir.path().join("middle"), dir.path().join("first")).unwrap();
+        accepted(private_folder(&dir.path().join("first").join("private")));
+    }
+
+    /// A `..` inside a link's target is refused (the smaller choice than walking up).
+    #[test]
+    fn a_dot_dot_in_a_links_target_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let safe = dir.path().join("safe");
+        make_dir(&safe, 0o700);
+        let sub = dir.path().join("sub");
+        make_dir(&sub, 0o700);
+        symlink("../safe", sub.join("link")).unwrap();
+        let err = private_folder(&sub.join("link").join("private")).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+    }
+
     /// The same link to a safe target is taken: a link as such is not the fault.
     #[test]
     fn a_link_on_the_way_to_a_safe_folder_is_taken() {

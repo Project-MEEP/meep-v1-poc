@@ -13,6 +13,8 @@
 //!   what is on disk (WDP-7c Revision 3).
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -246,8 +248,11 @@ pub enum PrivateFolderError {
     OtherOwner,
     /// A folder above it, or a link on the way, could be changed by another user: it is owned by neither
     /// this user nor root, or group or others may write to it without the sticky bit, or (for the folder it
-    /// lives in) at all. Whoever may write there can swap the folder after it was checked.
+    /// lives in) at all; or a `..` in a link's target, or something that is not a folder, is on the way. Whoever
+    /// may write there can swap the folder after it was checked.
     UnsafeAncestor,
+    /// More than 40 links on the way to the folder it lives in (a loop, or a route nobody means).
+    TooManyLinks,
     /// The path has a `..`; it is refused before anything is looked at or created.
     ParentDir,
     /// This system's permissions are not judged (Windows and macOS today): the name is a real folder, but
@@ -274,9 +279,12 @@ pub struct ModeOwnerAncestorsJudged {
 /// repairs: a wider mode, a link or another owner is reported and the folder is left as found.
 /// (F1, FR-052, FOUND-11, N8.)
 ///
-/// **What is judged (Unix other than macOS).** `..` in the path is refused. The folder it lives in, and every
-/// folder above it up to the root, is read without following a link that another user owns; each must be owned
-/// by this user or root and must not be writable by group or others unless it has the sticky bit (the folder
+/// **What is judged (Unix other than macOS).** `..` in the path is refused. The route to the folder it lives
+/// in is walked from the root one part at a time, and the system never follows a link for it: each folder a part
+/// stands in is judged, each link is read as a link, its own owner judged, and its target walked the same way
+/// (at most 40 links, then `TooManyLinks`; a `..` inside a link's target is refused, the smaller choice than
+/// going up a judged folder). Each folder must be owned by this user or root and must not be writable by group
+/// or others unless it has the sticky bit (the folder
 /// it lives in must not be writable by them at all, so a shared temporary folder is refused as parent: others
 /// could block the name). All of that is judged before a folder is created, so such a refusal leaves no new
 /// folder (a short-lived file is made and removed in the parent to learn this user's ID). A new folder gets
@@ -396,43 +404,87 @@ fn check_private_folder(
 #[cfg(unix)]
 fn check_ancestors(path: &Path, user: u32) -> Result<(), PrivateFolderError> {
     match path.parent() {
-        Some(parent) => judge_chain(parent, user, true, 0),
+        Some(parent) => judge_route(parent, user),
         None => Ok(()),
     }
 }
 
-/// `dir` and every folder above it, one component at a time, each read with `symlink_metadata`. A link on the
-/// way must belong to this user or root (anyone else could repoint it); its target is then judged the same
-/// way. `immediate` is the folder the new name lives in.
+/// One step of a route still to go. A link's target is split into these and put in front of the rest.
 #[cfg(unix)]
-fn judge_chain(
-    dir: &Path,
-    user: u32,
-    immediate: bool,
-    depth: u8,
-) -> Result<(), PrivateFolderError> {
+enum Part {
+    /// Start again at the root (an absolute link target).
+    Root,
+    /// A `..`: only a link's target can have one, and it is refused (going up one judged folder would need
+    /// the folders already walked; refusing is the smaller choice).
+    Parent,
+    Name(OsString),
+}
+
+/// The most links followed on one route; one more is `TooManyLinks`.
+#[cfg(unix)]
+const MAX_LINKS: u32 = 40;
+
+/// The parts of `path`, last first, so that `Vec::pop` gives the first.
+#[cfg(unix)]
+fn parts_of(path: &Path) -> Vec<Part> {
+    let mut parts: Vec<Part> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::RootDir => Some(Part::Root),
+            Component::ParentDir => Some(Part::Parent),
+            Component::Normal(name) => Some(Part::Name(name.to_os_string())),
+            Component::CurDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    parts.reverse();
+    parts
+}
+
+/// Walk to `dir` one part at a time from the root, never letting the system follow a link. For each part,
+/// the folder it stands in is judged, then the part is read with `symlink_metadata`: a folder is entered; a
+/// link must belong to this user or root (anyone else could repoint it) and its target's parts go in front of
+/// the rest (an absolute target starts again at the root); anything else is refused. At the end the folder
+/// reached, the one the new name lives in, is judged strictly.
+#[cfg(unix)]
+fn judge_route(dir: &Path, user: u32) -> Result<(), PrivateFolderError> {
     use std::os::unix::fs::MetadataExt;
-    // A canonical path has no link left; more than a step or two of nesting means it changed under us.
-    if depth > 2 {
-        return Err(PrivateFolderError::UnsafeAncestor);
-    }
-    let count = dir.components().count();
-    let mut walked = PathBuf::new();
-    for (i, component) in dir.components().enumerate() {
-        walked.push(component.as_os_str());
-        let meta = fs::symlink_metadata(&walked).map_err(PrivateFolderError::Io)?;
-        let is_the_parent = immediate && i + 1 == count;
-        if meta.file_type().is_symlink() {
-            if !trusted_owner(meta.uid(), user) {
-                return Err(PrivateFolderError::UnsafeAncestor);
+    let mut todo = parts_of(dir);
+    let mut current = PathBuf::from("/");
+    let mut links = 0u32;
+    while let Some(part) = todo.pop() {
+        match part {
+            Part::Root => current = PathBuf::from("/"),
+            Part::Parent => return Err(PrivateFolderError::UnsafeAncestor),
+            Part::Name(name) => {
+                judge_folder_at(&current, user, false)?;
+                let next = current.join(name);
+                let meta = fs::symlink_metadata(&next).map_err(PrivateFolderError::Io)?;
+                if meta.file_type().is_symlink() {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return Err(PrivateFolderError::TooManyLinks);
+                    }
+                    if !trusted_owner(meta.uid(), user) {
+                        return Err(PrivateFolderError::UnsafeAncestor);
+                    }
+                    let target = fs::read_link(&next).map_err(PrivateFolderError::Io)?;
+                    todo.extend(parts_of(&target));
+                } else if meta.is_dir() {
+                    current = next;
+                } else {
+                    return Err(PrivateFolderError::UnsafeAncestor);
+                }
             }
-            let target = fs::canonicalize(&walked).map_err(PrivateFolderError::Io)?;
-            judge_chain(&target, user, is_the_parent, depth + 1)?;
-        } else {
-            judge_folder(&meta, user, is_the_parent)?;
         }
     }
-    Ok(())
+    judge_folder_at(&current, user, true)
+}
+
+/// `judge_folder` for the folder at `path`, read without following.
+#[cfg(unix)]
+fn judge_folder_at(path: &Path, user: u32, is_the_parent: bool) -> Result<(), PrivateFolderError> {
+    let meta = fs::symlink_metadata(path).map_err(PrivateFolderError::Io)?;
+    judge_folder(&meta, user, is_the_parent)
 }
 
 /// Owned by this user or root.
@@ -545,6 +597,19 @@ mod tests {
         let err = check_ancestors(&folder, me.wrapping_add(1)).unwrap_err();
         assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
         assert!(check_ancestors(&folder, me).is_ok());
+    }
+
+    /// A loop of links ends in its own error, not a hang. (Through `private_folder` the system itself
+    /// reports the loop first, as an I/O error, so this goes to the route walk directly.)
+    #[test]
+    fn a_loop_of_links_ends_in_its_own_error() {
+        let dir = private_dir();
+        let me = probe_owner(dir.path()).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("b"), dir.path().join("a")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("b")).unwrap();
+        let folder = dir.path().join("a").join("private");
+        let err = check_ancestors(&folder, me).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::TooManyLinks), "{err:?}");
     }
 
     /// A leftover probe name is skipped once, left alone, and does not stop the check.
