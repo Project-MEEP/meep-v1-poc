@@ -86,14 +86,17 @@ pub enum OpenerError {
     /// Linux: `PATH` is unset or holds no absolute entry. Nothing was started: an empty `PATH`
     /// would make the system look in the current folder.
     NoSearchPath,
-    /// The operating system could not start the program (it is missing, or not allowed).
+    /// The operating system could not start the program (it is missing, or not allowed). Nothing
+    /// was started: the caller may try again.
     CannotStart(io::ErrorKind),
     /// The opener ran and reported that it could not open the file.
     Failed,
-    /// The opener was started and still ran after the wait limit, but no thread could be started
-    /// to wait for it. It was checked once more and reaped if it had ended; if it was still
-    /// running, it stays a zombie on Unix until Meep ends.
-    NotWatched,
+    /// The opener **was started**, but what became of it is not known: looking at it failed, or it
+    /// still ran after the wait limit and no thread could be started to wait for it. The caller
+    /// must not launch it again. The child was handed to the reaper thread, or, when that thread
+    /// could not be started, checked once more and reaped if it had ended; if it still ran, it
+    /// stays a zombie on Unix until Meep ends.
+    OutcomeUnknown,
 }
 
 /// The program and arguments that open `path` on `system`. Pure: nothing is started.
@@ -134,22 +137,22 @@ pub fn opener_command(
 
 /// Starts the current system's opener on `path`.
 ///
-/// `Ok` means the opener was **started**, and, if it ended within `WAIT_LIMIT`, did not report a
-/// failure. It does not mean a page was shown. Not told apart: a failure that comes after
-/// `WAIT_LIMIT`, and an opener ended by a signal (except `open`, where no exit code is a failure).
-/// Exit codes 126 and 127 (the program could not be run or was not found) are failures.
+/// `Ok` means the opener was **started** and, if its end was observed before the deadline
+/// (`WAIT_LIMIT` from before the start), it did not report a failure. It does not mean a page was
+/// shown. Not told apart: a failure that comes after the deadline, and an opener ended by a signal
+/// (a failure for `open` only). Failures are the codes `exit_is_failure` names; on Windows none.
 ///
 /// # Errors
-/// `NotAFilePath`, `NoSearchPath`, `CannotStart`, `Failed` or `NotWatched`.
+/// `NotAFilePath`, `NoSearchPath`, `CannotStart`, `Failed` or `OutcomeUnknown`.
 pub fn open_file(path: &Path) -> Result<(), OpenerError> {
     let command = opener_command(System::current(), &Environment::from_process(), path)?;
     run(&command, WAIT_LIMIT)
 }
 
-/// Whether the opener's exit code means it failed. `xdg-open` uses 1 to 4 for its failures, and
-/// 126 and 127 mean the program could not be run or was not found; `open` fails with any non-zero
-/// code; `explorer.exe` returns 1 on success, so its code says nothing. No code (the program was
-/// ended by a signal) is a failure for `open` only.
+/// Whether the opener's exit code means it failed. Windows: never, whatever the code (`explorer.exe`
+/// returns 1 on success, and 126 and 127 mean nothing there). macOS: any code but 0, and an end by
+/// a signal. Linux: exactly the codes 1 to 4 (`xdg-open`'s own failures), 126 and 127 (the program
+/// could not be run or was not found); every other code, and an end by a signal, is not.
 #[must_use]
 pub const fn exit_is_failure(system: System, code: Option<i32>) -> bool {
     match system {
@@ -209,26 +212,49 @@ fn run(command: &OpenerCommand, wait_limit: Duration) -> Result<(), OpenerError>
         process.env("PATH", path_env);
     }
     let started = Instant::now();
-    let mut child = process
+    // `CannotStart` comes from the spawn alone: nothing is running if it fails.
+    let child = process
         .spawn()
         .map_err(|e| OpenerError::CannotStart(e.kind()))?;
-    let watched = watch(
+    supervise(
+        child,
+        command.system,
         wait_limit,
         || started.elapsed(),
-        || {
-            child
-                .try_wait()
-                .map(|status| status.map_or(Poll::Running, |status| Poll::Exited(status.code())))
-        },
+        look_at_child,
         || thread::sleep(POLL),
-    );
-    match watched {
-        Err(e) => Err(OpenerError::CannotStart(e.kind())),
-        Ok(Watched::Exited(code)) if exit_is_failure(command.system, code) => {
-            Err(OpenerError::Failed)
+        start_thread,
+    )
+}
+
+/// One look at a started opener.
+fn look_at_child(child: &mut Child) -> io::Result<Poll> {
+    child
+        .try_wait()
+        .map(|status| status.map_or(Poll::Running, |status| Poll::Exited(status.code())))
+}
+
+/// Waits for a started `child` (see `watch`) and turns the end into the answer. From here on the
+/// opener is running, so `CannotStart` is not an answer: when a look fails, the child goes to the
+/// reaper and the answer is `OutcomeUnknown`, also when the reaper then works; when the limit
+/// passes, the child goes to the reaper and the answer is `Ok`.
+fn supervise(
+    mut child: Child,
+    system: System,
+    limit: Duration,
+    elapsed: impl FnMut() -> Duration,
+    mut look: impl FnMut(&mut Child) -> io::Result<Poll>,
+    pause: impl FnMut(),
+    start: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+) -> Result<(), OpenerError> {
+    match watch(limit, elapsed, || look(&mut child), pause) {
+        Err(_) => {
+            let _ = hand_to_reaper(child, start);
+            Err(OpenerError::OutcomeUnknown)
         }
+        Ok(Watched::Exited(code)) if exit_is_failure(system, code) => Err(OpenerError::Failed),
         Ok(Watched::Exited(_)) => Ok(()),
-        Ok(Watched::StillRunning) => hand_to_reaper(child, start_thread),
+        Ok(Watched::StillRunning) => hand_to_reaper(child, start),
     }
 }
 
@@ -242,7 +268,7 @@ fn start_thread(job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
 
 /// Hands a running `child` to a thread that waits for it. If `start` cannot start the thread, the
 /// child is checked once more and reaped if it ended; if it still runs it stays unreaped until
-/// Meep ends, and the answer is `NotWatched`.
+/// Meep ends, and the answer is `OutcomeUnknown`.
 fn hand_to_reaper(
     child: Child,
     start: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
@@ -260,7 +286,7 @@ fn hand_to_reaper(
             if let Ok(mut child) = shared.lock() {
                 let _ = child.try_wait();
             }
-            Err(OpenerError::NotWatched)
+            Err(OpenerError::OutcomeUnknown)
         }
     }
 }
@@ -460,7 +486,7 @@ mod tests {
             .spawn()
             .unwrap();
         let result = hand_to_reaper(child, |_job| Err(io::Error::other("no thread")));
-        assert_eq!(result, Err(OpenerError::NotWatched));
+        assert_eq!(result, Err(OpenerError::OutcomeUnknown));
     }
 
     #[cfg(unix)]
@@ -472,5 +498,47 @@ mod tests {
             .unwrap();
         let result = hand_to_reaper(child, start_thread);
         assert_eq!(result, Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_look_is_not_cannot_start_and_the_child_goes_to_clean_up() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let handed_over = std::cell::Cell::new(false);
+        let result = supervise(
+            child,
+            System::Linux,
+            Duration::from_secs(5),
+            || Duration::ZERO,
+            |_child| Err(io::Error::other("look failed")),
+            || (),
+            |job| {
+                handed_over.set(true);
+                job();
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(OpenerError::OutcomeUnknown));
+        assert!(handed_over.get(), "the child was not handed to clean-up");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_reaper_leaves_no_zombie() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let result = hand_to_reaper(child, |job| {
+            job();
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        // A child that was not waited for stays in /proc as a zombie.
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 }
