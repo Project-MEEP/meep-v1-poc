@@ -523,9 +523,13 @@ mod tests {
     #[test]
     fn another_owner_is_refused() {
         let dir = private_dir();
-        let me = probe_owner(dir.path()).unwrap();
-        assert!(check_private_folder(dir.path(), || Ok(me)).is_ok());
-        let err = check_private_folder(dir.path(), || Ok(me.wrapping_add(1))).unwrap_err();
+        // Not the temporary folder itself: its parent is a shared one, refused as the folder's parent.
+        let folder = dir.path().join("f");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let me = probe_owner(&folder).unwrap();
+        assert!(check_private_folder(&folder, || Ok(me)).is_ok());
+        let err = check_private_folder(&folder, || Ok(me.wrapping_add(1))).unwrap_err();
         assert!(matches!(err, PrivateFolderError::OtherOwner), "{err:?}");
     }
 
