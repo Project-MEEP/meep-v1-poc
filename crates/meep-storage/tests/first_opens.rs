@@ -35,32 +35,53 @@ const CHILDREN: usize = 1_000;
 /// run can measure both: the hypothesis for the one exit failure seen (an "ok" test, then a non-zero
 /// exit, 1 of about 13,000 mended Linux children) is that the scope's wait can end before a thread's
 /// thread-local destructors have run, so OpenSSL's per-thread clean-up could meet its exit clean-up.
-/// `JoinHandle::join` is documented to wait for the associated thread to finish (std::thread
-/// documentation); whether that covers the destructors is what the measurement is for.
+/// std's documentation of `JoinHandle::join` says it "fully waits for the thread to finish, including
+/// all destructors for thread-local variables that might be running after the main function of the
+/// thread" (Rust 1.100, std::thread::JoinHandle). That is documented; the cause of the failure itself
+/// is still a Hypothesis, and the measurement is for it.
 const FORM: &str = "MEEP_TEST_FIRST_OPENS_FORM";
 
-/// One thread's work: open a store at the barrier; return the refusal, if any.
-fn open_one(n: usize, barrier: &Barrier) -> Option<String> {
-    let dir = tempfile::tempdir().unwrap();
-    let key = DbKey::from_bytes([0x11; 32]);
-    let clock = FixedClock::new(parse_rfc3339("2026-11-28T07:30:00Z").unwrap());
+/// Everything one thread needs, made before any thread starts: a failing temporary folder then fails
+/// the child before there is a barrier for peers to wait at.
+struct Input {
+    n: usize,
+    dir: tempfile::TempDir,
+    key: DbKey,
+    clock: FixedClock,
+}
+
+fn inputs() -> Vec<Input> {
+    (0..OPENS)
+        .map(|n| Input {
+            n,
+            dir: tempfile::tempdir().unwrap(),
+            key: DbKey::from_bytes([0x11; 32]),
+            clock: FixedClock::new(parse_rfc3339("2026-11-28T07:30:00Z").unwrap()),
+        })
+        .collect()
+}
+
+/// One thread's work: open a store at the barrier; return the refusal, if any. Nothing in here can
+/// panic before the barrier.
+fn open_one(input: &Input, barrier: &Barrier) -> Option<String> {
     barrier.wait();
-    Store::create(dir.path(), &key, &clock)
+    Store::create(input.dir.path(), &input.key, &input.clock)
         .err()
-        .map(|e| format!("open {n}: {e:?}"))
+        .map(|e| format!("open {}: {e:?}", input.n))
 }
 
 /// The child side: open `OPENS` stores at once as the process's first act; fail on any refusal.
 fn child() {
     let scoped = std::env::var(FORM).is_ok_and(|v| v == "scope");
+    let inputs = inputs();
     let failures: Vec<String> = if scoped {
         let barrier = Barrier::new(OPENS);
         let failures = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for n in 0..OPENS {
+            for input in &inputs {
                 let (barrier, failures) = (&barrier, &failures);
                 scope.spawn(move || {
-                    if let Some(f) = open_one(n, barrier) {
+                    if let Some(f) = open_one(input, barrier) {
                         failures.lock().unwrap().push(f);
                     }
                 });
@@ -69,10 +90,11 @@ fn child() {
         failures.into_inner().unwrap()
     } else {
         let barrier = std::sync::Arc::new(Barrier::new(OPENS));
-        let handles: Vec<_> = (0..OPENS)
-            .map(|n| {
+        let handles: Vec<_> = inputs
+            .into_iter()
+            .map(|input| {
                 let barrier = std::sync::Arc::clone(&barrier);
-                std::thread::spawn(move || open_one(n, &barrier))
+                std::thread::spawn(move || open_one(&input, &barrier))
             })
             .collect();
         handles
@@ -81,6 +103,76 @@ fn child() {
             .collect()
     };
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The longest a child may live. A child takes about 0.1 s; past this it is stuck.
+const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Run one child to its end, or kill it by its own handle at the deadline and reap it.
+/// `None` when it succeeded; otherwise the kind of failure and its report.
+fn run_child(exe: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = Command::new(exe)
+        .args([
+            "--exact",
+            "the_first_stores_a_process_opens_at_once_do_not_fail",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Each pipe is read on its own thread; the thread ends when the child's end closes.
+    let mut readers = Vec::new();
+    for pipe in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ] {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut pipe = pipe.unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            let _ = sender.send(bytes);
+        });
+        readers.push(receiver);
+    }
+    let started = std::time::Instant::now();
+    let mut output = Vec::new();
+    let mut timed_out = false;
+    for receiver in &readers {
+        let left = CHILD_DEADLINE.saturating_sub(started.elapsed());
+        match receiver.recv_timeout(left) {
+            Ok(bytes) => output.push(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(_) => {
+                timed_out = true;
+                break;
+            }
+        }
+    }
+    if timed_out {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Some(format!("TIMED OUT after {CHILD_DEADLINE:?}, killed"));
+    }
+    let status = child.wait().unwrap();
+    (!status.success()).then(|| {
+        format!(
+            "{}\nstdout: {}\nstderr: {}",
+            how_it_ended(status),
+            output[0],
+            output[1]
+        )
+    })
 }
 
 /// The exit code, or on Unix the signal, of a child that did not succeed.
@@ -108,23 +200,8 @@ fn the_first_stores_a_process_opens_at_once_do_not_fail() {
             let (exe, failed) = (&exe, &failed);
             scope.spawn(move || {
                 for _ in 0..CHILDREN / PARALLEL {
-                    let out = Command::new(exe)
-                        .args([
-                            "--exact",
-                            "the_first_stores_a_process_opens_at_once_do_not_fail",
-                            "--test-threads=1",
-                        ])
-                        .env(CHILD, "1")
-                        .output()
-                        .unwrap();
-                    if !out.status.success() {
-                        let text = format!(
-                            "{}\nstdout: {}\nstderr: {}",
-                            how_it_ended(out.status),
-                            String::from_utf8_lossy(&out.stdout),
-                            String::from_utf8_lossy(&out.stderr)
-                        );
-                        failed.lock().unwrap().push((lane, text));
+                    if let Some(report) = run_child(exe) {
+                        failed.lock().unwrap().push((lane, report));
                     }
                 }
             });

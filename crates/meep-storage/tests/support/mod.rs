@@ -52,7 +52,7 @@ pub fn keyed(dir: &std::path::Path, data_key: &[u8; 32]) -> rusqlite::Connection
     hkdf::Hkdf::<sha2::Sha256>::new(None, data_key)
         .expand(meep_storage::keys::DB_KEY_LABEL, &mut db_key)
         .expect("derive the database key");
-    meep_storage::store::set_up_once();
+    meep_storage::store::set_up_once().expect("set up the engine");
     let conn = rusqlite::Connection::open(dir.join(STORE_FILE)).expect("open the store file");
     let hex = data_encoding::HEXLOWER.encode(&db_key);
     conn.execute_batch(&format!(
@@ -113,20 +113,45 @@ pub fn alone<T>(f: impl FnOnce() -> T) -> T {
 /// child writes after it is still there for the caller to read.
 pub fn launch(command: &mut Command) -> Child {
     use std::io::Read;
+    /// The longest a child may take to write its first line. It is held while the mutex is.
+    const FIRST_LINE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped());
+    let name = format!("{command:?}");
     alone(|| {
         let mut child = command.spawn().expect("start the child process");
-        let out = child.stdout.as_mut().expect("the child's stdout");
-        let mut line = Vec::new();
-        let mut byte = [0u8; 1];
-        while line.last() != Some(&b'\n') {
-            let read = out.read(&mut byte).expect("read the child's stdout");
-            assert_eq!(read, 1, "the child ended before it wrote `running`");
-            line.push(byte[0]);
+        let mut out = child.stdout.take().expect("the child's stdout");
+        // The line is read on its own thread, byte by byte, so whatever the child writes after it is
+        // still in the pipe; the pipe comes back with the line.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while line.last() != Some(&b'\n') {
+                match out.read(&mut byte) {
+                    Ok(1) => line.push(byte[0]),
+                    _ => break,
+                }
+            }
+            let _ = sender.send((out, line));
+        });
+        let got = receiver.recv_timeout(FIRST_LINE_DEADLINE).ok();
+        if got.is_none() {
+            // Ends the child, which ends the reader; reap it so nothing is left running.
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        assert_eq!(line, b"running\n", "the first line of the child");
+        assert!(
+            got.is_some(),
+            "the child did not write `running` within {FIRST_LINE_DEADLINE:?}: {name}"
+        );
+        let (out, line) = got.expect("checked above");
+        assert_eq!(
+            line, b"running\n",
+            "the first line of the child (it ended or wrote something else): {name}"
+        );
+        child.stdout = Some(out);
         child
     })
 }
