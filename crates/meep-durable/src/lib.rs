@@ -233,6 +233,113 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Why `private_folder` refused a folder. Nothing is repaired: the folder is left as it was found.
+#[derive(Debug)]
+pub enum PrivateFolderError {
+    /// The name is a link (symbolic link or junction); a link is never followed.
+    IsALink,
+    /// The name is something other than a folder.
+    NotAFolder,
+    /// A group or other permission is set; the mode found is given, for example `0o755`.
+    TooWide(u32),
+    /// The folder belongs to another user.
+    OtherOwner,
+    /// The folder could not be created or read.
+    Io(io::Error),
+}
+
+/// Make the folder `path` (its parent must exist) or accept the one already there, only if it is a real
+/// folder that only its owner can use, and otherwise refuse. It never repairs: a wider mode, a link or
+/// another owner is reported and nothing is changed (F1, FR-052, FOUND-11, N8).
+///
+/// A new folder is created with mode 0700 on Unix, whatever the umask allows. Then it is read back with
+/// `symlink_metadata`, so a link is seen as a link: a link, a non-folder, any group or other permission,
+/// or another owner is refused. The owner test needs no new crate: the user ID of the folder is compared
+/// with that of a file Meep has just created in it (removed again at once). Windows has no mode bits or
+/// user IDs here; the folder keeps the per-user protection it inherits, which the acceptance run checks.
+pub fn private_folder(path: &Path) -> Result<(), PrivateFolderError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => create_private_folder(path)?,
+        Err(e) => return Err(PrivateFolderError::Io(e)),
+    }
+    check_private_folder(path)
+}
+
+fn create_private_folder(path: &Path) -> Result<(), PrivateFolderError> {
+    #[allow(unused_mut)]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        // Created by someone else a moment ago: it is checked like any existing folder.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(PrivateFolderError::Io(e)),
+    }
+}
+
+fn check_private_folder(path: &Path) -> Result<(), PrivateFolderError> {
+    let meta = fs::symlink_metadata(path).map_err(PrivateFolderError::Io)?;
+    if meta.file_type().is_symlink() {
+        return Err(PrivateFolderError::IsALink);
+    }
+    if !meta.is_dir() {
+        return Err(PrivateFolderError::NotAFolder);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let mode = meta.permissions().mode();
+        if !mode_is_private(mode) {
+            return Err(PrivateFolderError::TooWide(mode & 0o777));
+        }
+        if !same_owner(meta.uid(), probe_owner(path)?) {
+            return Err(PrivateFolderError::OtherOwner);
+        }
+    }
+    Ok(())
+}
+
+/// No group or other permission bit is set.
+#[cfg(unix)]
+fn mode_is_private(mode: u32) -> bool {
+    mode & 0o077 == 0
+}
+
+/// Whether the folder's user ID is the one of a file just created in it.
+#[cfg(unix)]
+fn same_owner(folder_uid: u32, new_file_uid: u32) -> bool {
+    folder_uid == new_file_uid
+}
+
+/// The user ID of a file created in `folder` by this process, removed again before returning.
+#[cfg(unix)]
+fn probe_owner(folder: &Path) -> Result<u32, PrivateFolderError> {
+    use std::os::unix::fs::MetadataExt;
+    let probe = folder.join(format!(".meep-owner-probe-{}", std::process::id()));
+    let file = create_owner_only(&probe).map_err(PrivateFolderError::Io)?;
+    let uid = file.metadata().map(|m| m.uid());
+    drop(file);
+    remove_if_present(&probe).map_err(PrivateFolderError::Io)?;
+    uid.map_err(PrivateFolderError::Io)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::same_owner;
+
+    /// F1, N8: the owner test, with the two user IDs passed in (the real one is in the acceptance run).
+    #[test]
+    fn another_owner_is_refused() {
+        assert!(!same_owner(1000, 1001));
+        assert!(same_owner(1000, 1000));
+    }
+}
+
 /// The folder a path's name lives in; a bare name lives in the current folder.
 fn parent(path: &Path) -> &Path {
     match path.parent() {

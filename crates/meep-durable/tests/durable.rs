@@ -333,3 +333,59 @@ fn an_empty_folder_removal_is_flushed() {
         [vec!["other".to_string()]]
     );
 }
+
+// F1, FR-052, FOUND-11, N8: the private folder check. Mode bits and links are Unix; the
+// break rows PF1 to PF4 are caught only there.
+#[cfg(unix)]
+mod private_folder_check {
+    use meep_durable::{PrivateFolderError, private_folder};
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_private_folder_is_0700() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("private");
+        private_folder(&folder).unwrap();
+        assert_eq!(mode_of(&folder), 0o700);
+        // Accepted again, and the probe file is gone.
+        private_folder(&folder).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_wider_mode_is_refused_and_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("wide");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = private_folder(&folder).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::TooWide(0o755)), "{err:?}");
+        assert_eq!(mode_of(&folder), 0o755);
+    }
+
+    #[test]
+    fn a_link_in_the_folders_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("link");
+        symlink(&real, &link).unwrap();
+        let err = private_folder(&link).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
+    }
+
+    #[test]
+    fn a_file_in_the_folders_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"synthetic").unwrap();
+        let err = private_folder(&file).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::NotAFolder), "{err:?}");
+    }
+}
