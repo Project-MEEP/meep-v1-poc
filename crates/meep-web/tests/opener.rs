@@ -8,8 +8,8 @@ use meep_web::opener::{OpenerCommand, OpenerError, System, opener_command, run};
 use std::ffi::OsString;
 use std::path::Path;
 
-const WINDOWS_FILE: &str = "C:\\Users\\Pat Example\\Meep\\launch.html";
-const UNIX_FILE: &str = "/home/pat/Meep/launch.html";
+const WINDOWS_FILE: &str = "D:\\Meep Files\\launch.html";
+const UNIX_FILE: &str = "/srv/meep/launch.html";
 
 #[test]
 fn each_system_gets_its_opener() {
@@ -27,9 +27,9 @@ fn each_system_gets_its_opener() {
 #[test]
 fn the_path_is_one_argument_with_a_space_and_an_ampersand() {
     let cases = [
-        (System::Windows, "C:\\Users\\Pat & Sam\\My Meep\\launch.html"),
-        (System::MacOs, "/Users/pat/My Meep & Co/launch.html"),
-        (System::Linux, "/home/pat/My Meep & Co/launch.html"),
+        (System::Windows, "D:\\Pat & Sam\\My Meep\\launch.html"),
+        (System::MacOs, "/srv/My Meep & Co/launch.html"),
+        (System::Linux, "/srv/My Meep & Co/launch.html"),
     ];
     for (system, file) in cases {
         let command = opener_command(system, Path::new(file)).unwrap();
@@ -41,13 +41,13 @@ fn the_path_is_one_argument_with_a_space_and_an_ampersand() {
 fn only_a_file_path_is_accepted() {
     let refused = [
         (System::Windows, "https://example.test/launch"),
-        (System::Windows, "file:///Users/pat/launch.html"),
+        (System::Windows, "file:///srv/meep/launch.html"),
         (System::Windows, "launch.html"),
         (System::Windows, ""),
         (System::MacOs, "https://example.test/launch"),
         (System::MacOs, "launch.html"),
         (System::Linux, "http://127.0.0.2:8080/launch"),
-        (System::Linux, "file:///home/pat/launch.html"),
+        (System::Linux, "file:///srv/meep/launch.html"),
         (System::Linux, "../launch.html"),
         (System::Linux, ""),
     ];
