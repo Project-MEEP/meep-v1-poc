@@ -404,6 +404,8 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    // ERR-01: test code may unwrap; a helper is not itself a test, so clippy needs the allow.
+    #[allow(clippy::unwrap_used)]
     fn private_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
