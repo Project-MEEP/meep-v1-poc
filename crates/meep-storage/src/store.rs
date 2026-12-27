@@ -732,8 +732,8 @@ fn exists(path: &Path) -> Result<bool, Error> {
 
 fn sqlite_cause(e: &rusqlite::Error) -> Cause {
     match e {
-        rusqlite::Error::SqliteFailure(err, _) => Cause::Sqlite(err.extended_code),
-        rusqlite::Error::SqlInputError { error, .. } => Cause::Sqlite(error.extended_code),
+        rusqlite::Error::SqliteFailure(err, _) => Cause::Sqlite(err.extended_code.get()),
+        rusqlite::Error::SqlInputError { error, .. } => Cause::Sqlite(error.extended_code.get()),
         _ => Cause::None,
     }
 }
