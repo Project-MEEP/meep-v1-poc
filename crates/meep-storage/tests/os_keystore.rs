@@ -2,7 +2,8 @@
 //! FOUND-12). It runs the same `KeyStore` rules as the in-memory double, plus what only the real
 //! keychain can show. It replaces the T035 spike.
 //!
-//! The keychain tests are ignored by default, because the Linux runner has no keychain service.
+//! The keychain tests are ignored by default, because the Linux runner has no keychain service;
+//! `linux_secret_service.rs` runs the same rules there, against a service of its own.
 //! The Windows and macOS CI jobs run them with
 //! `cargo test -p meep-storage --test os_keystore -- --ignored --test-threads=1`.
 //! They use the synthetic service name `meep-test-T046` and random store ids, and delete every
@@ -12,7 +13,7 @@ mod key_store_rules;
 
 use key_store_rules::*;
 use meep_core::ids::StoreId;
-use meep_storage::keychain::{KEYCHAIN_SERVICE, KeyStore, OsKeyStore};
+use meep_storage::keychain::{KEYCHAIN_SERVICE, KeyStore, OsKeyStore, keychain_opened};
 
 /// A synthetic service name. No real store uses it.
 const SERVICE: &str = "meep-test-T046";
@@ -35,7 +36,7 @@ impl Drop for Ids {
     fn drop(&mut self) {
         for id in &self.0 {
             let _ = os().delete(id);
-            if keyring::Entry::store_status().is_ok()
+            if keychain_opened()
                 && let Ok(entry) = keyring_core::Entry::new(SERVICE, &id.to_string())
             {
                 let _ = entry.delete_credential();
@@ -105,7 +106,7 @@ fn entries_for_different_stores_are_separate() {
 #[ignore = "touches the operating system's keychain; run in the Windows and macOS CI jobs"]
 fn an_entry_of_the_wrong_length_is_refused() {
     let ids = Ids::new(1);
-    assert!(keyring::Entry::store_status().is_ok());
+    assert!(keychain_opened());
     let entry = keyring_core::Entry::new(SERVICE, &ids.0[0].to_string()).expect("create the entry");
     entry.set_secret(&[0x5a; 16]).expect("store 16 bytes");
     assert!(os().get(&ids.0[0]).is_err());
@@ -119,7 +120,7 @@ fn an_entry_of_the_wrong_length_is_refused() {
 fn windows_writes_the_key_with_local_persistence() {
     let ids = Ids::new(1);
     os().set(&ids.0[0], &key(0x51)).expect("store the key");
-    assert!(keyring::Entry::store_status().is_ok());
+    assert!(keychain_opened());
     let entry = keyring_core::Entry::new(SERVICE, &ids.0[0].to_string()).expect("open the entry");
     let attributes = entry.get_attributes().expect("read the attributes");
     assert_eq!(attributes["persistence"], "Local");
@@ -133,7 +134,7 @@ struct Extra(StoreId);
 
 impl Drop for Extra {
     fn drop(&mut self) {
-        if keyring::Entry::store_status().is_ok() {
+        if keychain_opened() {
             for (service, user) in [
                 (
                     SERVICE,
