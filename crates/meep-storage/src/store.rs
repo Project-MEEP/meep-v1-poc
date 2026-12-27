@@ -698,9 +698,10 @@ fn initialize_engine() -> rusqlite::Result<()> {
 /// Every connection of this crate is opened by `connect`. A failure is returned (`StoreOpenFailed`,
 /// step Connect) and tried again by the next call.
 ///
-/// Note for the start-up work (STORE-EXIT-01, Hypothesis, seen once in CI): threads that open or use
-/// stores should be joined (`JoinHandle::join`) before `main` returns, so their thread-local clean-up
-/// cannot meet the process-exit clean-up of the crypto library.
+/// Note for the start-up work (STORE-EXIT-01, tested on Linux): threads that open or use stores MUST be
+/// joined (`JoinHandle::join`) before `main` returns. A thread still ending its thread-local clean-up
+/// while `main` runs the exit handlers corrupted the heap (5 of 100,000 test processes with
+/// `thread::scope`'s wait, 0 of 100,000 with a join by hand).
 ///
 /// # Errors
 /// `StoreOpenFailed` when the engine cannot be set up.

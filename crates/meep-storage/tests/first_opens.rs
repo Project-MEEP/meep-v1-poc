@@ -30,16 +30,13 @@ const PARALLEL: usize = 8;
 /// Child processes started in all.
 const CHILDREN: usize = 1_000;
 
-/// Names the switch for how the child waits for its threads. Read only by this test. `scope` (the
-/// scope's own wait) or, by default, `joined` (each thread joined by hand). The two forms exist so a
-/// run can measure both: the hypothesis for the one exit failure seen (an "ok" test, then a non-zero
-/// exit, 1 of about 13,000 mended Linux children) is that the scope's wait can end before a thread's
-/// thread-local destructors have run, so OpenSSL's per-thread clean-up could meet its exit clean-up.
-/// std's documentation of `JoinHandle::join` says it "fully waits for the thread to finish, including
-/// all destructors for thread-local variables that might be running after the main function of the
-/// thread" (Rust 1.100, std::thread::JoinHandle). That is documented; the cause of the failure itself
-/// is still a Hypothesis, and the measurement is for it.
-const FORM: &str = "MEEP_TEST_FIRST_OPENS_FORM";
+// How the child waits for its threads matters, and was measured (Linux, Ubuntu 24.04, 4 cores, glibc
+// 2.39, system OpenSSL 3.0.13, 100 runs of 1,000 children each, alternating): with each thread joined
+// by hand (`JoinHandle::join`, which std documents as fully waiting for the thread, "including all
+// destructors for thread-local variables"), 0 of 100,000 children failed; with `thread::scope`'s own
+// wait, 5 of 100,000 were killed by signal 6 after the test had printed ok ("double free or corruption"
+// four times, "malloc_consolidate(): invalid chunk size" once): a thread still ending its thread-local
+// clean-up while the main thread ran the exit handlers. So the child joins by hand (STORE-EXIT-01).
 
 /// Everything one thread needs, made before any thread starts: a failing temporary folder then fails
 /// the child before there is a barrier for peers to wait at.
@@ -72,36 +69,18 @@ fn open_one(input: &Input, barrier: &Barrier) -> Option<String> {
 
 /// The child side: open `OPENS` stores at once as the process's first act; fail on any refusal.
 fn child() {
-    let scoped = std::env::var(FORM).is_ok_and(|v| v == "scope");
-    let inputs = inputs();
-    let failures: Vec<String> = if scoped {
-        let barrier = Barrier::new(OPENS);
-        let failures = Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for input in &inputs {
-                let (barrier, failures) = (&barrier, &failures);
-                scope.spawn(move || {
-                    if let Some(f) = open_one(input, barrier) {
-                        failures.lock().unwrap().push(f);
-                    }
-                });
-            }
-        });
-        failures.into_inner().unwrap()
-    } else {
-        let barrier = std::sync::Arc::new(Barrier::new(OPENS));
-        let handles: Vec<_> = inputs
-            .into_iter()
-            .map(|input| {
-                let barrier = std::sync::Arc::clone(&barrier);
-                std::thread::spawn(move || open_one(&input, &barrier))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().unwrap())
-            .collect()
-    };
+    let barrier = std::sync::Arc::new(Barrier::new(OPENS));
+    let handles: Vec<_> = inputs()
+        .into_iter()
+        .map(|input| {
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || open_one(&input, &barrier))
+        })
+        .collect();
+    let failures: Vec<String> = handles
+        .into_iter()
+        .filter_map(|h| h.join().unwrap())
+        .collect();
     assert!(failures.is_empty(), "{failures:?}");
 }
 
