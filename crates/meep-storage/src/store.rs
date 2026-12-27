@@ -664,6 +664,10 @@ fn initialize(
 /// set-up, so a second thread that opens a store in between reaches the key step while that set-up is
 /// unfinished and gets SQLITE_ERROR. Opening and closing one in-memory connection under a `Once` makes
 /// every first open wait for the whole set-up. Every connection of this crate is opened by `connect`.
+///
+/// Note for the start-up work (STORE-CREATE-01, Hypothesis, seen once in CI): threads that open or use
+/// stores should be joined (`JoinHandle::join`) before `main` returns, so their thread-local clean-up
+/// cannot meet the process-exit clean-up of the crypto library.
 pub fn set_up_once() {
     static SET_UP: Once = Once::new();
     SET_UP.call_once(|| drop(Connection::open_in_memory()));

@@ -30,26 +30,69 @@ const PARALLEL: usize = 8;
 /// Child processes started in all.
 const CHILDREN: usize = 1_000;
 
+/// Names the switch for how the child waits for its threads. Read only by this test. `scope` (the
+/// scope's own wait) or, by default, `joined` (each thread joined by hand). The two forms exist so a
+/// run can measure both: the hypothesis for the one exit failure seen (an "ok" test, then a non-zero
+/// exit, 1 of about 13,000 mended Linux children) is that the scope's wait can end before a thread's
+/// thread-local destructors have run, so OpenSSL's per-thread clean-up could meet its exit clean-up.
+/// `JoinHandle::join` is documented to wait for the associated thread to finish (std::thread
+/// documentation); whether that covers the destructors is what the measurement is for.
+const FORM: &str = "MEEP_TEST_FIRST_OPENS_FORM";
+
+/// One thread's work: open a store at the barrier; return the refusal, if any.
+fn open_one(n: usize, barrier: &Barrier) -> Option<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let key = DbKey::from_bytes([0x11; 32]);
+    let clock = FixedClock::new(parse_rfc3339("2026-11-28T07:30:00Z").unwrap());
+    barrier.wait();
+    Store::create(dir.path(), &key, &clock)
+        .err()
+        .map(|e| format!("open {n}: {e:?}"))
+}
+
 /// The child side: open `OPENS` stores at once as the process's first act; fail on any refusal.
 fn child() {
-    let barrier = Barrier::new(OPENS);
-    let failures = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for n in 0..OPENS {
-            let (barrier, failures) = (&barrier, &failures);
-            scope.spawn(move || {
-                let dir = tempfile::tempdir().unwrap();
-                let key = DbKey::from_bytes([0x11; 32]);
-                let clock = FixedClock::new(parse_rfc3339("2026-11-28T07:30:00Z").unwrap());
-                barrier.wait();
-                if let Err(e) = Store::create(dir.path(), &key, &clock) {
-                    failures.lock().unwrap().push(format!("open {n}: {e:?}"));
-                }
-            });
-        }
-    });
-    let failures = failures.into_inner().unwrap();
+    let scoped = std::env::var(FORM).is_ok_and(|v| v == "scope");
+    let failures: Vec<String> = if scoped {
+        let barrier = Barrier::new(OPENS);
+        let failures = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for n in 0..OPENS {
+                let (barrier, failures) = (&barrier, &failures);
+                scope.spawn(move || {
+                    if let Some(f) = open_one(n, barrier) {
+                        failures.lock().unwrap().push(f);
+                    }
+                });
+            }
+        });
+        failures.into_inner().unwrap()
+    } else {
+        let barrier = std::sync::Arc::new(Barrier::new(OPENS));
+        let handles: Vec<_> = (0..OPENS)
+            .map(|n| {
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || open_one(n, &barrier))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().unwrap())
+            .collect()
+    };
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The exit code, or on Unix the signal, of a child that did not succeed.
+fn how_it_ended(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("killed by signal {signal}");
+        }
+    }
+    format!("exit code {:?}", status.code())
 }
 
 #[test]
@@ -77,7 +120,7 @@ fn the_first_stores_a_process_opens_at_once_do_not_fail() {
                     if !out.status.success() {
                         let text = format!(
                             "{}\nstdout: {}\nstderr: {}",
-                            out.status,
+                            how_it_ended(out.status),
                             String::from_utf8_lossy(&out.stdout),
                             String::from_utf8_lossy(&out.stderr)
                         );
@@ -88,10 +131,14 @@ fn the_first_stores_a_process_opens_at_once_do_not_fail() {
         }
     });
     let failed = failed.into_inner().unwrap();
+    let report: Vec<String> = failed
+        .iter()
+        .map(|(lane, t)| format!("lane {lane}: {t}"))
+        .collect();
     assert!(
         failed.is_empty(),
-        "{} of {CHILDREN} child processes failed; first: {:?}",
+        "{} of {CHILDREN} child processes failed:\n{}",
         failed.len(),
-        failed.first()
+        report.join("\n---\n")
     );
 }

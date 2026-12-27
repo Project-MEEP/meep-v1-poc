@@ -13,6 +13,7 @@ use tempfile::TempDir;
 /// so it closes before the folder is removed.
 fn keyed_store() -> (Connection, TempDir) {
     let dir = tempfile::tempdir().unwrap();
+    meep_storage::store::set_up_once();
     let conn = Connection::open(dir.path().join("store.db")).unwrap();
     conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", "5a".repeat(32)))
         .unwrap();

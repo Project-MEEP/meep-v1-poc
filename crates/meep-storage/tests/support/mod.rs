@@ -131,11 +131,13 @@ pub fn launch(command: &mut Command) -> Child {
     })
 }
 
-/// Launch `command`, wait for it to end, and return its exit code.
+/// Launch `command`, wait for it to end, and return its exit code. Its stdout (a line or two) is
+/// read to the end, so the child never waits on a full pipe.
 pub fn exit_code(command: &mut Command) -> i32 {
     launch(command)
-        .wait()
+        .wait_with_output()
         .expect("wait for the child process")
+        .status
         .code()
         .expect("the child process exited with a code")
 }
