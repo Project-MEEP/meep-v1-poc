@@ -41,7 +41,7 @@ fn the_path_is_one_argument_with_a_space_and_an_ampersand() {
 fn only_a_file_path_is_accepted() {
     let refused = [
         (System::Windows, "https://example.test/launch"),
-        (System::Windows, "file:///C:/Users/pat/launch.html"),
+        (System::Windows, "file:///Users/pat/launch.html"),
         (System::Windows, "launch.html"),
         (System::Windows, ""),
         (System::MacOs, "https://example.test/launch"),

@@ -1,0 +1,6 @@
+# Breaks for pull request 249 (SHELL S2 slice 2, browser opener).
+# Format: ID | cargo test selector | test | file | perl substitution
+# Written with the code, not yet run: no cargo on the author's machine; the gate runs them.
+OP1 | -p meep-web --test opener | the_path_is_one_argument_with_a_space_and_an_ampersand | crates/meep-web/src/opener.rs | s/let args = vec!\[path\.as_os_str\(\)\.to_owned\(\)\];/let args = vec![OsString::from("\/c"), OsString::from("start"), path.as_os_str().to_owned()];/
+OP2 | -p meep-web --test opener | only_a_file_path_is_accepted | crates/meep-web/src/opener.rs | s/if !is_file_path\(system, path\) \{/if false {/
+OP3 | -p meep-web --test opener | each_system_gets_its_opener | crates/meep-web/src/opener.rs | s/System::MacOs => "open"/System::MacOs => "xdg-open"/
