@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     // because until the child has run this far it can still hold copies of its parent's open files
     // (#223).
     let mut out = std::io::stdout();
-    let _ = writeln!(out, "running").and_then(|()| out.flush());
+    let _ = out.write_all(b"running\n").and_then(|()| out.flush());
     let args: Vec<String> = std::env::args().collect();
     let (Some(op), Some(dir), Some(fill)) = (args.get(1), args.get(2), args.get(3)) else {
         return ExitCode::from(EXIT_USAGE);
