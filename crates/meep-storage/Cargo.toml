@@ -49,6 +49,13 @@ meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe
 # The saved-envelope property test (T055), as in meep-core.
 proptest = "1.12.0"
 
+# The password store of the Linux keychain tests (tests/fake_secret_service): a Secret Service on a
+# message bus of its own, since a Linux CI runner has none.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "service"] }
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
+
 [features]
 # Test-only features: never default, never in a release build or artifact (FOUND-07).
 plaintext-test-store = []
