@@ -22,15 +22,6 @@ const RAND_NAMES: [&str; 9] = [
     "SmallRng",
 ];
 
-/// Generators that are not the operating system's: none may appear, not even in `random.rs`.
-const OTHER_GENERATORS: [&str; 5] = [
-    "ThreadRng",
-    "thread_rng",
-    "StdRng",
-    "SmallRng",
-    "rand::random",
-];
-
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -52,6 +43,24 @@ fn code_of(path: &Path) -> String {
         .join("\n")
 }
 
+/// The only lines of `random.rs` (outside its tests) that may name `rand`, `SysRng`, `SysError` or
+/// `TryRng`, as exact trimmed lines. The propagating call is one of them: a version that drops the
+/// error, or falls back to another generator, is a different line and fails the test.
+const ALLOWED_LINES: [&str; 4] = [
+    "pub struct RandomError(SysError);",
+    "use rand::TryRng;",
+    "use rand::rngs::{SysError, SysRng};",
+    "SysRng.try_fill_bytes(dst).map_err(RandomError)",
+];
+
+const RAND_TOKENS: [&str; 4] = ["rand", "SysRng", "SysError", "TryRng"];
+
+fn names_rand(line: &str) -> bool {
+    // "random" and "RandomError" are this crate's own words; only the crate and its types count.
+    let line = line.replace("random", "").replace("Random", "");
+    RAND_TOKENS.iter().any(|token| line.contains(token))
+}
+
 #[test]
 fn production_uses_the_system_source() {
     let mut files = Vec::new();
@@ -59,11 +68,18 @@ fn production_uses_the_system_source() {
     assert!(files.len() > 3, "the sources were found");
     for file in files {
         let code = code_of(&file);
-        let is_random = file.file_name().is_some_and(|name| name == "random.rs");
-        if is_random {
-            assert!(code.contains("SysRng"), "random.rs uses SysRng");
-            for name in OTHER_GENERATORS {
-                assert!(!code.contains(name), "random.rs names {name}");
+        if file.file_name().is_some_and(|name| name == "random.rs") {
+            let production = code.split("#[cfg(test)]").next().unwrap();
+            for line in production.lines().map(str::trim) {
+                if names_rand(line) {
+                    assert!(
+                        ALLOWED_LINES.contains(&line),
+                        "random.rs names rand on a line that is not allowed: {line}"
+                    );
+                }
+            }
+            for allowed in ALLOWED_LINES {
+                assert!(production.contains(allowed), "random.rs lost: {allowed}");
             }
         } else {
             for name in RAND_NAMES {

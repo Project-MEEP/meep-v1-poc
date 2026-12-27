@@ -32,7 +32,9 @@ const HOST_BITS: u32 = 0xFF_FF_FF;
 /// never falls back to 127.0.0.1 (N3, design point 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindError {
-    /// `MAX_TRIES` fresh addresses were tried and none could be opened and read back.
+    /// Up to `MAX_TRIES` fresh addresses were tried and none could be opened and read back. Fewer
+    /// (down to none) were tried when the picker gave up first after `MAX_DRAWS` draws; a source
+    /// that fails is `RandomSource`, not this.
     NoFreshAddress,
     /// macOS answers only on 127.0.0.1 by default, so Meep does not launch there until option B
     /// is tested on a Mac (owner decision D203, question Q7).
@@ -70,9 +72,11 @@ pub(crate) fn pick_address(
 ///
 /// Each try picks an address not in `used`, adds it to `used` (so it is never tried twice in one
 /// run), binds port 0 on it, and reads the bound address back: the IP must be the one asked for,
-/// or the listener is closed and the try counts as failed. After `MAX_TRIES` failed tries the
-/// result is `BindError::NoFreshAddress`. There is no fallback address. The addresses come from
-/// the operating system's random source only (L2, I6).
+/// or the listener is closed and the try counts as failed. After up to `MAX_TRIES` failed tries
+/// (fewer, even none, if the picker gives up after `MAX_DRAWS` draws) the result is
+/// `BindError::NoFreshAddress`. When the draw itself fails it is `BindError::RandomSource`, with
+/// no try made. There is no fallback address. The addresses come from the operating system's
+/// random source only (L2, I6).
 pub async fn bind_fresh(
     used: &mut HashSet<Ipv4Addr>,
 ) -> Result<(TcpListener, SocketAddrV4), BindError> {

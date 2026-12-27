@@ -9,8 +9,9 @@ use rand::TryRng;
 use rand::rngs::{SysError, SysRng};
 use std::fmt;
 
-/// How many bytes a secret has: 16 bytes are 128 bits, the least F5 allows.
-pub const SECRET_BYTES: usize = 16;
+/// How many bytes a secret has: 32 bytes are the 256 bits the local-access document promises for
+/// the session secret (more than the 128 bits F5 requires).
+pub const SECRET_BYTES: usize = 32;
 
 /// The operating system could not give random bytes. A start that gets this stops with a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,12 +99,38 @@ mod tests {
         }
     }
 
+    /// The number of bits the local-access document gives for the session secret ("random 256-bit
+    /// session secret"), read from the document so the two cannot drift apart.
+    fn bits_in_the_document() -> usize {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/002-foundation/contracts/local-access.md"
+        );
+        let text = std::fs::read_to_string(path).expect("the local-access document");
+        let before = text
+            .split("-bit session secret")
+            .next()
+            .expect("the document names the session secret");
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        digits.parse().expect("a number before -bit session secret")
+    }
+
     #[test]
     fn a_secret_has_at_least_128_bits() {
         let secret = Secret::generate().expect("the system source works");
-        assert!(secret.as_bytes().len() * 8 >= 128);
         let other = Secret::generate().expect("the system source works");
-        assert_ne!(secret.as_bytes(), other.as_bytes(), "two secrets differ");
+        let bits = secret.as_bytes().len() * 8;
+        assert!(bits >= 128, "F5: 128 bits or more");
+        assert_eq!(bits, bits_in_the_document());
+        // No values in a failure's output: the secrets stay unprinted.
+        assert!(secret.as_bytes() != other.as_bytes(), "two secrets differ");
     }
 
     #[test]

@@ -53,9 +53,14 @@ mod listening {
 
     #[tokio::test]
     async fn the_port_is_ephemeral_and_chosen_by_the_system() {
-        let first = launch(&mut HashSet::new()).await;
-        let second = launch(&mut HashSet::new()).await;
-        assert!(first.port() != 0 && second.port() != 0);
+        let mut ports = HashSet::new();
+        for _ in 0..4 {
+            let meep = launch(&mut HashSet::new()).await;
+            assert!(meep.port() != 0);
+            ports.insert(meep.port());
+        }
+        // A port the program chose itself would be the same every time.
+        assert!(ports.len() > 1, "the system chose the ports");
     }
 
     #[tokio::test]
