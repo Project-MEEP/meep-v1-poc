@@ -79,6 +79,7 @@ class Browser {
     this.replaced = [];
     this.blobs = new Map();
     this.submitThrows = submitThrows;
+    this.timersFail = false;
     this.elements = {
       "launch-needs-javascript": { hidden: false },
       "launch-check-failed": { hidden: true },
@@ -132,6 +133,9 @@ class Browser {
         return Promise.race([answer(this, number, options.signal), aborted]);
       },
       setTimeout: (run, wait) => {
+        if (this.timersFail) {
+          throw new Error("no timer");
+        }
         this.lastTimer += 1;
         this.timers.set(this.lastTimer, { run, due: this.now + wait });
         return this.lastTimer;
@@ -525,6 +529,16 @@ test("replace throws: the warning, and nothing is sent, then or later", async ()
     },
   });
   assert.equal(browser.timers.size, 0);
+  await assertWarnedAndNothingSent(browser);
+});
+
+test("replace under way and then a failure: the warning, and the replace is stopped", async () => {
+  const browser = await open({
+    replace: (slow) => {
+      slow.timersFail = true;
+    },
+  });
+  assert.equal(browser.replaced.length, 1);
   await assertWarnedAndNothingSent(browser);
 });
 
