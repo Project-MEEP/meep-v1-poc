@@ -35,7 +35,7 @@ What the owner's answers mean:
 
 The owner confirmed these and "How a second start waits" together, not one by one (2026-12-27, on a card): "Yes, confirm them (Recommended)". The card said that most of them are never seen, and named the three an owner could notice: a second start says that Meep may already be open after 2 seconds, or after 70 at most, and in two rare cases too early or too late; a Meep that nobody signs in to closes after 60 seconds and shows a message only if no other one was opened meanwhile; two stores in one account of the operating system are not supported. The additions carry out the decision, and none of them lets a route answer more than the exceptions allow.
 
-**One address.** The check and the exchange share the launch address, as two POST forms: the first carries the number, the second the token. So the exchange route stays the only route open to a page from a file, as FOUND-11 says. Anything that is not exactly one of the two forms gets the one refusal. **Hypothesis:** that a POST from the launch file behaves this way in Chrome and in Edge. A trial has to show it before slice 7 is built.
+**One address.** The check and the exchange share the launch address, as two POST forms: the first carries the number, the second the token. So the exchange route stays the only route open to a page from a file, as FOUND-11 says. Anything that is not exactly one of the two forms gets the one refusal. **Tested (2026-12-27):** a trial in Chrome and in Edge showed that a POST from the launch file behaves this way ("Evidence").
 
 **The route:**
 - For the launch address only, these do not apply: the cookie, the session's random part, the form token (the exchange alone issues them), and the refusals of `Origin: null` and `Sec-Fetch-Site: cross-site`. The checks of `Host`, the request target, proxy signs, `Upgrade`, workers and any other foreign `Origin` do. Only POST is taken; `OPTIONS` is refused like every other method.
@@ -117,12 +117,18 @@ The short try can itself be in the way of a third start. That start keeps trying
 ## Evidence
 
 - **Tested (2026-12-14):** on Windows 11 Pro build 26300, with Chrome 158 and Edge 158, headless and in a normal window with a fresh profile. A page opened from a file asked a throwaway server on a `127.x.y.z` address for a proof, read it and found it correct, with no prompt. Without the CORS header (headless only) the page could not read the answer. The test is kept in the project's process records.
-- **Not tested:** that a false answer is refused; a browser that uses a proxy; Meep's own request checks in front of the route (the test server had none); the check sent as a POST, and one address for check and exchange (the test used GET); Firefox; Linux; a browser that prefers https; JavaScript turned off. macOS does not launch at all (D203).
-- So the good path works in two browsers on one system. That the check stops a false Meep is the design's expectation until the tests show it.
+- **Tested (2026-12-27):** the two POST forms at one address, on Windows 11 with Chrome 159 and Edge 159, headless and in a window, each run with a fresh profile, against a stand-in for Meep. On random `127.x.y.z` addresses (two in each browser), as Meep uses them:
+  - Neither form causes a preflight. The answer with `Access-Control-Allow-Origin: null` is readable, and the form's headers fit the exemption.
+  - The cookie, limited to the session's path, is stored and comes back after the page in between and on later clicks. It is withheld after a redirect, because the request still counts as cross-site; so the exchange answers with a page, never with a redirect.
+  - No https was tried and no prompt came, also with the browser set to prefer or to demand https.
+  - A cookie never went to another address. A program at the same address on another port does get it when it is asked for the session's path, because browsers do not separate cookies by port. That is why the path has a random part.
+- **Tested (2026-12-27), on 127.0.0.1 only:** after a false or an old proof, a redirect, a foreign page, silence, an endless answer, and a proxy forced on the browser, no token left the page. With the check taken out the token did leave, and the trial saw it.
+- **Not tested:** Meep's own request checks in front of the route, one use of the token and its 60 seconds (the stand-in repeats the first and has not the others); Firefox; Linux; JavaScript turned off; add-ons; an everyday profile. macOS does not launch at all (D203).
+- So the design works in two browsers on one system. That Meep itself keeps to it is for the tests of slices 7, 8 and 11.
 
 ## Consequences
 
-- Once the trial of the two POST forms has passed, slice 7 may build the exchange and slice 8 the launch page with the check, within these limits.
+- The trial of the two POST forms has passed (2026-12-27), so slice 7 may build the exchange and slice 8 the launch page with the check, within these limits.
 - Slice 8 changes what is true today in `crates/meep-web/src/headers.rs` and `server.rs` (no CORS header, ever) and in the guard. The tests that find no CORS header today stay for every other route.
 - Forms without JavaScript (D207, 010:FR-040): pages stay readable without JavaScript only in a Meep that is already open.
 - The access documentation (T116, T140) states what the check does not protect against.
