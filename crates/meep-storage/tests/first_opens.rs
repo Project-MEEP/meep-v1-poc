@@ -2,7 +2,7 @@
 //! in the engine's one-time set-up. SQLCipher's `sqlite3_initialize` marks itself done and lets go of
 //! its mutex before it runs its own set-up, so a thread that opens a store in that gap reached the key
 //! step unready and got SQLITE_ERROR (`StoreOpenFailed`, step Key, code 1). `Store` now finishes the
-//! set-up under one `Once` before any connection is opened (`store::set_up_once`).
+//! set-up under one lock before any connection is opened (`store::set_up_once`).
 //!
 //! The test starts fresh child processes of itself. Each child opens `OPENS` stores on as many threads,
 //! released together by a barrier, as the first thing it does; `PARALLEL` children run at once. A fresh
@@ -87,12 +87,10 @@ fn child() {
 /// The longest a child may live. A child takes about 0.1 s; past this it is stuck.
 const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Run one child to its end, or kill it by its own handle at the deadline and reap it.
-/// `None` when it succeeded; otherwise the kind of failure and its report.
+/// Run one child of this test to its end within `CHILD_DEADLINE`.
 fn run_child(exe: &std::path::Path) -> Option<String> {
-    use std::io::Read;
     use std::process::Stdio;
-    let mut child = Command::new(exe)
+    let child = Command::new(exe)
         .args([
             "--exact",
             "the_first_stores_a_process_opens_at_once_do_not_fail",
@@ -104,46 +102,56 @@ fn run_child(exe: &std::path::Path) -> Option<String> {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Each pipe is read on its own thread; the thread ends when the child's end closes.
-    let mut readers = Vec::new();
-    for pipe in [
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    ] {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let mut pipe = pipe.unwrap();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
+    run_bounded(child, CHILD_DEADLINE)
+}
+
+/// Read a pipe to its end on its own thread; a pipe that is not there reads as empty at once.
+fn read_in_background(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
-            let _ = sender.send(bytes);
-        });
-        readers.push(receiver);
-    }
+        }
+        let _ = sender.send(bytes);
+    });
+    receiver
+}
+
+/// Wait for `child` to end, all of it within one `deadline`: its pipes closing is not its ending, so
+/// after the pipes the wait goes on with `try_wait` against the same deadline. At the deadline the
+/// child is killed by its own handle and reaped. `None` when it succeeded; otherwise the report.
+fn run_bounded(mut child: std::process::Child, deadline: std::time::Duration) -> Option<String> {
     let started = std::time::Instant::now();
+    let readers = [
+        read_in_background(child.stdout.take()),
+        read_in_background(child.stderr.take()),
+    ];
     let mut output = Vec::new();
-    let mut timed_out = false;
+    let mut ended = None;
     for receiver in &readers {
-        let left = CHILD_DEADLINE.saturating_sub(started.elapsed());
-        match receiver.recv_timeout(left) {
+        match receiver.recv_timeout(deadline.saturating_sub(started.elapsed())) {
             Ok(bytes) => output.push(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(_) => {
-                timed_out = true;
-                break;
-            }
+            Err(_) => break,
         }
     }
-    if timed_out {
+    while output.len() == readers.len() {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                ended = Some(status);
+                break;
+            }
+            None if started.elapsed() >= deadline => break,
+            None => std::thread::park_timeout(std::time::Duration::from_millis(10)),
+        }
+    }
+    let Some(status) = ended else {
         let _ = child.kill();
         let _ = child.wait();
-        return Some(format!("TIMED OUT after {CHILD_DEADLINE:?}, killed"));
-    }
-    let status = child.wait().unwrap();
+        return Some(format!("TIMED OUT after {deadline:?}, killed"));
+    };
     (!status.success()).then(|| {
         format!(
             "{}\nstdout: {}\nstderr: {}",
@@ -152,6 +160,35 @@ fn run_child(exe: &std::path::Path) -> Option<String> {
             output[1]
         )
     })
+}
+
+/// A child that has closed both its streams and stays alive is still killed at the deadline. The
+/// child is this test binary, told to idle; its streams are null, so they are closed from the start.
+#[test]
+fn a_child_that_closes_its_streams_and_stays_alive_is_killed_at_the_deadline() {
+    use std::process::Stdio;
+    const IDLE: &str = "MEEP_TEST_FIRST_OPENS_IDLE";
+    if std::env::var_os(IDLE).is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(600));
+        return;
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_child_that_closes_its_streams_and_stays_alive_is_killed_at_the_deadline",
+            "--test-threads=1",
+        ])
+        .env(IDLE, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let report = run_bounded(child, std::time::Duration::from_secs(2));
+    assert!(
+        report.is_some_and(|r| r.starts_with("TIMED OUT")),
+        "the idle child was not killed at the deadline"
+    );
 }
 
 /// The exit code, or on Unix the signal, of a child that did not succeed.

@@ -137,8 +137,10 @@ pub fn launch(command: &mut Command) -> Child {
             let _ = sender.send((out, line));
         });
         let got = receiver.recv_timeout(FIRST_LINE_DEADLINE).ok();
-        if got.is_none() {
-            // Ends the child, which ends the reader; reap it so nothing is left running.
+        let first_line_ok = got.as_ref().is_some_and(|(_, line)| line == b"running\n");
+        if !first_line_ok {
+            // No line, or a wrong one: end the child (which ends the reader) and reap it before any
+            // assertion, so nothing is left running.
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -147,9 +149,9 @@ pub fn launch(command: &mut Command) -> Child {
             "the child did not write `running` within {FIRST_LINE_DEADLINE:?}: {name}"
         );
         let (out, line) = got.expect("checked above");
-        assert_eq!(
-            line, b"running\n",
-            "the first line of the child (it ended or wrote something else): {name}"
+        assert!(
+            first_line_ok,
+            "the first line of the child (it ended or wrote something else): {line:?}: {name}"
         );
         child.stdout = Some(out);
         child

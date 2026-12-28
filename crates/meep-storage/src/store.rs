@@ -659,12 +659,18 @@ fn initialize(
     Ok(conn)
 }
 
-/// The engine's one-time set-up, remembered as done only after it succeeded. Fail-closed: a failed
-/// set-up is never remembered, so no connection is opened after it, and the next call tries again
-/// (`sqlite3_initialize` may be called again after a failure: SQLite documents it as safe to call
-/// repeatedly, and a failed run leaves its "initialized" flag unset). A panic inside leaves the flag
-/// unset, and the lock's poison mark is ignored, because the flag is the whole state and is only ever
-/// set after success; this code has no panic path of its own.
+/// The engine's one-time set-up, remembered as done only after it succeeded. A failure is returned and
+/// no connection is opened after it; the next call runs the set-up again.
+///
+/// What a retry can and cannot do: SQLite sets its "initialized" flag BEFORE SQLCipher's own part
+/// (`sqlcipher_extra_init`) runs. If that part fails, the flag stays set, so the next call succeeds
+/// WITHOUT SQLCipher's set-up and is remembered as done here; a connection then opens, but it still
+/// fails closed, because the key step errors while SQLCipher's own flag (`sqlcipher_init`) is 0, until
+/// the process restarts. The unit test `a_failed_set_up_opens_nothing_and_is_tried_again` uses an
+/// injected failure; it shows this guard's bookkeeping, not the engine's behaviour just described.
+/// A panic inside leaves the flag unset and the lock's poison mark is ignored, because the flag is the
+/// whole state and is only ever set after success; the same limit applies, and this code has no panic
+/// path of its own.
 struct SetUp(Mutex<bool>);
 
 impl SetUp {
