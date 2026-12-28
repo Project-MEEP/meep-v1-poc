@@ -26,7 +26,9 @@ Before the launch file hands over the token, it asks Meep to prove that it is Me
 The question on the card: may the sign-in step hand the browser only the session cookie, with the form token then coming only inside pages that already need that cookie? The owner's answer: "Yes, cookie first (Recommended)".
 
 - The exchange issues the cookie and no form token.
-- The form token is given only inside the forms of pages that require that cookie. It is never in an address, a link or a GET form, and never in an answer to a request without the cookie.
+- The form token is given only inside the forms of pages that require that cookie, so never in an answer to a request without the cookie.
+
+An addition of the security review (Proposed; the owner can veto it): the form token is never in an address, a link or a GET form. The card did not ask about this.
 
 Why: the exchange answers with a page without a script, and such a page has no way to keep a form token for the pages after it. What the first rule protected stays: a page load without the cookie gets neither of the two.
 
