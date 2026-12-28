@@ -21,3 +21,7 @@ tower-http = "0.7.1"
 rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
 cookie = "0.18.2"
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
+
+# Windows only: the exclusive-port option (SO_EXCLUSIVEADDRUSE) has a safe setter here (L4, D-4).
+[target.'cfg(windows)'.dependencies]
+socket2 = { version = "0.6.7", features = ["all"] }
