@@ -9,7 +9,7 @@
 
 At start open `store.lock` and call the standard library's `File::try_lock`; hold the handle for the life of the process; on WouldBlock or any error refuse with `store-already-open`; never read a marker's owner. After an unexpected stop the OS has released the lock, so the next start checks the store and chain.
 
-**Amended 2026-12-27 (owner, SEC-08; not built yet):** on WouldBlock the start does not refuse at once. When the store is held by a Meep that has had no launch exchange, the start waits until that Meep has stopped, and then opens. Any other error still refuses at once. The lock alone says who holds the store. Technical additions, not the owner's words (SEC-08, "How a second start waits"): the start knows such a Meep by its launch file, waits at most 70 seconds, tries for 2 seconds when there is no such file, and then refuses with `store-already-open`.
+**Amended 2026-12-27 (owner, SEC-08; not built yet):** on WouldBlock the start does not refuse at once. When the store is held by a Meep that has had no launch exchange, the start waits until that Meep has stopped, and then opens. Any other error still refuses at once. The lock alone says who holds the store. Technical additions, confirmed by the owner as a whole on 2026-12-27 (SEC-08, "How a second start waits"): the start knows such a Meep by its launch file, waits at most 70 seconds, tries for 2 seconds when there is no such file, and then refuses with `store-already-open`.
 
 ## Alternatives considered
 
