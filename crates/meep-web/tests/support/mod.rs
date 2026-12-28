@@ -60,6 +60,8 @@ pub struct Meep {
     pub address: SocketAddrV4,
     pub file: Carried,
     pub browser: SignedIn,
+    /// The exchange that the guard answers with, for a test that ends it from outside.
+    pub exchange: Arc<Exchange>,
 }
 
 /// Binds a fresh address and serves the guarded dummy routes on it.
@@ -116,12 +118,14 @@ async fn ready_with(
 ) -> (TcpListener, Guarded, Meep) {
     let (listener, address) = bind_fresh(used).await.expect("a fresh address");
     let session = Session::generate().expect("the system source works");
+    let exchange = Arc::new(exchange);
     let meep = Meep {
         address,
         file: carried(&pass),
         browser: signed_in(&session),
+        exchange: Arc::clone(&exchange),
     };
-    let router = guarded(pages, address, session, Arc::new(exchange));
+    let router = guarded(pages, address, session, exchange);
     (listener, router, meep)
 }
 

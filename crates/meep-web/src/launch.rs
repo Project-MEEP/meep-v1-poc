@@ -13,8 +13,9 @@
 //!
 //! The exchange and the end of the token's time both ask for the same lock, and the first to change
 //! the token's state wins. So a Meep that stops because nobody signed in cannot have given a session
-//! away, and one that gave a session away is not stopped (SEC-08). Stopping, the launch file and the
-//! start-up check are later slices; nothing calls this yet.
+//! away, and one that gave a session away is not stopped (SEC-08). `Exchange::retire` ends a waiting
+//! exchange early, under that same lock. Stopping, the launch file and the start-up check are later
+//! slices; nothing calls this yet.
 
 use crate::random::RandomError;
 use crate::session::{SecretText, Session};
@@ -56,18 +57,19 @@ enum Token {
     Waiting(TokenHash),
     /// It gave the session to a browser.
     Exchanged,
-    /// Its time ran out first.
+    /// Its time ran out first, or its exchange was retired.
     Dead,
 }
 
-/// What the end of the token's time means for Meep (`Exchange::end_if_due`).
+/// How a token ended, and what that means for Meep (`Exchange::end_if_due`, `Exchange::retire`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenEnd {
     /// The token can still be exchanged for this long.
     NotYet { left: Duration },
     /// The token was exchanged: Meep goes on (SEC-08).
     Exchanged,
-    /// The time ran out without an exchange, and none can come any more: Meep stops (SEC-08).
+    /// There was no exchange, and none can come any more. When the time ran out, Meep stops (SEC-08);
+    /// whoever retired the exchange knows why it did.
     NoExchange,
 }
 
@@ -143,6 +145,24 @@ impl Exchange {
             Token::Waiting(_) => TokenEnd::NotYet { left },
             Token::Exchanged => TokenEnd::Exchanged,
             Token::Dead => TokenEnd::NoExchange,
+        }
+    }
+
+    /// Ends an exchange that still waits, at once and for good: from here on its token is refused, also
+    /// in a request that the guard is already reading. What waits with the token ends in the same step.
+    /// For a launch that is given up before its time, because its file could not be written or Meep is
+    /// closing.
+    ///
+    /// It says how the token ended, never `NotYet`. `Exchanged` means that a browser was faster: that
+    /// session stands, and this call changed nothing. A second call says the same as the first.
+    pub fn retire(&self) -> TokenEnd {
+        let mut token = self.locked();
+        match *token {
+            Token::Exchanged => TokenEnd::Exchanged,
+            Token::Waiting(_) | Token::Dead => {
+                *token = Token::Dead;
+                TokenEnd::NoExchange
+            }
         }
     }
 
@@ -360,8 +380,82 @@ mod tests {
         assert!(!exchange.takes(&form), "a second time");
     }
 
-    /// The clock is read while the lock is held, in both calls. A check made before the lock, or
-    /// under a lock of its own, would read it without.
+    /// An exchange can be given up while its token is still good, and it stays given up: asked again,
+    /// and on a clock that goes back.
+    #[test]
+    fn a_retired_exchange_is_dead_at_once_and_for_good() {
+        let (exchange, clock, form) = launch();
+        clock.set(seconds(30));
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        assert!(
+            matches!(&*exchange.locked(), Token::Dead),
+            "the hash is gone"
+        );
+        assert!(!exchange.takes(&form), "at once");
+        assert_eq!(exchange.end_if_due(), TokenEnd::NoExchange);
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange, "a second time");
+        clock.set(NO_TIME);
+        assert!(!exchange.takes(&form), "for good");
+        assert_eq!(exchange.end_if_due(), TokenEnd::NoExchange);
+    }
+
+    /// The guard looks at the address, reads the form and then asks for the token. A retire after the
+    /// first of these steps still counts: whoever holds the exchange holds the same state.
+    #[test]
+    fn a_retire_reaches_whoever_holds_the_exchange() {
+        let (exchange, pass) = Exchange::begin().unwrap();
+        let exchange = Arc::new(exchange);
+        let held_by_a_handler = Arc::clone(&exchange);
+        assert!(held_by_a_handler.is_at(&pass.path.parse().unwrap()));
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        assert!(!held_by_a_handler.takes(&form(&pass)));
+    }
+
+    /// SEC-08: a Meep that somebody signed in to does not stop, so a retire that comes too late must
+    /// not make the token look as if nobody had used it.
+    #[test]
+    fn a_retire_after_an_exchange_changes_nothing() {
+        let (exchange, clock, form) = launch();
+        assert!(exchange.takes(&form));
+        for _ in 0..2 {
+            assert_eq!(exchange.retire(), TokenEnd::Exchanged);
+        }
+        clock.set(seconds(60));
+        assert_eq!(exchange.end_if_due(), TokenEnd::Exchanged);
+        assert!(!exchange.takes(&form), "a second time");
+    }
+
+    /// A retire against a running exchange, many times over. Whoever comes first, one of them wins, the
+    /// retire is told which, and the end says the same afterwards.
+    #[test]
+    fn an_exchange_and_a_retire_cannot_both_win() {
+        for _ in 0..500 {
+            let (exchange, _clock, form) = launch();
+            let together = Barrier::new(2);
+            let (taken, end) = thread::scope(|scope| {
+                let browser = scope.spawn(|| {
+                    together.wait();
+                    exchange.takes(&form)
+                });
+                let retire = scope.spawn(|| {
+                    together.wait();
+                    exchange.retire()
+                });
+                (browser.join().unwrap(), retire.join().unwrap())
+            });
+            let expected = if taken {
+                TokenEnd::Exchanged
+            } else {
+                TokenEnd::NoExchange
+            };
+            assert_eq!(end, expected);
+            assert_eq!(exchange.end_if_due(), expected);
+            assert!(!exchange.takes(&form), "none after both");
+        }
+    }
+
+    /// The clock is read while the lock is held, in both calls that read it. A check made before the
+    /// lock, or under a lock of its own, would read it without.
     #[test]
     fn the_clock_is_read_under_the_lock() {
         let shared: Arc<OnceLock<Exchange>> = Arc::new(OnceLock::new());
