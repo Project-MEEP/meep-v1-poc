@@ -4,8 +4,9 @@
 //! The page is `launch_page.html`. It asks whoever answers at the launch address for the proof that
 //! only this Meep can give (`launch_proof.rs`), checks it itself, and only then makes the form that
 //! brings the launch token. The form stands in a second page that takes this one's place in the
-//! browser's history, so Back does not lead to a used launch file (owner, 2026-12-28). Without a valid
-//! proof it sends no token and shows the owner's text for that. Its markup alone sends nothing, so with
+//! browser's history, so Back does not lead to a used launch file (owner, 2026-12-28); a browser that
+//! declines this signs in too, but keeps the launch file in its history. Without a valid proof the page
+//! sends no token and shows the owner's text for that. Its markup alone sends nothing, so with
 //! JavaScript off nothing leaves it, and the text for that case stands in it from the start.
 //!
 //! The script is the same in every launch file. What differs stands in the attributes of the script's

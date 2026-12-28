@@ -52,7 +52,7 @@ The owner confirmed these and "How a second start waits" together, not one by on
 - The key, the token, the random part and the number appear in no log, no error text and no crash text.
 
 **The launch file:**
-- Its markup cannot send the token: it has no form, no link and no button for that. Its script makes the form only after a valid proof. The form then stands in a second page that takes the launch file's place in the browser's history (owner, 2026-12-28; `specs/002-foundation/contracts/local-access.md`, "The launch file leaves the browser's history"). No rule of this decision changes with it.
+- Its markup cannot send the token: it has no form, no link and no button for that. Its script makes the form only after a valid proof. The form then stands in a second page that takes the launch file's place in the browser's history, unless the browser declines that (owner, 2026-12-28; `specs/002-foundation/contracts/local-access.md`, "The launch file leaves the browser's history"). No rule of this decision changes with it.
 - It sends the number without credentials and follows no redirect. It never runs or shows anything it receives.
 - If the proof is missing, late or false, or the browser cannot calculate it, no token was sent, and the text the owner chose appears.
 - Without JavaScript it shows its own text for that case, which stands in the page from the start ("Planned messages" too).
