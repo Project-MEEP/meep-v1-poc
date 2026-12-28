@@ -20,6 +20,8 @@ use meep_web::server::{
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::net::SocketAddrV4;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use support::{DUMMY_BODY, dummy_routes, launch_with, request, send};
 use tokio::net::TcpStream;
@@ -87,7 +89,7 @@ async fn write_all(stream: &TcpStream, bytes: &[u8]) -> bool {
     true
 }
 
-/// The numbers the owner agreed, as literals, and `serve` runs on them.
+/// The chosen defaults (not measured), as literals, and `serve` runs on them.
 #[test]
 fn the_standard_limits_are_the_agreed_numbers() {
     assert_eq!(MAX_CONNECTIONS, 64);
@@ -131,19 +133,27 @@ async fn a_head_sent_byte_by_byte_is_cut_off() {
     let mut pending: Vec<u8> =
         format!("GET / HTTP/1.1\r\nHost: {address}\r\nX-Slow: ").into_bytes();
     pending.extend(std::iter::repeat_n(b'a', 100_000));
+    let read_done = AtomicBool::new(false);
     let drip = async {
         // The pace of the drip (one byte per tick) is the client's behaviour, not a proof.
         let mut tick = tokio::time::interval(SHORT / 12);
         for byte in pending {
             tick.tick().await;
+            if read_done.load(Ordering::SeqCst) {
+                return;
+            }
             if !write_all(&stream, &[byte]).await {
                 return; // the server closed: the write failed
             }
         }
     };
-    let watch = assert_closed(&stream, "byte-by-byte client");
-    // Both run to their end: the drip ends when a write fails after the close, and the read
-    // assertion is finished under its guard even if the drip ends first.
+    let watch = async {
+        let received = assert_closed(&stream, "byte-by-byte client").await;
+        read_done.store(true, Ordering::SeqCst);
+        received
+    };
+    // Both run to their end: the drip stops when the read has finished (or a write fails), and
+    // the read is finished under its guard even if the drip ends first.
     let (_, received) = tokio::join!(drip, watch);
     assert!(received.is_empty(), "answered: {received:?}");
 }
@@ -181,36 +191,64 @@ async fn a_second_request_on_the_same_connection_is_not_answered() {
     assert!(second.is_empty(), "answered again: {second:?}");
 }
 
-/// A client that asks for something big and never reads it keeps the write pending, which hyper
+/// A client that asks for something huge and never reads it keeps the write pending, which hyper
 /// does not time. With one slot, that connection holds it until the connection limit ends it;
-/// then a good request is answered. Without the connection limit it would wait for ever.
+/// then a good request is answered. Without the connection limit it would wait for ever. The
+/// route that was asked for was really reached, and the slot stayed taken for the whole limit:
+/// the clock starts before the first connect, so the first slot cannot free up sooner than the
+/// limit after it (the deadline is taken at accept).
 #[tokio::test]
 async fn a_connection_that_never_reads_its_answer_is_cut_off() {
+    const LIMIT: Duration = Duration::from_secs(1);
     let limits = Limits {
         max_connections: 1,
         header_read_timeout: SHORT,
-        connection_time_limit: Duration::from_secs(1),
+        connection_time_limit: LIMIT,
     };
     let (listener, address) = bind_fresh(&mut HashSet::new()).await.unwrap();
-    // Far more than the socket buffers of both sides hold, so the write cannot finish unread.
-    let router = dummy_routes().route("/big", get(|| async { vec![b'x'; 64 << 20] }));
+    let reached = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&reached);
+    // 256 MiB of zeros (pages the system gives lazily): far more than the socket buffers of both
+    // sides hold, so the write cannot finish unread. If a system did take it whole (Winsock may,
+    // a hypothesis), the connection would end at once and the elapsed-time check below fails
+    // loudly instead of the test passing for nothing.
+    let router = dummy_routes().route(
+        "/huge",
+        get(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.store(true, Ordering::SeqCst);
+                vec![0u8; 256 << 20]
+            }
+        }),
+    );
     tokio::spawn(serve_with(listener, guarded(router, address), limits));
 
-    let reader_that_never_reads = TcpStream::connect(address).await.unwrap();
-    let ask = format!("GET /big HTTP/1.1\r\nHost: {address}\r\n\r\n");
-    assert!(write_all(&reader_that_never_reads, ask.as_bytes()).await);
+    let started = Instant::now();
+    let never_reads = TcpStream::connect(address).await.unwrap();
+    let ask = format!("GET /huge HTTP/1.1\r\nHost: {address}\r\n\r\n");
+    assert!(write_all(&never_reads, ask.as_bytes()).await);
 
     let reply = tokio::time::timeout(GUARD, send(address, request("GET", address, &[])))
         .await
         .expect("a good request is answered once the connection limit ends the first");
+    let waited = started.elapsed();
     assert_eq!(reply.status, 200, "{reply:?}");
     assert_eq!(reply.body_text(), DUMMY_BODY);
-    drop(reader_that_never_reads);
+    assert!(
+        reached.load(Ordering::SeqCst),
+        "the huge route was not reached"
+    );
+    assert!(
+        waited >= LIMIT,
+        "answered after {waited:?}: the slot did not stay taken for the connection limit"
+    );
+    drop(never_reads);
 }
 
 /// With every slot held by a silent connection, one more request waits (it is neither served nor
-/// refused) until the holders time out; then it is answered. Without the cap it would be answered
-/// at once, long before the holders time out.
+/// refused) until a holder times out; then it is answered. Without the cap it would be answered
+/// at once, while all 64 holders are still open.
 #[tokio::test]
 async fn connections_beyond_the_cap_wait() {
     let address = server().await;
@@ -219,17 +257,36 @@ async fn connections_beyond_the_cap_wait() {
     let started = Instant::now();
     let mut holders = Vec::with_capacity(CAP);
     for _ in 0..CAP {
-        holders.push(TcpStream::connect(address).await.unwrap());
+        holders.push(Arc::new(TcpStream::connect(address).await.unwrap()));
     }
     let reply = tokio::time::timeout(GUARD, send(address, request("GET", address, &[])))
         .await
-        .expect("the good request is answered once the holders time out");
+        .expect("the good request is answered once a holder times out");
     let waited = started.elapsed();
     assert_eq!(reply.status, 200, "{reply:?}");
     assert_eq!(reply.body_text(), DUMMY_BODY);
+    assert!(waited >= SHORT, "answered after {waited:?}");
+    // The 65th really waited: the server closed a holder before it answered, and that close is
+    // already on the wire when the answer is (both are loopback), so at least one holder shows
+    // end of stream now. Without the cap the answer comes while every holder is still open.
+    let mut checks = tokio::task::JoinSet::new();
+    for holder in &holders {
+        let holder = Arc::clone(holder);
+        checks.spawn(async move {
+            tokio::time::timeout(Duration::from_millis(500), holder.readable())
+                .await
+                .is_ok()
+        });
+    }
+    let mut closed_before_the_answer = 0;
+    while let Some(done) = checks.join_next().await {
+        if done.unwrap() {
+            closed_before_the_answer += 1;
+        }
+    }
     assert!(
-        waited >= SHORT,
-        "answered after {waited:?}: the cap did not hold the request back"
+        closed_before_the_answer >= 1,
+        "no holder was closed when the answer came: the 65th was not held back"
     );
     // The holders were cut off, not served.
     for holder in &holders {
