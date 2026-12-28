@@ -73,6 +73,7 @@ Run each against a fresh store directory unless stated.
 | 35 | Enter a recovery key with one mistyped group | The group is flagged; the key ID shows at every recovery prompt | FR-056 |
 | 36 | Request record data, including an error and a redirect on such a route | Every response carries `Cache-Control: no-store` | FR-057 |
 | 37 | Apply a batch of changes with one stale update, then one that is valid | The first leaves every record and the log unchanged and names the failing position; the second lands together with log entries in the order given | FR-058 |
+| 38 | Manual, needs a second real account (Linux): as that account, make a link on the path to the private folder, a folder it may write to above it, and a 0700 folder of its own; then run the private folder check as the first account on each | The link and the writable folder are refused as an unsafe ancestor; the other account's folder is refused with an I/O error (permission denied), never called private; on Windows and macOS the answer is always "not judged" | FR-052, N8 |
 
 ## Done when
 
