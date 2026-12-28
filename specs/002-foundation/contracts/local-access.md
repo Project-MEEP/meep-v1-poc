@@ -113,17 +113,21 @@ Also (FR-052, changes with S2): a reused token, an expired token and a missing o
   - **An old launch file,** opened while another program holds its address: no token is sent.
   - **A second real account** can neither share Meep's port nor read the launch file.
   - **The tests themselves:** for each of these rules, and each rule in SEC-08's "Additions of the design review" and "How a second start waits", a test fails when the rule is taken out of the code.
-  - **The stop and the second start** (the times come from a clock the test sets; "refuses" means "already open"):
+  - **The stop and the second start** (the times come from a clock the test sets; "refuses" means "already open"; every wait ends at the earlier of 2 seconds without a file that counts and 70 seconds since the first look):
     - `stops_and_releases_the_store_when_no_exchange_came`: at 60 seconds the exchange refuses at once; then the store closes, the launch file goes, the lock is released, in this order. Also if the file cannot be removed.
     - `keeps_running_when_the_exchange_came`: the file goes at once, the lock stays, well past 60 seconds; also after an exchange in the last moment.
     - `second_start_opens_when_the_first_closes_late`: the file is seen, the token ends at 60, closing takes until 63. The file is there until then, and the second start opens.
     - `second_start_opens_when_the_first_has_died`: the file is left and the lock is free. It opens at once and removes the file.
+    - `second_start_opens_when_the_first_dies_after_removing_its_file`: the file is gone at 63 and the process ends before it releases the lock itself. The system frees the lock, and the second start opens.
+    - `second_start_refuses_when_the_release_is_held_up`: the file is gone at 63 and the lock is held for more than 2 seconds after that. It refuses after the 2 seconds (accepted), and the next start after the release opens.
     - `second_start_refuses_when_an_exchange_comes_during_the_wait`: the file goes and the lock stays. It refuses about 2 seconds later.
-    - `second_start_refuses_when_no_launch_file_is_written_yet`: the lock is held and there is no file. It refuses after 2 seconds; if the file appears within them, it waits.
-    - `second_start_refuses_when_a_stale_file_is_left_after_an_exchange`: a file older than 70 seconds does not count, so it refuses after 2 seconds. A younger one counts until it is 70 seconds old; then the same.
-    - `second_start_refuses_when_the_launch_file_is_of_another_store`: not supported. It waits as long as the file counts, then refuses, and leaves the file alone.
+    - `second_start_refuses_when_no_launch_file_is_written_yet`: the lock is held and there is no file. It refuses after 2 seconds. A file that appears within them ends the 2 seconds, and it waits on, up to 70 seconds since its first look.
+    - `second_start_refuses_when_the_file_could_not_be_removed_after_an_exchange`: a file older than 70 seconds does not count, so it refuses after 2 seconds. A younger one counts until it is 70 seconds old; it refuses 2 seconds after that, or 70 seconds since its first look if that is earlier (accepted).
+    - `second_start_refuses_when_the_launch_file_is_of_another_store`: not supported. It waits as with a file that could not be removed, then refuses, and leaves the file alone.
     - `second_start_refuses_when_the_folder_cannot_be_listed`: as with no file, after 2 seconds.
     - `launch_file_does_not_count_when_its_kind_name_or_date_is_wrong`: a link, a folder, another name, a date in the future.
-    - `second_start_refuses_when_the_limit_is_reached`: 70 seconds after its first look, also if a new launch file appears during the wait.
-    - `closing_message_stays_off_the_screen_when_another_meep_has_opened`: 3 seconds after the release the lock is held: standard error only. If it is free: released again, and the page shows.
+    - `second_start_refuses_when_the_limit_is_reached`: 70 seconds after its first look and not later, also if a new launch file appears during the wait or a file stops counting in the last 2 seconds.
+    - `closing_message_stays_off_the_screen_when_the_lock_is_held`: 3 seconds after the release: standard error only. Also when the start that holds it then fails: that start shows its own error.
+    - `closing_message_shows_as_a_page_when_the_lock_is_free_or_cannot_be_told`: a lock it got is released first.
+    - `third_start_opens_when_it_meets_the_short_try`: it gets the lock within its own tries.
   - **Recorded, not stopped:** a program on this computer that relays everything to Meep gets the token. That run is written down as it behaves, in Edge or Chrome and in Firefox. So are a proxy set after the launch, and an old tab after Meep has closed: reloaded and restored, also with a program of a second account at the old address.

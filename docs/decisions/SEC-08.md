@@ -67,19 +67,29 @@ Technical decisions of the project that carry out points 5 and 6. The owner has 
 - **An exchange:** the launch file goes at once, and the lock stays. An exchange and the end of the token cannot both win: one of them takes the token.
 - **A Meep that dies** leaves its file and frees the lock, so the next start opens, and removes the file as an old one.
 
-So "the file is there" means that the lock will come free. "The file is gone, and the lock is still held 2 seconds later" means that Meep is in use.
+A start reads this as: a file that is there says that the lock will probably come free; a file that is gone, with the lock still held 2 seconds later, says that Meep is probably in use. That is a reading, not a proof; the two ways in which it can be wrong are below.
 
 **What a second start does:**
 - **It looks for a launch file, which is there already.** Nothing new is written, and no other account can see more than before. A file counts only if it is a regular file, its whole name is a launch file's, and by its date it is between 0 and 70 seconds old. A link, another name, an older date and a date in the future do not count. The start never opens the file.
 - **While a file counts,** it tries the lock again at short intervals, and opens when it gets it.
 - **When no file counts,** or the folder cannot be listed, it tries for 2 seconds and then says that Meep may already be open. This is so when Meep is in use. It is also so while the first Meep holds the store and has not written its file yet: if its check of the data takes longer than that, the refusal is right.
-- **The limit is 70 seconds** on the monotonic clock: the token's 60, and 10 for the other Meep to close. It is counted once, from the start's first look, and never begins again, whatever files come and go. Then the start says that Meep may already be open.
+- **Two limits, and the earlier one ends the tries:** 2 seconds without a file that counts, or 70 seconds since the start's first look (the token's 60, and 10 for the other Meep to close), both on the monotonic clock. A file that appears within the 2 seconds ends the 2 seconds. Nothing ends or restarts the 70. Then the start says that Meep may already be open.
 - If Meep cannot tell whether the store is held (FOUND-04 item 3), it refuses without waiting, as today.
-- The file never decides who holds the store. Only the operating system's lock does (FOUND-04). A wrong reading of the file costs time or an early refusal, never a second holder. For example, a file that could not be removed after an exchange delays the "already open", but only until the file is 70 seconds old.
+- The file never decides who holds the store. Only the operating system's lock does (FOUND-04).
+
+**Two wrong readings, accepted:**
+- **Early:** the file is gone, but the release of the lock is held up for more than 2 seconds, for example by a slow flush or a stalled machine. The start says that Meep may already be open, although the first Meep is about to end. Opening Meep again works.
+- **Late:** a file could not be removed after an exchange. The start says the same, up to 70 seconds late.
+
+Why they are accepted: only the lock decides, so there is never a second holder and no data is at risk. The sentence is true in both cases, and opening again once the other Meep has ended works. This follows the owner's general rule of 2026-12-27 for known corner cases (explain, call it not supported, move on); the owner was not asked about these two. Turned down: waiting the full 70 seconds whenever a file was seen. Then a second start would answer a minute late every time an exchange comes during its wait.
 
 **Two stores in one account are not supported.** The folder for launch files belongs to the user, not to one store. The file of a Meep with another store can delay a refusal, and a Meep that starts can remove the live file of the other. Where Meep can tell that this is the case, an error says that it is not supported. No such place is known yet: a fresh file of another store looks the same as one left by a Meep that has just died.
 
-**The closing message** (reported to the owner, who may veto it). A Meep that stopped without an exchange has a message for the owner. It would be wrong on the screen if a second start has just opened. So after it has released the lock, the first Meep waits 3 seconds and tries the lock once. Held means that another Meep has opened: the message goes to standard error only. Free means that nobody has: it releases the lock and shows the message as a page.
+**The closing message** (reported to the owner, who may veto it). A Meep that stopped without an exchange has a message for the owner. It would be wrong on the screen if a second start has just opened. So, as a best effort, the first Meep waits 3 seconds after it has released the lock and tries the lock once:
+- **Held:** the message goes to standard error only. This is a look at one moment, not proof that the next start has opened. If that start then fails, it shows its own error.
+- **Free, or Meep cannot tell:** the message shows as a page. A lock it got is released first.
+
+The short try can itself be in the way of a third start. That start keeps trying within its own limits, so it normally gets the lock a moment later.
 
 ## Standards
 
