@@ -54,6 +54,7 @@ Changes with S2 (D203: the token travels in a form, the file is never under `sto
 - Meep writes a launch file readable only by the current operating-system user that redirects into Meep. Windows: under `%LOCALAPPDATA%\Meep`, which inherits the per-user permissions. Linux and macOS: a file with mode 0600 in a directory with mode 0700. Never a shared temporary folder.
 - The server exchanges a valid, unused token for the cookie and answers with a page that moves on by itself to a clean URL (D203). The cookie is the session credential afterwards. A request without a valid cookie is refused with `request-refused`.
 - The file is deleted after the exchange or on expiry; stale launch files are deleted at start-up.
+- **Without an exchange (owner, 2026-12-27, SEC-08, not built yet)** Meep stops when the token runs out, on the monotonic clock, and releases the store. After an exchange it does not. A second start that meets a Meep still waiting for its exchange waits for it, for a limited time a little above the token's life, and then opens; only after that does it say that Meep may already be open. Proposed, not confirmed by the owner: it knows such a Meep by the launch file being there, without opening it, and waits at most 70 seconds (SEC-08, "How a second start waits"). The lock alone says who holds the store.
 - The token is never logged. This is not a sign-in (R5).
 - **Start-up check (SEC-08, slices 7 and 8, not built yet).** Before it sends the token, the launch file sends Meep a fresh random number, without credentials, and checks the proof that comes back. The forms, sizes and lifetimes are in SEC-08, "Additions of the design review". Without a valid proof no token is sent: the launch file shows the text the owner chose (`owner-messages.md`, "Planned messages") and nothing it received. Until then nothing in the file can send the token, by script or by a click. A program that passes everything on to the real Meep does get a valid proof, and then the token; SEC-08 lists this and what else the check does not protect against.
 - **JavaScript off at launch:** the launch file sends neither number nor token and shows its text for that case; Meep does not start. **JavaScript switched off later,** with Meep open: pages stay readable and forms are off (010:FR-040).
@@ -112,4 +113,10 @@ Also (FR-052, changes with S2): a reused token, an expired token and a missing o
   - **An old launch file,** opened while another program holds its address: no token is sent.
   - **A second real account** can neither share Meep's port nor read the launch file.
   - **The tests themselves:** for each of these rules, a test fails when the rule is taken out of the code.
+  - **The stop and the second start** (the times come from a clock the test sets):
+    - `stops_and_releases_the_store_when_no_exchange_came`: at the token's end, also if the launch file cannot be removed.
+    - `keeps_running_when_the_exchange_came`: well past the 60 seconds, also after an exchange in the last moment.
+    - `second_start_opens_when_the_first_has_ended`: two programs, one store; the second changes nothing while it waits.
+    - `second_start_refuses_when_the_wait_is_over`: a held store and a launch file that stays; "already open" at 70 seconds, not before and not much later.
+    - `second_start_refuses_at_once_when_no_launch_file_is_there`: a Meep in use; "already open" without a wait, and the first one's data and files untouched.
   - **Recorded, not stopped:** a program on this computer that relays everything to Meep gets the token. That run, a proxy set after the launch, and an old tab are written down as they behave.

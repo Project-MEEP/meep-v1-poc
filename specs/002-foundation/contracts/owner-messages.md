@@ -4,7 +4,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 
 | Fluent ID | When | Text |
 |---|---|---|
-| `store-already-open` | Another running Meep holds the store, or Meep cannot tell (FR-024, FR-035, FOUND-04) | "Meep may already be open. If it isn't, restart your computer and try again." |
+| `store-already-open` | Another running Meep holds the store, or Meep cannot tell (FR-024, FR-035, FOUND-04); with SEC-08, not built yet: only after the wait for a Meep that has had no exchange | "Meep may already be open. If it isn't, restart your computer and try again." |
 | `store-created-recovery-key` | First run (FR-002) | "Your recovery key is shown below. It is shown only once. Print it or write it down and keep it somewhere safe. If you lose both this key and the one on your computer, your data cannot be recovered." |
 | `store-needs-recovery-key` | The normal key is not available (FR-004) | "Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data." |
 | `store-lost-both-keys` | Neither key works (FR-004) | "Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store." |
@@ -104,9 +104,9 @@ The rows from `restore-leftovers` to `recovery-key-mismatch-group` are the texts
 
 history-from-newer-version = Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it.
 
-**The start-up check fails** (SEC-08; shown by the launch file, built with SHELL S2 slice 8). The text the owner chose on 2026-12-27 ("Full warning (Recommended)"), fixed, not to be reworded. The message ID comes with the code. Open, for the owner: whether it is an exception to the rule below that no message implies an intruder (SEC-08, "Open"):
+**The start-up check fails** (SEC-08; shown by the launch file, built with SHELL S2 slice 8). The text the owner chose on 2026-12-27 ("Full warning (Recommended)", then "Take the sentence out", which removed one sentence), fixed, not to be reworded. The message ID comes with the code:
 
-"This page could not confirm that it reached Meep, so it stopped and did not sign you in. Do not type anything into a page that opened instead. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer."
+"This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer."
 
 **The launch file opens with JavaScript off** (SEC-08; shown by the launch file, built with SHELL S2 slice 8). The text the owner chose on 2026-12-27 ("Yes, as written (Recommended)"), fixed. The message ID comes with the code:
 

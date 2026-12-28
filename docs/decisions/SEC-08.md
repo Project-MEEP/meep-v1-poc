@@ -1,11 +1,11 @@
 # SEC-08: The launch file checks that it reached Meep before it hands over the token
 
 - **ID:** SEC-08
-- **Status:** Confirmed (owner, 2026-12-27) for the check, its two exceptions and the choice of the failure text. Not confirmed by the owner: the section "Additions of the design review". Not decided: the points under "Open"
+- **Status:** Confirmed (owner, 2026-12-27) for the check, its two exceptions, the failure text, and what happens when Meep is opened again. Not confirmed by the owner: the sections "Additions of the design review" and "How a second start waits". Not decided: the points under "Open"
 - **Date:** 2026-12-27
 - **Owner:** Owner
-- **Amends:** SEC-05 item 3, FOUND-11 (and with them 002:FR-021 and 002:FR-052)
-- **State:** a rule for SHELL S2 slices 7 and 8. Nothing of it is built yet: today Meep has no launch file page and no exchange route, and it removes every CORS header.
+- **Amends:** SEC-05 item 3, FOUND-11, FOUND-04 item 1 and PLAN-19 (and with them 002:FR-021, 002:FR-024 and 002:FR-052)
+- **State:** a rule for SHELL S2 slices 7 and 8. Nothing of it is built yet: today Meep has no launch file page and no exchange route, and it removes every CORS header. The stop without an exchange and the wait of a second start are not built either: today a start tries once for the store.
 
 ## Context
 
@@ -18,14 +18,18 @@ The launch file is a page opened from disk. A browser lets such a page read an a
 The owner's answers, 2026-12-27, on question cards:
 
 - The start-up check: "Yes, add the check (Recommended)". Recorded with that answer: the tests must still prove that the check works, and two exceptions to confirmed rules come with it. Exactly one route answers with a CORS header, and without JavaScript Meep does not start.
-- The text when the check fails: "Full warning (Recommended)". The text was proposed to the owner, who chose it. It is in `specs/002-foundation/contracts/owner-messages.md`, "Planned messages".
+- The text when the check fails: "Full warning (Recommended)", then, later that day, "Take the sentence out", which removed one sentence. The text was proposed to the owner, who chose it. It is in `specs/002-foundation/contracts/owner-messages.md`, "Planned messages".
 
-What the owner's answer means:
+- Opening Meep again after a failed check: "Second one waits (Recommended)". The card explained it: "A Meep that nobody signed in to stops by itself after its 60 seconds, and the second one waits for that and then opens. Opening again just works, with up to a minute's wait."
+
+What the owner's answers mean:
 
 1. **The check.** Before it sends the token, the launch file sends Meep a fresh random number and asks for a proof that only this launch's Meep can give. The launch file checks the proof itself. Without a valid proof it sends no token and shows the text the owner chose.
 2. **Exception 1, one route with a CORS header.** Only a valid proof carries `Access-Control-Allow-Origin: null`. With it goes the proof and no data: no record, no cookie, no token.
 3. **Exception 2, JavaScript.** The check needs JavaScript. If it is off when the launch file opens, Meep does not start, and the launch file sends neither the number nor the token. JavaScript switched off later, in a Meep that is open, is the other case: pages stay readable and forms are off (D207, 010:FR-040).
 4. **Every other route keeps the rules of SEC-05, FR-021, FR-052 and FOUND-11.**
+5. **No exchange, no Meep.** A Meep that has had no exchange when its token runs out stops and releases the store. After an exchange it does not stop for this reason.
+6. **A second start waits for such a Meep.** If a start finds the store held by a Meep that has had no exchange, it waits until that one has stopped, and then opens. The wait has a limit a little above the token's life. Only then does the start say that Meep may already be open.
 
 ## Additions of the design review
 
@@ -53,6 +57,17 @@ The owner has not confirmed these one by one. They carry out the decision, and n
 - Without JavaScript it shows its own text for that case, which stands in the page from the start ("Planned messages" too).
 
 The tests that must hold this are in `specs/002-foundation/contracts/local-access.md`, "Tests".
+
+## How a second start waits
+
+Proposed with this record, to carry out points 5 and 6. The owner has not confirmed these details.
+
+- **It tells the two apart by the launch file, which is there already.** The file stands in the user's private folder from the launch until the exchange or the token's end (FOUND-11). So while the store is held, a launch file in that folder means that a Meep still waits for its exchange, and none means that Meep is in use. The start looks only at whether a file with a launch file's name is there; it never opens it. Nothing new is written, and no other account can see more than before.
+- The file never decides who holds the store. Only the operating system's lock does (FOUND-04). A wrong reading of the file costs time or an early refusal, never a second holder.
+- **With a launch file there,** the start tries the lock again at short intervals, for at most 70 seconds on the monotonic clock: the token's 60, and 10 for the other Meep to end. If the file goes away first, it stops trying 2 seconds later.
+- **With no launch file there,** it tries the lock once more and then refuses at once, as today. A Meep in use costs no wait.
+- If Meep cannot tell whether the store is held (FOUND-04 item 3), it refuses without waiting, as today.
+- A Meep whose token has run out closes the store, removes its launch file and then releases the lock, in this order. A file that cannot be removed does not keep it running. An exchange and the end of the token cannot both win: one of them takes the token.
 
 ## Standards
 
@@ -89,11 +104,16 @@ The tests that must hold this are in `specs/002-foundation/contracts/local-acces
 - Slice 8 changes what is true today in `crates/meep-web/src/headers.rs` and `server.rs` (no CORS header, ever) and in the guard. The tests that find no CORS header today stay for every other route.
 - Forms without JavaScript (D207, 010:FR-040): pages stay readable without JavaScript only in a Meep that is already open.
 - The access documentation (T116, T140) states what the check does not protect against.
+- `crates/meep-storage/src/lock.rs` tries once, without waiting. That stays true of one try; the start repeats it (T145).
 
 ## Open
 
-- **The failure text and the rule on intruders.** The contract for messages says that none implies an intruder. "Do not type anything into a page that opened instead" comes close to that. Whether the text is an exception to the rule is the owner's question.
-- **What ends a Meep that never got its exchange.** The failure text says "open Meep again". The Meep that waits for the exchange still holds the store's lock, so the new start can answer that Meep may already be open. What ends the waiting one, and when, is the owner's question.
+For the owner. The card on the second start named none of these:
+
+- **A late "already open".** Meep is in use, but its launch file could not be removed after the exchange. A second start then waits up to 70 seconds before it says so. In the ordinary case there is no such delay.
+- **Two stores in one account.** The folder for launch files belongs to the user, not to one store. The launch file of a Meep with another store can cause the same late answer. And a Meep that starts removes old launch files, that of the other store too, so a second start can find none although the Meep it meets has had no exchange; then it refuses at once.
+- **An early "already open".** The first Meep holds the store but its launch file is not there: not written yet, because Meep is still checking the data, or removed a moment before the lock is released. A second start in that moment refuses at once, as today.
+- **Two messages at once.** A Meep that stops without an exchange tells the owner so and asks them to open Meep again. A second start that was waiting opens at about the same moment. How the two fit together is not settled.
 
 ## Look at it again
 
