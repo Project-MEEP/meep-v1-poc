@@ -16,6 +16,7 @@ use axum::routing::get;
 use meep_web::address::bind_fresh;
 use meep_web::launch::testing::{Carried, begin_with_clock, carried};
 use meep_web::launch::{Exchange, LaunchPass};
+use meep_web::launch_page::testing::page_for;
 use meep_web::server::testing::serve_with;
 use meep_web::server::{Guarded, Limits, guarded, serve};
 use meep_web::session::testing::{SignedIn, signed_in};
@@ -54,11 +55,13 @@ pub fn dummy_routes() -> Router {
         )
 }
 
-/// One running Meep, what its launch file carries, and what the owner's browser holds after sign-in.
+/// One running Meep, what its launch file carries, that file's page, and what the owner's browser
+/// holds after sign-in.
 #[derive(Clone)]
 pub struct Meep {
     pub address: SocketAddrV4,
     pub file: Carried,
+    pub page: String,
     pub browser: SignedIn,
 }
 
@@ -119,6 +122,7 @@ async fn ready_with(
     let meep = Meep {
         address,
         file: carried(&pass),
+        page: page_for(pass, address),
         browser: signed_in(&session),
     };
     let router = guarded(pages, address, session, Arc::new(exchange));
@@ -191,6 +195,23 @@ impl Meep {
         }
     }
 
+    /// The start-up check as Chrome and Edge send it from the launch file (SEC-08, "Evidence"): a POST
+    /// form with a number, sent by a script, and no cookie.
+    pub fn check(&self, number: &str) -> Ask {
+        Ask {
+            lines: [
+                "Origin: null",
+                "Sec-Fetch-Site: cross-site",
+                "Sec-Fetch-Mode: cors",
+                "Sec-Fetch-Dest: empty",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            body: format!("number={number}"),
+            ..self.sign_in()
+        }
+    }
+
     pub async fn send(&self, ask: &Ask) -> Reply {
         send(self.address, ask.raw()).await
     }
@@ -257,6 +278,20 @@ impl Ask {
             raw.extend(body);
         }
         raw
+    }
+}
+
+pub fn with_method(ask: Ask, method: &str) -> Ask {
+    Ask {
+        method: method.into(),
+        ..ask
+    }
+}
+
+pub fn with_lines(ask: Ask, lines: &[&str]) -> Ask {
+    Ask {
+        lines: lines.iter().map(|line| line.to_string()).collect(),
+        ..ask
     }
 }
 

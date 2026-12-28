@@ -24,26 +24,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use support::{
     Ask, DUMMY_BODY, Meep, Reply, answer, assert_refused, in_chunks, launch, launch_at, near_miss,
-    origin, the_refusal, with_body, with_cookies, with_line, with_target,
+    origin, the_refusal, with_body, with_cookies, with_line, with_lines, with_method, with_target,
 };
 use tokio::task::JoinSet;
 
 async fn server() -> Meep {
     launch(&mut HashSet::new()).await
-}
-
-fn with_method(ask: Ask, method: &str) -> Ask {
-    Ask {
-        method: method.into(),
-        ..ask
-    }
-}
-
-fn with_lines(ask: Ask, lines: &[&str]) -> Ask {
-    Ask {
-        lines: lines.iter().map(|line| line.to_string()).collect(),
-        ..ask
-    }
 }
 
 /// `ask` gets this launch's session.
@@ -113,6 +99,7 @@ async fn the_answer_is_a_page_that_moves_on() {
         (meep.file.token.as_str(), "the launch token"),
         (random_part(&meep.file.path), "the launch address"),
         (meep.browser.form_token.as_str(), "the form token"),
+        (meep.file.proof_key.as_str(), "the proof's key"),
     ] {
         assert!(!page.contains(secret), "the page shows {what}");
     }
@@ -520,12 +507,16 @@ fn assert_gives_nothing(reply: &Reply) {
 /// child the child.
 const SECRETS_FILE: &str = "MEEP_TEST_SECRETS_FILE";
 
-/// SEC-08 and FR-052: the token, both random parts, the request target and the `Referer` are in no
-/// log, error text or panic text. The test starts itself once more as a program of its own, which
-/// signs in, is refused and opens a page. Then one of its threads panics, printing the types that
-/// hold the secrets. Nothing in the program's two outputs holds one. The program itself does not
-/// crash: a release build ends at a panic, and what the operating system keeps of a crashed program
-/// is not looked at. (The typed log, LOG-01, is not built yet.)
+/// The number of the check that the child process makes.
+const NUMBER: &str = "00112233445566778899aabbccddeeff";
+
+/// SEC-08 and FR-052: the token, both random parts, the proof's key, the number, the request target
+/// and the `Referer` are in no log, error text or panic text. The test starts itself once more as a
+/// program of its own, which makes the start-up check, signs in, is refused and opens a page. Then
+/// one of its threads panics, printing the types that hold the secrets. Nothing in the program's two
+/// outputs holds one. The program itself does not crash: a release build ends at a panic, and what
+/// the operating system keeps of a crashed program is not looked at. (The typed log, LOG-01, is not
+/// built yet.)
 #[tokio::test]
 async fn nothing_secret_is_in_a_log_or_an_error() {
     const NAME: &str = "nothing_secret_is_in_a_log_or_an_error";
@@ -545,18 +536,20 @@ async fn nothing_secret_is_in_a_log_or_an_error() {
     let written = String::from_utf8_lossy(&written);
     assert!(written.contains("synthetic panic: Exchange(..)"));
     let secrets: Vec<&str> = secrets.lines().collect();
-    assert_eq!(secrets.len(), 10);
+    assert_eq!(secrets.len(), 12);
     for secret in secrets {
         assert_eq!(secret.len(), 2 * SECRET_BYTES);
         assert!(!written.contains(secret), "a secret was written");
     }
+    assert!(!written.contains(NUMBER), "the number was written");
 }
 
-/// The five secrets of one launch, each without what frames it.
+/// The six secrets of one launch, each without what frames it.
 fn secrets_of(file: &Carried, browser: &SignedIn) -> Vec<String> {
     [
         random_part(&file.path),
         &file.token,
+        &file.proof_key,
         random_part(&browser.address_prefix),
         between(&browser.set_cookie, "meep_session=", ";"),
         &browser.form_token,
@@ -575,8 +568,10 @@ async fn sign_in_and_panic(file: &std::path::Path) {
     std::fs::write(file, [served, printed].concat().join("\n")).unwrap();
     let from_launch = format!("Referer: {}{}", origin(meep.address), meep.file.path);
     let from_page = format!("Referer: {}{}", origin(meep.address), meep.target(""));
+    assert_eq!(meep.send(&meep.check(NUMBER)).await.status, 200);
     assert_signed_in(&meep, &meep.sign_in(), "the exchange").await;
     assert_refused(&meep, &meep.sign_in(), "a second time").await;
+    assert_refused(&meep, &meep.check(NUMBER), "a late check").await;
     for referer in [&from_launch, &from_page] {
         let opened = meep.send(&with_line(meep.ask("GET"), referer)).await;
         assert_eq!(opened.status, 200);
