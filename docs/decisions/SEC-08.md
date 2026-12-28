@@ -38,7 +38,8 @@ The owner confirmed these and "How a second start waits" together, not one by on
 **One address.** The check and the exchange share the launch address, as two POST forms: the first carries the number, the second the token. So the exchange route stays the only route open to a page from a file, as FOUND-11 says. Anything that is not exactly one of the two forms gets the one refusal. **Tested (2026-12-27):** a trial in Chrome and in Edge showed that a POST from the launch file behaves this way ("Evidence").
 
 **The route:**
-- For the launch address only, these do not apply: the cookie, the session's random part, the form token (a browser has none of them before the exchange, which issues the cookie; the form token comes later, only inside the forms of pages that require the cookie: owner, 2026-12-27, FOUND-11), and the refusals of `Origin: null` and `Sec-Fetch-Site: cross-site`. The checks of `Host`, the request target, proxy signs, `Upgrade`, workers, `Expect` and any other foreign `Origin` do. Only POST is taken; `OPTIONS` is refused like every other method.
+- For the launch address only, these do not apply: the cookie, the session's random part, the form token (a browser has none of them before the exchange, which issues the cookie; the form token comes later, only inside the forms of pages that require the cookie: owner, 2026-12-27, FOUND-11), and the refusals of `Origin: null` and `Sec-Fetch-Site: cross-site`. The checks of `Host`, the request target, proxy signs, `Upgrade`, workers and any other foreign `Origin` do. Only POST is taken; `OPTIONS` is refused like every other method.
+  - **Added 2026-12-28, not part of what the owner confirmed on 2026-12-27:** any `Expect` header is refused here too. It is a stricter rule, taken from the contract (`local-access.md`, "Accepted requests"), where it holds at every address.
 - The CORS header is on a valid proof only, with exactly the value `null`, and it is the only `Access-Control-*` header there. The answer to the exchange and every refusal, this route's included, have none. The refusal stays the same bytes as everywhere.
 - The value `null` does not say that the launch file is asking, because a website can also produce a page with that origin. So the route relies on its secret random part, the exact `Host`, and an answer with only the proof in it.
 - The launch address has a random part of its own, at least 128 bits from the system's random source. It is never the session's, because the request for the proof may reach a proxy.
@@ -117,10 +118,16 @@ The short try can itself be in the way of a third start. That start keeps trying
 ## Evidence
 
 - **Tested (2026-12-14):** on Windows 11 Pro build 26300, with Chrome 158 and Edge 158, headless and in a normal window with a fresh profile. A page opened from a file asked a throwaway server on a `127.x.y.z` address for a proof, read it and found it correct, with no prompt. Without the CORS header (headless only) the page could not read the answer. The test is kept in the project's process records.
-- **Tested (2026-12-27):** the two POST forms at one address, on Windows 11 with Chrome 159 and Edge 159, headless and in a window, each run with a fresh profile, against a stand-in for Meep. On random `127.x.y.z` addresses (two in each browser), as Meep uses them:
+- **Tested (2026-12-27):** the two POST forms at one address, on Windows 11 with Chrome 159 and Edge 159, each run with a fresh profile, against a stand-in for Meep, on random `127.x.y.z` addresses (two in each browser), as Meep uses them.
+
+  Headless and in a window:
   - Neither form causes a preflight. The answer with `Access-Control-Allow-Origin: null` is readable, and the form's headers fit the exemption.
-  - The cookie, limited to the session's path, is stored and comes back after the page in between and on later clicks. It is withheld after a redirect, because the request still counts as cross-site; so the exchange answers with a page, never with a redirect.
-  - No https was tried and no prompt came, also with the browser set to prefer or to demand https.
+  - The cookie, limited to the session's path, is stored and comes back after the page in between and on the next click.
+  - No https was tried and no prompt came, also with the browser set to demand https.
+
+  Headless only:
+  - The cookie is withheld after a redirect, because the request still counts as cross-site; so the exchange answers with a page, never with a redirect.
+  - No https was tried with the browser set to prefer https either.
   - A cookie never went to another address. A program at the same address on another port does get it when it is asked for the session's path, because browsers do not separate cookies by port. That is why the path has a random part.
 - **Tested (2026-12-27), headless and on 127.0.0.1 only:** after a false or an old proof, a redirect, a foreign page, silence, an endless answer, and a proxy forced on the browser, no token left the page. With the check taken out the token did leave, and the trial saw it.
 - **Not tested:** Meep's own request checks in front of the route, one use of the token and its 60 seconds (the stand-in repeats the first and has not the others); Firefox; Linux; JavaScript turned off; add-ons; a set-up script for a proxy; a program that passes everything on to the real Meep; a second account of the system; an everyday profile. macOS does not launch at all (D203).
