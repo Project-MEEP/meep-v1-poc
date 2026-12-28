@@ -3,20 +3,48 @@
 //! printed: a typed address has no session cookie (SHELL work order, clause table, T113).
 
 use crate::guard::{Guard, guard};
+use crate::session::Session;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use std::net::SocketAddrV4;
 use tokio::net::TcpListener;
 
-/// `router` with the request checks and the security headers in front of every route and the
-/// fallback. Call it last, after every route is added: a route added afterwards is not guarded.
-/// No CORS layer is added, ever (SEC-05).
-pub fn guarded(router: Router, address: SocketAddrV4) -> Router {
-    router.layer(from_fn_with_state(Guard::new(address), guard))
+/// A router with the guard in front of it, the only thing `serve` takes. Only `guarded` makes one,
+/// and no route can be added to it, so a route that is served without the request checks does not
+/// compile. It has no `Debug`: a router's shows its addresses, and they hold the random part.
+///
+/// ```no_run
+/// use meep_web::{server::{guarded, serve}, session::Session};
+/// # use std::net::SocketAddrV4;
+/// # use tokio::net::TcpListener;
+/// async fn run(listener: TcpListener, pages: axum::Router, at: SocketAddrV4, session: Session) {
+///     let _ = serve(listener, guarded(pages, at, session)).await;
+/// }
+/// ```
+///
+/// The same without `guarded`:
+///
+/// ```compile_fail
+/// use meep_web::{server::{guarded, serve}, session::Session};
+/// # use std::net::SocketAddrV4;
+/// # use tokio::net::TcpListener;
+/// async fn run(listener: TcpListener, pages: axum::Router, at: SocketAddrV4, session: Session) {
+///     let _ = serve(listener, pages).await;
+/// }
+/// ```
+pub struct Guarded(Router);
+
+/// `pages` under this launch's random part (`/` becomes `/<random>/`), with the request checks and
+/// the security headers in front of every route and the fallback. No CORS layer is added, ever
+/// (SEC-05).
+pub fn guarded(pages: Router, address: SocketAddrV4, session: Session) -> Guarded {
+    let router = Router::new().nest(&session.address_prefix(), pages);
+    Guarded(router.layer(from_fn_with_state(Guard::new(address, session), guard)))
 }
 
-/// Serves `router` on `listener` until the listener fails. HTTP/1 only: `axum`'s `http2` feature
-/// is not enabled (the lock file has no `h2` crate), so an HTTP/2 request is never served as one.
-pub async fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
+/// Serves the guarded pages on `listener` until the listener fails. HTTP/1 only: `axum`'s `http2`
+/// feature is not enabled (the lock file has no `h2` crate), so an HTTP/2 request is never served
+/// as one.
+pub async fn serve(listener: TcpListener, Guarded(router): Guarded) -> std::io::Result<()> {
     axum::serve(listener, router).await
 }

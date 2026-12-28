@@ -27,8 +27,12 @@ A request is accepted only if all of these hold; otherwise it gets **the one ref
 | Upgrade and workers | Any `Upgrade` header (WebSocket and the rest) and any `Service-Worker` request header are refused (F8). |
 | Origin and fetch metadata | On every route: if `Sec-Fetch-Site` is present it is `same-origin` or `none`; if `Origin` is present it equals exactly `http://<ip>:<port>` of this launch (`null` refused). A state-changing request (any method but GET and HEAD) without `Sec-Fetch-Site` must carry that exact `Origin`. A repeated `Origin` or `Sec-Fetch-Site` is refused. |
 | HTTP/2 | Not served. The server speaks HTTP/1 only (axum's `http2` feature is off; the lock file has no `h2` crate). |
-| Session token | Changes with S2. State-changing requests carry the per-session anti-forgery token (below). |
-| Session cookie | Changes with S2. Every request carries the cookie issued by the launch-token exchange; without it the request is refused (FR-052). |
+| Random part | Every page address of a launch starts with `/<random>/`, compared in full; `/<random>` without the slash after it is refused (F5). |
+| Session cookie | Every request carries this launch's cookie; without it the request is refused (FR-052). Every cookie of the name is looked at, so one planted by another program does not keep the owner out. |
+| Form token | A change (any method but GET and HEAD) carries this launch's form token in its body, in exactly one `form_token` field of an `application/x-www-form-urlencoded` form, whatever `Sec-Fetch-Site` says. A token in the address does not count. |
+| Form size and time | The body of a change has at most 16 KB and arrives within 10 seconds, counted for the whole body. |
+
+The checks of the request head come first. Then the guard itself reads the body of a change, checks the form token and hands the page the bytes it has checked, so no page can leave the check out. The server takes only a router that has the guard in front of it (`crates/meep-web/src/server.rs`, `Guarded`). A GET or HEAD reaches its page with an empty body.
 
 **The one refusal:** status 403, the English text of `request-refused` (`text/plain; charset=utf-8`), the response headers below and `Connection: close` (the project's own choice, so that an HTTP/1.0 refusal and an HTTP/1.1 one carry the same headers). It is the same bytes for every cause, apart from the `Date` header the HTTP library adds and the version in the status line, which follows the request's. Never a redirect; it never echoes the address, the `Host`, the path or any other request value, and no request value is logged.
 
@@ -38,10 +42,12 @@ Changes with S2 (D203: the exchange becomes POST only and answers with a page th
 
 ## Session token
 
-Changes with S2 (D203: the cookie is limited to the random path part, and the cookie and the form token are each compared with Meep's own secret).
+Rewritten 2026-12-27 for SHELL S2 (D203: the cookie is limited to the random path part, and the cookie and the form token are each compared with Meep's own secret; `crates/meep-web/src/session.rs`).
 
-- At start Meep creates a random 256-bit session secret kept only in memory.
-- The cookie (`HttpOnly`, `SameSite=Strict`, no `Domain`) and the anti-forgery token are issued only through the launch-token exchange below, never to an ordinary page load. The token is embedded in each form or sent in a request header; a state-changing request must present both and they must match (double submit).
+- At start Meep creates a random 256-bit session secret kept only in memory, one each for the random part of the address, the cookie and the form token. They end with the program (D135-A).
+- The cookie is `HttpOnly`, `SameSite=Strict` and `Path=/<random>/`, with no `Domain` and no end time. It has no `Secure`, because Meep serves plain http on this computer. Tabs share it (FR-024).
+- The cookie and the form token are issued only through the launch-token exchange below, never to an ordinary page load. The exchange is not built yet, so no browser can get them.
+- Each is compared with Meep's own secret in constant time, never with the other: a made-up pair that matches is refused (F6).
 - The token is not a sign-in and does not identify the owner. It only stops other web pages from making Meep act (FR-021).
 
 ## Launch token (FR-052, FOUND-11)
@@ -85,12 +91,13 @@ Other operating-system accounts are blocked at the port by the launch-token exch
 
 ## Tests (FR-020, FR-021, SC-006)
 
-Rewritten 2026-12-13 for SHELL S1 (D203). The launch, token and cookie tests change with S2.
+Rewritten 2026-12-13 for SHELL S1 (D203). The launch token tests change with S2.
 
 Also (FR-052, changes with S2): a reused token, an expired token and a missing or wrong token are refused; the exemption applies to no other route; the token is absent from logs and from the final URL.
 
 - Binding (`crates/meep-web/tests/binding.rs`, `src/address.rs`): Meep listens on the picked `127.x.y.z` only, on an ephemeral port; `127.0.0.1` on Meep's port and the machine's network address do not reach Meep; two launches never share an address; a read-back mismatch is a failed try; after five failed tries the start fails with nothing bound and `127.0.0.1` never tried; another program listening on all addresses does not take Meep's requests; macOS returns the unsupported error. The address picker's range, no-repeat rule, rejection sampling and spread are unit tests with a fixed source.
-- Requests (`crates/meep-web/tests/request_checks.rs`): every refusal case in the table above gets 403 and is byte-identical to one reference refusal; the accepted cases (a GET with the exact `Host` only, a GET with `Sec-Fetch-Site: none`, a POST with `Sec-Fetch-Site: same-origin` and the exact `Origin`, a POST with the exact `Origin` only) succeed with no sign-in; an HTTP/2 preface is not answered as HTTP/2. The token parts change with S2.
+- Requests (`crates/meep-web/tests/request_checks.rs`): every refusal case in the table above gets 403 and is byte-identical to one reference refusal; the accepted cases (a GET with the exact `Host` only, a GET with `Sec-Fetch-Site: none`, a POST with `Sec-Fetch-Site: same-origin` and the exact `Origin`, a POST with the exact `Origin` only) succeed with no sign-in; an HTTP/2 preface is not answered as HTTP/2; a change with `Sec-Fetch-Site: none` and no form token is refused.
+- Session (`crates/meep-web/tests/session.rs`): the random part, the cookie and the form token, each wrong by one digit, missing or taken from another launch; a planted cookie; a made-up pair; the form's size and time limits; every method on a page that says nothing about the token; the refusal byte for byte; the cookie's attributes; no secret in a `Debug` output. The tests read the secrets through the test-only feature `testing` (FOUND-07).
 - Responses (`crates/meep-web/tests/response_headers.rs`): the four headers exactly, on an accepted response, a refusal and the router's own 404; no `Access-Control-*` header; an inner route cannot weaken them; the refusal has no `Location` and does not show the address, port or path.
 - These are Rust integration tests that send raw HTTP/1.x over a real socket to a server bound with `bind_fresh` and dummy routes. Raw requests are needed because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface cannot be sent through tower `oneshot`, and S1 adds no dependency; no browser is needed (SEC-05). Browser-level tests stay with spec 010.
 - No egress (`crates/meep-web/tests/no_egress.rs`): no crate in the `deny.toml` ban list is in `Cargo.lock` (FR-027). The check that Meep makes no outbound connection when started comes with S2, when `main` starts the server.

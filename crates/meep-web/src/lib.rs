@@ -8,4 +8,14 @@ pub mod i18n;
 pub mod random;
 pub mod refusal;
 pub mod server;
+pub mod session;
 pub mod store_dir;
+
+/// The test-only marker the release check looks for (FOUND-07): present only with `testing`, the
+/// same name and marker as meep-core's.
+#[cfg(feature = "testing")]
+#[used]
+static TESTING_MARKER: &str = "MEEP_TEST_FEATURE_TESTING";
+
+#[cfg(all(feature = "testing", not(debug_assertions)))]
+compile_error!("the test-only feature `testing` is never in a release build (FOUND-07)");

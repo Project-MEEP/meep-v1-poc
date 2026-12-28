@@ -13,8 +13,19 @@ workspace = true
 meep-core = { path = "../meep-core", version = "0.0.0" }
 meep-storage = { path = "../meep-storage", version = "0.0.0" }
 axum = "0.8.9"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
 tower-http = "0.7.1"
 rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
 cookie = "0.18.2"
+subtle = "2"
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
+
+[dev-dependencies]
+# The server tests sign in through the `testing` feature; a dev-only edge, so a release build never sees it
+# (FOUND-07, as meep-core and meep-durable do).
+meep-web = { path = ".", version = "0.0.0", features = ["testing"] }
+
+[features]
+# Test-only: lets this crate's server tests read a session's secrets. Never default, never in a release build
+# (FOUND-07).
+testing = []
