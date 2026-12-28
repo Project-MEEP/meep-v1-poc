@@ -95,7 +95,7 @@ fn put(page: &str, place: &str, value: &str) -> String {
 }
 
 /// `text` as it may stand in an element or in an attribute between double quotes.
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

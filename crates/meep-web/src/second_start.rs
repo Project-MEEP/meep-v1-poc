@@ -1,0 +1,327 @@
+//! How a start waits for the store (spec 002 FR-024, FOUND-04, PLAN-19, T145; SEC-08, "How a second
+//! start waits"). A Meep that nobody signed in to stops by itself after its 60 seconds, so a start that
+//! meets one waits for it and then opens.
+//!
+//! Only the store's lock decides who holds the store. The launch file of the other Meep is a sign that
+//! the lock will probably come free, and it can be wrong in two ways that the owner accepted: the start
+//! refuses too early when the release of the lock is held up, and too late when a used launch file could
+//! not be removed.
+
+use crate::launch_file::has_waiting_launch;
+use meep_storage::lock::{LockOutcome, StoreLock};
+use meep_storage::startup::{self, Refusal};
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+/// How long a start tries while nothing says that the other Meep will stop.
+const LIMIT_WITHOUT_SIGN: Duration = Duration::from_secs(2);
+
+/// How long a start tries at most, from its first look: the token's 60 seconds, and 10 for the other
+/// Meep to close. Nothing extends it.
+const LIMIT: Duration = Duration::from_secs(70);
+
+/// The pause between two tries.
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// What the wait looks at, so that a test can bring its own time.
+trait World {
+    fn try_lock(&mut self) -> Result<LockOutcome, Refusal>;
+    fn has_sign(&mut self) -> bool;
+    fn now(&self) -> Instant;
+    fn pause(&mut self, length: Duration);
+}
+
+struct ThisComputer<'a> {
+    store: &'a Path,
+    launch_folder: &'a Path,
+}
+
+impl World for ThisComputer<'_> {
+    fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
+        startup::try_lock(self.store)
+    }
+
+    fn has_sign(&mut self) -> bool {
+        has_waiting_launch(self.launch_folder, SystemTime::now())
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn pause(&mut self, length: Duration) {
+        thread::sleep(length);
+    }
+}
+
+/// Takes the lock of the store in the folder `store`, waiting for a Meep that nobody has signed in to.
+/// It blocks its thread for at most 70 seconds and a try.
+///
+/// # Errors
+/// `AlreadyOpen` when the store stays held, or at once when Meep cannot tell whether it is held.
+pub(crate) fn wait_for_store(store: &Path, launch_folder: &Path) -> Result<StoreLock, Refusal> {
+    wait(&mut ThisComputer {
+        store,
+        launch_folder,
+    })
+}
+
+fn wait(world: &mut impl World) -> Result<StoreLock, Refusal> {
+    let first_look = world.now();
+    let mut without_sign_since = None;
+    loop {
+        match world.try_lock()? {
+            LockOutcome::Acquired(lock) => return Ok(lock),
+            LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
+            LockOutcome::Held => {}
+        }
+        let now = world.now();
+        let mut left = (first_look + LIMIT).saturating_duration_since(now);
+        if world.has_sign() {
+            without_sign_since = None;
+        } else {
+            let since = *without_sign_since.get_or_insert(now);
+            left = left.min((since + LIMIT_WITHOUT_SIGN).saturating_duration_since(now));
+        }
+        if left.is_zero() {
+            return Err(Refusal::AlreadyOpen);
+        }
+        world.pause(left.min(PAUSE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meep_core::errors::{Cause, Error};
+    use meep_storage::lock;
+    use std::ops::Range;
+
+    /// What a start meets, in milliseconds after its first look. Time passes only in its pauses.
+    struct Other {
+        /// When a launch file that counts as a sign is there.
+        sign: Vec<Range<u64>>,
+        /// From when on the lock is free.
+        free_from: u64,
+        /// Meep cannot tell whether the lock is held.
+        cannot_tell: bool,
+        begin: Instant,
+        passed: Duration,
+        folder: tempfile::TempDir,
+    }
+
+    const NEVER: u64 = u64::MAX;
+
+    fn seconds(count: u64) -> u64 {
+        count * 1000
+    }
+
+    /// A launch file that counts as a sign from the one time to just before the other.
+    fn there(from: u64, to: u64) -> Range<u64> {
+        from..to
+    }
+
+    fn other(sign: &[Range<u64>], free_from: u64) -> Other {
+        Other {
+            sign: sign.to_vec(),
+            free_from,
+            cannot_tell: false,
+            begin: Instant::now(),
+            passed: Duration::ZERO,
+            folder: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    impl Other {
+        fn at(&self) -> u64 {
+            u64::try_from(self.passed.as_millis()).unwrap()
+        }
+
+        /// Whether the start opened, and when it ended.
+        fn meets_a_start(mut self) -> (bool, u64) {
+            let opened = match wait(&mut self) {
+                Ok(_lock) => true,
+                Err(Refusal::AlreadyOpen) => false,
+                Err(other) => panic!("another refusal: {other:?}"),
+            };
+            (opened, self.at())
+        }
+    }
+
+    impl World for Other {
+        fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
+            Ok(if self.cannot_tell {
+                LockOutcome::CannotTell(Cause::None)
+            } else if self.at() >= self.free_from {
+                lock::acquire(self.folder.path())
+            } else {
+                LockOutcome::Held
+            })
+        }
+
+        fn has_sign(&mut self) -> bool {
+            let at = self.at();
+            self.sign.iter().any(|there| there.contains(&at))
+        }
+
+        fn now(&self) -> Instant {
+            self.begin + self.passed
+        }
+
+        fn pause(&mut self, length: Duration) {
+            assert!(length <= PAUSE, "the tries come at short intervals");
+            self.passed += length;
+        }
+    }
+
+    #[test]
+    fn a_free_store_opens_at_once() {
+        assert_eq!(other(&[], 0).meets_a_start(), (true, 0));
+    }
+
+    /// The token ends at 60 and closing takes until 63; the file is there until then.
+    #[test]
+    fn second_start_opens_when_the_first_closes_late() {
+        let first = other(&[there(0, seconds(63))], seconds(63));
+        assert_eq!(first.meets_a_start(), (true, seconds(63)));
+    }
+
+    /// The file is left and the lock is free.
+    #[test]
+    fn second_start_opens_when_the_first_has_died() {
+        let first = other(&[there(0, seconds(70))], 0);
+        assert_eq!(first.meets_a_start(), (true, 0));
+    }
+
+    /// The file is gone at 63, and the process ends before it releases the lock itself.
+    #[test]
+    fn second_start_opens_when_the_first_dies_after_removing_its_file() {
+        let first = other(&[there(0, seconds(63))], seconds(64));
+        assert_eq!(first.meets_a_start(), (true, seconds(64)));
+    }
+
+    /// Accepted: the file is gone at 63 and the lock is held for more than 2 seconds after that.
+    #[test]
+    fn second_start_refuses_when_the_release_is_held_up() {
+        let first = other(&[there(0, seconds(63))], seconds(66));
+        assert_eq!(first.meets_a_start(), (false, seconds(65)));
+        assert_eq!(other(&[], 0).meets_a_start(), (true, 0), "the next start");
+    }
+
+    /// The file goes with the sign-in at 20 and the lock stays.
+    #[test]
+    fn second_start_refuses_when_an_exchange_comes_during_the_wait() {
+        let first = other(&[there(0, seconds(20))], NEVER);
+        assert_eq!(first.meets_a_start(), (false, seconds(22)));
+    }
+
+    #[test]
+    fn second_start_refuses_when_no_launch_file_is_written_yet() {
+        assert_eq!(
+            other(&[], NEVER).meets_a_start(),
+            (false, seconds(2)),
+            "none comes"
+        );
+        // One that appears within the 2 seconds ends them.
+        let first = other(&[there(1_900, seconds(61))], seconds(61));
+        assert_eq!(first.meets_a_start(), (true, seconds(61)));
+    }
+
+    /// Accepted: a file that could not be removed counts until it is 70 seconds old, here for another 30.
+    /// An older one does not count, which is the case without a file above.
+    #[test]
+    fn second_start_refuses_when_the_file_could_not_be_removed_after_an_exchange() {
+        let first = other(&[there(0, seconds(30))], NEVER);
+        assert_eq!(first.meets_a_start(), (false, seconds(32)));
+    }
+
+    #[test]
+    fn second_start_refuses_when_the_limit_is_reached() {
+        let first = other(&[there(0, NEVER)], NEVER);
+        assert_eq!(first.meets_a_start(), (false, seconds(70)), "a sign stays");
+        // A new file appears during the wait, and the last one stops counting shortly before the end.
+        let first = other(
+            &[there(0, seconds(30)), there(seconds(31), seconds(69))],
+            NEVER,
+        );
+        assert_eq!(first.meets_a_start(), (false, seconds(70)));
+        // The very last try still opens.
+        let first = other(&[there(0, NEVER)], seconds(70));
+        assert_eq!(first.meets_a_start(), (true, seconds(70)));
+    }
+
+    /// A Meep that has closed looks at the lock for a moment (`start_failure::tell`).
+    #[test]
+    fn third_start_opens_when_it_meets_the_short_try() {
+        assert_eq!(other(&[], 1).meets_a_start(), (true, 100));
+    }
+
+    /// FOUND-04 item 3: no wait when Meep cannot tell, whatever file is there.
+    #[test]
+    fn a_start_that_cannot_tell_refuses_at_once() {
+        let first = Other {
+            cannot_tell: true,
+            ..other(&[there(0, NEVER)], NEVER)
+        };
+        assert_eq!(first.meets_a_start(), (false, 0));
+    }
+
+    /// A refusal of the try itself is not "already open", and it ends the wait.
+    #[test]
+    fn another_refusal_ends_the_wait() {
+        struct Broken;
+        impl World for Broken {
+            fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
+                Err(Refusal::Failed(Error::TestBuildRefused))
+            }
+            fn has_sign(&mut self) -> bool {
+                true
+            }
+            fn now(&self) -> Instant {
+                Instant::now()
+            }
+            fn pause(&mut self, _length: Duration) {
+                panic!("it waits");
+            }
+        }
+        let refusal = wait(&mut Broken).err();
+        assert_eq!(refusal, Some(Refusal::Failed(Error::TestBuildRefused)));
+    }
+
+    /// On this computer, with a folder that is not there and with a file in its place: as with no file.
+    #[test]
+    fn second_start_refuses_when_the_folder_cannot_be_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, nowhere) = (root.path().join("store"), root.path().join("nowhere"));
+        let first = wait_for_store(&store, &nowhere).unwrap();
+        for launch_folder in [nowhere, store.join("store.lock")] {
+            let began = Instant::now();
+            let refusal = wait_for_store(&store, &launch_folder).err();
+            assert_eq!(refusal, Some(Refusal::AlreadyOpen));
+            assert!(began.elapsed() >= LIMIT_WITHOUT_SIGN);
+        }
+        drop(first);
+    }
+
+    /// Not supported: it reads as a file that could not be removed, until it is too old, as here. The
+    /// start leaves it alone, and it does not keep a free store closed.
+    #[test]
+    fn second_start_refuses_when_the_launch_file_is_of_another_store() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, launch_folder) = (root.path().join("store"), root.path().join("launch"));
+        std::fs::create_dir(&launch_folder).unwrap();
+        let others = launch_folder.join(format!("meep-launch-{}.html", "0".repeat(64)));
+        std::fs::write(&others, b"another store's").unwrap();
+        let first = wait_for_store(&store, &launch_folder).unwrap();
+        let file = std::fs::File::options().write(true).open(&others).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(71))
+            .unwrap();
+        drop(file);
+        let refusal = wait_for_store(&store, &launch_folder).err();
+        assert_eq!(refusal, Some(Refusal::AlreadyOpen));
+        assert_eq!(std::fs::read(&others).unwrap(), b"another store's");
+        drop(first);
+        assert!(wait_for_store(&store, &launch_folder).is_ok());
+    }
+}

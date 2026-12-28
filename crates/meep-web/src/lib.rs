@@ -9,11 +9,15 @@ pub mod launch;
 pub mod launch_file;
 pub mod launch_page;
 mod launch_proof;
+pub mod message_page;
 pub mod opener;
 pub mod random;
 pub mod refusal;
+mod second_start;
 pub mod server;
 pub mod session;
+pub mod start;
+pub mod start_failure;
 pub mod store_dir;
 
 /// The test-only marker the release check looks for (FOUND-07): present only with `testing`, the

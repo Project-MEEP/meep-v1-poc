@@ -30,11 +30,14 @@ use axum::middleware::from_fn_with_state;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
+use std::convert::Infallible;
+use std::future::pending;
 use std::net::SocketAddrV4;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
 
 /// The most connections served at the same time. The owner's browser holds a handful per tab (a
 /// browser opens up to six per host) and FR-024 allows several tabs, so 64 is about ten tabs with
@@ -153,8 +156,56 @@ pub async fn serve(listener: TcpListener, router: Guarded) -> std::io::Result<()
     serve_with(listener, router, Limits::STANDARD).await
 }
 
-/// Serves the guarded `router` on `listener` under `limits`. It does not return (unless the slot
-/// counter were closed, which nothing does): an accept error is tried again after a pause.
+/// Serves under `limits` and does not return.
+async fn serve_with(listener: TcpListener, router: Guarded, limits: Limits) -> std::io::Result<()> {
+    serve_until(listener, router, limits, pending()).await;
+    Ok(())
+}
+
+/// A server in a task of its own that can be ended.
+pub(crate) struct Server {
+    stop: oneshot::Sender<Infallible>,
+    task: JoinHandle<()>,
+}
+
+impl Server {
+    /// Serves as `serve` does.
+    pub(crate) fn start(listener: TcpListener, router: Guarded) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let task = tokio::spawn(serve_until(listener, router, Limits::STANDARD, stopped));
+        Self { stop, task }
+    }
+
+    /// Ends the server at once, requests on their way included. When this returns, the port is free,
+    /// no connection is left, and nothing here holds the router or what its pages hold.
+    pub(crate) async fn end(self) {
+        drop(self.stop);
+        let _ = self.task.await;
+    }
+}
+
+/// Serves the guarded `router` on `listener` under `limits` until `stop` is ready; then it closes the
+/// listener and every connection, and returns when the last one is gone.
+async fn serve_until(
+    listener: TcpListener,
+    router: Guarded,
+    limits: Limits,
+    stop: impl Future<Output = ()>,
+) {
+    let mut connections = JoinSet::new();
+    tokio::select! {
+        () = accept_all(&listener, router, limits, &mut connections) => {}
+        () = stop => {}
+    }
+    drop(listener);
+    connections.shutdown().await;
+}
+
+/// Accepts connections and serves each in a task of `connections`. It does not return (unless the
+/// slot counter were closed, which nothing does): an accept error is tried again after a pause.
 ///
 /// HTTP/1 only, and the builder is told so: it does not read the first bytes to look for an
 /// HTTP/2 preface, a step that has no timeout of its own and would let a silent connection stay
@@ -168,17 +219,20 @@ pub async fn serve(listener: TcpListener, router: Guarded) -> std::io::Result<()
     clippy::disallowed_methods,
     reason = "the one place that serves, and only a guarded router"
 )]
-async fn serve_with(
-    listener: TcpListener,
+async fn accept_all(
+    listener: &TcpListener,
     Guarded(router): Guarded,
     limits: Limits,
-) -> std::io::Result<()> {
+    connections: &mut JoinSet<()>,
+) {
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
         let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
             // The semaphore is never closed; if it were, nothing could be served.
-            return Ok(());
+            return;
         };
+        // Forget the connections that have ended; otherwise the set would grow with each one.
+        while connections.try_join_next().is_some() {}
         let stream = match listener.accept().await {
             Ok((stream, _peer)) => stream,
             Err(error) if connection_went_away(&error) => continue,
@@ -190,7 +244,7 @@ async fn serve_with(
         // The deadline is taken here, at accept, not when the task starts running.
         let deadline = tokio::time::Instant::now() + limits.connection_time_limit;
         let service = TowerToHyperService::new(router.clone());
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let mut builder = Builder::new(TokioExecutor::new()).http1_only();
             builder
                 .http1()

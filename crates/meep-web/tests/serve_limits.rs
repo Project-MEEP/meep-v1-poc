@@ -119,6 +119,11 @@ fn the_standard_limits_are_the_agreed_numbers() {
         source.contains("serve_with(listener, router, Limits::STANDARD).await"),
         "serve does not run on Limits::STANDARD"
     );
+    // A start serves through `Server`, which can be ended.
+    assert!(
+        source.contains("serve_until(listener, router, Limits::STANDARD, stopped)"),
+        "a start does not serve on Limits::STANDARD"
+    );
 }
 
 /// A client that connects and never sends a byte is cut off after the header limit, with no

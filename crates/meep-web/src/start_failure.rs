@@ -1,0 +1,330 @@
+//! Why a start ended without an open Meep, and how the owner is told (spec 002 T145; FR-035, R10, N2, N3,
+//! SEC-08; owner decision D30-A). Every failure has one text from the catalog. It goes
+//! to standard error, and to a small page in the browser when a page can still be of use; the program
+//! then ends with `REFUSED_EXIT`.
+
+use crate::address::BindError;
+use crate::launch_file::LaunchFileError;
+use crate::message_page;
+use crate::opener::OpenerError;
+use crate::random::RandomError;
+use crate::refusal::report;
+use meep_core::messages::{MessageId, OwnerMessage};
+use meep_storage::lock::{self, LockOutcome};
+use meep_storage::startup::Refusal;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::thread;
+use std::time::Duration;
+
+/// How long a Meep that nobody signed in to waits, after it has released the store, before it looks
+/// whether another start has opened (SEC-08, "The closing message").
+const PAUSE_BEFORE_LOOK: Duration = Duration::from_secs(3);
+
+/// The diagnostic codes of a start (`contracts/diagnostic-codes.md`). Permanent once shipped.
+mod codes {
+    pub const NO_ADDRESS: &str = "E-WEB-NO-ADDRESS";
+    pub const PORT_NOT_EXCLUSIVE: &str = "E-WEB-PORT-NOT-EXCLUSIVE";
+    pub const NO_RANDOM: &str = "E-WEB-NO-RANDOM";
+    pub const NO_BROWSER: &str = "E-LAUNCH-NO-BROWSER";
+    pub const FOLDER_REFUSED: &str = "E-LAUNCH-FOLDER-REFUSED";
+    pub const FOLDER_NOT_JUDGED: &str = "E-LAUNCH-FOLDER-NOT-JUDGED";
+    pub const NO_LOCK: &str = "E-LAUNCH-NO-LOCK";
+}
+
+/// Why a start ended without an open Meep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartFailure {
+    /// Meep does not launch on macOS yet (D203, Q7).
+    NotOnMacs,
+    /// The store was not opened.
+    Refused(Refusal),
+    /// No fresh address could be opened (N3).
+    NoAddress,
+    /// Windows did not give the port to Meep alone (L4).
+    PortNotExclusive,
+    /// The operating system gave no random bytes (L2, I6).
+    NoRandom,
+    /// The launch file could not be written into this folder, or the folder is not private.
+    FolderRefused(PathBuf),
+    /// Nothing on this system says yet whether the launch folder is private (Windows, macOS).
+    FolderNotJudged,
+    /// The caller's store has no lock to write the launch file under: a fault in Meep.
+    NoLock,
+    /// The browser could not be opened.
+    NoBrowser,
+    /// No browser signed in within the token's 60 seconds (SEC-08).
+    NoSignIn,
+}
+
+impl From<Refusal> for StartFailure {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<RandomError> for StartFailure {
+    fn from(_: RandomError) -> Self {
+        Self::NoRandom
+    }
+}
+
+impl From<BindError> for StartFailure {
+    fn from(error: BindError) -> Self {
+        match error {
+            BindError::NoFreshAddress => Self::NoAddress,
+            BindError::UnsupportedPlatform => Self::NotOnMacs,
+            BindError::ExclusivePortNotSet => Self::PortNotExclusive,
+            BindError::RandomSource(error) => error.into(),
+        }
+    }
+}
+
+/// Where the text is shown, beside standard error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Page,
+    /// The page would need the very thing that failed.
+    Nothing,
+    /// A page, unless another start has opened Meep in the meantime.
+    PageUnlessReopened,
+}
+
+impl StartFailure {
+    /// Why the launch file in `folder` could not be written.
+    pub(crate) fn of_file(error: &LaunchFileError<'_>, folder: &Path) -> Self {
+        match error {
+            LaunchFileError::Random(_) => Self::NoRandom,
+            LaunchFileError::FolderNotJudged => Self::FolderNotJudged,
+            LaunchFileError::Folder(_)
+            | LaunchFileError::AlreadyExists { .. }
+            | LaunchFileError::NotOwnerOnly { .. }
+            | LaunchFileError::Write { .. } => Self::FolderRefused(folder.to_path_buf()),
+        }
+    }
+
+    /// Why the launch file in `folder` could not be opened. `None` when the browser may still have it:
+    /// then only the token's time tells.
+    pub(crate) fn of_opener(error: OpenerError, folder: &Path) -> Option<Self> {
+        match error {
+            // A folder that is not on a drive of this computer: the browser is not at fault.
+            OpenerError::NotAFilePath => Some(Self::FolderRefused(folder.to_path_buf())),
+            OpenerError::NoSearchPath | OpenerError::CannotStart(_) | OpenerError::Failed => {
+                Some(Self::NoBrowser)
+            }
+            OpenerError::OutcomeUnknown => None,
+        }
+    }
+
+    /// The owner's text for this failure.
+    pub fn message(&self) -> OwnerMessage {
+        let with_code = |id, code: &str| OwnerMessage {
+            id,
+            args: vec![("code", code.to_string())],
+        };
+        let plain = |id| OwnerMessage {
+            id,
+            args: Vec::new(),
+        };
+        match self {
+            Self::NotOnMacs => plain(MessageId::StartNotOnMacs),
+            Self::Refused(refusal) => refusal.message(),
+            Self::NoAddress => with_code(MessageId::StartNoAddress, codes::NO_ADDRESS),
+            Self::PortNotExclusive => {
+                with_code(MessageId::StartNoAddress, codes::PORT_NOT_EXCLUSIVE)
+            }
+            Self::NoRandom => with_code(MessageId::InternalError, codes::NO_RANDOM),
+            Self::FolderRefused(folder) => OwnerMessage {
+                id: MessageId::StartFolderRefused,
+                args: vec![
+                    ("folder", folder.display().to_string()),
+                    ("code", codes::FOLDER_REFUSED.to_string()),
+                ],
+            },
+            Self::FolderNotJudged => with_code(MessageId::InternalError, codes::FOLDER_NOT_JUDGED),
+            Self::NoLock => with_code(MessageId::InternalError, codes::NO_LOCK),
+            Self::NoBrowser => with_code(MessageId::StartNoBrowser, codes::NO_BROWSER),
+            Self::NoSignIn => plain(MessageId::StartNoSignIn),
+        }
+    }
+
+    fn screen(&self) -> Screen {
+        match self {
+            Self::NoBrowser | Self::FolderRefused(_) | Self::FolderNotJudged => Screen::Nothing,
+            Self::NoSignIn => Screen::PageUnlessReopened,
+            Self::NotOnMacs
+            | Self::Refused(_)
+            | Self::NoAddress
+            | Self::PortNotExclusive
+            | Self::NoRandom
+            | Self::NoLock => Screen::Page,
+        }
+    }
+}
+
+/// Tells the owner why the start of the store in `store` ended, and gives the program's exit code. The
+/// text goes to `err` at once. After a start that nobody signed in to, a page follows 3 seconds later,
+/// and only if no other Meep has the store by then: the owner may have opened Meep again, and the page
+/// would be wrong beside it (SEC-08).
+///
+/// It blocks its thread, and the store must be closed and its lock released before: a lock that this
+/// program still held would look like another Meep.
+pub fn tell(
+    failure: &StartFailure,
+    store: &Path,
+    launch_folder: &Path,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let reopened = || {
+        thread::sleep(PAUSE_BEFORE_LOOK);
+        is_held(store)
+    };
+    tell_with(failure, err, reopened, |message| {
+        // The text is on `err` already, and there is no other place to show it.
+        let _ = message_page::show(launch_folder, message);
+    })
+}
+
+/// One look at the store's lock. A lock the look gets is released before this returns.
+fn is_held(store: &Path) -> bool {
+    matches!(lock::acquire(store), LockOutcome::Held)
+}
+
+fn tell_with(
+    failure: &StartFailure,
+    err: &mut dyn Write,
+    reopened: impl FnOnce() -> bool,
+    show: impl FnOnce(&OwnerMessage),
+) -> ExitCode {
+    let message = failure.message();
+    let code = report(&message, err);
+    let shows = match failure.screen() {
+        Screen::Page => true,
+        Screen::Nothing => false,
+        Screen::PageUnlessReopened => !reopened(),
+    };
+    if shows {
+        show(&message);
+    }
+    code
+}
+
+/// `tell` with the test's own look and page, for this crate's own tests. Only under the test-only
+/// feature `testing`, which no release build can have (FOUND-07; `lib.rs`).
+#[cfg(feature = "testing")]
+pub mod testing {
+    use super::{ExitCode, OwnerMessage, StartFailure, Write};
+
+    pub fn tell_with(
+        failure: &StartFailure,
+        err: &mut dyn Write,
+        reopened: impl FnOnce() -> bool,
+        show: impl FnOnce(&OwnerMessage),
+    ) -> ExitCode {
+        super::tell_with(failure, err, reopened, show)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch_file::Cleanup;
+    use meep_durable::PrivateFolderError;
+    use std::io;
+    use std::time::Instant;
+
+    fn folder() -> PathBuf {
+        PathBuf::from("made-up")
+    }
+
+    #[test]
+    fn each_failure_of_the_launch_file_is_told_apart() {
+        let refused = StartFailure::FolderRefused(folder());
+        let write = LaunchFileError::Write {
+            source: io::Error::from(io::ErrorKind::StorageFull),
+            cleanup: Cleanup::Removed,
+            old_files: Vec::new(),
+        };
+        let not_owner_only = LaunchFileError::NotOwnerOnly {
+            cleanup: Cleanup::Removed,
+            old_files: Vec::new(),
+        };
+        let taken = LaunchFileError::AlreadyExists {
+            old_files: Vec::new(),
+        };
+        let shut_out = LaunchFileError::Folder(PrivateFolderError::OwnerShutOut(0o500));
+        for error in [write, not_owner_only, taken, shut_out] {
+            assert_eq!(StartFailure::of_file(&error, &folder()), refused);
+        }
+        let not_judged = StartFailure::of_file(&LaunchFileError::FolderNotJudged, &folder());
+        assert_eq!(not_judged, StartFailure::FolderNotJudged);
+    }
+
+    /// Only an opener that surely showed nothing ends the start. `OutcomeUnknown` may have shown it.
+    #[test]
+    fn an_opener_whose_end_is_unknown_is_no_failure() {
+        let of = |error| StartFailure::of_opener(error, &folder());
+        assert_eq!(of(OpenerError::OutcomeUnknown), None);
+        for error in [
+            OpenerError::NoSearchPath,
+            OpenerError::CannotStart(io::ErrorKind::NotFound),
+            OpenerError::Failed,
+        ] {
+            assert_eq!(of(error), Some(StartFailure::NoBrowser));
+        }
+        let elsewhere = of(OpenerError::NotAFilePath);
+        assert_eq!(elsewhere, Some(StartFailure::FolderRefused(folder())));
+    }
+
+    #[test]
+    fn each_failure_of_the_address_is_told_apart() {
+        for (error, failure) in [
+            (BindError::NoFreshAddress, StartFailure::NoAddress),
+            (BindError::UnsupportedPlatform, StartFailure::NotOnMacs),
+            (
+                BindError::ExclusivePortNotSet,
+                StartFailure::PortNotExclusive,
+            ),
+        ] {
+            assert_eq!(StartFailure::from(error), failure);
+        }
+    }
+
+    /// SEC-08, "The closing message", with the real look at the lock. A lock the look got is free again
+    /// before the page shows, or the next start would meet it.
+    #[test]
+    fn closing_message_shows_as_a_page_when_the_lock_is_free_or_cannot_be_told() {
+        let root = tempfile::tempdir().unwrap();
+        let shows = |store: &Path| {
+            let (mut err, mut shown) = (Vec::new(), None);
+            let look = || is_held(store);
+            let code = tell_with(&StartFailure::NoSignIn, &mut err, look, |_| {
+                shown = Some(lock::acquire(store));
+            });
+            assert_eq!(code, ExitCode::from(crate::refusal::REFUSED_EXIT));
+            assert!(!err.is_empty());
+            shown
+        };
+        let free = shows(root.path());
+        assert!(matches!(free, Some(LockOutcome::Acquired(_))));
+        assert!(shows(root.path()).is_none(), "held");
+        drop(free);
+        let cannot_tell = shows(&root.path().join("no-such-store"));
+        assert!(matches!(cannot_tell, Some(LockOutcome::CannotTell(_))));
+    }
+
+    /// The whole of it on this computer. The store is held, so nothing is shown; and the launch folder
+    /// could not be made, so a fault in this could not open a browser either.
+    #[test]
+    fn the_look_comes_3_seconds_after_the_text() {
+        let root = tempfile::tempdir().unwrap();
+        let nowhere = root.path().join("no-such-folder").join("launch");
+        let _other = lock::acquire(root.path());
+        let (mut err, began) = (Vec::new(), Instant::now());
+        let code = tell(&StartFailure::NoSignIn, root.path(), &nowhere, &mut err);
+        assert!(began.elapsed() >= Duration::from_secs(3));
+        assert_eq!(code, ExitCode::from(crate::refusal::REFUSED_EXIT));
+        assert!(!err.is_empty());
+    }
+}

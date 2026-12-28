@@ -1,0 +1,821 @@
+//! A start of Meep, to the sign-in or to its end without one (spec 002 T139, T145; FR-024, FR-035,
+//! FR-052, SEC-08; SHELL work order slice 10).
+//!
+//! Every launch here runs on the test's own `Computer`: the browser is the test, the token's time is a
+//! clock the test sets, and the launch file is written into a throwaway folder, because Meep itself
+//! writes none on Windows yet. The server, its guard, the sign-in and the locks are Meep's own. The
+//! module `real_file` runs the same with Meep's own launch file, on Linux.
+//!
+//! macOS is left out, but for the one test of it, because Meep does not launch there. No assertion
+//! prints a request, an answer or a secret.
+// ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[cfg(not(target_os = "macos"))]
+mod support;
+
+use meep_core::errors::Error;
+use meep_core::messages::{MessageId, OwnerMessage};
+use meep_storage::startup::Refusal;
+use meep_web::i18n::render;
+use meep_web::opener::System;
+use meep_web::refusal::REFUSED_EXIT;
+use meep_web::start::take_store_lock;
+use meep_web::start_failure::StartFailure;
+use meep_web::start_failure::testing::tell_with;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// Every failure of a start, the text and the values it is told with, and whether a page shows it.
+fn each_failure() -> Vec<(StartFailure, MessageId, Vec<&'static str>, bool)> {
+    use MessageId::{
+        InternalError, StartFolderRefused, StartNoAddress, StartNoBrowser, StartNoSignIn,
+        StartNotOnMacs, StoreAlreadyOpen, StoreVersionTooNew,
+    };
+    let folder = StartFailure::FolderRefused(PathBuf::from("made-up-folder"));
+    let too_new = StartFailure::Refused(Refusal::Failed(Error::StoreTooNew));
+    let already_open = StartFailure::Refused(Refusal::AlreadyOpen);
+    vec![
+        (StartFailure::NotOnMacs, StartNotOnMacs, vec![], true),
+        (already_open, StoreAlreadyOpen, vec![], true),
+        (too_new, StoreVersionTooNew, vec![], true),
+        (
+            StartFailure::NoAddress,
+            StartNoAddress,
+            vec!["E-WEB-NO-ADDRESS"],
+            true,
+        ),
+        (
+            StartFailure::PortNotExclusive,
+            StartNoAddress,
+            vec!["E-WEB-PORT-NOT-EXCLUSIVE"],
+            true,
+        ),
+        (
+            StartFailure::NoRandom,
+            InternalError,
+            vec!["E-WEB-NO-RANDOM"],
+            true,
+        ),
+        (
+            StartFailure::NoLock,
+            InternalError,
+            vec!["E-LAUNCH-NO-LOCK"],
+            true,
+        ),
+        (
+            folder,
+            StartFolderRefused,
+            vec!["made-up-folder", "E-LAUNCH-FOLDER-REFUSED"],
+            false,
+        ),
+        (
+            StartFailure::FolderNotJudged,
+            InternalError,
+            vec!["E-LAUNCH-FOLDER-NOT-JUDGED"],
+            false,
+        ),
+        (
+            StartFailure::NoBrowser,
+            StartNoBrowser,
+            vec!["E-LAUNCH-NO-BROWSER"],
+            false,
+        ),
+        (StartFailure::NoSignIn, StartNoSignIn, vec![], true),
+    ]
+}
+
+/// What `tell` does on a computer where no other Meep was opened meanwhile.
+fn told(failure: &StartFailure, reopened: bool) -> (String, ExitCode, Option<OwnerMessage>) {
+    let (mut err, mut page) = (Vec::new(), None);
+    let show = |message: &OwnerMessage| page = Some(message.clone());
+    let code = tell_with(failure, &mut err, || reopened, show);
+    (String::from_utf8(err).unwrap(), code, page)
+}
+
+/// D30-A, FR-035: one line of the owner's text, and exit code 1. The page says the same.
+#[test]
+fn each_start_error_exits_1() {
+    for (failure, id, values, on_a_page) in each_failure() {
+        let message = failure.message();
+        assert_eq!(message.id, id, "{failure:?}");
+        let given: Vec<&str> = message.args.iter().map(|(_, value)| &value[..]).collect();
+        assert_eq!(given, values, "{failure:?}");
+        let (line, code, page) = told(&failure, false);
+        assert_eq!(line, render(&message).unwrap() + "\n", "{failure:?}");
+        assert_eq!(code, ExitCode::from(REFUSED_EXIT), "{failure:?}");
+        assert_eq!(page, on_a_page.then_some(message), "{failure:?}");
+    }
+}
+
+/// SEC-08, "The closing message": beside a Meep that was opened again the page would be wrong.
+#[test]
+fn closing_message_stays_off_the_screen_when_the_lock_is_held() {
+    let (line, code, page) = told(&StartFailure::NoSignIn, true);
+    assert!(!line.is_empty());
+    assert_eq!(code, ExitCode::from(REFUSED_EXIT));
+    assert_eq!(page, None);
+    // "Meep may already be open" is about that very Meep, so it shows.
+    let already_open = StartFailure::Refused(Refusal::AlreadyOpen);
+    assert!(told(&already_open, true).2.is_some());
+}
+
+/// D203, Q7: before anything is touched.
+#[test]
+fn on_a_mac_meep_refuses_to_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, launch) = (root.path().join("store"), root.path().join("launch"));
+    let refused = take_store_lock(System::MacOs, &store, &launch);
+    assert_eq!(refused.err(), Some(StartFailure::NotOnMacs));
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    for system in [System::Windows, System::Linux] {
+        assert!(take_store_lock(system, &store, &launch).is_ok());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod launched {
+    use super::support::{Ask, Meep, exchange_raw, launch as dummy_meep, parse};
+    use super::*;
+    use axum::Router;
+    use axum::routing::get;
+    use meep_core::clock::SystemClock;
+    use meep_core::ids::StoreId;
+    use meep_storage::keychain::{KeyStore, KeychainKey};
+    use meep_storage::lock::{self, LockOutcome, StoreLock};
+    use meep_storage::records::Records;
+    use meep_storage::startup::{self, Recovery, Started};
+    use meep_web::address::{BindError, bind_fresh};
+    use meep_web::launch::testing::{Carried, begin_with_clock, carried};
+    use meep_web::launch::{Exchange, LaunchPass};
+    use meep_web::launch_page::testing::page_for;
+    use meep_web::opener::OpenerError;
+    use meep_web::start::testing::launch_on;
+    use meep_web::start::{Computer, HeldStore, Launched, NotWritten, OpenMeep, WrittenFile};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::io::{self, Read, Write};
+    use std::net::{SocketAddr, SocketAddrV4, TcpStream};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use tokio::sync::oneshot;
+
+    const PAGE: &str = "a made-up page of an open Meep";
+
+    /// What happened, in order.
+    #[derive(Clone, Default)]
+    struct Events(Arc<Mutex<Vec<String>>>);
+
+    impl Events {
+        fn add(&self, event: impl Into<String>) {
+            self.0.lock().unwrap().push(event.into());
+        }
+
+        fn all(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// The token's clock, in milliseconds after the launch.
+    #[derive(Clone, Default)]
+    struct Clock(Arc<AtomicU64>);
+
+    impl Clock {
+        fn set_seconds(&self, after_launch: u64) {
+            self.0.store(after_launch * 1000, Ordering::SeqCst);
+        }
+
+        fn begin(&self) -> (Exchange, LaunchPass) {
+            let (start, passed) = (Instant::now(), Arc::clone(&self.0));
+            let now = move || start + Duration::from_millis(passed.load(Ordering::SeqCst));
+            begin_with_clock(now).unwrap()
+        }
+    }
+
+    /// A place for one start: a store folder and a launch folder, side by side.
+    struct Place {
+        root: tempfile::TempDir,
+        events: Events,
+        clock: Clock,
+    }
+
+    fn place() -> Place {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("store")).unwrap();
+        fs::create_dir(root.path().join("launch")).unwrap();
+        Place {
+            root,
+            events: Events::default(),
+            clock: Clock::default(),
+        }
+    }
+
+    impl Place {
+        fn store_folder(&self) -> PathBuf {
+            self.root.path().join("store")
+        }
+
+        fn launch_file(&self) -> PathBuf {
+            let name = format!("meep-launch-{}.html", "a1".repeat(32));
+            self.root.path().join("launch").join(name)
+        }
+
+        fn is_locked(&self) -> bool {
+            matches!(lock::acquire(&self.store_folder()), LockOutcome::Held)
+        }
+
+        /// A store that says when it closes, and what was still there then.
+        fn store(&self) -> SpyStore {
+            let LockOutcome::Acquired(lock) = lock::acquire(&self.store_folder()) else {
+                panic!("the lock is free");
+            };
+            SpyStore {
+                lock,
+                file: self.launch_file(),
+                events: self.events.clone(),
+            }
+        }
+    }
+
+    struct SpyStore {
+        lock: StoreLock,
+        file: PathBuf,
+        events: Events,
+    }
+
+    impl HeldStore for SpyStore {
+        fn lock(&self) -> Option<&StoreLock> {
+            Some(&self.lock)
+        }
+
+        fn close(self) -> Option<StoreLock> {
+            let file = if self.file.exists() { "there" } else { "gone" };
+            self.events.add(format!("store closed, file {file}"));
+            Some(self.lock)
+        }
+    }
+
+    /// The launch file of a test. Its removal fails as often as `failures` says.
+    struct SpyFile {
+        path: PathBuf,
+        store_folder: PathBuf,
+        failures: Arc<AtomicUsize>,
+        events: Events,
+    }
+
+    impl WrittenFile for SpyFile {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        fn remove(&self, _lock: &StoreLock) -> io::Result<()> {
+            let held = matches!(lock::acquire(&self.store_folder), LockOutcome::Held);
+            let one_less = |left: usize| left.checked_sub(1);
+            if self
+                .failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
+                .is_ok()
+            {
+                self.events.add(format!("file stays, lock held: {held}"));
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            self.events.add(format!("file removed, lock held: {held}"));
+            fs::remove_file(&self.path)
+        }
+    }
+
+    /// What the browser finds in the launch file, and where Meep is.
+    struct Opened {
+        address: SocketAddrV4,
+        file: Carried,
+    }
+
+    /// What a browser reads from the launch file, which is therefore written before it is shown.
+    fn read_launch_file(path: &Path) -> Opened {
+        let page = fs::read_to_string(path).unwrap();
+        let value_of = |attribute: &str| {
+            let after = page.split(&format!("{attribute}=\"")).nth(1).unwrap();
+            after.split('"').next().unwrap().to_string()
+        };
+        Opened {
+            address: value_of("data-host").parse().unwrap(),
+            file: Carried {
+                path: value_of("data-path"),
+                token: value_of("data-token"),
+                proof_key: value_of("data-proof-key"),
+            },
+        }
+    }
+
+    /// A launch on the test's computer. `open` stands for the opener.
+    struct Setup {
+        place: Place,
+        failures: Arc<AtomicUsize>,
+    }
+
+    fn setup() -> Setup {
+        Setup {
+            place: place(),
+            failures: Arc::default(),
+        }
+    }
+
+    impl Setup {
+        fn computer(
+            &self,
+            open: impl FnOnce(Opened) -> Result<(), OpenerError> + Send + 'static,
+        ) -> Computer {
+            let begun = self.place.clock.begin();
+            let file = SpyFile {
+                path: self.place.launch_file(),
+                store_folder: self.place.store_folder(),
+                failures: Arc::clone(&self.failures),
+                events: self.place.events.clone(),
+            };
+            Computer {
+                begin: Box::new(move || Ok(begun)),
+                write: Box::new(move |_lock, pass, address| {
+                    fs::write(&file.path, page_for(pass, address)).unwrap();
+                    Ok(Box::new(file))
+                }),
+                open: Box::new(move |path| open(read_launch_file(path))),
+            }
+        }
+
+        async fn launch(
+            &self,
+            open: impl FnOnce(Opened) -> Result<(), OpenerError> + Send + 'static,
+        ) -> Launched<SpyStore> {
+            let bound = bind_fresh(&mut HashSet::new()).await;
+            let store = self.place.store();
+            launch_on(bound, store, pages(), self.computer(open)).await
+        }
+    }
+
+    fn pages() -> Router {
+        Router::new().route("/", get(|| async { PAGE }))
+    }
+
+    /// Runs `work` for the browser, on the opener's own thread.
+    fn block_on<T>(work: impl Future<Output = T>) -> T {
+        tokio::runtime::Handle::current().block_on(work)
+    }
+
+    /// The sign-in that the page of the launch file sends, and the request that follows it. It gives the
+    /// request for the start page, as the browser that signed in sends it.
+    async fn sign_in(opened: &Opened) -> Option<Ask> {
+        let ask = sign_in_form(opened).await;
+        let received = exchange_raw(SocketAddr::V4(opened.address), ask.raw()).await;
+        let reply = parse(&received.ok()?);
+        if reply.status != 200 {
+            return None;
+        }
+        let cookie = reply.header("set-cookie")?.split(';').next()?.to_string();
+        let start = reply
+            .body_text()
+            .split("url=")
+            .nth(1)?
+            .split('"')
+            .next()?
+            .to_string();
+        Some(Ask {
+            method: "GET".into(),
+            target: start,
+            cookies: vec![cookie.into_bytes()],
+            lines: Vec::new(),
+            body: String::new(),
+            ..ask
+        })
+    }
+
+    async fn sign_in_form(opened: &Opened) -> Ask {
+        // Only what a sign-in needs is this launch's: its address and what its file carries.
+        let dummy = dummy_meep(&mut HashSet::new()).await;
+        Meep {
+            address: opened.address,
+            file: opened.file.clone(),
+            ..dummy
+        }
+        .sign_in()
+    }
+
+    async fn is_open(address: SocketAddrV4, page: &Ask) -> bool {
+        let received = exchange_raw(SocketAddr::V4(address), page.raw()).await;
+        received.is_ok_and(|raw| parse(&raw).body_text() == PAGE)
+    }
+
+    fn opened<S: HeldStore>(launched: Launched<S>) -> OpenMeep<S> {
+        match launched {
+            Launched::Open(open) => open,
+            Launched::Stopped(failure) => panic!("stopped: {failure:?}"),
+        }
+    }
+
+    fn stopped<S: HeldStore>(launched: Launched<S>) -> StartFailure {
+        match launched {
+            Launched::Open(_) => panic!("it is open"),
+            Launched::Stopped(failure) => failure,
+        }
+    }
+
+    /// SEC-08, N2: at 60 seconds, and not before, Meep stops: the store closes while the file is still
+    /// there, then the file goes under the lock, then the lock is free.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn after_60_seconds_without_a_launch_meep_stops() {
+        let setup = setup();
+        let clock = setup.place.clock.clone();
+        let (at, seen) = oneshot::channel();
+        let launched = setup.launch(move |opened| {
+            clock.set_seconds(59);
+            // Two looks later Meep still answers.
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(TcpStream::connect(opened.address).is_ok());
+            assert!(at.send(opened).is_ok());
+            clock.set_seconds(60);
+            Ok(())
+        });
+        assert_eq!(stopped(launched.await), StartFailure::NoSignIn);
+        let opened = seen.await.unwrap();
+        assert_eq!(
+            setup.place.events.all(),
+            ["store closed, file there", "file removed, lock held: true"]
+        );
+        assert!(!setup.place.is_locked());
+        assert!(sign_in(&opened).await.is_none(), "nobody can sign in");
+    }
+
+    /// The name the contract gives to the same rule, with a file that cannot be removed: it does not
+    /// keep Meep running, nor the store.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stops_and_releases_the_store_when_no_exchange_came() {
+        let setup = setup();
+        setup.failures.store(usize::MAX, Ordering::SeqCst);
+        let clock = setup.place.clock.clone();
+        let launched = setup.launch(move |_| {
+            clock.set_seconds(60);
+            Ok(())
+        });
+        assert_eq!(stopped(launched.await), StartFailure::NoSignIn);
+        assert_eq!(
+            setup.place.events.all(),
+            ["store closed, file there", "file stays, lock held: true"]
+        );
+        assert!(!setup.place.is_locked());
+    }
+
+    /// The file goes at once, and Meep goes on, also well past the 60 seconds, until it is closed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeps_running_when_the_exchange_came() {
+        for signed_in_at in [0, 59] {
+            let setup = setup();
+            let clock = setup.place.clock.clone();
+            let (at, seen) = oneshot::channel();
+            let launched = setup.launch(move |opened| {
+                clock.set_seconds(signed_in_at);
+                let page = block_on(sign_in(&opened)).expect("signed in");
+                clock.set_seconds(3600);
+                assert!(at.send((opened.address, page)).is_ok());
+                Ok(())
+            });
+            let mut meep = opened(launched.await);
+            let (address, page) = seen.await.unwrap();
+            assert_eq!(setup.place.events.all(), ["file removed, lock held: true"]);
+            assert!(is_open(address, &page).await);
+            let ended = tokio::time::timeout(Duration::from_millis(200), meep.run()).await;
+            assert!(ended.is_err(), "Meep goes on");
+            assert!(is_open(address, &page).await);
+            assert!(setup.place.is_locked());
+
+            meep.close().await;
+            assert!(!is_open(address, &page).await);
+            assert!(!setup.place.is_locked());
+        }
+    }
+
+    /// A used file that could not be removed at once is tried again while Meep is open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_used_launch_file_is_removed_later_when_it_could_not_go_at_once() {
+        let setup = setup();
+        setup.failures.store(2, Ordering::SeqCst);
+        let launched = setup.launch(|opened| {
+            assert!(block_on(sign_in(&opened)).is_some());
+            Ok(())
+        });
+        let mut meep = opened(launched.await);
+        assert!(setup.place.launch_file().exists());
+        tokio::select! {
+            never = meep.run() => match never {},
+            () = async {
+                while setup.place.launch_file().exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            } => {}
+        }
+        let stays = "file stays, lock held: true";
+        assert_eq!(
+            setup.place.events.all(),
+            [stays, stays, "file removed, lock held: true"]
+        );
+        assert!(setup.place.is_locked());
+    }
+
+    /// The opener says that nothing was shown: the launch is given up at once, with that reason and not
+    /// the one for a browser that stayed silent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_browser_that_does_not_open_ends_the_start_with_its_own_reason() {
+        let setup = setup();
+        let launched = setup.launch(|_| Err(OpenerError::Failed)).await;
+        assert_eq!(stopped(launched), StartFailure::NoBrowser);
+        assert_eq!(
+            setup.place.events.all(),
+            ["store closed, file there", "file removed, lock held: true"]
+        );
+        assert!(!setup.place.is_locked());
+    }
+
+    /// A browser that signed in is not thrown out because the opener reports a failure afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sign_in_counts_more_than_a_failed_opener() {
+        let setup = setup();
+        let launched = setup.launch(|opened| {
+            assert!(block_on(sign_in(&opened)).is_some());
+            Err(OpenerError::Failed)
+        });
+        let meep = opened(launched.await);
+        assert!(setup.place.is_locked());
+        meep.close().await;
+    }
+
+    /// The opener was started and nothing more is known: the browser may have the page, so Meep waits
+    /// for the token's end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_opener_whose_end_is_unknown_does_not_end_the_start() {
+        let setup = setup();
+        let clock = setup.place.clock.clone();
+        let (at, seen) = oneshot::channel();
+        let launch = setup.launch(move |opened| {
+            assert!(at.send(opened).is_ok());
+            Err(OpenerError::OutcomeUnknown)
+        });
+        let browser = async {
+            let opened = seen.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(TcpStream::connect(opened.address).is_ok());
+            clock.set_seconds(60);
+        };
+        let (launched, ()) = tokio::join!(launch, browser);
+        assert_eq!(stopped(launched), StartFailure::NoSignIn);
+    }
+
+    /// The launch file could not be written. Whatever is left of it can still hold the token, so the
+    /// token is dead before anything else ends, and the leftover goes last, as a whole file would.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_that_was_not_written_ends_the_start_and_its_token() {
+        let setup = setup();
+        let bound = bind_fresh(&mut HashSet::new()).await;
+        let store = setup.place.store();
+        let refused = StartFailure::FolderRefused(PathBuf::from("made-up"));
+        let failure = refused.clone();
+        let mut computer = setup.computer(|_| panic!("there is nothing to show"));
+        let write = computer.write;
+        let kept: Arc<Mutex<Option<Opened>>> = Arc::default();
+        let leaked = Arc::clone(&kept);
+        computer.write = Box::new(move |lock, pass, address| {
+            *leaked.lock().unwrap() = Some(Opened {
+                address,
+                file: carried(&pass),
+            });
+            Err(NotWritten {
+                failure,
+                leftover: write(lock, pass, address).ok(),
+            })
+        });
+        // While the store closes, somebody who has read the leftover tries to sign in.
+        let late = Arc::clone(&kept);
+        let (closing, clone) = (setup.place.events.clone(), store);
+        let store = ClosingStore {
+            inner: clone,
+            at_close: Box::new(move || {
+                let opened = late.lock().unwrap().take().unwrap();
+                let connected = TcpStream::connect(opened.address).is_ok();
+                closing.add(format!("connected: {connected}"));
+            }),
+        };
+        let launched = launch_on(bound, store, pages(), computer).await;
+        assert_eq!(stopped(launched), refused);
+        assert_eq!(
+            setup.place.events.all(),
+            [
+                "connected: false",
+                "store closed, file there",
+                "file removed, lock held: true"
+            ]
+        );
+        assert!(!setup.place.launch_file().exists());
+        assert!(!setup.place.is_locked());
+    }
+
+    /// A store that runs a look of the test's own when it closes.
+    struct ClosingStore {
+        inner: SpyStore,
+        at_close: Box<dyn FnOnce() + Send + Sync>,
+    }
+
+    impl HeldStore for ClosingStore {
+        fn lock(&self) -> Option<&StoreLock> {
+            self.inner.lock()
+        }
+
+        fn close(self) -> Option<StoreLock> {
+            (self.at_close)();
+            self.inner.close()
+        }
+    }
+
+    /// N3: no address, no launch. The store closes, and no file was ever there.
+    #[tokio::test]
+    async fn without_an_address_the_store_closes_and_nothing_is_written() {
+        for (error, failure) in [
+            (BindError::NoFreshAddress, StartFailure::NoAddress),
+            (BindError::UnsupportedPlatform, StartFailure::NotOnMacs),
+        ] {
+            let setup = setup();
+            let computer = setup.computer(|_| panic!("there is nothing to show"));
+            let launched = launch_on(Err(error), setup.place.store(), pages(), computer).await;
+            assert_eq!(stopped(launched), failure);
+            assert_eq!(setup.place.events.all(), ["store closed, file gone"]);
+            assert!(!setup.place.is_locked());
+        }
+    }
+
+    /// The known limit of issue #260: a program on this computer that keeps every connection busy keeps
+    /// the owner's browser waiting. Nothing is lost by it: Meep still stops at the end of the token,
+    /// with the store closed, and says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn silent_connections_in_every_slot_keep_the_browser_out_but_not_the_stop() {
+        let setup = setup();
+        let clock = setup.place.clock.clone();
+        let (at, seen) = oneshot::channel();
+        let launched = setup.launch(move |opened| {
+            let silent: Vec<TcpStream> = (0..meep_web::server::MAX_CONNECTIONS)
+                .map(|_| TcpStream::connect(opened.address).unwrap())
+                .collect();
+            let form = block_on(sign_in_form(&opened));
+            let mut browser = TcpStream::connect(opened.address).unwrap();
+            browser.write_all(&form.raw()).unwrap();
+            // Far more time than an answer takes, and far less than a silent connection may last.
+            browser
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let waiting = browser.read(&mut [0; 1]).unwrap_err().kind();
+            clock.set_seconds(60);
+            assert!(at.send((silent, browser, waiting)).is_ok());
+            Ok(())
+        });
+        assert_eq!(stopped(launched.await), StartFailure::NoSignIn);
+        let (silent, mut browser, waiting) = seen.await.unwrap();
+        assert!(
+            matches!(waiting, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+            "{waiting:?}"
+        );
+        assert!(!setup.place.is_locked());
+        browser
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let answer = browser.read(&mut [0; 1]);
+        assert!(!matches!(answer, Ok(1..)), "no answer came after the stop");
+        drop(silent);
+    }
+
+    /// Keys of a store that is made once and never opened again.
+    struct NoKeys;
+
+    impl KeyStore for NoKeys {
+        fn get(&self, _: &StoreId) -> Result<Option<KeychainKey>, Error> {
+            Ok(None)
+        }
+        fn set(&self, _: &StoreId, _: &KeychainKey) -> Result<(), Error> {
+            Ok(())
+        }
+        fn delete(&self, _: &StoreId) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    fn real_records(store_folder: &Path, launch_folder: &Path) -> Arc<Records> {
+        let lock = take_store_lock(System::current(), store_folder, launch_folder).unwrap();
+        let clock = Arc::new(SystemClock);
+        let started = startup::start_holding(
+            store_folder,
+            lock,
+            &NoKeys,
+            Recovery::NotGiven,
+            clock.as_ref(),
+        );
+        let Ok(Started::Created { open, .. }) = started else {
+            panic!("a new store");
+        };
+        Arc::new(open.into_records(clock).unwrap())
+    }
+
+    /// Pages that hold the store, as real pages will.
+    fn pages_of(records: &Arc<Records>) -> Router {
+        let records = Arc::clone(records);
+        Router::new().route(
+            "/",
+            get(move || async move {
+                assert!(records.store_lock().is_some());
+                PAGE
+            }),
+        )
+    }
+
+    /// With a real store that the pages share: a connection that is still open at the end holds the
+    /// router, and with it the store. The stop ends it, so the store closes and is free.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_that_stays_open_does_not_keep_the_store_open() {
+        let setup = setup();
+        let folder = setup.place.store_folder();
+        let records = real_records(&folder, &setup.place.root.path().join("launch"));
+        let (log, pages) = (folder.join("store.db-wal"), pages_of(&records));
+        assert!(log.exists() && setup.place.is_locked());
+        let clock = setup.place.clock.clone();
+        let (at, seen) = oneshot::channel();
+        let computer = setup.computer(move |opened| {
+            let mut half = TcpStream::connect(opened.address).unwrap();
+            half.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+            // A whole request on a later connection is answered, so the first was accepted.
+            assert!(sign_in_is_refused(&opened));
+            clock.set_seconds(60);
+            assert!(at.send(half).is_ok());
+            Ok(())
+        });
+        let bound = bind_fresh(&mut HashSet::new()).await;
+        let launched = launch_on(bound, records, pages, computer).await;
+        assert_eq!(stopped(launched), StartFailure::NoSignIn);
+        assert!(!setup.place.is_locked());
+        assert!(!log.exists(), "the store is closed");
+        drop(seen.await.unwrap());
+    }
+
+    fn sign_in_is_refused(opened: &Opened) -> bool {
+        let wrong = Opened {
+            address: opened.address,
+            file: Carried {
+                token: "0".repeat(64),
+                ..opened.file.clone()
+            },
+        };
+        block_on(sign_in(&wrong)).is_none()
+    }
+
+    /// Meep's own launch file, on a system where the folder can be judged. Only the browser is the
+    /// test's.
+    #[cfg(target_os = "linux")]
+    mod real_file {
+        use super::*;
+        use meep_web::launch_file::has_waiting_launch;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::SystemTime;
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_real_launch_file_signs_a_browser_in_and_goes() {
+            let place = place();
+            let launch_folder = place.root.path().join("launch");
+            fs::set_permissions(&launch_folder, fs::Permissions::from_mode(0o700)).unwrap();
+            let records = real_records(&place.store_folder(), &launch_folder);
+            let pages = pages_of(&records);
+            let folder = launch_folder.clone();
+            let computer = Computer {
+                open: Box::new(move |path| {
+                    assert!(has_waiting_launch(&folder, SystemTime::now()));
+                    let opened = read_launch_file(path);
+                    assert!(block_on(sign_in(&opened)).is_some());
+                    Ok(())
+                }),
+                ..Computer::real(launch_folder.clone())
+            };
+            let bound = bind_fresh(&mut HashSet::new()).await;
+            let meep = opened(launch_on(bound, records, pages, computer).await);
+            assert_eq!(fs::read_dir(&launch_folder).unwrap().count(), 0);
+            assert!(place.is_locked());
+            meep.close().await;
+            assert!(!place.is_locked());
+        }
+    }
+
+    /// Where the folder is not judged, Meep's own launch file is not written, and the start ends with
+    /// that reason.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn on_windows_the_real_launch_file_is_refused_for_now() {
+        let place = place();
+        let launch_folder = place.root.path().join("launch");
+        let launched = meep_web::start::launch(place.store(), pages(), &launch_folder).await;
+        assert_eq!(stopped(launched), StartFailure::FolderNotJudged);
+        assert_eq!(fs::read_dir(&launch_folder).unwrap().count(), 0);
+        assert!(!place.is_locked());
+    }
+}
