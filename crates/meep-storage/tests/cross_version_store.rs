@@ -38,7 +38,8 @@ const FILES: [&str; 2] = [support::STORE_FILE, support::WAL_FILE];
 /// one `name_added`.
 const ENTRIES_WRITTEN: u64 = 6;
 /// The SHA-256 of each fixture file as SQLCipher 4.20.0 wrote it (README). A changed or rewritten
-/// fixture fails every test below, so the proof stays a proof of the older writer.
+/// fixture fails each test that uses that fixture (`copy_of` checks the folder it copies), so the
+/// proof stays a proof of the older writer. A test of the other folder does not notice.
 const PINNED: [(&str, &str, &str); 3] = [
     (
         "closed",
@@ -210,8 +211,10 @@ fn a_store_of_the_previous_sqlcipher_with_a_pending_log_opens_and_takes_a_write(
     reads_writes_and_reads_again("pending-log", ENTRIES_WRITTEN);
 }
 
-/// The pending log is part of the proof: without it the store file alone is an older state, so a
-/// pass above means the new build replayed a write-ahead log that the old build wrote.
+/// The pending log is part of the proof. Without its `-wal`, the store file of this fixture opens
+/// (the engine finds a consistent earlier state) but holds no record and a change log of one entry,
+/// the genesis. So the passes above, with all three records and six entries, mean the new build
+/// replayed a write-ahead log that the old build wrote. Observed on SQLCipher 4.21.0.
 #[test]
 fn the_pending_log_fixture_needs_its_log_for_the_last_state() {
     check_pinned("pending-log");
@@ -221,22 +224,18 @@ fn the_pending_log_fixture_needs_its_log_for_the_last_state() {
         dir.path().join(support::STORE_FILE),
     )
     .unwrap();
-    let without_log = Store::open(dir.path(), &db_key())
-        .ok()
-        .and_then(|store| {
-            Records::new(
-                store,
-                data_key().record_wrap_subkey().unwrap(),
-                clock(),
-                Access::ReadWrite,
-            )
-            .ok()
-        })
-        .map(|records| contents(&records));
-    assert_ne!(
-        without_log,
-        Some(expected(&[])),
-        "the store file alone already shows the last state, so the fixture does not need its log"
+    let store = Store::open(dir.path(), &db_key())
+        .expect("the store file alone opens, as an earlier consistent state");
+    let records = records_over(store, &clock());
+    assert_eq!(
+        contents(&records),
+        Vec::<(String, Vec<u8>)>::new(),
+        "the store file alone already holds records, so the fixture does not need its log"
+    );
+    assert_eq!(
+        records.verify().unwrap(),
+        1,
+        "only the genesis entry is expected"
     );
 }
 
@@ -263,8 +262,9 @@ fn engine_version() -> String {
 }
 
 /// Writes the fixtures with the build this file runs on. It refuses, before it touches anything,
-/// unless the engine is SQLCipher 4.20.x, and it writes to a temporary folder first, so a failure
-/// leaves the tracked files as they were.
+/// unless the engine is SQLCipher 4.20.x. It writes to a temporary folder first, so a failure while
+/// generating leaves the tracked files as they were; a failure midway through the final copies
+/// can leave them mixed (restore with `git checkout` on the fixtures folder).
 #[test]
 #[ignore = "writes the fixtures; run on the older build, see tests/fixtures/sqlcipher-4.20/README.md"]
 fn write_the_fixtures() {
@@ -325,7 +325,8 @@ fn write_the_fixtures() {
             .unwrap();
         }
     }
-    // Replace only now that both are written; copying over a file keeps the folders tracked.
+    // Replace only now that both are written; copying over a file keeps the folders tracked. This
+    // step is not atomic: an error here can leave some files new and some old.
     for name in ["closed", "pending-log"] {
         let target = fixtures().join(name);
         std::fs::create_dir_all(&target).unwrap();
