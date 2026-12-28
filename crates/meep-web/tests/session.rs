@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::{Duration, Instant};
-use support::{Ask, DUMMY_BODY, Meep, exchange_raw, launch, launch_pages, parse};
+use support::{Ask, DUMMY_BODY, Meep, exchange_raw, launch, launch_pages};
 
 /// What a refusal looks like on the wire, without the `Date` line hyper adds.
 fn without_date(raw: &[u8]) -> String {
@@ -37,11 +37,11 @@ async fn answer(meep: &Meep, ask: &Ask) -> String {
 }
 
 /// The one refusal of this launch: what a wrong `Host` gets, a cause that has nothing to do with
-/// the secrets.
-async fn the_refusal(meep: &Meep) -> String {
+/// the secrets. A refused HEAD has the same head and no body, so it has its own.
+async fn the_refusal(meep: &Meep, method: &str) -> String {
     let ask = Ask {
         host: Some("localhost".into()),
-        ..meep.ask("GET")
+        ..meep.ask(if method == "HEAD" { "HEAD" } else { "GET" })
     };
     let refusal = answer(meep, &ask).await;
     assert!(refusal.starts_with("HTTP/1.1 403 "));
@@ -50,7 +50,7 @@ async fn the_refusal(meep: &Meep) -> String {
 
 /// `ask` gets the one refusal, byte for byte.
 async fn assert_refused(meep: &Meep, ask: &Ask, what: &str) {
-    let refusal = the_refusal(meep).await;
+    let refusal = the_refusal(meep, &ask.method).await;
     assert!(
         answer(meep, ask).await == refusal,
         "{what}: not the one refusal"
@@ -104,6 +104,18 @@ fn with_body(ask: Ask, body: String) -> Ask {
     Ask { body, ..ask }
 }
 
+fn in_chunks(ask: Ask) -> Ask {
+    Ask {
+        chunked: true,
+        ..ask
+    }
+}
+
+fn with_line(mut ask: Ask, line: &str) -> Ask {
+    ask.lines.push(line.into());
+    ask
+}
+
 // The path.
 
 #[tokio::test]
@@ -119,6 +131,7 @@ async fn a_near_miss_path_is_refused() {
     let meep = server().await;
     let random = random_part(&meep);
     let half = &random[..random.len() / 2];
+    let encoded_digit = format!("%{:02X}", random.as_bytes()[0]);
     for (target, what) in [
         ("/".to_string(), "no random part"),
         (format!("/{}/", near_miss(&random)), "one digit wrong"),
@@ -127,8 +140,89 @@ async fn a_near_miss_path_is_refused() {
         (format!("//{random}/"), "a slash before it"),
         (format!("/x/{random}/"), "further down"),
         (format!("/{random}?/"), "the slash in the query"),
+        (format!("/{random}%2F"), "the slash encoded"),
+        (format!("/./{random}/"), "a dot before it"),
+        (format!("/x/../{random}/"), "dots before it"),
+        (format!("/%2e/{random}/"), "an encoded dot before it"),
+        (
+            format!("/{encoded_digit}{}/", &random[1..]),
+            "one digit encoded",
+        ),
     ] {
         assert_refused(&meep, &with_target(meep.ask("GET"), target), what).await;
+    }
+}
+
+/// Under the random part a path is taken as it stands too: nothing is decoded and no dots are
+/// followed, so each of these is an address that no page has.
+#[tokio::test]
+async fn dots_and_percent_signs_lead_to_no_page() {
+    let meep = server().await;
+    let back = format!("../{}/", random_part(&meep));
+    for page in [
+        "..",
+        "../",
+        "./",
+        "/",
+        "%2e%2e/",
+        "%2F",
+        "%77eak",
+        "x/../weak",
+        &back,
+    ] {
+        let reply = meep
+            .send(&with_target(meep.ask("GET"), meep.target(page)))
+            .await;
+        assert_eq!(reply.status, 404);
+        assert!(reply.body.is_empty(), "a page answered");
+    }
+}
+
+/// The guard stands in front of the routing, so a refusal shows nothing of the page whose address
+/// was asked for. Behind it, the refused POST to a page that has only a GET would carry that page's
+/// `Allow` header.
+#[tokio::test]
+async fn a_refusal_shows_nothing_of_the_page() {
+    let meep = server().await;
+    for method in ["GET", "HEAD", "POST", "DELETE"] {
+        for page in ["", "weak", "missing"] {
+            let ask = with_target(meep.ask(method), meep.target(page));
+            let no_cookie = with_cookies(ask.clone(), vec![]);
+            assert_refused(&meep, &no_cookie, "no cookie").await;
+            if method == "POST" || method == "DELETE" {
+                let no_token = with_body(ask, "note=1".into());
+                assert_refused(&meep, &no_token, "no form token").await;
+            }
+        }
+    }
+}
+
+/// Behind the guard a page's own answers are what the router makes them: a HEAD has the GET's head
+/// and no body, and a method the page does not have gets the router's 405.
+#[tokio::test]
+async fn an_accepted_request_is_routed_as_usual() {
+    let meep = server().await;
+    let get = meep.send(&meep.ask("GET")).await;
+    let head = meep.send(&meep.ask("HEAD")).await;
+    assert_eq!(head.status, 200);
+    assert!(head.body.is_empty());
+    assert_eq!(head.stable_headers(), get.stable_headers());
+    let weak = with_target(meep.ask("POST"), meep.target("weak"));
+    let reply = meep.send(&weak).await;
+    assert_eq!(reply.status, 405);
+    assert_eq!(reply.header("allow"), Some("GET,HEAD"));
+}
+
+/// Pages may bring a fallback of their own; it stays under the random part and behind the guard.
+#[tokio::test]
+async fn the_pages_own_fallback_works_behind_the_guard() {
+    let pages = Router::new().fallback(|| async { DUMMY_BODY });
+    let meep = launch_pages(&mut HashSet::new(), pages).await;
+    for page in ["", "missing", "missing/further"] {
+        let ask = with_target(meep.ask("GET"), meep.target(page));
+        assert_accepted(&meep, &ask, "the fallback").await;
+        let no_cookie = with_cookies(ask, vec![]);
+        assert_refused(&meep, &no_cookie, "no cookie").await;
     }
 }
 
@@ -185,7 +279,7 @@ async fn the_cookie_has_every_attribute() {
     let digits = pair.strip_prefix("meep_session=").expect("the name");
     assert_eq!(digits.len(), 2 * SECRET_BYTES);
     let path = format!("Path={}", browser.address_prefix);
-    let expected = BTreeSet::from(["HttpOnly", "SameSite=Strict", path.as_str()]);
+    let expected = BTreeSet::from(["HttpOnly", "SameSite=Strict", "Secure", path.as_str()]);
     let given: BTreeSet<&str> = parts.collect();
     // No values in a failure's output: the path is a secret.
     assert!(given == expected, "the attributes differ");
@@ -248,6 +342,62 @@ async fn a_change_with_a_wrong_form_token_is_refused() {
     assert_accepted(&meep, &ask, "among other fields").await;
 }
 
+/// A form without a `Content-Length` is checked like any other. The cut between the two chunks
+/// falls inside the token.
+#[tokio::test]
+async fn a_form_in_chunks_is_checked() {
+    let meep = server().await;
+    let right = in_chunks(meep.ask("POST"));
+    assert_accepted(&meep, &right, "the right token").await;
+    let near = form(&near_miss(&meep.browser.form_token));
+    let wrong = with_body(right.clone(), near);
+    assert_refused(&meep, &wrong, "one digit wrong").await;
+    let none = with_body(right, "note=synthetic".into());
+    assert_refused(&meep, &none, "no token").await;
+}
+
+/// `Expect: 100-continue` asks for an answer between the head and the body. Meep refuses it in the
+/// head: a `100 Continue` before some refusals and not before others would show which head was right.
+#[tokio::test]
+async fn an_expect_header_is_refused() {
+    let meep = server().await;
+    for (ask, what) in [
+        (meep.ask("GET"), "a GET"),
+        (meep.ask("POST"), "all else right"),
+        (with_body(meep.ask("POST"), form("x")), "a wrong token"),
+        (with_cookies(meep.ask("POST"), vec![]), "no cookie"),
+    ] {
+        let ask = with_line(ask, "Expect: 100-continue");
+        assert_refused(&meep, &ask, what).await;
+    }
+}
+
+/// A refusal ends the connection, whatever the client asks for: a request sent right behind the
+/// refused one, or inside its unread body, gets no answer.
+#[tokio::test]
+async fn nothing_after_a_refusal_is_answered() {
+    let meep = server().await;
+    let refusal = the_refusal(&meep, "GET").await;
+    let good = meep.ask("GET").raw();
+    let open = |ask: Ask| Ask {
+        close: false,
+        ..ask
+    };
+    let no_cookie = open(with_cookies(meep.ask("GET"), vec![]));
+    let no_token = open(with_body(meep.ask("POST"), "note=1".into()));
+    let hidden = String::from_utf8(good.clone()).unwrap();
+    let inside = open(with_body(with_cookies(meep.ask("POST"), vec![]), hidden));
+    for (raw, what) in [
+        ([no_cookie.raw(), good.clone()].concat(), "after a head"),
+        ([no_token.raw(), good].concat(), "after a body"),
+        (inside.raw(), "inside a body"),
+    ] {
+        let received = exchange_raw(SocketAddr::V4(meep.address), raw).await;
+        let answer = without_date(&received.expect("an answer"));
+        assert!(answer == refusal, "{what}: more than the one refusal");
+    }
+}
+
 /// The token counts in the form only: an address ends up in the browser's history.
 #[tokio::test]
 async fn a_form_token_in_the_address_is_refused() {
@@ -273,10 +423,12 @@ async fn a_route_cannot_leave_the_form_token_out() {
     }
 }
 
-/// The page gets the form as it was sent; a body the guard did not check never reaches it.
+/// The page gets the form as it was sent; a body the guard did not check never reaches it. The page
+/// says in a header how many bytes it got, because the answer to a HEAD has no body to show them.
 #[tokio::test]
 async fn a_page_gets_a_checked_form_and_no_other_body() {
-    let pages = Router::new().route("/echo", any(|body: Bytes| async move { body }));
+    let echo = |body: Bytes| async move { ([("x-got", body.len().to_string())], body) };
+    let pages = Router::new().route("/echo", any(echo));
     let meep = launch_pages(&mut HashSet::new(), pages).await;
     let sent = format!("{}&note=a+%C3%A9", meep.token_field());
     let post = with_body(
@@ -285,47 +437,72 @@ async fn a_page_gets_a_checked_form_and_no_other_body() {
     );
     let reply = meep.send(&post).await;
     assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("x-got"), Some(sent.len().to_string().as_str()));
     assert!(reply.body_text() == sent, "the form as it was sent");
-    let get = with_body(
-        with_target(meep.ask("GET"), meep.target("echo")),
-        "note=1".into(),
-    );
-    let reply = meep.send(&get).await;
-    assert_eq!(reply.status, 200);
-    assert!(reply.body.is_empty(), "a GET's body reached the page");
+    for method in ["GET", "HEAD"] {
+        let ask = with_target(meep.ask(method), meep.target("echo"));
+        let ask = with_body(ask, "note=1".into());
+        for ask in [ask.clone(), in_chunks(ask)] {
+            let reply = meep.send(&ask).await;
+            assert_eq!(reply.status, 200);
+            assert_eq!(reply.header("x-got"), Some("0"), "{method}");
+        }
+    }
 }
 
 // All of them.
 
-/// Every cause gets the same bytes, whether the head, the cookie, the token or the size is wrong.
+/// Every cause gets the same bytes, whether the head, the cookie, the token or the size is wrong,
+/// and whether or not the client wants to keep the connection. A refused HEAD is compared with a
+/// refused HEAD.
 #[tokio::test]
 async fn every_refusal_is_byte_identical() {
     let meep = server().await;
     let bare = format!("/{}", random_part(&meep));
-    let large = format!("{}&note={}", meep.token_field(), "a".repeat(MAX_FORM_BYTES));
-    let mut foreign = meep.ask("GET");
-    foreign.lines.push("Origin: http://example.test".into());
-    let mut no_host = meep.ask("GET");
-    no_host.host = None;
+    for method in ["GET", "HEAD"] {
+        let ask = || meep.ask(method);
+        let causes = [
+            (
+                "a missing Host",
+                Ask {
+                    host: None,
+                    ..ask()
+                },
+            ),
+            (
+                "a foreign Origin",
+                with_line(ask(), "Origin: http://example.test"),
+            ),
+            ("an Expect", with_line(ask(), "Expect: 100-continue")),
+            ("a wrong path", with_target(ask(), "/x/".into())),
+            ("a near-miss path", with_target(ask(), bare.clone())),
+            ("no path at all", with_target(ask(), "*".into())),
+            ("no cookie", with_cookies(ask(), vec![])),
+            ("a wrong cookie", with_cookies(ask(), vec![cookie("x")])),
+        ];
+        for (cause, ask) in causes {
+            assert_refused(&meep, &ask, cause).await;
+            let kept = Ask {
+                close: false,
+                ..ask
+            };
+            assert_refused(&meep, &kept, cause).await;
+        }
+    }
+    let over = form_of(&meep, MAX_FORM_BYTES + 1);
+    let ask = || meep.ask("POST");
     let causes = [
-        ("a missing Host", no_host),
-        ("a foreign Origin", foreign),
-        ("a wrong path", with_target(meep.ask("GET"), "/x/".into())),
-        ("a near-miss path", with_target(meep.ask("GET"), bare)),
-        ("no cookie", with_cookies(meep.ask("GET"), vec![])),
-        (
-            "a wrong cookie",
-            with_cookies(meep.ask("GET"), vec![cookie("x")]),
-        ),
-        ("no form token", with_body(meep.ask("POST"), "a=1".into())),
-        ("a wrong form token", with_body(meep.ask("POST"), form("x"))),
-        (
-            "a form that is too large",
-            with_body(meep.ask("POST"), large[..MAX_FORM_BYTES + 1].to_string()),
-        ),
+        ("no form token", with_body(ask(), "a=1".into())),
+        ("a wrong form token", with_body(ask(), form("x"))),
+        ("a form that is too large", with_body(ask(), over)),
     ];
     for (cause, ask) in causes {
         assert_refused(&meep, &ask, cause).await;
+        let kept = Ask {
+            close: false,
+            ..ask
+        };
+        assert_refused(&meep, &kept, cause).await;
     }
 }
 
@@ -421,8 +598,10 @@ async fn a_large_body_is_refused() {
     let meep = server().await;
     let full = with_body(meep.ask("POST"), form_of(&meep, MAX_FORM_BYTES));
     assert_accepted(&meep, &full, "at the limit").await;
+    assert_accepted(&meep, &in_chunks(full), "at the limit, in chunks").await;
     let over = with_body(meep.ask("POST"), form_of(&meep, MAX_FORM_BYTES + 1));
     assert_refused(&meep, &over, "one byte over").await;
+    assert_refused(&meep, &in_chunks(over), "one byte over, in chunks").await;
 }
 
 /// Only a server that never cuts the body off reaches this.
@@ -431,9 +610,17 @@ const GUARD: Duration = Duration::from_secs(40);
 /// How long the slow client waits for an answer between two bytes.
 const BETWEEN_BYTES: Duration = Duration::from_millis(500);
 
+/// How a dripped request ended.
+struct CutOff {
+    received: Vec<u8>,
+    took: Duration,
+    /// The bytes the client had not sent yet.
+    unsent: usize,
+}
+
 /// Sends all of `raw` but its last `held_back` bytes at once, then one byte at a time, until the
-/// server answers. Returns the answer and how long it took.
-fn drip(address: SocketAddrV4, raw: &[u8], held_back: usize) -> (Vec<u8>, Duration) {
+/// server ends the connection.
+fn drip(address: SocketAddrV4, raw: &[u8], held_back: usize) -> CutOff {
     let started = Instant::now();
     let mut stream = TcpStream::connect(address).expect("a connection to Meep");
     stream.set_read_timeout(Some(BETWEEN_BYTES)).unwrap();
@@ -444,7 +631,7 @@ fn drip(address: SocketAddrV4, raw: &[u8], held_back: usize) -> (Vec<u8>, Durati
     let mut chunk = [0_u8; 4096];
     while started.elapsed() < GUARD {
         match stream.read(&mut chunk) {
-            Ok(0) => return (received, started.elapsed()),
+            Ok(0) => break,
             Ok(n) => received.extend_from_slice(&chunk[..n]),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 // Still no answer: one more byte. A failed write shows in the next read.
@@ -453,25 +640,33 @@ fn drip(address: SocketAddrV4, raw: &[u8], held_back: usize) -> (Vec<u8>, Durati
                 }
             }
             // The server closed while a byte was on its way.
-            Err(_) => return (received, started.elapsed()),
+            Err(_) => break,
         }
     }
-    panic!("the server did not cut the body off");
+    CutOff {
+        received,
+        took: started.elapsed(),
+        unsent: slowly.len(),
+    }
 }
 
-/// The form's token is right and a byte comes every half second, so only a deadline for the whole
-/// body ends this request. The time is the real one: the test takes ten seconds.
+/// The same bytes sent at once are accepted, so nothing but the time is wrong with the slow ones. A
+/// byte comes every half second, so a limit on the pause between bytes would not end this; and the
+/// answer comes while most of the body is still unsent, so it is not the end of the body that
+/// brings it. The time is the real one: the test takes ten seconds.
 #[tokio::test]
 async fn a_slow_body_is_cut_off() {
     assert_eq!(FORM_READ_TIMEOUT, Duration::from_secs(10));
     let meep = server().await;
-    let refusal = the_refusal(&meep).await;
-    let raw = with_body(meep.ask("POST"), form_of(&meep, 1024)).raw();
-    let address = meep.address;
-    let (received, took) = tokio::task::spawn_blocking(move || drip(address, &raw, 512))
+    let refusal = the_refusal(&meep, "POST").await;
+    let ask = with_body(meep.ask("POST"), form_of(&meep, 1024));
+    assert_accepted(&meep, &ask, "the same bytes at once").await;
+    let (address, raw) = (meep.address, ask.raw());
+    let end = tokio::task::spawn_blocking(move || drip(address, &raw, 512))
         .await
         .expect("the slow client");
-    assert_eq!(parse(&received).status, 403);
-    assert!(without_date(&received) == refusal, "not the one refusal");
-    assert!(took >= FORM_READ_TIMEOUT, "cut off after {took:?}");
+    assert!(!end.received.is_empty(), "the body was not cut off");
+    assert!(without_date(&end.received) == refusal, "not the refusal");
+    assert!(end.unsent > 0, "the whole body was sent");
+    assert!(end.took >= FORM_READ_TIMEOUT, "after {:?}", end.took);
 }

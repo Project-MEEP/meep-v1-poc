@@ -37,14 +37,28 @@ pub struct Guarded(Router);
 /// `pages` under this launch's random part (`/` becomes `/<random>/`), with the request checks and
 /// the security headers in front of every route and the fallback. No CORS layer is added, ever
 /// (SEC-05).
+///
+/// What this does not catch: a page that changes data on a GET or HEAD. The guard asks for the form
+/// token by the method, so a page must change data only on the other methods.
+///
+/// The router that knows the random part is the fallback of an outer one without routes, and the
+/// guard is a layer of the outer one. A layer wraps what its router has already chosen. On the
+/// inner router the guard would therefore run only after the path had been matched against the
+/// random part, by a compare that is not constant in time (F5), and a refusal on a page's address
+/// would carry that page's `Allow` header.
 pub fn guarded(pages: Router, address: SocketAddrV4, session: Session) -> Guarded {
-    let router = Router::new().nest(&session.address_prefix(), pages);
+    let inner = Router::new().nest(&session.address_prefix(), pages);
+    let router = Router::new().fallback_service(inner);
     Guarded(router.layer(from_fn_with_state(Guard::new(address, session), guard)))
 }
 
 /// Serves the guarded pages on `listener` until the listener fails. HTTP/1 only: `axum`'s `http2`
 /// feature is not enabled (the lock file has no `h2` crate), so an HTTP/2 request is never served
 /// as one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that serves, and only a guarded router"
+)]
 pub async fn serve(listener: TcpListener, Guarded(router): Guarded) -> std::io::Result<()> {
     axum::serve(listener, router).await
 }

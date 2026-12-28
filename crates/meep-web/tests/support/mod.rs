@@ -106,6 +106,8 @@ impl Meep {
             } else {
                 String::new()
             },
+            chunked: false,
+            close: true,
         }
     }
 
@@ -124,8 +126,12 @@ pub struct Ask {
     pub cookies: Vec<Vec<u8>>,
     /// Further header lines, each without its line end.
     pub lines: Vec<String>,
-    /// A form, sent with its `Content-Length`; no body and no length when it is empty.
+    /// A form; no body and no length when it is empty.
     pub body: String,
+    /// The body goes out in two chunks, cut in its middle, instead of with a `Content-Length`.
+    pub chunked: bool,
+    /// The client asks for `Connection: close`. Without it, only the server can end the connection.
+    pub close: bool,
 }
 
 impl Ask {
@@ -144,13 +150,28 @@ impl Ask {
         for extra in &self.lines {
             line(&[extra.as_bytes()]);
         }
-        if !self.body.is_empty() {
+        let body = self.body.as_bytes();
+        if !body.is_empty() {
             line(&[b"Content-Type: application/x-www-form-urlencoded"]);
-            line(&[b"Content-Length: ", self.body.len().to_string().as_bytes()]);
+            if self.chunked {
+                line(&[b"Transfer-Encoding: chunked"]);
+            } else {
+                line(&[b"Content-Length: ", body.len().to_string().as_bytes()]);
+            }
         }
-        line(&[b"Connection: close"]);
+        if self.close {
+            line(&[b"Connection: close"]);
+        }
         line(&[]);
-        raw.extend(self.body.as_bytes());
+        if self.chunked {
+            let (first, second) = body.split_at(body.len() / 2);
+            for chunk in [first, second, b""] {
+                line(&[format!("{:x}", chunk.len()).as_bytes()]);
+                line(&[chunk]);
+            }
+        } else {
+            raw.extend(body);
+        }
         raw
     }
 }

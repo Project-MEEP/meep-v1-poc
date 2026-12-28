@@ -106,7 +106,9 @@ impl Session {
 
     /// The `Set-Cookie` value that gives a browser this session. `HttpOnly` and `SameSite=Strict`,
     /// sent only under the random part, no `Domain`, and no end time: it lasts as long as Meep runs
-    /// (FR-052, D135-A). No `Secure`, because Meep serves plain http on this computer.
+    /// (FR-052, D135-A). `Secure` as well, although Meep serves plain http: an address in
+    /// 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). That browsers keep and
+    /// send the cookie there is to be shown with real ones in slice 11.
     #[cfg_attr(
         not(feature = "testing"),
         expect(dead_code, reason = "slice 7's exchange is its first caller")
@@ -115,6 +117,7 @@ impl Session {
         Cookie::build((COOKIE_NAME, self.cookie.0.as_str()))
             .path(self.address_prefix())
             .http_only(true)
+            .secure(true)
             .same_site(SameSite::Strict)
             .build()
             .to_string()

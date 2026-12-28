@@ -69,12 +69,18 @@ impl Launch {
     }
 
     /// Whether every check of the request head holds.
+    ///
+    /// `Expect` is refused because of `100-continue`: the HTTP library answers it with
+    /// `100 Continue` as soon as the guard reads the body, so a refusal after that would differ from
+    /// a refusal of the head and show that the path and the cookie were right. A page's script
+    /// cannot set the header (Fetch, forbidden request headers).
     fn head_admits(&self, request: &Parts) -> bool {
         let headers = &request.headers;
         self.host_is_exact(headers)
             && target_is_origin_form(request)
             && !has_proxy_sign(headers)
             && !has_upgrade_or_worker(headers)
+            && !headers.contains_key(header::EXPECT)
             && self.fetch_metadata_allows(&request.method, headers)
             && self.session.owns_path(request.uri.path())
             && self.session.has_cookie(headers)

@@ -2,3 +2,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# FR-021: only `meep_web::server::serve` puts a router on a listener, because it takes only a guarded one.
+disallowed-methods = [
+  { path = "axum::serve::serve", reason = "it serves a router without the request checks; use meep_web::server::serve" },
+]
