@@ -5,10 +5,22 @@
 //! - **The check at the server** is asked over a real socket, as `support/mod.rs` explains, through
 //!   Meep's own guard. The expected proof is calculated here from the contract's words.
 //! - **The page** is read as text, because there is no browser here. The tests show that the markup
-//!   sends nothing, that the owner's texts stand in it, and that the script's rules are written in it.
-//!   They check spellings, not what runs. That a browser does what is written (reads the answer,
-//!   compares it, sends the token only then, shows the text) waits for the run in real browsers
-//!   (SHELL S2 slice 11).
+//!   sends nothing and that the owner's texts stand in it. Of the script they check the wording only.
+//!
+//! **Rules that rest on the script's wording alone,** until the run in real browsers (SHELL S2 slice
+//! 11), which has to show each of them:
+//! 1. The number is fresh and has 128 bits. The check goes out without credentials, and a redirect
+//!    ends it.
+//! 2. Only status 200, the agreed media type and exactly 64 bytes of lowercase hex are compared. A
+//!    byte order mark, a line end, one byte more or less, or another type is no proof.
+//! 3. The comparison is the HMAC under this launch's key, for this address and this number.
+//! 4. An answer that is late or never ends is given up after one limit, on the monotonic clock, also
+//!    when the timer comes late.
+//! 5. The token is sent only after that, in a form that is exactly `token=<token>`.
+//! 6. The key is never sent.
+//! 7. Every failure, one in the set-up included, shows the owner's warning, and never a blank page.
+//! 8. Nothing of the answer is shown or run, and nothing is loaded from elsewhere.
+//! 9. With JavaScript on, the text for JavaScript that is off goes away.
 //!
 //! macOS is left out because Meep does not launch there. No assertion prints a request, an answer or a
 //! secret.
@@ -478,9 +490,9 @@ async fn the_page_loads_nothing_from_elsewhere() {
 async fn the_check_is_sent_as_the_rules_say() {
     let page = Page::of(&server().await);
     for code in [
-        "const address = \"http://\" + launch.host + launch.path;",
+        "const addressOf = (launch) => \"http://\" + launch.host + launch.path;",
         "const number = toHex(crypto.getRandomValues(new Uint8Array(16)));",
-        "const answer = await fetch(address, { method: \"POST\", \
+        "const answer = await fetch(addressOf(launch), { method: \"POST\", \
          headers: { \"Content-Type\": \"application/x-www-form-urlencoded\" }, \
          body: \"number=\" + number, credentials: \"omit\", redirect: \"error\", \
          cache: \"no-store\", referrerPolicy: \"no-referrer\", signal: stop.signal, });",
@@ -490,7 +502,7 @@ async fn the_check_is_sent_as_the_rules_say() {
 }
 
 /// SEC-08: the token leaves only after a valid proof. The script compares the answer with the proof
-/// for its own number, by the browser's own HMAC, and every other way out of the check is a no.
+/// for its own number, by the browser's own HMAC, and only a plain yes sends the token.
 #[tokio::test]
 async fn a_wrong_proof_sends_no_token() {
     let page = Page::of(&server().await);
@@ -500,10 +512,8 @@ async fn a_wrong_proof_sends_no_token() {
         "const message = \"meep-launch-proof-v1 \" + launch.host + \" \" + number;",
         "return crypto.subtle.verify( \"HMAC\", key, fromHex(proof), \
          new TextEncoder().encode(message));",
-        "return answer.status === 200 && await isProofOf(number, await readProof(answer));",
-        "} catch { return false; } finally {",
-        "reachedMeep().then((reached) => { if (reached === true) { sendToken(); } \
-         else { show(\"launch-check-failed\", true); } });",
+        "const reached = await reachedMeep(launch); \
+         if (reached === true) { sendToken(launch); return; }",
     ] {
         page.says(code);
     }
@@ -511,20 +521,82 @@ async fn a_wrong_proof_sends_no_token() {
     assert_eq!(page.script.matches("return true").count(), 0);
 }
 
-/// SEC-08: an answer that is late or too long is no proof. The limits are 3 seconds and 64
-/// characters (`local-access.md`, "Start-up check").
+/// `local-access.md`, "Start-up check": a proof has status 200, the one media type, and a body of
+/// exactly 64 bytes, each a lowercase hex digit. The script counts the bytes as they come and turns
+/// each into one character, so that no decoder can drop some of them (a byte order mark) first.
 #[tokio::test]
-async fn a_late_or_endless_answer_is_given_up() {
+async fn only_an_answer_of_the_exact_form_is_compared() {
+    let page = Page::of(&server().await);
+    for code in [
+        "const proofLength = 64;",
+        "const proofType = \"text/plain; charset=utf-8\";",
+        "answer.status === 200 && answer.headers.get(\"Content-Type\") === proofType;",
+        "const bytes = new Uint8Array(proofLength);",
+        "if (done) { return String.fromCharCode(...bytes.subarray(0, length)); }",
+        "if (length + value.length > proofLength) { throw new Error(\"not a proof\"); }",
+        "bytes.set(value, length); length += value.length;",
+        "if (!hasProofForm) { return false; }",
+        "const proof = await readProof(answer);",
+    ] {
+        page.says(code);
+    }
+    assert!(!page.script.contains("TextDecoder"));
+    assert!(!page.script.contains(".text()"));
+}
+
+/// The media type that the script asks for is the one that Meep's own answer has.
+#[tokio::test]
+async fn the_page_asks_for_the_type_that_meep_sends() {
+    let meep = server().await;
+    let answer = assert_proven(&meep, &meep.check(NUMBER), NUMBER, "a check").await;
+    let sent = answer.header("content-type").expect("a content type");
+    Page::of(&meep).says(&format!("const proofType = \"{sent}\";"));
+    assert_eq!(answer.body.len(), 64);
+}
+
+/// SEC-08: a late answer is no proof. One constant holds the limit. The timer gives up on a request
+/// that hangs; the time itself is read on the monotonic clock, once the whole answer has been read
+/// and again after the comparison, because a timer may come late.
+#[tokio::test]
+async fn a_late_answer_is_given_up() {
     let page = Page::of(&server().await);
     for code in [
         "const waitMilliseconds = 3000;",
-        "const proofLength = 64;",
+        "const reachedMeep = async (launch) => { \
+         const deadline = performance.now() + waitMilliseconds; \
+         const inTime = () => performance.now() < deadline;",
         "const timer = setTimeout(() => stop.abort(), waitMilliseconds);",
-        "if (text.length > proofLength) { throw new Error(\"not a proof\"); }",
+        "const proof = await readProof(answer); if (!inTime()) { return false; }",
+        "return await isProofOf(launch, number, proof) && inTime();",
         "finally { clearTimeout(timer); stop.abort(); }",
     ] {
         page.says(code);
     }
+    assert_eq!(page.script.matches("3000").count(), 1);
+    assert_eq!(page.script.matches("waitMilliseconds").count(), 3);
+    assert!(!page.script.contains("Date"), "a clock that can be set");
+}
+
+/// SEC-08: whatever fails, the set-up included, ends in the owner's warning and sends nothing. So
+/// everything that can fail stands inside the one `try`, and nothing but a sent token skips the
+/// warning.
+#[tokio::test]
+async fn every_failure_shows_the_warning() {
+    let page = Page::of(&server().await);
+    page.says(
+        "const openMeep = async () => { try { \
+         const launch = { ...document.currentScript.dataset }; \
+         const reached = await reachedMeep(launch); \
+         if (reached === true) { sendToken(launch); return; } \
+         } catch { \
+         // Whatever failed, no token was sent. \
+         } show(\"launch-check-failed\", true); };",
+    );
+    assert_eq!(page.script.matches("catch").count(), 1);
+    assert!(
+        page.script
+            .ends_with("show(\"launch-needs-javascript\", false); openMeep();")
+    );
 }
 
 /// SEC-08: the key is used to check the proof and for nothing else, and the browser is told not to
@@ -545,10 +617,10 @@ async fn the_proof_key_is_never_sent() {
 async fn the_form_sends_exactly_the_token() {
     let page = Page::of(&server().await);
     page.says(
-        "const sendToken = () => { const field = document.createElement(\"input\"); \
+        "const sendToken = (launch) => { const field = document.createElement(\"input\"); \
          field.type = \"hidden\"; field.name = \"token\"; field.value = launch.token; \
          const form = document.createElement(\"form\"); form.method = \"post\"; \
-         form.action = address; form.append(field); document.body.append(form); form.submit(); };",
+         form.action = addressOf(launch); form.append(field); document.body.append(form); form.submit(); };",
     );
     page.says("launch.token");
 }
@@ -559,7 +631,7 @@ async fn the_form_sends_exactly_the_token() {
 async fn the_texts_are_shown_and_hidden_not_written() {
     let page = Page::of(&server().await);
     page.says("const show = (id, visible) => { document.getElementById(id).hidden = !visible; };");
-    page.says("show(\"launch-needs-javascript\", false); reachedMeep()");
+    page.says("show(\"launch-needs-javascript\", false); openMeep();");
     assert_eq!(page.script.matches("show(").count(), 2);
 }
 

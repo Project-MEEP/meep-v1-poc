@@ -510,13 +510,13 @@ const SECRETS_FILE: &str = "MEEP_TEST_SECRETS_FILE";
 /// The number of the check that the child process makes.
 const NUMBER: &str = "00112233445566778899aabbccddeeff";
 
-/// SEC-08 and FR-052: the token, both random parts, the proof's key, the number, the request target
-/// and the `Referer` are in no log, error text or panic text. The test starts itself once more as a
-/// program of its own, which makes the start-up check, signs in, is refused and opens a page. Then
-/// one of its threads panics, printing the types that hold the secrets. Nothing in the program's two
-/// outputs holds one. The program itself does not crash: a release build ends at a panic, and what
-/// the operating system keeps of a crashed program is not looked at. (The typed log, LOG-01, is not
-/// built yet.)
+/// SEC-08 and FR-052: the token, both random parts, the proof's key, the number, the proof, the
+/// request target and the `Referer` are in no log, error text or panic text. The test starts itself
+/// once more as a program of its own, which makes the start-up check, signs in, is refused and opens
+/// a page. Then one of its threads panics, printing the types that hold the secrets. Nothing in the
+/// program's two outputs holds one. The program itself does not crash: a release build ends at a
+/// panic, and what the operating system keeps of a crashed program is not looked at. (The typed log,
+/// LOG-01, is not built yet.)
 #[tokio::test]
 async fn nothing_secret_is_in_a_log_or_an_error() {
     const NAME: &str = "nothing_secret_is_in_a_log_or_an_error";
@@ -536,7 +536,7 @@ async fn nothing_secret_is_in_a_log_or_an_error() {
     let written = String::from_utf8_lossy(&written);
     assert!(written.contains("synthetic panic: Exchange(..)"));
     let secrets: Vec<&str> = secrets.lines().collect();
-    assert_eq!(secrets.len(), 12);
+    assert_eq!(secrets.len(), 13, "six of each launch, and the proof");
     for secret in secrets {
         assert_eq!(secret.len(), 2 * SECRET_BYTES);
         assert!(!written.contains(secret), "a secret was written");
@@ -565,10 +565,12 @@ async fn sign_in_and_panic(file: &std::path::Path) {
     let session = Session::generate().unwrap();
     let served = secrets_of(&meep.file, &meep.browser);
     let printed = secrets_of(&carried(&pass), &signed_in(&session));
-    std::fs::write(file, [served, printed].concat().join("\n")).unwrap();
+    let proven = meep.send(&meep.check(NUMBER)).await;
+    assert_eq!(proven.status, 200);
+    let proof = vec![proven.body_text()];
+    std::fs::write(file, [served, printed, proof].concat().join("\n")).unwrap();
     let from_launch = format!("Referer: {}{}", origin(meep.address), meep.file.path);
     let from_page = format!("Referer: {}{}", origin(meep.address), meep.target(""));
-    assert_eq!(meep.send(&meep.check(NUMBER)).await.status, 200);
     assert_signed_in(&meep, &meep.sign_in(), "the exchange").await;
     assert_refused(&meep, &meep.sign_in(), "a second time").await;
     assert_refused(&meep, &meep.check(NUMBER), "a late check").await;
