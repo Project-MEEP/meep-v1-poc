@@ -1,5 +1,5 @@
 //! Shared set-up for the server tests (spec 002 T109, T110, T147; D203). Every server here is
-//! created directly by the test: a fresh address from `bind_fresh` with a fixed source, the
+//! created directly by the test: a fresh address from `bind_fresh` (the system's random source), the
 //! guarded router with dummy routes, and raw HTTP/1.x over a real socket. Raw requests are needed
 //! because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface
 //! cannot be sent through tower `oneshot` (and `tower` is not a dependency).
@@ -15,30 +15,10 @@ use meep_web::server::{guarded, serve};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 /// The body of every dummy route, so a test can tell Meep's answer from anyone else's.
 pub const DUMMY_BODY: &str = "meep-dummy-route";
-
-/// A deterministic stand-in for the random source (xorshift32). The system source is wired by S2.
-pub fn xorshift(mut state: u32) -> impl FnMut() -> u32 + Send {
-    move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state
-    }
-}
-
-/// A different fixed seed for every launch in one test binary.
-pub fn next_seed() -> u32 {
-    static SEEDS: AtomicU32 = AtomicU32::new(1);
-    SEEDS
-        .fetch_add(1, Ordering::Relaxed)
-        .wrapping_mul(0x9E37_79B9)
-        | 1
-}
 
 /// The dummy routes: GET and POST on `/`, and `/weak`, which tries to send weaker cache headers
 /// and a CORS header so the test can show the outer layer overrides them. Anything else is the
@@ -66,10 +46,7 @@ pub fn dummy_routes() -> Router {
 
 /// Binds a fresh address and serves the guarded dummy routes on it. Returns the bound address.
 pub async fn launch(used: &mut HashSet<Ipv4Addr>) -> SocketAddrV4 {
-    let mut source = xorshift(next_seed());
-    let (listener, address) = bind_fresh(&mut source, used)
-        .await
-        .expect("a fresh address");
+    let (listener, address) = bind_fresh(used).await.expect("a fresh address");
     tokio::spawn(serve(listener, guarded(dummy_routes(), address)));
     address
 }
