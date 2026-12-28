@@ -442,9 +442,10 @@ mod private_folder_check {
         let said = String::from_utf8_lossy(&child.stdout);
         assert!(child.status.success(), "{said}");
         assert!(said.contains("1 passed"), "the child ran no test: {said}");
-        assert_eq!(mode_of(&folder), 0o000, "the umask was not in force");
-        // So that the temporary folder can be removed.
+        let found = mode_of(&folder);
+        // Put back first, so that a failed run leaves no folder that cannot be removed.
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(found, 0o000, "the umask was not in force");
     }
 
     #[test]
