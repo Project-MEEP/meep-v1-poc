@@ -119,10 +119,10 @@ pub enum LaunchFileError<'l> {
     FolderNotJudged,
     /// A file or link with the new name is already there; it was left alone and no launch file was written.
     AlreadyExists { old_files: Vec<OldFileProblem> },
-    /// The file was made, but its owner may not read it (a umask took the owner's read right away), so no
-    /// browser of this user could open it (FOUND-11). Nothing was written into it; `cleanup` says what
-    /// became of it. Unix only: Windows has no mode bits.
-    OwnerCannotRead {
+    /// The file was made, but its mode is not exactly 0600 (FOUND-11): its owner cannot read it (a
+    /// umask took the right away) or others can (for example on a file system without modes). Nothing
+    /// was written into it; `cleanup` says what became of it. Unix only: Windows has no mode bits.
+    NotOwnerOnly {
         cleanup: Cleanup<'l>,
         old_files: Vec<OldFileProblem>,
     },
@@ -228,10 +228,10 @@ pub(crate) fn write_with<'l>(
         _lock: PhantomData,
     };
     // FOUND-11: a file its owner cannot read is no launch file, whatever the umask did to the 0600.
-    match owner_can_read(&file) {
+    match file_is_owner_only(&file) {
         Ok(true) => {}
         Ok(false) => {
-            return Err(LaunchFileError::OwnerCannotRead {
+            return Err(LaunchFileError::NotOwnerOnly {
                 cleanup: handle.clean_up(),
                 old_files,
             });
@@ -264,23 +264,24 @@ fn judge<'l>(folder: &Path) -> Result<ModeOwnerAncestorsJudged, LaunchFileError<
     })
 }
 
-/// Whether the owner's read right is set on the open file, read from the file itself and not from
-/// the path, before any content is written.
+/// Whether the open file's mode is exactly 0600, read from the file itself and not from the path,
+/// before any content is written. Anything else is refused: unreadable for the owner, or readable
+/// for others.
 #[cfg(unix)]
-fn owner_can_read(file: &fs::File) -> io::Result<bool> {
+fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
-    Ok(mode_lets_owner_read(file.metadata()?.permissions().mode()))
+    Ok(mode_is_owner_only(file.metadata()?.permissions().mode()))
 }
 
 /// Windows has no mode bits: the file takes its folder's protection (FR-003).
 #[cfg(not(unix))]
-fn owner_can_read(_file: &fs::File) -> io::Result<bool> {
+fn file_is_owner_only(_file: &fs::File) -> io::Result<bool> {
     Ok(true)
 }
 
 #[cfg(unix)]
-fn mode_lets_owner_read(mode: u32) -> bool {
-    mode & 0o400 != 0
+fn mode_is_owner_only(mode: u32) -> bool {
+    mode & 0o777 == 0o600
 }
 
 fn fill(mut file: fs::File, content: &[u8], folder: &Path) -> io::Result<()> {
@@ -408,9 +409,9 @@ impl fmt::Debug for LaunchFileError<'_> {
             LaunchFileError::AlreadyExists { old_files } => {
                 write!(f, "AlreadyExists(old_file_problems: {})", old_files.len())
             }
-            LaunchFileError::OwnerCannotRead { cleanup, old_files } => write!(
+            LaunchFileError::NotOwnerOnly { cleanup, old_files } => write!(
                 f,
-                "OwnerCannotRead({cleanup:?}, old_file_problems: {})",
+                "NotOwnerOnly({cleanup:?}, old_file_problems: {})",
                 old_files.len()
             ),
             LaunchFileError::Write {
@@ -493,20 +494,21 @@ mod tests {
         }
     }
 
-    /// FOUND-11: only the owner's read bit counts, whatever the other bits say.
+    /// FOUND-11: exactly 0600 and nothing else is owner-only.
     #[cfg(unix)]
     #[test]
-    fn only_the_owners_read_bit_lets_the_owner_read() {
-        for (mode, can) in [
+    fn only_exactly_0600_is_owner_only() {
+        for (mode, ok) in [
             (0o600, true),
-            (0o400, true),
-            (0o644, true),
+            (0o100600, true),
+            (0o400, false),
             (0o200, false),
             (0o000, false),
-            (0o077, false),
-            (0o277, false),
+            (0o644, false),
+            (0o640, false),
+            (0o700, false),
         ] {
-            assert_eq!(mode_lets_owner_read(mode), can, "{mode:o}");
+            assert_eq!(mode_is_owner_only(mode), ok, "{mode:o}");
         }
     }
 

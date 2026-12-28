@@ -226,40 +226,42 @@ mod judged {
         assert_eq!(names_in(&p.folder), vec![launch_name(7)]);
     }
 
-    /// FOUND-11: under a umask that takes the owner's read right away the file would be made without
-    /// it. The umask belongs to the whole process, so a child of its own runs this same test under
-    /// umask 0777 (as the umask test of `meep-durable` does); the variable tells it where. The parent
+    /// FOUND-11: under a umask that takes the owner's read right away (0777), or only the write right
+    /// (0200, mode 0400), the file would be made with a mode other than 0600. The umask belongs to the whole process, so a child of its own runs this same test under
+    /// umask 0777 and then 0200 (as the umask test of `meep-durable` does); the variable tells it where. The parent
     /// makes the folder and the lock file first, since the child's umask would shut its own user out.
     #[test]
-    fn a_file_its_owner_cannot_read_is_refused_and_removed() {
-        const NAME: &str = "judged::a_file_its_owner_cannot_read_is_refused_and_removed";
+    fn a_file_that_is_not_exactly_0600_is_refused_and_removed() {
+        const NAME: &str = "judged::a_file_that_is_not_exactly_0600_is_refused_and_removed";
         const ROOT: &str = "MEEP_TEST_UMASK_LAUNCH_ROOT";
         if let Some(root) = std::env::var_os(ROOT) {
             let root = PathBuf::from(root);
             let lock = held(&root.join("store"));
             let folder = root.join("launch");
             let err = write_launch_file(&lock, &folder, CONTENT).unwrap_err();
-            let LaunchFileError::OwnerCannotRead { cleanup, old_files } = err else {
-                panic!("expected OwnerCannotRead, found {err:?}");
+            let LaunchFileError::NotOwnerOnly { cleanup, old_files } = err else {
+                panic!("expected NotOwnerOnly, found {err:?}");
             };
             assert!(matches!(cleanup, Cleanup::Removed), "{cleanup:?}");
             assert!(old_files.is_empty());
             assert!(names_in(&folder).is_empty(), "the unreadable file remains");
             return;
         }
-        let p = place();
-        drop(held(&p.store)); // makes `store.lock` under the normal umask
-        let _judged = meep_durable::private_folder(&p.folder).unwrap();
-        let child = std::process::Command::new("sh")
-            .args(["-c", "umask 0777; exec \"$0\" \"$@\""])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", NAME])
-            .env(ROOT, p._root.path())
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&child.stdout);
-        assert!(child.status.success(), "{said}");
-        assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        for umask in ["0777", "0200"] {
+            let p = place();
+            drop(held(&p.store)); // makes `store.lock` under the normal umask
+            let _judged = meep_durable::private_folder(&p.folder).unwrap();
+            let child = std::process::Command::new("sh")
+                .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\"")])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(ROOT, p._root.path())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "umask {umask}: {said}");
+            assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        }
     }
 
     // The folder flush is made to fail with meep-durable's own test feature `probe` (a dev-only edge
