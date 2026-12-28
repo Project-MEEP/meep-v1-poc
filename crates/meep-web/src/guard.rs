@@ -7,9 +7,14 @@
 //! itself, within `MAX_FORM_BYTES` and `FORM_READ_TIMEOUT`, and hands the page the bytes it has
 //! checked. No page asks for the check and no page can leave it out: a body that reaches a page's
 //! code has passed it. No request value is logged or echoed.
+//!
+//! One address is exempt from some of the checks, the launch address (FOUND-11, SEC-08): it is where
+//! a browser without a cookie brings its launch token from a page opened from a file. The guard
+//! answers it itself and passes nothing on, so the exemption can reach no page.
 
 use crate::headers;
 use crate::i18n::render;
+use crate::launch::{Exchange, page_that_moves_on};
 use crate::session::Session;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
@@ -32,6 +37,9 @@ pub const MAX_FORM_BYTES: usize = 16 * 1024;
 /// deadline, not a pause between bytes, so a client that sends one byte at a time is cut off too.
 pub const FORM_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The media type of a plain HTML form, the only one the exchange takes.
+const FORM_MEDIA_TYPE: &[u8] = b"application/x-www-form-urlencoded";
+
 /// What a request must match for this launch. Built once from the bound address and the launch's
 /// secrets.
 #[derive(Debug)]
@@ -41,17 +49,69 @@ pub struct Launch {
     /// `http://<ip>:<port>`, the only accepted `Origin`.
     origin: String,
     session: Session,
+    exchange: Arc<Exchange>,
+}
+
+/// What a request gets that passed every check.
+enum Admitted {
+    /// A page, which is handed this body.
+    Page(Body),
+    /// The session: the request brought the valid launch token, which is now used up.
+    Session,
+}
+
+/// Where a request may come from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    /// One of Meep's own pages, or the owner's own click or typing.
+    Page,
+    /// Those, or the launch file: a page opened from a file has the origin `null` and is cross-site.
+    LaunchFile,
 }
 
 impl Launch {
-    pub fn new(address: SocketAddrV4, session: Session) -> Self {
+    pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         let host = address.to_string();
         let origin = ["http://", &host].concat();
         Self {
             host,
             origin,
             session,
+            exchange,
         }
+    }
+
+    /// What the request gets, and `None` for the one refusal. The checks that hold at every address
+    /// come first, before it is even known which address was asked for.
+    async fn admitted(&self, request: &Parts, body: Body) -> Option<Admitted> {
+        if !self.any_address_admits(request) {
+            return None;
+        }
+        if self.exchange.is_at(&request.uri) {
+            return self.exchanged(request, body).await;
+        }
+        self.admitted_body(request, body).await.map(Admitted::Page)
+    }
+
+    /// The exchange (FR-052, FOUND-11): a POST of the form with the valid launch token, and nothing
+    /// else. Only here is there no cookie, no random part of the session's and no form token to ask
+    /// for, because a browser has none of them before the exchange, and only here may a request come
+    /// from the launch file. The token is looked at, and used up, only after everything else holds.
+    ///
+    /// So a request with the right address and head waits for its body, up to `FORM_READ_TIMEOUT`,
+    /// where a wrong address is refused at once. That confirms the address to someone who already
+    /// has all of it. It is the same wait when the token has ended: a look at the token before the
+    /// body would refuse sooner then, and so tell that the token was used or is too old.
+    async fn exchanged(&self, request: &Parts, body: Body) -> Option<Admitted> {
+        let headers = &request.headers;
+        let head_ok = request.method == Method::POST
+            && self.fetch_metadata_allows(&request.method, headers, Sender::LaunchFile)
+            && is_plain_form(headers);
+        if !head_ok {
+            return None;
+        }
+        let sent = read_form(body).await?;
+        self.exchange.takes(&sent).then_some(Admitted::Session)
     }
 
     /// The body to hand to the page when every check holds, and `None` for the one refusal. A GET
@@ -68,20 +128,25 @@ impl Launch {
         self.session.has_form_token(&form).then(|| Body::from(form))
     }
 
-    /// Whether every check of the request head holds.
+    /// The checks of the request head that hold at every address, the launch address too.
     ///
     /// `Expect` is refused because of `100-continue`: the HTTP library answers it with
     /// `100 Continue` as soon as the guard reads the body, so a refusal after that would differ from
-    /// a refusal of the head and show that the path and the cookie were right. A page's script
-    /// cannot set the header (Fetch, forbidden request headers).
-    fn head_admits(&self, request: &Parts) -> bool {
+    /// a refusal of the head and show that the path and the cookie were right, or that the launch
+    /// address was. A page's script cannot set the header (Fetch, forbidden request headers).
+    fn any_address_admits(&self, request: &Parts) -> bool {
         let headers = &request.headers;
         self.host_is_exact(headers)
             && target_is_origin_form(request)
             && !has_proxy_sign(headers)
             && !has_upgrade_or_worker(headers)
             && !headers.contains_key(header::EXPECT)
-            && self.fetch_metadata_allows(&request.method, headers)
+    }
+
+    /// The checks of the request head that a page's address adds.
+    fn head_admits(&self, request: &Parts) -> bool {
+        let headers = &request.headers;
+        self.fetch_metadata_allows(&request.method, headers, Sender::Page)
             && self.session.owns_path(request.uri.path())
             && self.session.has_cookie(headers)
     }
@@ -96,14 +161,16 @@ impl Launch {
 
     /// F8: `Sec-Fetch-Site`, when present, is `same-origin` or `none`; `Origin`, when present, is
     /// exactly this launch's origin (`null` refused). A state-changing request (any method but
-    /// GET and HEAD) without `Sec-Fetch-Site` must carry the exact `Origin`.
+    /// GET and HEAD) without `Sec-Fetch-Site` must carry the exact `Origin`. At the launch address
+    /// `cross-site` and the origin `null` count as well; every other foreign value stays refused.
     ///
     /// What this does not prove (independent security review of S1, 2026-12-13, L1): a GET or
     /// HEAD with neither header passes, and a state-changing request with `Sec-Fetch-Site: none`
     /// and no `Origin` passes. A browser sends `none` only for a request the user started, but a
     /// local program can send any header. So `none` is never proof of a user-made change: the form
     /// token (`admitted_body`) is what a state-changing request must also carry.
-    fn fetch_metadata_allows(&self, method: &Method, headers: &HeaderMap) -> bool {
+    fn fetch_metadata_allows(&self, method: &Method, headers: &HeaderMap, from: Sender) -> bool {
+        let from_file = from == Sender::LaunchFile;
         let site = match optional_value(headers, "sec-fetch-site") {
             Ok(site) => site,
             Err(Repeated) => return false,
@@ -112,10 +179,12 @@ impl Launch {
             Ok(origin) => origin,
             Err(Repeated) => return false,
         };
-        let site_ok = site.is_none_or(|s| s == "same-origin" || s == "none");
-        let origin_exact = origin.is_some_and(|o| o.as_bytes() == self.origin.as_bytes());
-        let origin_ok = origin.is_none() || origin_exact;
-        let change_ok = !changes_state(method) || site.is_some() || origin_exact;
+        let site_ok = site
+            .is_none_or(|s| s == "same-origin" || s == "none" || (from_file && s == "cross-site"));
+        let origin_known = origin
+            .is_some_and(|o| o.as_bytes() == self.origin.as_bytes() || (from_file && o == "null"));
+        let origin_ok = origin.is_none() || origin_known;
+        let change_ok = !changes_state(method) || site.is_some() || origin_known;
         site_ok && origin_ok && change_ok
     }
 }
@@ -123,6 +192,15 @@ impl Launch {
 /// Every method but GET and HEAD counts as a change.
 fn changes_state(method: &Method) -> bool {
     !(method == Method::GET || method == Method::HEAD)
+}
+
+/// Exactly one `Content-Type`, and it is a plain form's. Its parameters are not compared: a script's
+/// form says `;charset=UTF-8` and a form element's does not, and both are the same form. Names of
+/// media types ignore case (RFC 9110 section 8.3.1).
+fn is_plain_form(headers: &HeaderMap) -> bool {
+    only_value(headers, header::CONTENT_TYPE)
+        .and_then(|value| value.as_bytes().split(|byte| *byte == b';').next())
+        .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case(FORM_MEDIA_TYPE))
 }
 
 /// The whole body of a change; `None` when it is larger than `MAX_FORM_BYTES`, takes longer than
@@ -212,19 +290,21 @@ pub struct Guard {
 }
 
 impl Guard {
-    pub fn new(address: SocketAddrV4, session: Session) -> Self {
+    pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         Self {
-            launch: Arc::new(Launch::new(address, session)),
+            launch: Arc::new(Launch::new(address, session, exchange)),
             refusal: Refusal::new(),
         }
     }
 }
 
-/// The layer function: refuse or pass on, then set the security headers on whatever answers.
+/// The layer function: refuse, give the session or pass on, then set the security headers on
+/// whatever answers.
 pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    let mut response = match guard.launch.admitted_body(&parts, body).await {
-        Some(checked) => next.run(Request::from_parts(parts, checked)).await,
+    let mut response = match guard.launch.admitted(&parts, body).await {
+        Some(Admitted::Page(checked)) => next.run(Request::from_parts(parts, checked)).await,
+        Some(Admitted::Session) => page_that_moves_on(&guard.launch.session),
         None => guard.refusal.response(),
     };
     headers::apply(response.headers_mut());
