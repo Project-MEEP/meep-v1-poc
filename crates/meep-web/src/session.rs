@@ -121,8 +121,9 @@ impl Session {
     /// The `Set-Cookie` value that gives a browser this session. `HttpOnly` and `SameSite=Strict`,
     /// sent only under the random part, no `Domain`, and no end time: it lasts as long as Meep runs
     /// (FR-052, D135-A). `Secure` as well, although Meep serves plain http: an address in
-    /// 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). A trial has shown that
-    /// Chrome and Edge on Windows keep and send it there; Firefox and Linux come with slice 11.
+    /// 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). In a trial
+    /// against a stand-in for Meep, Chrome and Edge on Windows kept such a cookie and sent it back
+    /// there. Firefox, Linux and Meep itself are not tested yet: slice 11.
     pub(crate) fn set_cookie(&self) -> String {
         Cookie::build((COOKIE_NAME, self.cookie.0.as_str()))
             .path(self.address_prefix())
