@@ -3,6 +3,9 @@
 //! guarded router with dummy routes, and raw HTTP/1.x over a real socket. Raw requests are needed
 //! because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface
 //! cannot be sent through tower `oneshot` (and `tower` is not a dependency).
+//!
+//! A test starts from a request that is accepted, with this launch's random part, cookie and form
+//! token (`Meep::ask`), and changes the one thing it is about, so a refusal has one possible cause.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
@@ -11,11 +14,14 @@ use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use meep_web::address::bind_fresh;
-use meep_web::server::{Limits, guarded, serve, serve_with};
+use meep_web::server::{Guarded, Limits, guarded, serve, serve_with};
+use meep_web::session::testing::{SignedIn, signed_in};
+use meep_web::session::{FORM_TOKEN_FIELD, Session};
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::Duration;
+use tokio::net::TcpListener;
 
 /// The body of every dummy route, so a test can tell Meep's answer from anyone else's.
 pub const DUMMY_BODY: &str = "meep-dummy-route";
@@ -44,11 +50,160 @@ pub fn dummy_routes() -> Router {
         )
 }
 
-/// Binds a fresh address and serves the guarded dummy routes on it. Returns the bound address.
-pub async fn launch(used: &mut HashSet<Ipv4Addr>) -> SocketAddrV4 {
+/// One running Meep, and what the owner's browser holds after sign-in.
+#[derive(Clone)]
+pub struct Meep {
+    pub address: SocketAddrV4,
+    pub browser: SignedIn,
+}
+
+/// Binds a fresh address and serves the guarded dummy routes on it.
+pub async fn launch(used: &mut HashSet<Ipv4Addr>) -> Meep {
+    launch_pages(used, dummy_routes()).await
+}
+
+/// The same with the test's own pages.
+pub async fn launch_pages(used: &mut HashSet<Ipv4Addr>, pages: Router) -> Meep {
+    let (listener, router, meep) = ready(used, pages).await;
+    tokio::spawn(serve(listener, router));
+    meep
+}
+
+/// Like `launch`, with the serve limits handed in (a test passes a short header timeout).
+pub async fn launch_with(used: &mut HashSet<Ipv4Addr>, limits: Limits) -> Meep {
+    launch_pages_with(used, dummy_routes(), limits).await
+}
+
+/// The same with the test's own pages.
+pub async fn launch_pages_with(
+    used: &mut HashSet<Ipv4Addr>,
+    pages: Router,
+    limits: Limits,
+) -> Meep {
+    let (listener, router, meep) = ready(used, pages).await;
+    tokio::spawn(serve_with(listener, router, limits));
+    meep
+}
+
+/// A fresh address, the guarded pages for it and what the owner's browser holds: all that a launch
+/// needs before it serves.
+async fn ready(used: &mut HashSet<Ipv4Addr>, pages: Router) -> (TcpListener, Guarded, Meep) {
     let (listener, address) = bind_fresh(used).await.expect("a fresh address");
-    tokio::spawn(serve(listener, guarded(dummy_routes(), address)));
-    address
+    let session = Session::generate().expect("the system source works");
+    let browser = signed_in(&session);
+    let router = guarded(pages, address, session);
+    (listener, router, Meep { address, browser })
+}
+
+impl Meep {
+    /// The address of `page` (without a slash before it) under this launch's random part.
+    pub fn target(&self, page: &str) -> String {
+        format!("{}{page}", self.browser.address_prefix)
+    }
+
+    /// `<name>=<value>` of the cookie, as a browser sends it back.
+    pub fn cookie(&self) -> String {
+        let pair = self.browser.set_cookie.split(';').next();
+        pair.expect("a cookie").to_string()
+    }
+
+    /// The form field with this launch's form token.
+    pub fn token_field(&self) -> String {
+        format!("{FORM_TOKEN_FIELD}={}", self.browser.form_token)
+    }
+
+    /// A request that is accepted: this launch's `Host`, random part and cookie, and for a change
+    /// the exact `Origin` and a form with the form token.
+    pub fn ask(&self, method: &str) -> Ask {
+        let changes = method != "GET" && method != "HEAD";
+        Ask {
+            method: method.to_string(),
+            target: self.target(""),
+            host: Some(self.address.to_string()),
+            cookies: vec![self.cookie().into_bytes()],
+            lines: if changes {
+                vec![format!("Origin: {}", origin(self.address))]
+            } else {
+                Vec::new()
+            },
+            body: if changes {
+                self.token_field()
+            } else {
+                String::new()
+            },
+            content_type: Some("application/x-www-form-urlencoded"),
+            chunked: false,
+            close: true,
+        }
+    }
+
+    pub async fn send(&self, ask: &Ask) -> Reply {
+        send(self.address, ask.raw()).await
+    }
+}
+
+/// A request to be sent, open for a test to change.
+#[derive(Clone)]
+pub struct Ask {
+    pub method: String,
+    pub target: String,
+    pub host: Option<String>,
+    /// One `Cookie` line each. Bytes, because another program can plant a cookie that is not text.
+    pub cookies: Vec<Vec<u8>>,
+    /// Further header lines, each without its line end.
+    pub lines: Vec<String>,
+    /// A form; no body and no length when it is empty.
+    pub body: String,
+    /// The `Content-Type` sent with a body, or none.
+    pub content_type: Option<&'static str>,
+    /// The body goes out in two chunks, cut in its middle, instead of with a `Content-Length`.
+    pub chunked: bool,
+    /// The client asks for `Connection: close`. Without it, only the server can end the connection.
+    pub close: bool,
+}
+
+impl Ask {
+    pub fn raw(&self) -> Vec<u8> {
+        let mut raw = format!("{} {} HTTP/1.1\r\n", self.method, self.target).into_bytes();
+        let mut line = |parts: &[&[u8]]| {
+            raw.extend(parts.concat());
+            raw.extend(b"\r\n");
+        };
+        if let Some(host) = &self.host {
+            line(&[b"Host: ", host.as_bytes()]);
+        }
+        for cookie in &self.cookies {
+            line(&[b"Cookie: ", cookie]);
+        }
+        for extra in &self.lines {
+            line(&[extra.as_bytes()]);
+        }
+        let body = self.body.as_bytes();
+        if !body.is_empty() {
+            if let Some(content_type) = self.content_type {
+                line(&[b"Content-Type: ", content_type.as_bytes()]);
+            }
+            if self.chunked {
+                line(&[b"Transfer-Encoding: chunked"]);
+            } else {
+                line(&[b"Content-Length: ", body.len().to_string().as_bytes()]);
+            }
+        }
+        if self.close {
+            line(&[b"Connection: close"]);
+        }
+        line(&[]);
+        if self.chunked {
+            let (first, second) = body.split_at(body.len() / 2);
+            for chunk in [first, second, b""] {
+                line(&[format!("{:x}", chunk.len()).as_bytes()]);
+                line(&[chunk]);
+            }
+        } else {
+            raw.extend(body);
+        }
+        raw
+    }
 }
 
 /// A reply read off the wire.
@@ -89,6 +244,25 @@ impl Reply {
 /// Sends `raw` on a new connection and reads until the server closes it (or 5 seconds pass).
 /// Returns the raw bytes received; empty when the connection was refused or reset at once.
 pub async fn exchange_raw(address: SocketAddr, raw: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    match exchange(address, raw).await? {
+        (received, Some(error)) if received.is_empty() => Err(error),
+        (received, _) => Ok(received),
+    }
+}
+
+/// The same for a test that is also about the end of the connection: the server must close it, so
+/// one that is still open after 5 seconds without a byte is a failure.
+pub async fn exchange_until_closed(address: SocketAddrV4, raw: Vec<u8>) -> Vec<u8> {
+    let exchanged = exchange(SocketAddr::V4(address), raw).await;
+    let (received, error) = exchanged.expect("a connection to Meep");
+    let still_open =
+        error.is_some_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+    assert!(!still_open, "the server left the connection open");
+    received
+}
+
+/// The bytes received, and the error that ended the reading when it was not the server's close.
+async fn exchange(address: SocketAddr, raw: Vec<u8>) -> std::io::Result<(Vec<u8>, Option<Error>)> {
     tokio::task::spawn_blocking(move || {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -97,13 +271,11 @@ pub async fn exchange_raw(address: SocketAddr, raw: Vec<u8>) -> std::io::Result<
         let mut chunk = [0u8; 4096];
         loop {
             match stream.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => return Ok((received, None)),
                 Ok(n) => received.extend_from_slice(&chunk[..n]),
-                Err(e) if received.is_empty() => return Err(e),
-                Err(_) => break,
+                Err(error) => return Ok((received, Some(error))),
             }
         }
-        Ok(received)
     })
     .await
     .expect("the client task")
@@ -145,47 +317,23 @@ pub async fn send(address: SocketAddrV4, raw: impl Into<Vec<u8>>) -> Reply {
     parse(&received)
 }
 
-/// An HTTP/1.1 request to `/` with `method`, this launch's exact `Host`, the `extra` header lines
-/// (each without its line end) and `Connection: close`. A POST carries an empty body.
-pub fn request(method: &str, address: SocketAddrV4, extra: &[&str]) -> String {
-    let mut raw = format!("{method} / HTTP/1.1\r\nHost: {address}\r\n");
-    for line in extra {
-        raw.push_str(line);
-        raw.push_str("\r\n");
-    }
-    if method == "POST" {
-        raw.push_str("Content-Length: 0\r\n");
-    }
-    raw.push_str("Connection: close\r\n\r\n");
-    raw
+/// The accepted request to `/` of this launch, with only `extra` as its further header lines: a
+/// change goes without the `Origin` that `Meep::ask` gives it, unless `extra` holds one.
+pub fn request(method: &str, meep: &Meep, extra: &[&str]) -> Vec<u8> {
+    request_with_host(method, meep, Some(&meep.address.to_string()), extra)
 }
 
 /// The same as `request`, with the `Host` line written by the test (or left out when `None`).
-pub fn request_with_host(method: &str, host: Option<&str>, extra: &[&str]) -> String {
-    let mut raw = format!("{method} / HTTP/1.1\r\n");
-    if let Some(host) = host {
-        raw.push_str(&format!("Host: {host}\r\n"));
+pub fn request_with_host(method: &str, meep: &Meep, host: Option<&str>, extra: &[&str]) -> Vec<u8> {
+    Ask {
+        host: host.map(str::to_string),
+        lines: extra.iter().map(|line| line.to_string()).collect(),
+        ..meep.ask(method)
     }
-    for line in extra {
-        raw.push_str(line);
-        raw.push_str("\r\n");
-    }
-    raw.push_str("Connection: close\r\n\r\n");
-    raw
+    .raw()
 }
 
 /// `Origin` value of this launch.
 pub fn origin(address: SocketAddrV4) -> String {
     format!("http://{address}")
-}
-
-/// Like `launch`, with the serve limits handed in (a test passes a short header timeout).
-pub async fn launch_with(used: &mut HashSet<Ipv4Addr>, limits: Limits) -> SocketAddrV4 {
-    let (listener, address) = bind_fresh(used).await.expect("a fresh address");
-    tokio::spawn(serve_with(
-        listener,
-        guarded(dummy_routes(), address),
-        limits,
-    ));
-    address
 }

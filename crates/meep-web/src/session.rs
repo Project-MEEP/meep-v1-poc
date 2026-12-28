@@ -1,0 +1,155 @@
+//! The three secrets of one launch and the checks against them (spec 002 T111 and T114 parts;
+//! FR-021, FR-024, FR-052, D135-A, D203; SHELL work order F4, F5, F6, F14): the random part every
+//! page address starts with, the cookie, and the form token of every change.
+//!
+//! Each is its own 256-bit value from the operating system's random source, and a request's value
+//! is compared with Meep's own, never with another value of the same request: a made-up cookie
+//! with a form token to match is worth nothing (F6). They live in memory only and end with the
+//! program (D135-A), so nothing from one launch opens the next.
+//!
+//! Nothing outside this crate can read a secret out of a `Session`: slice 7's exchange, inside
+//! this crate, will be the one place that hands them to a browser (FR-052). The exception is the
+//! module `testing`, which exists only under the test-only feature of that name (FOUND-07).
+
+use crate::random::{RandomError, Secret};
+use axum::http::{HeaderMap, header};
+use cookie::{Cookie, SameSite};
+use std::fmt;
+use subtle::ConstantTimeEq;
+
+/// The cookie's name. It holds no port: cookies ignore ports, so a port in it protects nothing
+/// (F14).
+pub const COOKIE_NAME: &str = "meep_session";
+
+/// The name of the form field that carries the form token.
+pub const FORM_TOKEN_FIELD: &str = "form_token";
+
+/// A secret as the text a browser sends back: lower-case hex digits, two for each byte, so it
+/// stands unchanged in a path, a cookie and a form. Its `Debug` shows nothing of it (SEC-07).
+struct SecretText(String);
+
+impl SecretText {
+    fn generate() -> Result<Self, RandomError> {
+        let secret = Secret::generate()?;
+        let digits = secret.as_bytes().iter().map(|byte| format!("{byte:02x}"));
+        Ok(Self(digits.collect()))
+    }
+
+    /// Whether `given` is this secret, in a time that does not depend on where the two differ
+    /// (F5). A value of another length is refused at once: the length is no secret.
+    fn matches(&self, given: &[u8]) -> bool {
+        self.0.as_bytes().ct_eq(given).into()
+    }
+}
+
+impl fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretText(..)")
+    }
+}
+
+/// The secrets of one launch. It has no `Clone`, and its `Debug` shows none of them.
+#[derive(Debug)]
+pub struct Session {
+    path: SecretText,
+    cookie: SecretText,
+    form_token: SecretText,
+}
+
+impl Session {
+    /// Three new secrets from the operating system. A failing source is a start error (L2, I6).
+    pub fn generate() -> Result<Self, RandomError> {
+        Ok(Self {
+            path: SecretText::generate()?,
+            cookie: SecretText::generate()?,
+            form_token: SecretText::generate()?,
+        })
+    }
+
+    /// `/<random>/`: what every page address of this launch starts with, and the cookie's `Path`.
+    pub(crate) fn address_prefix(&self) -> String {
+        ["/", &self.path.0, "/"].concat()
+    }
+
+    /// Whether `path` lies under this launch's random part. `/<random>` without the slash after it
+    /// does not: a browser sends no cookie there (F5).
+    pub(crate) fn owns_path(&self, path: &str) -> bool {
+        path.strip_prefix('/')
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(first, _)| self.path.matches(first.as_bytes()))
+    }
+
+    /// Whether one of the request's cookies is this launch's. Every cookie of the name is looked
+    /// at: another program can plant one of the same name on this computer, and the browser then
+    /// sends both. Read as bytes, so a planted cookie that is not text hides nothing either.
+    pub(crate) fn has_cookie(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .flat_map(|line| line.as_bytes().split(|byte| *byte == b';'))
+            .filter_map(|pair| value_of(pair.trim_ascii(), COOKIE_NAME))
+            .any(|value| self.cookie.matches(value))
+    }
+
+    /// Whether `form`, the body of a form as it was sent, carries this launch's form token in
+    /// exactly one `form_token` field. The name and the token hold no character that a browser
+    /// writes in another way in a form, so the field is looked for as it stands.
+    pub(crate) fn has_form_token(&self, form: &[u8]) -> bool {
+        let mut given = form
+            .split(|byte| *byte == b'&')
+            .filter_map(|field| value_of(field, FORM_TOKEN_FIELD));
+        match (given.next(), given.next()) {
+            (Some(value), None) => self.form_token.matches(value),
+            _ => false,
+        }
+    }
+
+    /// The `Set-Cookie` value that gives a browser this session. `HttpOnly` and `SameSite=Strict`,
+    /// sent only under the random part, no `Domain`, and no end time: it lasts as long as Meep runs
+    /// (FR-052, D135-A). `Secure` as well, although Meep serves plain http: an address in
+    /// 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). That browsers keep and
+    /// send the cookie there is to be shown with real ones in slice 11.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(dead_code, reason = "slice 7's exchange is its first caller")
+    )]
+    pub(crate) fn set_cookie(&self) -> String {
+        Cookie::build((COOKIE_NAME, self.cookie.0.as_str()))
+            .path(self.address_prefix())
+            .http_only(true)
+            .secure(true)
+            .same_site(SameSite::Strict)
+            .build()
+            .to_string()
+    }
+}
+
+/// The value of `pair` when it is `<name>=<value>`.
+fn value_of<'a>(pair: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    pair.strip_prefix(name.as_bytes())?.strip_prefix(b"=")
+}
+
+/// What a browser holds after sign-in, for this crate's own server tests. Only under the test-only
+/// feature `testing`, which no release build can have (FOUND-07; `lib.rs`).
+#[cfg(feature = "testing")]
+pub mod testing {
+    use super::Session;
+
+    /// One launch's secrets, readable. No `Debug`, so that a failing test prints none of them.
+    #[derive(Clone)]
+    pub struct SignedIn {
+        /// `/<random>/`.
+        pub address_prefix: String,
+        /// The whole `Set-Cookie` value.
+        pub set_cookie: String,
+        pub form_token: String,
+    }
+
+    pub fn signed_in(session: &Session) -> SignedIn {
+        SignedIn {
+            address_prefix: session.address_prefix(),
+            set_cookie: session.set_cookie(),
+            form_token: session.form_token.0.clone(),
+        }
+    }
+}

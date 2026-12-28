@@ -23,6 +23,7 @@
 //! of scope (Meep cannot tell local programs apart).
 
 use crate::guard::{Guard, guard};
+use crate::session::Session;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -87,21 +88,58 @@ impl Default for Limits {
     }
 }
 
-/// `router` with the request checks and the security headers in front of every route and the
-/// fallback. Call it last, after every route is added: a route added afterwards is not guarded.
-/// No CORS layer is added, ever (SEC-05).
-pub fn guarded(router: Router, address: SocketAddrV4) -> Router {
-    router.layer(from_fn_with_state(Guard::new(address), guard))
+/// A router with the guard in front of it, the only thing `serve` and `serve_with` take. Only
+/// `guarded` makes one, and no route can be added to it, so a route that is served without the
+/// request checks does not compile. It has no `Debug`: a router's shows its addresses, and they
+/// hold the random part.
+///
+/// ```no_run
+/// use meep_web::{server::{guarded, serve}, session::Session};
+/// # use std::net::SocketAddrV4;
+/// # use tokio::net::TcpListener;
+/// async fn run(listener: TcpListener, pages: axum::Router, at: SocketAddrV4, session: Session) {
+///     let _ = serve(listener, guarded(pages, at, session)).await;
+/// }
+/// ```
+///
+/// The same without `guarded`:
+///
+/// ```compile_fail
+/// use meep_web::{server::{guarded, serve}, session::Session};
+/// # use std::net::SocketAddrV4;
+/// # use tokio::net::TcpListener;
+/// async fn run(listener: TcpListener, pages: axum::Router, at: SocketAddrV4, session: Session) {
+///     let _ = serve(listener, pages).await;
+/// }
+/// ```
+pub struct Guarded(Router);
+
+/// `pages` under this launch's random part (`/` becomes `/<random>/`), with the request checks and
+/// the security headers in front of every route and the fallback. No CORS layer is added, ever
+/// (SEC-05).
+///
+/// What this does not catch: a page that changes data on a GET or HEAD. The guard asks for the form
+/// token by the method, so a page must change data only on the other methods.
+///
+/// The router that knows the random part is the fallback of an outer one without routes, and the
+/// guard is a layer of the outer one. A layer wraps what its router has already chosen. On the
+/// inner router the guard would therefore run only after the path had been matched against the
+/// random part, by a compare that is not constant in time (F5), and a refusal on a page's address
+/// would carry that page's `Allow` header.
+pub fn guarded(pages: Router, address: SocketAddrV4, session: Session) -> Guarded {
+    let inner = Router::new().nest(&session.address_prefix(), pages);
+    let router = Router::new().fallback_service(inner);
+    Guarded(router.layer(from_fn_with_state(Guard::new(address, session), guard)))
 }
 
-/// Serves `router` on `listener` under `Limits::STANDARD`. It does not return: an accept error is
-/// tried again after a pause.
-pub async fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
+/// Serves the guarded `router` on `listener` under `Limits::STANDARD`. It does not return: an
+/// accept error is tried again after a pause.
+pub async fn serve(listener: TcpListener, router: Guarded) -> std::io::Result<()> {
     serve_with(listener, router, Limits::STANDARD).await
 }
 
-/// Serves `router` on `listener` under `limits`. It does not return (unless the slot counter were
-/// closed, which nothing does): an accept error is tried again after a pause.
+/// Serves the guarded `router` on `listener` under `limits`. It does not return (unless the slot
+/// counter were closed, which nothing does): an accept error is tried again after a pause.
 ///
 /// HTTP/1 only, and the builder is told so: it does not read the first bytes to look for an
 /// HTTP/2 preface, a step that has no timeout of its own and would let a silent connection stay
@@ -111,9 +149,13 @@ pub async fn serve(listener: TcpListener, router: Router) -> std::io::Result<()>
 ///
 /// A slot is taken before the next connection is accepted, so a full server leaves the rest in
 /// the operating system's queue. The slot is given back when the connection ends, whichever way.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that serves, and only a guarded router"
+)]
 pub async fn serve_with(
     listener: TcpListener,
-    router: Router,
+    Guarded(router): Guarded,
     limits: Limits,
 ) -> std::io::Result<()> {
     let slots = Arc::new(Semaphore::new(limits.max_connections));

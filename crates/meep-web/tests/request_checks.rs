@@ -1,6 +1,8 @@
 //! The request checks in front of every route (spec 002 T110 part, T114 part; FR-021, SEC-05,
 //! D203; SHELL work order F7, F8, N2.1). Every refusal is status 403 and byte-identical to one
-//! reference refusal, apart from hyper's `Date` header.
+//! reference refusal, apart from hyper's `Date` header. Every request here carries this launch's
+//! random part, cookie and (for a change) form token unless the test is about their absence, so the
+//! rule under test is the one that refuses it. `session.rs` has the tests of those three.
 //!
 //! Raw HTTP over a real socket, not tower `oneshot`: see `support/mod.rs`. macOS is left out
 //! because Meep does not bind there (D203, Q7; `binding.rs` has the macOS test).
@@ -12,15 +14,18 @@ mod support;
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use support::{DUMMY_BODY, Reply, exchange_raw, launch, origin, request, request_with_host, send};
+use support::{
+    Ask, DUMMY_BODY, Meep, Reply, exchange_raw, launch, origin, request, request_with_host, send,
+};
 
 /// A server for one test, and its reference refusal (`Host: localhost:<port>`).
-async fn server() -> (SocketAddrV4, Reply) {
-    let address = launch(&mut HashSet::new()).await;
-    let host = format!("localhost:{}", address.port());
-    let reference = send(address, request_with_host("GET", Some(&host), &[])).await;
+async fn server() -> (Meep, Reply) {
+    let meep = launch(&mut HashSet::new()).await;
+    let host = format!("localhost:{}", meep.address.port());
+    let raw = request_with_host("GET", &meep, Some(&host), &[]);
+    let reference = send(meep.address, raw).await;
     assert_eq!(reference.status, 403);
-    (address, reference)
+    (meep, reference)
 }
 
 /// `reply` is the one refusal: 403, the same headers and the same body as the reference.
@@ -38,18 +43,19 @@ fn assert_accepted(reply: &Reply) {
 
 /// A GET with the given `Host` line (or none) is the one refusal.
 async fn assert_host_refused(host: impl FnOnce(SocketAddrV4) -> Option<String>) {
-    let (address, reference) = server().await;
-    let host = host(address);
-    let reply = send(address, request_with_host("GET", host.as_deref(), &[])).await;
+    let (meep, reference) = server().await;
+    let host = host(meep.address);
+    let raw = request_with_host("GET", &meep, host.as_deref(), &[]);
+    let reply = send(meep.address, raw).await;
     assert_refused(&reply, &reference);
 }
 
 /// A request with this launch's `Host` and the given extra header lines is the one refusal.
 async fn assert_headers_refused(method: &str, extra: impl FnOnce(SocketAddrV4) -> Vec<String>) {
-    let (address, reference) = server().await;
-    let lines = extra(address);
+    let (meep, reference) = server().await;
+    let lines = extra(meep.address);
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let reply = send(address, request(method, address, &lines)).await;
+    let reply = send(meep.address, request(method, &meep, &lines)).await;
     assert_refused(&reply, &reference);
 }
 
@@ -128,24 +134,34 @@ async fn repeated_host_is_refused() {
 
 #[tokio::test]
 async fn http_1_0_without_host_is_refused() {
-    let (address, reference) = server().await;
-    let reply = send(address, "GET / HTTP/1.0\r\n\r\n").await;
+    let (meep, reference) = server().await;
+    let raw = format!(
+        "GET {} HTTP/1.0\r\nCookie: {}\r\n\r\n",
+        meep.target(""),
+        meep.cookie()
+    );
+    let reply = send(meep.address, raw).await;
     assert_refused(&reply, &reference);
 }
 
 /// Absolute-form in the request line is what a client sends to a proxy (N2.1).
 #[tokio::test]
 async fn absolute_form_target_is_refused() {
-    let (address, reference) = server().await;
-    let raw =
-        format!("GET http://{address}/ HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
-    let reply = send(address, raw).await;
+    let (meep, reference) = server().await;
+    let ask = Ask {
+        target: format!("http://{}{}", meep.address, meep.target("")),
+        ..meep.ask("GET")
+    };
+    let reply = meep.send(&ask).await;
     assert_refused(&reply, &reference);
 }
 
+/// The path check refuses this one and the next as well; the rule by itself has a unit test in
+/// `src/guard.rs`.
 #[tokio::test]
 async fn asterisk_form_target_is_refused() {
-    let (address, reference) = server().await;
+    let (meep, reference) = server().await;
+    let address = meep.address;
     let raw = format!(
         "OPTIONS * HTTP/1.1\r\nHost: {address}\r\n{}Connection: close\r\n\r\n",
         same_origin_lines(address)
@@ -156,7 +172,8 @@ async fn asterisk_form_target_is_refused() {
 
 #[tokio::test]
 async fn authority_form_target_is_refused() {
-    let (address, reference) = server().await;
+    let (meep, reference) = server().await;
+    let address = meep.address;
     let raw = format!(
         "CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n{}Connection: close\r\n\r\n",
         same_origin_lines(address)
@@ -246,30 +263,49 @@ async fn post_with_no_sec_fetch_site_and_a_foreign_origin_is_refused() {
 
 #[tokio::test]
 async fn get_with_the_exact_host_and_nothing_else_is_accepted() {
-    let address = launch(&mut HashSet::new()).await;
-    assert_accepted(&send(address, request("GET", address, &[])).await);
+    let meep = launch(&mut HashSet::new()).await;
+    assert_accepted(&send(meep.address, request("GET", &meep, &[])).await);
 }
 
 #[tokio::test]
 async fn get_with_sec_fetch_site_none_is_accepted() {
-    let address = launch(&mut HashSet::new()).await;
-    let reply = send(address, request("GET", address, &["Sec-Fetch-Site: none"])).await;
-    assert_accepted(&reply);
+    let meep = launch(&mut HashSet::new()).await;
+    let raw = request("GET", &meep, &["Sec-Fetch-Site: none"]);
+    assert_accepted(&send(meep.address, raw).await);
 }
 
 #[tokio::test]
 async fn post_with_sec_fetch_site_same_origin_and_the_exact_origin_is_accepted() {
-    let address = launch(&mut HashSet::new()).await;
-    let origin = format!("Origin: {}", origin(address));
+    let meep = launch(&mut HashSet::new()).await;
+    let origin = format!("Origin: {}", origin(meep.address));
     let lines = ["Sec-Fetch-Site: same-origin", origin.as_str()];
-    assert_accepted(&send(address, request("POST", address, &lines)).await);
+    assert_accepted(&send(meep.address, request("POST", &meep, &lines)).await);
 }
 
 #[tokio::test]
 async fn post_with_the_exact_origin_and_no_sec_fetch_site_is_accepted() {
-    let address = launch(&mut HashSet::new()).await;
-    let origin = format!("Origin: {}", origin(address));
-    assert_accepted(&send(address, request("POST", address, &[origin.as_str()])).await);
+    let meep = launch(&mut HashSet::new()).await;
+    let origin = format!("Origin: {}", origin(meep.address));
+    let raw = request("POST", &meep, &[origin.as_str()]);
+    assert_accepted(&send(meep.address, raw).await);
+}
+
+/// L1 (independent security review of S1, 2026-12-13): a local program can send
+/// `Sec-Fetch-Site: none`, so that header alone never lets a change through. The same request with
+/// the form token is accepted, so the token is what was missing.
+#[tokio::test]
+async fn a_change_without_the_form_token_is_refused_even_with_sec_fetch_site_none() {
+    let (meep, reference) = server().await;
+    let with_token = Ask {
+        lines: vec!["Sec-Fetch-Site: none".into()],
+        ..meep.ask("POST")
+    };
+    let without_token = Ask {
+        body: "note=synthetic".into(),
+        ..with_token.clone()
+    };
+    assert_refused(&meep.send(&without_token).await, &reference);
+    assert_accepted(&meep.send(&with_token).await);
 }
 
 /// The HTTP/2 connection preface (RFC 9113 section 3.4) followed by an empty SETTINGS frame. An
@@ -277,7 +313,7 @@ async fn post_with_the_exact_origin_and_no_sec_fetch_site_is_accepted() {
 /// only, so whatever comes back is not HTTP/2 and carries no route's answer.
 #[tokio::test]
 async fn http2_prior_knowledge_preface_is_not_served_as_http2() {
-    let address = launch(&mut HashSet::new()).await;
+    let address = launch(&mut HashSet::new()).await.address;
     let mut raw = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
     raw.extend_from_slice(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0]);
     let received = exchange_raw(SocketAddr::V4(address), raw)

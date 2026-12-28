@@ -14,17 +14,13 @@ mod support;
 
 use axum::Router;
 use axum::routing::get;
-use meep_web::address::bind_fresh;
-use meep_web::server::{
-    CONNECTION_TIME_LIMIT, HEADER_READ_TIMEOUT, Limits, MAX_CONNECTIONS, guarded, serve_with,
-};
+use meep_web::server::{CONNECTION_TIME_LIMIT, HEADER_READ_TIMEOUT, Limits, MAX_CONNECTIONS};
 use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use support::{DUMMY_BODY, launch_with, request, send};
+use support::{Ask, DUMMY_BODY, Meep, launch_pages_with, launch_with};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
@@ -46,8 +42,18 @@ fn short_limits() -> Limits {
     }
 }
 
-async fn server() -> SocketAddrV4 {
+async fn server() -> Meep {
     launch_with(&mut HashSet::new(), short_limits()).await
+}
+
+/// The accepted GET of `page`, which leaves the end of the connection to the server.
+fn get_page(meep: &Meep, page: &str) -> Vec<u8> {
+    Ask {
+        target: meep.target(page),
+        close: false,
+        ..meep.ask("GET")
+    }
+    .raw()
 }
 
 /// Waits until the server ends `stream` (end of stream or reset) and returns what it sent first.
@@ -119,8 +125,8 @@ fn the_standard_limits_are_the_agreed_numbers() {
 /// reply at all.
 #[tokio::test]
 async fn a_silent_connection_is_closed_after_the_header_limit() {
-    let address = server().await;
-    let stream = TcpStream::connect(address).await.unwrap();
+    let meep = server().await;
+    let stream = TcpStream::connect(meep.address).await.unwrap();
     let received = assert_closed(&stream, "silent client").await;
     assert!(received.is_empty(), "answered: {received:?}");
 }
@@ -130,10 +136,12 @@ async fn a_silent_connection_is_closed_after_the_header_limit() {
 /// sooner than the limit, so only a deadline for the whole head ends this connection.
 #[tokio::test]
 async fn a_head_sent_byte_by_byte_is_cut_off() {
-    let address = server().await;
-    let stream = TcpStream::connect(address).await.unwrap();
-    let mut pending: Vec<u8> =
-        format!("GET / HTTP/1.1\r\nHost: {address}\r\nX-Slow: ").into_bytes();
+    let meep = server().await;
+    let stream = TcpStream::connect(meep.address).await.unwrap();
+    let mut pending = get_page(&meep, "");
+    // Without the empty line that ends it, the accepted head goes on in one more header.
+    pending.truncate(pending.len() - 2);
+    pending.extend(b"X-Slow: ");
     pending.extend(std::iter::repeat_n(b'a', 100_000));
     let read_done = AtomicBool::new(false);
     let drip = async {
@@ -165,10 +173,10 @@ async fn a_head_sent_byte_by_byte_is_cut_off() {
 /// answered.
 #[tokio::test]
 async fn a_second_request_on_the_same_connection_is_not_answered() {
-    let address = server().await;
-    let stream = TcpStream::connect(address).await.unwrap();
-    let raw = request("GET", address, &[]).replace("Connection: close\r\n", "");
-    assert!(write_all(&stream, raw.as_bytes()).await);
+    let meep = server().await;
+    let stream = TcpStream::connect(meep.address).await.unwrap();
+    let raw = get_page(&meep, "");
+    assert!(write_all(&stream, &raw).await);
     // Read the first answer up to its body (not to the close: a kept-alive connection would be
     // closed by the header limit, and the test would pass without the mend).
     let mut first = Vec::new();
@@ -188,7 +196,7 @@ async fn a_second_request_on_the_same_connection_is_not_answered() {
     .expect("the answer to a good request");
     assert!(String::from_utf8_lossy(&first).starts_with("HTTP/1.1 200"));
     // A second request on the same connection gets no answer: the connection is closed.
-    let _ = write_all(&stream, raw.as_bytes()).await;
+    let _ = write_all(&stream, &raw).await;
     let second = assert_closed(&stream, "after the second request").await;
     assert!(second.is_empty(), "answered again: {second:?}");
 }
@@ -229,7 +237,6 @@ async fn a_connection_that_never_reads_its_answer_is_cut_off() {
         header_read_timeout: SHORT,
         connection_time_limit: LIMIT,
     };
-    let (listener, address) = bind_fresh(&mut HashSet::new()).await.unwrap();
     let reached = Arc::new(AtomicBool::new(false));
     let arrived: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&reached);
@@ -253,14 +260,13 @@ async fn a_connection_that_never_reads_its_answer_is_cut_off() {
                 async { vec![0u8; 256 << 20] }
             }),
         );
-    tokio::spawn(serve_with(listener, guarded(router, address), limits));
+    let meep = launch_pages_with(&mut HashSet::new(), router, limits).await;
 
     let started = Instant::now();
-    let never_reads = TcpStream::connect(address).await.unwrap();
-    let ask = format!("GET /huge HTTP/1.1\r\nHost: {address}\r\n\r\n");
-    assert!(write_all(&never_reads, ask.as_bytes()).await);
+    let never_reads = TcpStream::connect(meep.address).await.unwrap();
+    assert!(write_all(&never_reads, &get_page(&meep, "huge")).await);
 
-    let reply = tokio::time::timeout(GUARD, send(address, request("GET", address, &[])))
+    let reply = tokio::time::timeout(GUARD, meep.send(&meep.ask("GET")))
         .await
         .expect("a good request is answered once the connection limit ends the first");
     assert_eq!(reply.status, 200, "{reply:?}");
@@ -296,7 +302,6 @@ async fn connections_beyond_the_cap_wait() {
         connection_time_limit: Duration::from_secs(3),
         ..Limits::STANDARD
     };
-    let (listener, address) = bind_fresh(&mut HashSet::new()).await.unwrap();
     let (count, mut inside) = watch::channel(0usize);
     let count = Arc::new(count);
     let at_arrival = Arc::new(AtomicUsize::new(usize::MAX));
@@ -323,13 +328,13 @@ async fn connections_beyond_the_cap_wait() {
                 async { DUMMY_BODY }
             }),
         );
-    tokio::spawn(serve_with(listener, guarded(router, address), limits));
+    let meep = launch_pages_with(&mut HashSet::new(), router, limits).await;
 
     let mut holders = Vec::with_capacity(CAP);
-    let gate = format!("GET /gate HTTP/1.1\r\nHost: {address}\r\n\r\n");
+    let gate = get_page(&meep, "gate");
     for _ in 0..CAP {
-        let holder = TcpStream::connect(address).await.unwrap();
-        assert!(write_all(&holder, gate.as_bytes()).await);
+        let holder = TcpStream::connect(meep.address).await.unwrap();
+        assert!(write_all(&holder, &gate).await);
         holders.push(holder);
     }
     tokio::time::timeout(GUARD, inside.wait_for(|n| *n >= CAP))
@@ -337,7 +342,7 @@ async fn connections_beyond_the_cap_wait() {
         .expect("all 64 holders reach the gate")
         .unwrap();
 
-    let reply = tokio::time::timeout(GUARD, send(address, request("GET", address, &[])))
+    let reply = tokio::time::timeout(GUARD, meep.send(&meep.ask("GET")))
         .await
         .expect("the 65th request is answered once a slot is free");
     assert_eq!(reply.status, 200, "{reply:?}");
@@ -352,15 +357,15 @@ async fn connections_beyond_the_cap_wait() {
 /// A server whose slots were all taken by silent connections answers again after they time out.
 #[tokio::test]
 async fn a_full_server_answers_again_after_the_limit() {
-    let address = server().await;
+    let meep = server().await;
     let mut holders = Vec::with_capacity(CAP);
     for _ in 0..CAP {
-        holders.push(TcpStream::connect(address).await.unwrap());
+        holders.push(TcpStream::connect(meep.address).await.unwrap());
     }
     for holder in &holders {
         assert_closed(holder, "holder").await;
     }
-    let reply = tokio::time::timeout(GUARD, send(address, request("GET", address, &[])))
+    let reply = tokio::time::timeout(GUARD, meep.send(&meep.ask("GET")))
         .await
         .expect("an answer after the holders are gone");
     assert_eq!(reply.status, 200, "{reply:?}");

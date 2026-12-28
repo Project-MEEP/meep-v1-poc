@@ -1,12 +1,17 @@
-//! The request checks in front of every route (spec 002 T114 part; FR-021, SEC-05, D203; SHELL
-//! work order F7, F8, N2.1). A request is answered only when every check holds; otherwise it gets
-//! the one refusal, which is the same bytes whatever the cause.
+//! The request checks in front of every route (spec 002 T114 part; FR-021, FR-052, SEC-05, D203;
+//! SHELL work order F5 to F8, N2.1). A request is answered only when every check holds; otherwise
+//! it gets the one refusal, which is the same bytes whatever the cause.
 //!
-//! Checks are pure functions of the request head, so they run before any routing. No request
-//! value is logged or echoed.
+//! The checks of the request head are pure functions and come first. A change (any method but GET
+//! and HEAD) must also carry the form token, which stands in its body. So the guard reads the body
+//! itself, within `MAX_FORM_BYTES` and `FORM_READ_TIMEOUT`, and hands the page the bytes it has
+//! checked. No page asks for the check and no page can leave it out: a body that reaches a page's
+//! code has passed it. No request value is logged or echoed.
 
 use crate::headers;
 use crate::i18n::render;
+use crate::session::Session;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::header::AsHeaderName;
 use axum::http::request::Parts;
@@ -16,36 +21,69 @@ use axum::response::{IntoResponse, Response};
 use meep_core::messages::{MessageId, OwnerMessage};
 use std::net::SocketAddrV4;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::timeout;
 
-/// What a request must match for this launch. Built once from the bound address.
-///
-/// Seam for S2: the session secret (for the cookie, FR-052) and the form token check are added
-/// here and to `admits`. Until then there is no session check at all, and nothing pretends to
-/// make one.
-#[derive(Debug, Clone)]
+/// The most bytes the body of a change may have. Meep's forms hold a few short fields. A starting
+/// value: a page that needs more is a decision of its own, taken here and not in the page.
+pub const MAX_FORM_BYTES: usize = 16 * 1024;
+
+/// How long a change has to deliver its whole body, counted from the end of its head. It is a
+/// deadline, not a pause between bytes, so a client that sends one byte at a time is cut off too.
+pub const FORM_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a request must match for this launch. Built once from the bound address and the launch's
+/// secrets.
+#[derive(Debug)]
 pub struct Launch {
     /// `<ip>:<port>` of this launch, the only accepted `Host`.
     host: String,
     /// `http://<ip>:<port>`, the only accepted `Origin`.
     origin: String,
+    session: Session,
 }
 
 impl Launch {
-    pub fn new(address: SocketAddrV4) -> Self {
+    pub fn new(address: SocketAddrV4, session: Session) -> Self {
         let host = address.to_string();
         let origin = ["http://", &host].concat();
-        Self { host, origin }
+        Self {
+            host,
+            origin,
+            session,
+        }
     }
 
-    /// Whether every check holds for a request with this head.
-    pub fn admits(&self, request: &Parts) -> bool {
+    /// The body to hand to the page when every check holds, and `None` for the one refusal. A GET
+    /// or HEAD gets an empty body whatever it sent: it carries no form token, so nothing in its
+    /// body was checked.
+    async fn admitted_body(&self, request: &Parts, body: Body) -> Option<Body> {
+        if !self.head_admits(request) {
+            return None;
+        }
+        if !changes_state(&request.method) {
+            return Some(Body::empty());
+        }
+        let form = read_form(body).await?;
+        self.session.has_form_token(&form).then(|| Body::from(form))
+    }
+
+    /// Whether every check of the request head holds.
+    ///
+    /// `Expect` is refused because of `100-continue`: the HTTP library answers it with
+    /// `100 Continue` as soon as the guard reads the body, so a refusal after that would differ from
+    /// a refusal of the head and show that the path and the cookie were right. A page's script
+    /// cannot set the header (Fetch, forbidden request headers).
+    fn head_admits(&self, request: &Parts) -> bool {
         let headers = &request.headers;
         self.host_is_exact(headers)
             && target_is_origin_form(request)
             && !has_proxy_sign(headers)
             && !has_upgrade_or_worker(headers)
+            && !headers.contains_key(header::EXPECT)
             && self.fetch_metadata_allows(&request.method, headers)
-        // S2: the session cookie and form token checks join here (FR-052).
+            && self.session.owns_path(request.uri.path())
+            && self.session.has_cookie(headers)
     }
 
     /// F7: exactly one `Host`, byte-equal to this launch's `<ip>:<port>`. No case folding, no
@@ -63,8 +101,8 @@ impl Launch {
     /// What this does not prove (independent security review of S1, 2026-12-13, L1): a GET or
     /// HEAD with neither header passes, and a state-changing request with `Sec-Fetch-Site: none`
     /// and no `Origin` passes. A browser sends `none` only for a request the user started, but a
-    /// local program can send any header. So `none` is never proof of a user-made change: S2's
-    /// form token (FR-052) is what a state-changing request must also carry.
+    /// local program can send any header. So `none` is never proof of a user-made change: the form
+    /// token (`admitted_body`) is what a state-changing request must also carry.
     fn fetch_metadata_allows(&self, method: &Method, headers: &HeaderMap) -> bool {
         let site = match optional_value(headers, "sec-fetch-site") {
             Ok(site) => site,
@@ -77,10 +115,21 @@ impl Launch {
         let site_ok = site.is_none_or(|s| s == "same-origin" || s == "none");
         let origin_exact = origin.is_some_and(|o| o.as_bytes() == self.origin.as_bytes());
         let origin_ok = origin.is_none() || origin_exact;
-        let changes_state = !(method == Method::GET || method == Method::HEAD);
-        let change_ok = !changes_state || site.is_some() || origin_exact;
+        let change_ok = !changes_state(method) || site.is_some() || origin_exact;
         site_ok && origin_ok && change_ok
     }
+}
+
+/// Every method but GET and HEAD counts as a change.
+fn changes_state(method: &Method) -> bool {
+    !(method == Method::GET || method == Method::HEAD)
+}
+
+/// The whole body of a change; `None` when it is larger than `MAX_FORM_BYTES`, takes longer than
+/// `FORM_READ_TIMEOUT` or breaks off.
+async fn read_form(body: Body) -> Option<Bytes> {
+    let reading = to_bytes(body, MAX_FORM_BYTES);
+    timeout(FORM_READ_TIMEOUT, reading).await.ok()?.ok()
 }
 
 /// A header that may appear at most once appeared more than once.
@@ -163,9 +212,9 @@ pub struct Guard {
 }
 
 impl Guard {
-    pub fn new(address: SocketAddrV4) -> Self {
+    pub fn new(address: SocketAddrV4, session: Session) -> Self {
         Self {
-            launch: Arc::new(Launch::new(address)),
+            launch: Arc::new(Launch::new(address, session)),
             refusal: Refusal::new(),
         }
     }
@@ -174,11 +223,30 @@ impl Guard {
 /// The layer function: refuse or pass on, then set the security headers on whatever answers.
 pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    let mut response = if guard.launch.admits(&parts) {
-        next.run(Request::from_parts(parts, body)).await
-    } else {
-        guard.refusal.response()
+    let mut response = match guard.launch.admitted_body(&parts, body).await {
+        Some(checked) => next.run(Request::from_parts(parts, checked)).await,
+        None => guard.refusal.response(),
     };
     headers::apply(response.headers_mut());
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_origin_form(target: &str) -> bool {
+        let request = axum::http::Request::builder().uri(target);
+        target_is_origin_form(&request.body(()).unwrap().into_parts().0)
+    }
+
+    /// Beside the server tests of the same rule: `*` and an authority have no path under the
+    /// random part, so there the path check would refuse them even without this rule.
+    #[test]
+    fn only_an_origin_form_target_passes() {
+        assert!(is_origin_form("/a/page?x=1"));
+        assert!(!is_origin_form("*"), "asterisk-form");
+        assert!(!is_origin_form("127.0.0.1:80"), "authority-form");
+        assert!(!is_origin_form("http://127.0.0.1:80/a"), "absolute-form");
+    }
 }
