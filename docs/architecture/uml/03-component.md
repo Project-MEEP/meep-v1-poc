@@ -73,7 +73,7 @@ flowchart LR
 - **Fact:** `meep-backup` is a scaffold on `main` 318d371 (`src/lib.rs` has no items). It is drawn because the crate exists; its behaviour is spec 002 US5.
 - **Fact:** `meep-core` declares the port traits but provides none in production. `Records` provides `RecordStore`, `ChangeLog` and `KeyCustody`. `FoundationLog` is provided only by the test double `FakeStore`; the stored log is written through `log_store` functions inside `Records`.
 - **Fact:** `startup` uses `log_store` directly: before any read-write connection exists, the start-up check runs `log_store::verify` on a read-only connection (T079, D76-B). The chain walk itself is `meep_core::change_log::verify_chain`, pure code in the core (D79-A). `BackupFragment` (`fragment.rs`) has no implementation yet and is not drawn.
-- `KeyStore` is internal to `meep-storage`: `OsKeyStore` wraps the OS keychain (`keyring` 4.2.0, PLAN-15, D21-A); `InMemoryKeyStore` exists only with the `in-memory-key-store` test feature (FOUND-07).
+- `KeyStore` is internal to `meep-storage`: `OsKeyStore` wraps the OS keychain (`keyring-core` and one store crate per platform, PLAN-15, D21-A); `InMemoryKeyStore` exists only with the `in-memory-key-store` test feature (FOUND-07).
 - The names feature (spec 001) and the shared UI (spec 010) are not built yet. They will use the ports, never `meep-storage` internals (FOUND-01).
 
 ## What Mermaid loses

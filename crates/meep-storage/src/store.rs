@@ -14,6 +14,7 @@ use meep_core::ids::{AccountId, StoreId};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -658,8 +659,76 @@ fn initialize(
     Ok(conn)
 }
 
+/// The engine's one-time set-up, remembered as done only after it succeeded. A failure is returned and
+/// no connection is opened after it; the next call runs the set-up again.
+///
+/// What a retry can and cannot do: SQLite sets its "initialized" flag BEFORE SQLCipher's own part
+/// (`sqlcipher_extra_init`) runs. If that part fails, the flag stays set, so the next call succeeds
+/// WITHOUT SQLCipher's set-up and is remembered as done here; a connection then opens, but it still
+/// fails closed, because the key step errors while SQLCipher's own flag (`sqlcipher_init`) is 0, until
+/// the process restarts. The unit test `a_failed_set_up_opens_nothing_and_is_tried_again` uses an
+/// injected failure; it shows this guard's bookkeeping, not the engine's behaviour just described.
+/// A panic inside leaves the flag unset and the lock's poison mark is ignored, because the flag is the
+/// whole state and is only ever set after success; the same limit applies, and this code has no panic
+/// path of its own.
+struct SetUp(Mutex<bool>);
+
+impl SetUp {
+    const fn new() -> Self {
+        SetUp(Mutex::new(false))
+    }
+
+    /// Run `init` unless an earlier call finished it. The lock is held while it runs, so every other
+    /// first open waits for the whole set-up.
+    fn run(&self, init: impl FnOnce() -> rusqlite::Result<()>) -> Result<(), Error> {
+        let mut done = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*done {
+            create_step(OpenStep::Connect, init)?;
+            *done = true;
+        }
+        Ok(())
+    }
+}
+
+static SET_UP: SetUp = SetUp::new();
+
+/// Opening and closing one in-memory connection runs `sqlite3_initialize` to its end.
+fn initialize_engine() -> rusqlite::Result<()> {
+    Connection::open_in_memory().map(drop)
+}
+
+/// Finish the engine's set-up before any connection is opened (#162). In SQLCipher 4.20 and 4.21
+/// `sqlite3_initialize` marks itself done and lets go of its mutex before it runs SQLCipher's own
+/// set-up, so a second thread that opens a store in between reaches the key step while that set-up is
+/// unfinished and gets SQLITE_ERROR. Under one lock, every first open waits for the whole set-up.
+/// Every connection of this crate is opened by `connect`. A failure is returned (`StoreOpenFailed`,
+/// step Connect) and tried again by the next call.
+///
+/// Note for the start-up work (STORE-EXIT-01, tested on Linux): threads that open or use stores MUST be
+/// joined (`JoinHandle::join`) before `main` returns. A thread still ending its thread-local clean-up
+/// while `main` runs the exit handlers corrupted the heap (5 of 100,000 test processes with
+/// `thread::scope`'s wait, 0 of 100,000 with a join by hand).
+///
+/// # Errors
+/// `StoreOpenFailed` when the engine cannot be set up.
+pub fn set_up_once() -> Result<(), Error> {
+    SET_UP.run(initialize_engine)
+}
+
 /// Open a connection to the store file: the sequence's first step.
 fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
+    connect_after(&SET_UP, initialize_engine, path, flags)
+}
+
+/// `connect` with its set-up given, so a test can make the set-up fail: no file is opened or made
+/// unless the set-up succeeded.
+fn connect_after(
+    set_up: &SetUp,
+    init: impl FnOnce() -> rusqlite::Result<()>,
+    path: &Path,
+    flags: OpenFlags,
+) -> Result<Connection, Error> {
+    set_up.run(init)?;
     create_step(OpenStep::Connect, || {
         Connection::open_with_flags(path, flags)
     })
@@ -796,6 +865,40 @@ fn trace(step: &'static str) {
 mod tests {
     use super::*;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// #162 (mend review): a failed set-up is never remembered as done. No file is opened or made after
+    /// it, the error is returned, and a later good set-up works.
+    #[test]
+    fn a_failed_set_up_opens_nothing_and_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        let set_up = SetUp::new();
+        let failure = || {
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(1),
+                None,
+            ))
+        };
+        let refused = connect_after(&set_up, failure, &path, flags).err();
+        assert_eq!(
+            refused,
+            Some(Error::StoreOpenFailed {
+                cause: Cause::SqliteAt {
+                    step: OpenStep::Connect,
+                    code: 1
+                }
+            })
+        );
+        assert!(!path.exists(), "a file was made after a failed set-up");
+        // Still not remembered as done: the next call runs the set-up again, and fails again.
+        assert!(connect_after(&set_up, failure, &path, flags).is_err());
+        assert!(!path.exists());
+        assert!(connect_after(&set_up, || Ok(()), &path, flags).is_ok());
+        assert!(path.exists());
+        // Done now: a later call does not run the set-up.
+        assert!(connect_after(&set_up, failure, &path, flags).is_ok());
+    }
 
     /// #229 (breaks URI1: a backslash always a separator; URI2: never one): on Windows a backslash separates
     /// folders; elsewhere it is part of a name, and is encoded like every other byte outside the unreserved

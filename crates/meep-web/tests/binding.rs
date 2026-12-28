@@ -1,7 +1,8 @@
 //! Meep listens on a fresh `127.x.y.z` and an ephemeral port, never on 127.0.0.1, and only there
 //! (spec 002 T109 as amended by D203; FR-020, R5, SC-006; SHELL work order N3, N7). macOS refuses
 //! to launch (D203, Q7). The read-back mismatch and the five-try cap are tested beside the code,
-//! in `src/address.rs`, where the read-back seam is.
+//! in `src/address.rs`, where the read-back seam is, and so are the tests that need a fixed source:
+//! the program cannot take one (L2, I6).
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,18 +13,14 @@ mod support;
 async fn macos_returns_the_unsupported_error_without_binding() {
     use meep_web::address::{BindError, bind_fresh};
     let mut used = std::collections::HashSet::new();
-    let mut source = support::xorshift(support::next_seed());
-    let result = bind_fresh(&mut source, &mut used).await;
+    let result = bind_fresh(&mut used).await;
     assert_eq!(result.err(), Some(BindError::UnsupportedPlatform));
     assert!(used.is_empty(), "no address was tried");
 }
 
 #[cfg(not(target_os = "macos"))]
 mod listening {
-    use super::support::{
-        DUMMY_BODY, exchange_raw, launch, next_seed, parse, request, send, xorshift,
-    };
-    use meep_web::address::bind_fresh;
+    use super::support::{DUMMY_BODY, exchange_raw, launch, parse, request, send};
     use std::collections::HashSet;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 
@@ -56,19 +53,14 @@ mod listening {
 
     #[tokio::test]
     async fn the_port_is_ephemeral_and_chosen_by_the_system() {
-        let first = launch(&mut HashSet::new()).await;
-        let second = launch(&mut HashSet::new()).await;
-        assert!(first.port() != 0 && second.port() != 0);
-        // The same fixed source gives the same address twice; the ports still differ, because the
-        // system chose them.
-        let mut used = HashSet::new();
-        let seed = next_seed();
-        let (_a, a) = bind_fresh(&mut xorshift(seed), &mut used).await.unwrap();
-        let (_b, b) = bind_fresh(&mut xorshift(seed), &mut HashSet::new())
-            .await
-            .unwrap();
-        assert_eq!(a.ip(), b.ip());
-        assert!(a.port() != b.port());
+        let mut ports = HashSet::new();
+        for _ in 0..4 {
+            let meep = launch(&mut HashSet::new()).await;
+            assert!(meep.port() != 0);
+            ports.insert(meep.port());
+        }
+        // A port the program chose itself would be the same every time.
+        assert!(ports.len() > 1, "the system chose the ports");
     }
 
     #[tokio::test]
@@ -106,20 +98,9 @@ mod listening {
         assert!(!meep_answers_at(SocketAddrV4::new(network, meep.port()), meep).await);
     }
 
-    #[tokio::test]
-    async fn two_launches_in_one_run_never_share_an_address() {
-        let mut used = HashSet::new();
-        let seed = next_seed();
-        // The same fixed source for both: the second launch must skip the first one's address.
-        let (_first, first) = bind_fresh(&mut xorshift(seed), &mut used).await.unwrap();
-        let (_second, second) = bind_fresh(&mut xorshift(seed), &mut used).await.unwrap();
-        assert!(first.ip() != second.ip());
-        assert_eq!(used.len(), 2);
-    }
-
     /// A second listener on Meep's exact address and port, with default options, is refused by
-    /// the operating system, on every system (security review of S1, L4; Windows: enhanced socket
-    /// security, which Meep relies on instead of `SO_EXCLUSIVEADDRUSE`, see local-access.md).
+    /// the operating system, on every system (security review of S1, L4; on Windows Meep also sets
+    /// `SO_EXCLUSIVEADDRUSE`, tested in `exclusive` below).
     #[tokio::test]
     async fn a_second_listener_on_meeps_exact_address_is_refused() {
         let meep = launch(&mut HashSet::new()).await;
@@ -157,5 +138,34 @@ mod listening {
             .unwrap();
         assert_eq!(parse(&raw).status, 200);
         drop(after);
+    }
+}
+
+/// L4, D-4: on Windows Meep sets `SO_EXCLUSIVEADDRUSE` before it binds (Microsoft: "Using
+/// SO_REUSEADDR and SO_EXCLUSIVEADDRUSE"). The option is read back from the listener `bind_fresh`
+/// returns; that read-back is the only proof the option is on. The refusal of a second socket that
+/// asks to share the address and port with `SO_REUSEADDR` proves nothing about the option: the
+/// contract records the same refusal without it (same user, build 26300). Which account makes the
+/// second bind is for the acceptance run (a second account).
+#[cfg(windows)]
+mod exclusive {
+    use meep_web::address::bind_fresh;
+    use socket2::{Domain, Protocol, SockRef, Socket, Type};
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+
+    #[tokio::test]
+    async fn the_listener_is_exclusive_on_windows() {
+        let (listener, meep) = bind_fresh(&mut HashSet::new()).await.unwrap();
+        assert!(
+            SockRef::from(&listener).exclusive_address().unwrap(),
+            "SO_EXCLUSIVEADDRUSE reads back on"
+        );
+        let second = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        second.set_reuse_address(true).unwrap();
+        assert!(
+            second.bind(&SocketAddr::V4(meep).into()).is_err(),
+            "a bind with SO_REUSEADDR on Meep's address and port is refused"
+        );
     }
 }
