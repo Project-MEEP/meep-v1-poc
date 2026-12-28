@@ -1,12 +1,69 @@
 //! The server shell (spec 002 T113 as amended by D203; FR-020, FR-021). It puts the guard in front
 //! of a router and serves it on the listener from `address::bind_fresh`. The address is not
 //! printed: a typed address has no session cookie (SHELL work order, clause table, T113).
+//!
+//! Serve limits (#243, review item I7, F4): at most `MAX_CONNECTIONS` connections are served at
+//! once, and each connection has `HEADER_READ_TIMEOUT` to deliver the head of every request. The
+//! two belong together. A cap alone is worse than none: a local program that opens that many
+//! connections and says nothing would hold every slot for good. The timeout is what frees the
+//! slots again, so a silent or slow connection can only keep the owner's browser waiting for the
+//! length of the timeout. `axum::serve` gives hyper no timer, so hyper's own header limit would
+//! never run there; this module runs the accept loop itself on hyper-util's HTTP/1 builder and
+//! hands it hyper-util's Tokio timer.
 
 use crate::guard::{Guard, guard};
 use axum::Router;
 use axum::middleware::from_fn_with_state;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
+use hyper_util::service::TowerToHyperService;
 use std::net::SocketAddrV4;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+
+/// The most connections served at the same time. The owner's browser holds a handful per tab (a
+/// browser opens up to six per host) and FR-024 allows several tabs, so 64 is about ten tabs with
+/// room to spare; a socket is cheap, so there is no reason to go lower. The brief's starting
+/// value (SHELL S2, slice 4). The connections past the cap are not refused: they wait in the
+/// operating system's queue until a slot is free, so a refusal says nothing about the server.
+pub const MAX_CONNECTIONS: usize = 64;
+
+/// How long a connection has to deliver the head (request line and headers) of a request,
+/// counted from when the server starts waiting for it. It is a deadline for the whole head, not a
+/// pause between bytes, so a client that sends one byte at a time is cut off too. It also ends an
+/// idle kept-alive connection, because the wait for the next request's head is timed the same way.
+/// A browser on this computer sends a head within milliseconds; 10 seconds is the brief's starting
+/// value and leaves room for a machine that is stalled. Timed out means closed with no reply.
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The pause after `accept` fails for a reason other than one connection going away (for example
+/// no file handles left), so the loop does not spin. The pause `axum::serve` uses.
+const ACCEPT_RETRY_PAUSE: Duration = Duration::from_secs(1);
+
+/// The two serve limits. Production uses `Limits::STANDARD`; a test hands in a shorter timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Connections served at once (see `MAX_CONNECTIONS`). Zero would serve nothing.
+    pub max_connections: usize,
+    /// Time to deliver one request head (see `HEADER_READ_TIMEOUT`).
+    pub header_read_timeout: Duration,
+}
+
+impl Limits {
+    /// The limits the program runs with.
+    pub const STANDARD: Limits = Limits {
+        max_connections: MAX_CONNECTIONS,
+        header_read_timeout: HEADER_READ_TIMEOUT,
+    };
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::STANDARD
+    }
+}
 
 /// `router` with the request checks and the security headers in front of every route and the
 /// fallback. Call it last, after every route is added: a route added afterwards is not guarded.
@@ -15,8 +72,53 @@ pub fn guarded(router: Router, address: SocketAddrV4) -> Router {
     router.layer(from_fn_with_state(Guard::new(address), guard))
 }
 
-/// Serves `router` on `listener` until the listener fails. HTTP/1 only: `axum`'s `http2` feature
-/// is not enabled (the lock file has no `h2` crate), so an HTTP/2 request is never served as one.
+/// Serves `router` on `listener` under `Limits::STANDARD` until the listener fails.
 pub async fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
-    axum::serve(listener, router).await
+    serve_with(listener, router, Limits::STANDARD).await
+}
+
+/// Serves `router` on `listener` under `limits`. HTTP/1 only, and the builder is told so: it does
+/// not read the first bytes to look for an HTTP/2 preface, a step that has no timeout of its own
+/// and would let a silent connection stay for ever. `hyper-util`'s `http2` feature is not enabled
+/// (the lock file has no `h2` crate), so an HTTP/2 request is never served as one.
+///
+/// A slot is taken before the next connection is accepted, so a full server leaves the rest in
+/// the operating system's queue. The slot is given back when the connection ends, whichever way.
+pub async fn serve_with(
+    listener: TcpListener,
+    router: Router,
+    limits: Limits,
+) -> std::io::Result<()> {
+    let slots = Arc::new(Semaphore::new(limits.max_connections));
+    loop {
+        let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
+            // The semaphore is never closed; if it were, nothing could be served.
+            return Ok(());
+        };
+        let stream = match listener.accept().await {
+            Ok((stream, _peer)) => stream,
+            Err(error) if connection_went_away(&error) => continue,
+            Err(_) => {
+                tokio::time::sleep(ACCEPT_RETRY_PAUSE).await;
+                continue;
+            }
+        };
+        let service = TowerToHyperService::new(router.clone());
+        tokio::spawn(async move {
+            let mut builder = Builder::new(TokioExecutor::new()).http1_only();
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(limits.header_read_timeout);
+            // A failed or timed-out connection says nothing: no reply, no log (FR-033).
+            let _ = builder.serve_connection(TokioIo::new(stream), service).await;
+            drop(slot);
+        });
+    }
+}
+
+/// An error of `accept` that concerns only the one connection that was being accepted.
+fn connection_went_away(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    matches!(error.kind(), ConnectionAborted | ConnectionReset)
 }
