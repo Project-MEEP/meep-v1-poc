@@ -14,13 +14,14 @@ use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use meep_web::address::bind_fresh;
-use meep_web::server::{guarded, serve};
+use meep_web::server::{Guarded, Limits, guarded, serve, serve_with};
 use meep_web::session::testing::{SignedIn, signed_in};
 use meep_web::session::{FORM_TOKEN_FIELD, Session};
 use std::collections::HashSet;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::Duration;
+use tokio::net::TcpListener;
 
 /// The body of every dummy route, so a test can tell Meep's answer from anyone else's.
 pub const DUMMY_BODY: &str = "meep-dummy-route";
@@ -63,11 +64,35 @@ pub async fn launch(used: &mut HashSet<Ipv4Addr>) -> Meep {
 
 /// The same with the test's own pages.
 pub async fn launch_pages(used: &mut HashSet<Ipv4Addr>, pages: Router) -> Meep {
+    let (listener, router, meep) = ready(used, pages).await;
+    tokio::spawn(serve(listener, router));
+    meep
+}
+
+/// Like `launch`, with the serve limits handed in (a test passes a short header timeout).
+pub async fn launch_with(used: &mut HashSet<Ipv4Addr>, limits: Limits) -> Meep {
+    launch_pages_with(used, dummy_routes(), limits).await
+}
+
+/// The same with the test's own pages.
+pub async fn launch_pages_with(
+    used: &mut HashSet<Ipv4Addr>,
+    pages: Router,
+    limits: Limits,
+) -> Meep {
+    let (listener, router, meep) = ready(used, pages).await;
+    tokio::spawn(serve_with(listener, router, limits));
+    meep
+}
+
+/// A fresh address, the guarded pages for it and what the owner's browser holds: all that a launch
+/// needs before it serves.
+async fn ready(used: &mut HashSet<Ipv4Addr>, pages: Router) -> (TcpListener, Guarded, Meep) {
     let (listener, address) = bind_fresh(used).await.expect("a fresh address");
     let session = Session::generate().expect("the system source works");
     let browser = signed_in(&session);
-    tokio::spawn(serve(listener, guarded(pages, address, session)));
-    Meep { address, browser }
+    let router = guarded(pages, address, session);
+    (listener, router, Meep { address, browser })
 }
 
 impl Meep {

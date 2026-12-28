@@ -2,7 +2,9 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
-# FR-021: only `meep_web::server::serve` puts a router on a listener, because it takes only a guarded one.
+# FR-021: only `meep_web::server` (`serve`, `serve_with`) puts a router on a listener, because it takes only a
+# guarded one. Its accept loop is built on hyper-util, so hyper-util's builder is refused elsewhere too.
 disallowed-methods = [
   { path = "axum::serve::serve", reason = "it serves a router without the request checks; use meep_web::server::serve" },
+  { path = "hyper_util::server::conn::auto::Builder::new", reason = "it serves without the request checks and the serve limits; use meep_web::server::serve" },
 ]
