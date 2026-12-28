@@ -36,7 +36,7 @@ fn each_failure() -> Vec<(StartFailure, MessageId, Vec<&'static str>, bool)> {
     let too_new = StartFailure::Refused(Refusal::Failed(Error::StoreTooNew));
     let already_open = StartFailure::Refused(Refusal::AlreadyOpen);
     vec![
-        (StartFailure::NotOnMacs, StartNotOnMacs, vec![], true),
+        (StartFailure::NotOnMacs, StartNotOnMacs, vec![], false),
         (already_open, StoreAlreadyOpen, vec![], true),
         (too_new, StoreVersionTooNew, vec![], true),
         (

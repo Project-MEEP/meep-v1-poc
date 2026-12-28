@@ -85,7 +85,8 @@ impl From<BindError> for StartFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Page,
-    /// The page would need the very thing that failed.
+    /// The page would need the very thing that failed. On a Mac, where nothing may be made and no page
+    /// can be written yet, neither.
     Nothing,
     /// A page, unless another start has opened Meep in the meantime.
     PageUnlessReopened,
@@ -151,10 +152,11 @@ impl StartFailure {
 
     fn screen(&self) -> Screen {
         match self {
-            Self::NoBrowser | Self::FolderRefused(_) | Self::FolderNotJudged => Screen::Nothing,
+            Self::NotOnMacs | Self::NoBrowser | Self::FolderRefused(_) | Self::FolderNotJudged => {
+                Screen::Nothing
+            }
             Self::NoSignIn => Screen::PageUnlessReopened,
-            Self::NotOnMacs
-            | Self::Refused(_)
+            Self::Refused(_)
             | Self::NoAddress
             | Self::PortNotExclusive
             | Self::NoRandom
@@ -328,6 +330,23 @@ mod tests {
         drop(free);
         let cannot_tell = shows(&root.path().join("no-such-store"));
         assert!(matches!(cannot_tell, Some(LockOutcome::CannotTell(_))));
+    }
+
+    /// D203: a start on a Mac touches nothing, and saying so makes no folder for the page either.
+    #[test]
+    fn a_refusal_on_a_mac_makes_no_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let launch_folder = root.path().join("launch");
+        let mut err = Vec::new();
+        let code = tell(
+            &StartFailure::NotOnMacs,
+            root.path(),
+            &launch_folder,
+            &mut err,
+        );
+        assert_eq!(code, ExitCode::from(crate::refusal::REFUSED_EXIT));
+        assert!(!err.is_empty());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     /// The folder cannot be made, so no browser opens here.

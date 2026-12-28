@@ -428,7 +428,8 @@ impl KeptLaunchFile {
 
     /// As `LaunchFile::remove`. `_lock` is the lock the file was written under.
     pub fn remove(&self, _lock: &StoreLock) -> io::Result<()> {
-        remove_durably(&self.folder, &self.path)
+        let Self { path, folder } = self;
+        remove_durably(folder, path)
     }
 }
 
