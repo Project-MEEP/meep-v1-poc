@@ -20,18 +20,13 @@ async fn macos_returns_the_unsupported_error_without_binding() {
 
 #[cfg(not(target_os = "macos"))]
 mod listening {
-    use super::support::{DUMMY_BODY, exchange_raw, launch, parse, request, send};
+    use super::support::{DUMMY_BODY, Meep, exchange_raw, launch, parse, request};
     use std::collections::HashSet;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 
     /// Whether Meep's dummy route answers at `address` (another program, or nothing, does not).
-    async fn meep_answers_at(address: SocketAddrV4, meep: SocketAddrV4) -> bool {
-        match exchange_raw(
-            SocketAddr::V4(address),
-            request("GET", meep, &[]).into_bytes(),
-        )
-        .await
-        {
+    async fn meep_answers_at(address: SocketAddrV4, meep: &Meep) -> bool {
+        match exchange_raw(SocketAddr::V4(address), request("GET", meep, &[])).await {
             Ok(received) if !received.is_empty() => {
                 String::from_utf8_lossy(&received).contains(DUMMY_BODY)
             }
@@ -43,12 +38,16 @@ mod listening {
     async fn listens_on_the_picked_127_address_only() {
         let mut used = HashSet::new();
         let meep = launch(&mut used).await;
-        assert_eq!(used, HashSet::from([*meep.ip()]), "bound where it picked");
-        assert_eq!(meep.ip().octets()[0], 127);
-        assert!(*meep.ip() != Ipv4Addr::LOCALHOST);
-        assert!(meep_answers_at(meep, meep).await);
-        let neighbour = Ipv4Addr::from(u32::from(*meep.ip()) ^ 1);
-        assert!(!meep_answers_at(SocketAddrV4::new(neighbour, meep.port()), meep).await);
+        assert_eq!(
+            used,
+            HashSet::from([*meep.address.ip()]),
+            "bound where it picked"
+        );
+        assert_eq!(meep.address.ip().octets()[0], 127);
+        assert!(*meep.address.ip() != Ipv4Addr::LOCALHOST);
+        assert!(meep_answers_at(meep.address, &meep).await);
+        let neighbour = Ipv4Addr::from(u32::from(*meep.address.ip()) ^ 1);
+        assert!(!meep_answers_at(SocketAddrV4::new(neighbour, meep.address.port()), &meep).await);
     }
 
     #[tokio::test]
@@ -56,8 +55,8 @@ mod listening {
         let mut ports = HashSet::new();
         for _ in 0..4 {
             let meep = launch(&mut HashSet::new()).await;
-            assert!(meep.port() != 0);
-            ports.insert(meep.port());
+            assert!(meep.address.port() != 0);
+            ports.insert(meep.address.port());
         }
         // A port the program chose itself would be the same every time.
         assert!(ports.len() > 1, "the system chose the ports");
@@ -66,8 +65,8 @@ mod listening {
     #[tokio::test]
     async fn a_connection_to_127_0_0_1_on_meeps_port_is_not_answered_by_meep() {
         let meep = launch(&mut HashSet::new()).await;
-        let loopback = SocketAddrV4::new(Ipv4Addr::LOCALHOST, meep.port());
-        assert!(!meep_answers_at(loopback, meep).await);
+        let loopback = SocketAddrV4::new(Ipv4Addr::LOCALHOST, meep.address.port());
+        assert!(!meep_answers_at(loopback, &meep).await);
     }
 
     /// The machine's own non-loopback IPv4 address, found from the routing table: connecting a
@@ -95,7 +94,7 @@ mod listening {
             return;
         };
         let meep = launch(&mut HashSet::new()).await;
-        assert!(!meep_answers_at(SocketAddrV4::new(network, meep.port()), meep).await);
+        assert!(!meep_answers_at(SocketAddrV4::new(network, meep.address.port()), &meep).await);
     }
 
     /// A second listener on Meep's exact address and port, with default options, is refused by
@@ -104,8 +103,8 @@ mod listening {
     #[tokio::test]
     async fn a_second_listener_on_meeps_exact_address_is_refused() {
         let meep = launch(&mut HashSet::new()).await;
-        assert!(TcpListener::bind(meep).is_err());
-        let reply = send(meep, request("GET", meep, &[])).await;
+        assert!(TcpListener::bind(meep.address).is_err());
+        let reply = meep.send(&meep.ask("GET")).await;
         assert_eq!(reply.body_text(), DUMMY_BODY);
     }
 
@@ -119,7 +118,10 @@ mod listening {
     async fn a_wildcard_listener_does_not_take_requests_for_meeps_address() {
         let mut used = HashSet::new();
         let meep = launch(&mut used).await;
-        let after = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, meep.port()));
+        let after = TcpListener::bind(SocketAddrV4::new(
+            Ipv4Addr::UNSPECIFIED,
+            meep.address.port(),
+        ));
         println!(
             "wildcard bind on Meep's port after Meep: {}",
             if after.is_ok() { "allowed" } else { "refused" }
@@ -130,10 +132,10 @@ mod listening {
             "Linux must refuse a wildcard bind on Meep's port"
         );
         for _ in 0..3 {
-            let reply = send(meep, request("GET", meep, &[])).await;
+            let reply = meep.send(&meep.ask("GET")).await;
             assert_eq!(reply.body_text(), DUMMY_BODY);
         }
-        let raw = exchange_raw(SocketAddr::V4(meep), request("GET", meep, &[]).into_bytes())
+        let raw = exchange_raw(SocketAddr::V4(meep.address), request("GET", &meep, &[]))
             .await
             .unwrap();
         assert_eq!(parse(&raw).status, 200);

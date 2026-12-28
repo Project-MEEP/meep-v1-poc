@@ -9,7 +9,7 @@
 mod support;
 
 use std::collections::HashSet;
-use support::{Reply, launch, request, request_with_host, send};
+use support::{Ask, Meep, Reply, launch, request_with_host, send};
 
 const EXPECTED: [(&str, &str); 4] = [
     ("cache-control", "no-store"),
@@ -41,27 +41,35 @@ fn assert_security_headers(reply: &Reply) {
     );
 }
 
+/// The accepted GET of `page`.
+fn get_page(meep: &Meep, page: &str) -> Ask {
+    Ask {
+        target: meep.target(page),
+        ..meep.ask("GET")
+    }
+}
+
 #[tokio::test]
 async fn an_accepted_response_has_the_four_headers_and_no_cors_header() {
-    let address = launch(&mut HashSet::new()).await;
-    let reply = send(address, request("GET", address, &[])).await;
+    let meep = launch(&mut HashSet::new()).await;
+    let reply = meep.send(&meep.ask("GET")).await;
     assert_eq!(reply.status, 200);
     assert_security_headers(&reply);
 }
 
 #[tokio::test]
 async fn a_refusal_has_the_four_headers_and_no_cors_header() {
-    let address = launch(&mut HashSet::new()).await;
-    let reply = send(address, request_with_host("GET", Some("localhost"), &[])).await;
+    let meep = launch(&mut HashSet::new()).await;
+    let raw = request_with_host("GET", &meep, Some("localhost"), &[]);
+    let reply = send(meep.address, raw).await;
     assert_eq!(reply.status, 403);
     assert_security_headers(&reply);
 }
 
 #[tokio::test]
 async fn the_routers_own_404_has_the_four_headers_and_no_cors_header() {
-    let address = launch(&mut HashSet::new()).await;
-    let raw = format!("GET /missing HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
-    let reply = send(address, raw).await;
+    let meep = launch(&mut HashSet::new()).await;
+    let reply = meep.send(&get_page(&meep, "missing")).await;
     assert_eq!(reply.status, 404);
     assert_security_headers(&reply);
 }
@@ -70,9 +78,8 @@ async fn the_routers_own_404_has_the_four_headers_and_no_cors_header() {
 /// replaces the first two and removes the CORS header.
 #[tokio::test]
 async fn an_inner_route_cannot_weaken_the_headers_or_add_cors() {
-    let address = launch(&mut HashSet::new()).await;
-    let raw = format!("GET /weak HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
-    let reply = send(address, raw).await;
+    let meep = launch(&mut HashSet::new()).await;
+    let reply = meep.send(&get_page(&meep, "weak")).await;
     assert_eq!(reply.status, 200);
     assert_security_headers(&reply);
 }
@@ -80,13 +87,14 @@ async fn an_inner_route_cannot_weaken_the_headers_or_add_cors() {
 /// The refusal never redirects and never echoes the address, the `Host` or the path.
 #[tokio::test]
 async fn the_refusal_has_no_location_and_never_shows_the_address() {
-    let address = launch(&mut HashSet::new()).await;
-    let raw = format!(
-        "GET /echo-me HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
-        address.ip(),
-        address.port().wrapping_add(1).max(1)
-    );
-    let reply = send(address, raw).await;
+    let meep = launch(&mut HashSet::new()).await;
+    let address = meep.address;
+    let wrong_port = address.port().wrapping_add(1).max(1);
+    let ask = Ask {
+        host: Some(format!("{}:{wrong_port}", address.ip())),
+        ..get_page(&meep, "echo-me")
+    };
+    let reply = meep.send(&ask).await;
     assert_eq!(reply.status, 403);
     assert!(reply.header("location").is_none());
     let text = reply.body_text();
