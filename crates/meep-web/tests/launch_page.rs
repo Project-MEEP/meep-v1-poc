@@ -16,7 +16,7 @@
 //!    byte order mark, a line end, one byte more or less, or another type is no proof.
 //! 3. The comparison is the HMAC under this launch's key, for this address and this number.
 //! 4. An answer that is late or never ends is given up after one limit, on the monotonic clock, also
-//!    when the timer comes late. That clock goes on while the computer sleeps.
+//!    when the timer comes late.
 //! 5. The token is sent only after that, once, in a form that is exactly `token=<token>`.
 //! 6. The key is never sent.
 //! 7. Every failure, one in the set-up included, shows the owner's warning, and never a blank page.
@@ -34,14 +34,16 @@
 mod support;
 
 use hmac::{Hmac, KeyInit, Mac};
+use meep_web::launch::TokenEnd;
 use sha2::Sha256;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use support::{
-    Ask, Meep, Reply, answer, assert_refused, in_chunks, launch, launch_at, origin, the_refusal,
-    with_body, with_cookies, with_line, with_lines, with_method, with_target,
+    Ask, Meep, Reply, answer, answer_when_retired_on_its_way, assert_refused, in_chunks, launch,
+    launch_at, origin, the_refusal, with_body, with_cookies, with_line, with_lines, with_method,
+    with_target,
 };
 
 /// Made-up numbers of the right form: 128 bits as 32 lowercase hex digits.
@@ -244,6 +246,31 @@ async fn the_check_is_refused_after_60_seconds() {
     passed.store(0, Ordering::SeqCst);
     assert_refused(&meep, &meep.check(NUMBER), "dead for good").await;
     assert_refused(&meep, &meep.sign_in(), "and the token with it").await;
+}
+
+/// A retire ends the check with the token. A retire after the exchange does not bring it back.
+#[tokio::test]
+async fn the_check_is_refused_after_a_retire() {
+    let meep = server().await;
+    assert_proven(&meep, &meep.check(NUMBER), NUMBER, "before it").await;
+    assert_eq!(meep.exchange.retire(), TokenEnd::NoExchange);
+    for number in [NUMBER, OTHER_NUMBER] {
+        assert_refused(&meep, &meep.check(number), "retired").await;
+    }
+    let meep = server().await;
+    assert_signs_in(&meep, "the exchange").await;
+    assert_eq!(meep.exchange.retire(), TokenEnd::Exchanged);
+    assert_refused(&meep, &meep.check(NUMBER), "used, then retired").await;
+}
+
+/// A check that is on its way when the exchange is retired gets the one refusal and no proof. (Nothing
+/// shows from outside how far the guard had got; `src/launch.rs` tests a retire between its steps.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retire_ends_a_check_on_its_way() {
+    let meep = server().await;
+    let refusal = the_refusal(&meep, "POST").await;
+    let received = answer_when_retired_on_its_way(&meep, &meep.check(NUMBER)).await;
+    assert!(received == refusal, "not the one refusal");
 }
 
 /// The exemption for the launch file is as narrow for the check as for the exchange: every other

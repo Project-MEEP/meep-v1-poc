@@ -437,6 +437,46 @@ mod tests {
         );
     }
 
+    /// The key goes with a retire too: a check that Meep answered a moment before gets no proof any more,
+    /// not even on a clock that goes back.
+    #[test]
+    fn a_retired_exchange_answers_no_check() {
+        let (exchange, clock, _) = launch();
+        clock.set(seconds(30));
+        assert!(exchange.proof_for(CHECK, HOST).is_some(), "it still waits");
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        assert!(
+            matches!(&*exchange.locked(), Token::Dead),
+            "the key is gone"
+        );
+        for _ in 0..2 {
+            assert!(exchange.proof_for(CHECK, HOST).is_none());
+        }
+        clock.set(NO_TIME);
+        assert!(exchange.proof_for(CHECK, HOST).is_none(), "for good");
+    }
+
+    /// A check that has begun is no exception: the guard has looked at the address and is reading the
+    /// form when the retire comes, and then asks for the proof.
+    #[test]
+    fn a_retire_reaches_a_check_that_has_begun() {
+        let (exchange, pass) = Exchange::begin().unwrap();
+        let exchange = Arc::new(exchange);
+        let held_by_a_handler = Arc::clone(&exchange);
+        assert!(held_by_a_handler.is_at(&pass.path.parse().unwrap()));
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        assert!(held_by_a_handler.proof_for(CHECK, HOST).is_none());
+    }
+
+    /// A retire that comes after the exchange does not bring the check back.
+    #[test]
+    fn a_retire_after_an_exchange_leaves_the_check_refused() {
+        let (exchange, _clock, form) = launch();
+        assert!(exchange.takes(&form));
+        assert_eq!(exchange.retire(), TokenEnd::Exchanged);
+        assert!(exchange.proof_for(CHECK, HOST).is_none());
+    }
+
     /// Neither form passes for the other, and a form with both is neither.
     #[test]
     fn the_two_forms_are_told_apart() {

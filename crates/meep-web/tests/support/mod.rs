@@ -15,7 +15,7 @@ use axum::http::header;
 use axum::routing::get;
 use meep_web::address::bind_fresh;
 use meep_web::launch::testing::{Carried, begin_with_clock, carried};
-use meep_web::launch::{Exchange, LaunchPass};
+use meep_web::launch::{Exchange, LaunchPass, TokenEnd};
 use meep_web::launch_page::testing::page_for;
 use meep_web::server::testing::serve_with;
 use meep_web::server::{Guarded, Limits, guarded, serve};
@@ -470,6 +470,27 @@ pub fn without_date(raw: &[u8]) -> String {
 /// The whole answer but its `Date` line; a connection that the server leaves open is a failure.
 pub async fn answer(meep: &Meep, ask: &Ask) -> String {
     without_date(&exchange_until_closed(meep.address, ask.raw()).await)
+}
+
+/// The whole answer but its `Date` line, when the exchange is retired while `ask` is on its way: Meep
+/// has all of it but the last byte, and gets that afterwards.
+pub async fn answer_when_retired_on_its_way(meep: &Meep, ask: &Ask) -> String {
+    let (asked, address) = (ask.raw(), meep.address);
+    let exchange = Arc::clone(&meep.exchange);
+    let received = tokio::task::spawn_blocking(move || {
+        let (last, before) = asked.split_last().unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(before).unwrap();
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        stream.write_all(&[*last]).unwrap();
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).unwrap();
+        received
+    });
+    without_date(&received.await.expect("the client task"))
 }
 
 /// The one refusal of this launch: what a wrong `Host` gets, a cause that has nothing to do with
