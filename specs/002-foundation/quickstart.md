@@ -54,7 +54,7 @@ Run each against a fresh store directory unless stated.
 | 16 | Crash during save, delete, append, restore, backup | Store unchanged, or a verified backup, or no backup-named file; changes saved during a backup survive | SC-005, SC-015 |
 | 17 | Backup while a record is saved | Save not delayed; backup as of its start; "Changes you made after <time> aren't in this backup" | SC-016, FR-041, FR-042 |
 | 18 | Backup with a newer major version | Refused with a plain message; nothing guessed | FR-039 |
-| 19 | Start a second Meep program | Refused with "Meep may already be open..."; the store untouched | FR-024, SC-013 |
+| 19 | Start a second Meep program, once while the first is in use and once before the first has had its launch exchange | In use: refused with "Meep may already be open..."; the store untouched. Before the exchange (SEC-08, not built yet): the second waits, and opens when the first has stopped | FR-024, SC-013 |
 | 20 | Hard-kill Meep, start again | Opens normally after the integrity and chain check; no marker to clear | FR-034, SC-013 |
 | 21 | Damaged copy of a fixture store | Opens read-only with a warning; file byte-identical before and after | FR-028, FR-029, SC-012 |
 | 22 | Rescue backup from that store, restore it | Restores cleanly; restored store verifies; old log only in the unverified archive; new chain starts with `restored_from_rescue_backup` | SC-010, FR-030, FR-031 |
@@ -65,7 +65,7 @@ Run each against a fresh store directory unless stated.
 | 27 | Kill Meep during a rescue of a damaged store, start again | No working copy remains; the original is byte-identical | FR-045, SC-017, SC-012 |
 | 28 | Set the clock backwards between two log entries | The chain still verifies; entries stay in order | FR-013 |
 | 29 | Build a release artifact with a test-only feature; start a non-test binary with one compiled in | CI fails the build; the program aborts before opening any store | FOUND-07 |
-| 30 | Exchange a valid unused launch token; then reuse it, use an expired one (over 60 seconds), and send a request with no cookie | First exchange sets the cookie and redirects to a clean URL; the rest are refused; the launch file is owner-only and is deleted after the exchange, on expiry and, if stale, at start-up | FR-052, SC-006 |
+| 30 | Exchange a valid unused launch token; then reuse it, use an expired one (over 60 seconds), and send a request with no cookie | First exchange (a POST, D203) sets the cookie and answers with a page that moves on by itself to a clean URL; the rest are refused; the launch file is owner-only and is deleted after the exchange, or as the last step when Meep stops without one (SEC-08), and, if stale, at start-up | FR-052, SC-006 |
 | 31 | Search the command line, URLs, logs and the diagnostic log after a launch | The token appears in none of them | FR-052 |
 | 32 | Store a value that decrypts but fails a current rule | Shown normally with a warning naming the rule ID; kept as stored; nothing hidden or blocked | FR-053 |
 | 33 | Open the store through the recovery key with the keychain unavailable and the network off | Opens; no outside provider is on the path | FR-054 |

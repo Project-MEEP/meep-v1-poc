@@ -52,6 +52,7 @@ pub fn keyed(dir: &std::path::Path, data_key: &[u8; 32]) -> rusqlite::Connection
     hkdf::Hkdf::<sha2::Sha256>::new(None, data_key)
         .expand(meep_storage::keys::DB_KEY_LABEL, &mut db_key)
         .expect("derive the database key");
+    meep_storage::store::set_up_once().expect("set up the engine");
     let conn = rusqlite::Connection::open(dir.join(STORE_FILE)).expect("open the store file");
     let hex = data_encoding::HEXLOWER.encode(&db_key);
     conn.execute_batch(&format!(
@@ -96,7 +97,7 @@ static LAUNCH_OR_START: Mutex<()> = Mutex::new(());
 /// being launched holds a copy of every open file until its exec closes them, the store's lock included,
 /// so a store just closed here can look open ("already open") to the next start. `lock.rs` waits for the
 /// same effect.
-fn alone<T>(f: impl FnOnce() -> T) -> T {
+pub fn alone<T>(f: impl FnOnce() -> T) -> T {
     // A test that failed while it held this has nothing half-done in it.
     let _held = LAUNCH_OR_START
         .lock()
@@ -104,16 +105,66 @@ fn alone<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Launch `command`. It has its own program, and no copy of this one's files, when this returns.
+/// Launch `command`. It has its own program, and no copy of this one's files, when this returns:
+/// `crash_child` writes `running` before anything else, and the mutex is held until that line has
+/// been read (#223). On Linux the child can hold copies of our open files, the store's lock among
+/// them, for about 1 ms after `spawn` returns. Children still run in parallel: only the start is
+/// serialized. The child's stdin and stdout are piped; the line is read byte by byte, so whatever the
+/// child writes after it is still there for the caller to read.
 pub fn launch(command: &mut Command) -> Child {
-    alone(|| command.spawn()).expect("start the child process")
+    use std::io::Read;
+    /// The longest a child may take to write its first line. It is held while the mutex is.
+    const FIRST_LINE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let name = format!("{command:?}");
+    alone(|| {
+        let mut child = command.spawn().expect("start the child process");
+        let mut out = child.stdout.take().expect("the child's stdout");
+        // The line is read on its own thread, byte by byte, so whatever the child writes after it is
+        // still in the pipe; the pipe comes back with the line.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while line.last() != Some(&b'\n') {
+                match out.read(&mut byte) {
+                    Ok(1) => line.push(byte[0]),
+                    _ => break,
+                }
+            }
+            let _ = sender.send((out, line));
+        });
+        let got = receiver.recv_timeout(FIRST_LINE_DEADLINE).ok();
+        let first_line_ok = got.as_ref().is_some_and(|(_, line)| line == b"running\n");
+        if !first_line_ok {
+            // No line, or a wrong one: end the child (which ends the reader) and reap it before any
+            // assertion, so nothing is left running.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(
+            got.is_some(),
+            "the child did not write `running` within {FIRST_LINE_DEADLINE:?}: {name}"
+        );
+        let (out, line) = got.expect("checked above");
+        assert!(
+            first_line_ok,
+            "the first line of the child (it ended or wrote something else): {line:?}: {name}"
+        );
+        child.stdout = Some(out);
+        child
+    })
 }
 
-/// Launch `command`, wait for it to end, and return its exit code.
+/// Launch `command`, wait for it to end, and return its exit code. Its stdout (a line or two) is
+/// read to the end, so the child never waits on a full pipe.
 pub fn exit_code(command: &mut Command) -> i32 {
     launch(command)
-        .wait()
+        .wait_with_output()
         .expect("wait for the child process")
+        .status
         .code()
         .expect("the child process exited with a code")
 }
