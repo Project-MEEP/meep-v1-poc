@@ -416,15 +416,19 @@ pub fn origin(address: SocketAddrV4) -> String {
     format!("http://{address}")
 }
 
-/// What a refusal looks like on the wire, without the `Date` line hyper adds.
+/// An answer as it came over the wire, but without the `Date` line that hyper adds to its head. What
+/// follows the head stays as it is, a line that looks like a date included.
 pub fn without_date(raw: &[u8]) -> String {
     let text = String::from_utf8(raw.to_vec()).expect("an answer in UTF-8");
-    text.split_inclusive("\r\n")
+    let (head, rest) = text.split_once("\r\n\r\n").expect("an answer's head");
+    let head: Vec<&str> = head
+        .split("\r\n")
         .filter(|line| !line.to_ascii_lowercase().starts_with("date:"))
-        .collect()
+        .collect();
+    format!("{}\r\n\r\n{rest}", head.join("\r\n"))
 }
 
-/// The whole answer; a connection that the server leaves open is a failure.
+/// The whole answer but its `Date` line; a connection that the server leaves open is a failure.
 pub async fn answer(meep: &Meep, ask: &Ask) -> String {
     without_date(&exchange_until_closed(meep.address, ask.raw()).await)
 }
@@ -441,7 +445,7 @@ pub async fn the_refusal(meep: &Meep, method: &str) -> String {
     refusal
 }
 
-/// `ask` gets the one refusal, byte for byte.
+/// `ask` gets the one refusal, byte for byte apart from the `Date` line.
 pub async fn assert_refused(meep: &Meep, ask: &Ask, what: &str) {
     let refusal = the_refusal(meep, &ask.method).await;
     assert!(

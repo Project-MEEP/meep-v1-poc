@@ -7,8 +7,9 @@
 //! within `TOKEN_LIFETIME`. The guard (`guard.rs`) checks the request and answers this address
 //! itself; this module holds the token and decides who gets it.
 //!
-//! Meep keeps only a hash of the token. The token itself goes into the launch file
-//! (`LaunchPass`, for slice 8), and no log, error text or crash text shows it or the address.
+//! `Exchange`, which checks the token, keeps only a hash of it. The token itself is in the
+//! `LaunchPass`, for as long as the caller holds that: slice 8 must use it up by writing the launch
+//! file. No log, error text or crash text shows the token or the address.
 //!
 //! The exchange and the end of the token's time both ask for the same lock, and the first to change
 //! the token's state wins. So a Meep that stops because nobody signed in cannot have given a session
@@ -49,8 +50,8 @@ impl TokenHash {
     }
 }
 
-/// Where a launch token is in its life. It leaves `Waiting` once and never comes back, and the hash
-/// goes with it.
+/// Where a launch token is in its life. It leaves `Waiting` once and never comes back. The hash is
+/// dropped then; its bytes in memory are not overwritten.
 enum Token {
     Waiting(TokenHash),
     /// It gave the session to a browser.
@@ -105,8 +106,9 @@ impl Exchange {
         Ok((exchange, pass))
     }
 
-    /// Whether `target` is the launch address: `/<random>/` as a whole, with nothing after it and
-    /// no query. The random part is compared in constant time.
+    /// Whether `target` is the launch address: its whole path is `/<random>/`, and it has no query.
+    /// The random part is compared in constant time. A `#` and what follows it is not seen here: the
+    /// `http` crate cuts it off when it reads the target. No browser sends one (RFC 9110 section 7.1).
     pub(crate) fn is_at(&self, target: &Uri) -> bool {
         let random = target
             .path()
@@ -174,8 +176,9 @@ fn token_in(form: &[u8]) -> Option<&[u8]> {
         .strip_prefix(b"=")
 }
 
-/// What the launch file carries to the browser. It holds the token itself, so it is written into
-/// that file and dropped. No `Clone`, and its `Debug` shows nothing of it (SEC-07).
+/// What the launch file carries to the browser. It holds the token itself, and nothing here ends it:
+/// not the exchange, not the 60 seconds. So its only user, slice 8, must take it by value, write it
+/// into the launch file and drop it there. No `Clone`, and its `Debug` shows nothing of it (SEC-07).
 pub struct LaunchPass {
     path: String,
     token: SecretText,
@@ -288,7 +291,9 @@ mod tests {
         Duration::from_secs(count)
     }
 
-    /// The example of FIPS 180-4 for "abc": what is kept is the token's SHA-256, not the token.
+    /// The hash is SHA-256, by the example of FIPS 180-4 for "abc", and a waiting exchange keeps that
+    /// hash of its token. It shows nothing about what is left in memory afterwards, nor about the
+    /// token in the `LaunchPass`.
     #[test]
     fn what_is_kept_is_a_hash() {
         let digits: String = TokenHash::of(b"abc")
@@ -300,6 +305,9 @@ mod tests {
             digits,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        let (exchange, pass) = Exchange::begin().unwrap();
+        let hash = TokenHash::of(pass.token.as_str().as_bytes());
+        assert!(matches!(&*exchange.locked(), Token::Waiting(kept) if kept.0 == hash.0));
     }
 
     #[test]

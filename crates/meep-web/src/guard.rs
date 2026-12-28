@@ -97,6 +97,11 @@ impl Launch {
     /// else. Only here is there no cookie, no random part of the session's and no form token to ask
     /// for, because the exchange is what gives them, and only here may a request come from the launch
     /// file. The token is looked at, and used up, only after everything else holds.
+    ///
+    /// So a request with the right address and head waits for its body, up to `FORM_READ_TIMEOUT`,
+    /// where a wrong address is refused at once. That confirms the address to someone who already
+    /// has all of it. It is the same wait when the token has ended: a look at the token before the
+    /// body would refuse sooner then, and so tell that the token was used or is too old.
     async fn exchanged(&self, request: &Parts, body: Body) -> Option<Admitted> {
         let headers = &request.headers;
         let head_ok = request.method == Method::POST

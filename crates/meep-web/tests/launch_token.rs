@@ -11,7 +11,7 @@
 
 mod support;
 
-use meep_web::guard::{Guard, MAX_FORM_BYTES};
+use meep_web::guard::Guard;
 use meep_web::launch::Exchange;
 use meep_web::launch::testing::{Carried, carried};
 use meep_web::random::SECRET_BYTES;
@@ -193,7 +193,9 @@ async fn a_reused_token_is_refused() {
 }
 
 /// Everything that is not exactly the form with the token is refused, and uses nothing up: the right
-/// form is good afterwards.
+/// form is good afterwards. A form over the size limit is not a case here: it has more in it than the
+/// token, so this address refuses it for that already. `session.rs` tests the limits of the reader
+/// that both share.
 #[tokio::test]
 async fn a_wrong_token_is_refused() {
     let meep = server().await;
@@ -220,10 +222,6 @@ async fn a_wrong_token_is_refused() {
         (
             format!("token={}", meep.browser.form_token),
             "the form token",
-        ),
-        (
-            format!("{right}&{}", "a".repeat(MAX_FORM_BYTES - right.len())),
-            "a form that is too large",
         ),
     ] {
         assert_refused(&meep, &with_body(meep.sign_in(), body), what).await;
@@ -320,7 +318,8 @@ async fn a_get_is_refused() {
 }
 
 /// FR-052: a token in an address would stay in the browser's history. An address with a query is
-/// not the launch address, whatever else is right.
+/// not the launch address, whatever else is right. What stands behind a `#` is cut off by the HTTP
+/// library before Meep sees it: a token there counts for nothing, and it does not spoil a right form.
 #[tokio::test]
 async fn a_token_in_the_address_is_refused() {
     let meep = server().await;
@@ -342,10 +341,18 @@ async fn a_token_in_the_address_is_refused() {
             with_target(meep.sign_in(), format!("{path}{token}")),
             "in the path",
         ),
+        (
+            with_target(
+                with_body(meep.sign_in(), String::new()),
+                format!("{path}#token={token}"),
+            ),
+            "behind a #",
+        ),
     ] {
         assert_refused(&meep, &ask, what).await;
     }
-    assert_signed_in(&meep, &meep.sign_in(), "in the form only").await;
+    let cut_off = with_target(meep.sign_in(), format!("{path}#x"));
+    assert_signed_in(&meep, &cut_off, "in the form, with a # in the address").await;
 }
 
 /// The launch file's request, with the right token, is good at the launch address alone: not at one
@@ -447,7 +454,7 @@ async fn every_other_check_holds_at_the_launch_address() {
 }
 
 /// A script's form names a character set and a form element's does not; both are the same form. No
-/// other media type is.
+/// other media type is, and one that is refused uses nothing up: the same launch still signs in.
 #[tokio::test]
 async fn only_a_plain_form_is_taken() {
     let meep = server().await;
@@ -469,6 +476,7 @@ async fn only_a_plain_form_is_taken() {
     }
     let twice = "Content-Type: application/x-www-form-urlencoded";
     assert_refused(&meep, &with_line(meep.sign_in(), twice), "named twice").await;
+    assert_signed_in(&meep, &meep.sign_in(), "a plain form afterwards").await;
     for content_type in [
         "application/x-www-form-urlencoded;charset=UTF-8",
         "Application/X-WWW-Form-Urlencoded ; charset=utf-8",
@@ -513,15 +521,16 @@ fn assert_gives_nothing(reply: &Reply) {
 const SECRETS_FILE: &str = "MEEP_TEST_SECRETS_FILE";
 
 /// SEC-08 and FR-052: the token, both random parts, the request target and the `Referer` are in no
-/// log, error text or crash text. The test starts itself once more as a program of its own, which
-/// signs in, is refused, opens a page and then crashes, printing the types that hold the secrets.
-/// Nothing that it wrote to its two outputs, all that a program without a log file can write to,
-/// holds one. (The typed log, LOG-01, is not built yet.)
+/// log, error text or panic text. The test starts itself once more as a program of its own, which
+/// signs in, is refused and opens a page. Then one of its threads panics, printing the types that
+/// hold the secrets. Nothing in the program's two outputs holds one. The program itself does not
+/// crash: a release build ends at a panic, and what the operating system keeps of a crashed program
+/// is not looked at. (The typed log, LOG-01, is not built yet.)
 #[tokio::test]
 async fn nothing_secret_is_in_a_log_or_an_error() {
     const NAME: &str = "nothing_secret_is_in_a_log_or_an_error";
     if let Some(file) = std::env::var_os(SECRETS_FILE) {
-        return sign_in_and_crash(file.as_ref()).await;
+        return sign_in_and_panic(file.as_ref()).await;
     }
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("secrets");
@@ -534,7 +543,7 @@ async fn nothing_secret_is_in_a_log_or_an_error() {
     let secrets = std::fs::read_to_string(&file).expect("the child wrote its secrets");
     let written = [ran.stdout, ran.stderr].concat();
     let written = String::from_utf8_lossy(&written);
-    assert!(written.contains("synthetic crash: Exchange(..)"));
+    assert!(written.contains("synthetic panic: Exchange(..)"));
     let secrets: Vec<&str> = secrets.lines().collect();
     assert_eq!(secrets.len(), 10);
     for secret in secrets {
@@ -556,9 +565,9 @@ fn secrets_of(file: &Carried, browser: &SignedIn) -> Vec<String> {
     .to_vec()
 }
 
-async fn sign_in_and_crash(file: &std::path::Path) {
+async fn sign_in_and_panic(file: &std::path::Path) {
     let meep = server().await;
-    // The crash prints these, so their secrets must stay out of it as well.
+    // The panic prints these, so their secrets must stay out of it as well.
     let (exchange, pass) = Exchange::begin().unwrap();
     let session = Session::generate().unwrap();
     let served = secrets_of(&meep.file, &meep.browser);
@@ -577,10 +586,10 @@ async fn sign_in_and_crash(file: &std::path::Path) {
         let refused = with_line(with_cookies(meep.ask("GET"), vec![]), referer);
         assert_refused(&meep, &refused, "no cookie").await;
     }
-    let crash = std::thread::spawn(move || {
+    let panicking = std::thread::spawn(move || {
         let shown = format!("{exchange:?} {pass:?}");
         let guard = Guard::new(meep.address, session, Arc::new(exchange));
-        panic!("synthetic crash: {shown} {guard:?}");
+        panic!("synthetic panic: {shown} {guard:?}");
     });
-    assert!(crash.join().is_err(), "the crash came");
+    assert!(panicking.join().is_err(), "the panic came");
 }
