@@ -229,7 +229,15 @@ impl Drop for Serving {
 /// on the server (not when the reply is read), so it also counts the connect, the delivery of the
 /// second request and the scheduler. A slot ended early (a system that took the whole answer into
 /// its buffers) could hide only behind delays that add up to the limit.
+///
+/// Not on Windows: there the system took all 256 MiB at once (seen in CI on 2026-12-27, the slot was free after
+/// 70 ms), so an unread answer of this kind holds no slot. That the limit ends a connection there too is shown by
+/// `connections_beyond_the_cap_wait`, whose holders are never answered.
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes the whole unread answer into its buffers"
+)]
 async fn a_connection_that_never_reads_its_answer_is_cut_off() {
     const LIMIT: Duration = Duration::from_secs(1);
     let limits = Limits {
@@ -242,9 +250,8 @@ async fn a_connection_that_never_reads_its_answer_is_cut_off() {
     let seen = Arc::clone(&reached);
     let arrival = Arc::clone(&arrived);
     // 256 MiB of zeros (pages the system gives lazily): far more than the socket buffers of both
-    // sides hold, so the write cannot finish unread. If a system did take it whole (Winsock may,
-    // a hypothesis), the connection would end at once and the elapsed-time check below fails
-    // loudly instead of the test passing for nothing.
+    // sides hold, so the write cannot finish unread. If a system does take it whole, the connection
+    // ends at once and the elapsed-time check below fails loudly instead of the test passing for nothing.
     let router = Router::new()
         .route(
             "/",
