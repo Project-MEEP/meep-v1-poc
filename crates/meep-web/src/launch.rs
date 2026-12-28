@@ -135,9 +135,9 @@ impl Exchange {
         valid
     }
 
-    /// For whoever stops a Meep that nobody signed in to (SEC-08): how the token's time ended. Once
-    /// this says `NoExchange`, no exchange succeeds any more. Before the time is up it changes
-    /// nothing and says how long to wait before asking again.
+    /// For whoever stops a Meep that nobody signed in to (SEC-08): how the token ended. Once this says
+    /// `NoExchange`, no exchange succeeds any more; it says so from 60 seconds on, and after a `retire`
+    /// at once. While the token waits it changes nothing and says how long to wait before asking again.
     pub fn end_if_due(&self) -> TokenEnd {
         let mut token = self.locked();
         let left = self.expire(&mut token);
