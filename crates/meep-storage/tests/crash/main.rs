@@ -75,3 +75,48 @@ fn a_second_process_holds_the_store_until_released() {
     assert_eq!(held.release(), child_exit::OK);
     assert!(Store::open(dir.path(), &key(0x11)).is_ok());
 }
+
+/// #223: a lock let go just after a launch is free. Several threads each take a file lock, launch a
+/// child, let go of the lock and take it again (under `alone`, as a store start does). A child launched
+/// by another thread can hold a copy of the open file, on Linux for about 1 ms after `spawn` returns,
+/// and with it the lock; `launch` must not return before the child has its own program. Counts the
+/// locks still held after the launches; expected 0. With the unmended `launch`, 60 of 60 runs failed on
+/// Linux, with about 90 to 126 of 400 still held (Unix only: Windows files are not inherited).
+#[cfg(unix)]
+#[test]
+fn a_lock_released_just_after_a_launch_is_free() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const THREADS: usize = 8;
+    const PER_THREAD: usize = 50;
+    let dir = tempfile::tempdir().unwrap();
+    let held = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let (dir, held) = (dir.path(), &held);
+            scope.spawn(move || {
+                let path = dir.join(format!("lock-{t}"));
+                for _ in 0..PER_THREAD {
+                    let file = std::fs::File::create(&path).unwrap();
+                    file.lock().unwrap();
+                    let mut child = support::launch(
+                        std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
+                            .arg("open")
+                            .arg(dir)
+                            .arg("0")
+                            .env(meep_core::failpoint::FAILPOINTS_ENV, ""),
+                    );
+                    drop(file); // let go of the lock
+                    let taken = support::alone(|| {
+                        let again = std::fs::File::open(&path).unwrap();
+                        again.try_lock().is_ok()
+                    });
+                    if !taken {
+                        held.fetch_add(1, Ordering::SeqCst);
+                    }
+                    child.wait().unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(held.load(Ordering::SeqCst), 0, "locks still held");
+}
