@@ -50,6 +50,8 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `recovery-key-id` | Shown at every recovery prompt (FR-056, PLAN-29) | "Recovery key ID: {key_id}" |
 | `record-delete-backups-note` | The delete confirmation (FR-010, CHK009) | "Backups you made before this deletion still contain this item until you delete those backups." |
 | `recovery-key-not-valid` | Typed text is not a recovery key: other characters, the wrong number of digits, or a number too large (FR-056, PLAN-29) | "That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again." |
+| `launch-check-failed` | The launch file: the start-up check fails, so no token was sent (SEC-08). Confirmed (owner, 2026-12-27) | "This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer." |
+| `launch-needs-javascript` | The launch file opens with JavaScript off (SEC-08). Confirmed (owner, 2026-12-27) | "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again." |
 | `restore-record-unreadable` | Start-up, after an interrupted restore whose record cannot be read; and a restore whose step failed and whose record could then not be read, so Meep cannot tell whether it had committed (#228) (WDP-7c V3 a, D1; owner decision D167 B2, its ID renamed from the plan's, confirmed in D170 C1; amended by D199, the desk's wording for #216) | "A restore was interrupted, and Meep cannot read its notes, so it has stopped there. Your data is still saved. You can restore your latest backup." |
 | `restore-inconsistent` | Start-up; a restore's files do not match what it recorded (WDP-7c Revision 5 section 3; D167 B3; amended by D199, the desk's wording for #216) | "A restore was interrupted and its files do not match what Meep recorded, so Meep has stopped there. Restore your latest backup." |
 | `restore-old-stranded` | Start-up; earlier data was found set aside and not in place (WDP-7c N2, I35; D167 B4, amended by D170 B11 to name the folder, build criterion R5; amended by D199, the desk's wording for #216) | "Meep found your earlier data set aside in the folder {folder} by an interrupted restore, and it is not back in place yet. Meep has not changed anything and will not start a new store over it." |
@@ -104,11 +106,11 @@ The rows from `restore-leftovers` to `recovery-key-mismatch-group` are the texts
 
 history-from-newer-version = Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it.
 
-**The start-up check fails** (SEC-08; shown by the launch file, built with SHELL S2 slice 8). The text the owner chose on 2026-12-27 ("Full warning (Recommended)", then "Take the sentence out", which removed one sentence), fixed, not to be reworded. The message ID comes with the code:
+**The start-up check fails** (SEC-08; shown by the launch file; built with SHELL S2 slice 8, as `launch-check-failed`). The text the owner chose on 2026-12-27 ("Full warning (Recommended)", then "Take the sentence out", which removed one sentence), fixed, not to be reworded:
 
 "This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer."
 
-**The launch file opens with JavaScript off** (SEC-08; shown by the launch file, built with SHELL S2 slice 8). The text the owner chose on 2026-12-27 ("Yes, as written (Recommended)"), fixed. The message ID comes with the code:
+**The launch file opens with JavaScript off** (SEC-08; shown by the launch file; built with SHELL S2 slice 8, as `launch-needs-javascript`). The text the owner chose on 2026-12-27 ("Yes, as written (Recommended)"), fixed:
 
 "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
 
