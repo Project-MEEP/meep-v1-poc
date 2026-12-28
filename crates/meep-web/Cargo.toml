@@ -13,7 +13,10 @@ workspace = true
 meep-core = { path = "../meep-core", version = "0.0.0" }
 meep-storage = { path = "../meep-storage", version = "0.0.0" }
 axum = "0.8.9"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+# Named for the serve limits (#243). Only the features the resolved tree already has (no `server-auto`:
+# it would turn on HTTP/2); `deny.toml` bans the client side.
+hyper-util = { version = "0.1.21", default-features = false, features = ["http1", "server", "service", "tokio"] }
 tower-http = "0.7.1"
 rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
 cookie = "0.18.2"
