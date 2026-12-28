@@ -13,9 +13,11 @@
 //!   what is on disk (WDP-7c Revision 3).
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// The test-only marker the release check looks for (FOUND-07): present only with `probe`.
 #[cfg(feature = "probe")]
@@ -230,6 +232,412 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+/// Why `private_folder` refused a folder. Nothing is repaired: the folder is left as it was found.
+#[derive(Debug)]
+pub enum PrivateFolderError {
+    /// The name is a link (symbolic link or junction); a link is never followed.
+    IsALink,
+    /// The name is something other than a folder.
+    NotAFolder,
+    /// A group or other permission is set; the mode found is given, for example `0o755`.
+    TooWide(u32),
+    /// The folder's own user may not read, write or enter it; the mode found is given, for example `0o500`.
+    /// A new folder can come out like this: the process umask can take rights away from the 0700 asked for.
+    OwnerShutOut(u32),
+    /// The folder belongs to another user.
+    OtherOwner,
+    /// A folder above it, or a link on the way, could be changed by another user: it is owned by neither
+    /// this user nor root, or group or others may write to it without the sticky bit, or (for the folder it
+    /// lives in) at all; or a `..` in a link's target, or something that is not a folder, is on the way. Whoever
+    /// may write there can swap the folder after it was checked.
+    UnsafeAncestor,
+    /// More than 40 links on the way to the folder it lives in (a loop, or a route nobody means).
+    TooManyLinks,
+    /// The path has a `..`; it is refused before anything is looked at or created.
+    ParentDir,
+    /// This system's permissions are not judged (Windows and macOS today): the name is a real folder, but
+    /// nothing says only its owner can use it. This is not a good answer and must not be treated as one.
+    NotJudged,
+    /// The folder could not be created or read. This includes "permission denied" on the file created
+    /// to learn the user ID: another user's 0700 folder, but also this user's own folder that is not
+    /// writable (the mode shows it as `OwnerShutOut`; a read-only disk is seen only here), so it is not
+    /// reported as `OtherOwner`.
+    Io(io::Error),
+}
+
+/// The good answer of `private_folder`, and what it stands for: on Unix, the folder is a real folder (not a
+/// link), its mode gives its user every right and group and others nothing, it belongs to this user, and every
+/// folder above it, and every link on the way, is owned by this user or root and cannot be changed by others
+/// (the folder it lives in by no one else at all). It says nothing about access control lists, mounts or what
+/// the user's own programs do, and nothing about a later moment.
+#[must_use = "this says only what was judged; read the doc of `private_folder`"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeOwnerAncestorsJudged {
+    _sealed: (),
+}
+
+/// Make the folder `path` or accept the one already there, and say what was judged, or refuse. It never
+/// repairs: a wider mode, a link or another owner is reported and the folder is left as found.
+/// (F1, FR-052, FOUND-11, N8.)
+///
+/// **What is judged (Unix other than macOS).** `..` in the path is refused. The route to the folder it lives
+/// in is walked from the root one part at a time, and the system never follows a link for it: each folder a part
+/// stands in is judged, each link is read as a link, its own owner judged, and its target walked the same way
+/// (at most 40 links, then `TooManyLinks`; a `..` inside a link's target is refused, the smaller choice than
+/// going up a judged folder). Each folder must be owned by this user or root and must not be writable by group
+/// or others unless it has the sticky bit (the folder
+/// it lives in must not be writable by them at all, so a shared temporary folder is refused as parent: others
+/// could block the name). All of that is judged before a folder is created, so such a refusal leaves no new
+/// folder (a short-lived file is made and removed in the parent to learn this user's ID). A new folder is asked
+/// for with mode 0700, from which the umask can only take rights away; then it is read back with
+/// `symlink_metadata`: a link, a non-folder, any group or other permission, a right its own user lacks, or
+/// another owner is refused. The owner test needs no new crate: the user ID
+/// of the folder is compared with that of a file Meep has just created in it.
+///
+/// **Not judged: `NotJudged`.** Where permissions are not judged (Windows, and macOS, where an inherited
+/// access control list can grant access although the mode reads 0700) it returns `NotJudged` after the link,
+/// folder and Unix checks, and fails closed until a platform judgement of its own exists. A caller must not
+/// treat `NotJudged` as good: it needs that platform check before it relies on the folder. Nothing calls this
+/// function yet.
+///
+/// **What remains between check and use.** The user's own programs and root can do anything. Any folder
+/// judged here may be replaced by its owner or root between this call and the use; the checks narrow who can
+/// do that, they do not freeze the path. A refusal for a race after creation leaves the folder just made.
+pub fn private_folder(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(PrivateFolderError::ParentDir);
+    }
+    // A trailing slash is dropped: the system would follow a link through it.
+    let clean: PathBuf = path.components().collect();
+    let path = std::path::absolute(&clean).map_err(PrivateFolderError::Io)?;
+    judge_permissions(&path)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn judge_permissions(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+    judge_unix(path)
+}
+
+/// An inherited access control list can grant access although the mode reads 0700, and mode bits do not
+/// show it: judged by nothing yet.
+#[cfg(target_os = "macos")]
+fn judge_permissions(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+    let _mode_owner_and_ancestors = judge_unix(path)?;
+    Err(PrivateFolderError::NotJudged)
+}
+
+#[cfg(not(unix))]
+fn judge_permissions(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => create_private_folder(path)?,
+        Err(e) => return Err(PrivateFolderError::Io(e)),
+    }
+    check_folder_kind(path)?;
+    Err(PrivateFolderError::NotJudged)
+}
+
+#[cfg(unix)]
+fn judge_unix(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // The parent is judged first, so a refusal leaves no new folder.
+            let user = probe_owner(parent(path))?;
+            check_ancestors(path, user)?;
+            create_private_folder(path)?;
+            return check_private_folder(path, || Ok(user));
+        }
+        Err(e) => return Err(PrivateFolderError::Io(e)),
+    }
+    check_private_folder(path, || probe_owner(path))
+}
+
+fn create_private_folder(path: &Path) -> Result<(), PrivateFolderError> {
+    #[allow(unused_mut)]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        // Created by someone else a moment ago: it is checked like any existing folder.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(PrivateFolderError::Io(e)),
+    }
+}
+
+/// The name is a real folder, not a link and not something else; its metadata, read without following.
+fn check_folder_kind(path: &Path) -> Result<fs::Metadata, PrivateFolderError> {
+    let meta = fs::symlink_metadata(path).map_err(PrivateFolderError::Io)?;
+    if meta.file_type().is_symlink() {
+        return Err(PrivateFolderError::IsALink);
+    }
+    if !meta.is_dir() {
+        return Err(PrivateFolderError::NotAFolder);
+    }
+    Ok(meta)
+}
+
+/// The Unix judgement. `user` gives this user's ID, asked for only once the mode is private: the same path
+/// `private_folder` takes, with the ID passed in so a test can give a foreign one.
+#[cfg(unix)]
+fn check_private_folder(
+    path: &Path,
+    user: impl FnOnce() -> Result<u32, PrivateFolderError>,
+) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = check_folder_kind(path)?;
+    let mode = meta.permissions().mode();
+    if mode & 0o077 != 0 {
+        return Err(PrivateFolderError::TooWide(mode & 0o777));
+    }
+    if mode & 0o700 != 0o700 {
+        return Err(PrivateFolderError::OwnerShutOut(mode & 0o777));
+    }
+    let user = user()?;
+    if meta.uid() != user {
+        return Err(PrivateFolderError::OtherOwner);
+    }
+    check_ancestors(path, user)?;
+    Ok(ModeOwnerAncestorsJudged { _sealed: () })
+}
+
+/// Every folder above `path` up to the root.
+#[cfg(unix)]
+fn check_ancestors(path: &Path, user: u32) -> Result<(), PrivateFolderError> {
+    match path.parent() {
+        Some(parent) => judge_route(parent, user),
+        None => Ok(()),
+    }
+}
+
+/// One step of a route still to go. A link's target is split into these and put in front of the rest.
+#[cfg(unix)]
+enum Part {
+    /// Start again at the root (an absolute link target).
+    Root,
+    /// A `..`: only a link's target can have one, and it is refused (going up one judged folder would need
+    /// the folders already walked; refusing is the smaller choice).
+    Parent,
+    Name(OsString),
+}
+
+/// The most links followed on one route; one more is `TooManyLinks`.
+#[cfg(unix)]
+const MAX_LINKS: u32 = 40;
+
+/// The parts of `path`, last first, so that `Vec::pop` gives the first.
+#[cfg(unix)]
+fn parts_of(path: &Path) -> Vec<Part> {
+    let mut parts: Vec<Part> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::RootDir => Some(Part::Root),
+            Component::ParentDir => Some(Part::Parent),
+            Component::Normal(name) => Some(Part::Name(name.to_os_string())),
+            Component::CurDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    parts.reverse();
+    parts
+}
+
+/// Walk to `dir` one part at a time from the root, never letting the system follow a link. For each part,
+/// the folder it stands in is judged, then the part is read with `symlink_metadata`: a folder is entered; a
+/// link must belong to this user or root (anyone else could repoint it) and its target's parts go in front of
+/// the rest (an absolute target starts again at the root); anything else is refused. At the end the folder
+/// reached, the one the new name lives in, is judged strictly.
+#[cfg(unix)]
+fn judge_route(dir: &Path, user: u32) -> Result<(), PrivateFolderError> {
+    use std::os::unix::fs::MetadataExt;
+    let mut todo = parts_of(dir);
+    let mut current = PathBuf::from("/");
+    let mut links = 0u32;
+    while let Some(part) = todo.pop() {
+        match part {
+            Part::Root => current = PathBuf::from("/"),
+            Part::Parent => return Err(PrivateFolderError::UnsafeAncestor),
+            Part::Name(name) => {
+                judge_folder_at(&current, user, false)?;
+                let next = current.join(name);
+                let meta = fs::symlink_metadata(&next).map_err(PrivateFolderError::Io)?;
+                if meta.file_type().is_symlink() {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return Err(PrivateFolderError::TooManyLinks);
+                    }
+                    if !trusted_owner(meta.uid(), user) {
+                        return Err(PrivateFolderError::UnsafeAncestor);
+                    }
+                    let target = fs::read_link(&next).map_err(PrivateFolderError::Io)?;
+                    todo.extend(parts_of(&target));
+                } else if meta.is_dir() {
+                    current = next;
+                } else {
+                    return Err(PrivateFolderError::UnsafeAncestor);
+                }
+            }
+        }
+    }
+    judge_folder_at(&current, user, true)
+}
+
+/// `judge_folder` for the folder at `path`, read without following.
+#[cfg(unix)]
+fn judge_folder_at(path: &Path, user: u32, is_the_parent: bool) -> Result<(), PrivateFolderError> {
+    let meta = fs::symlink_metadata(path).map_err(PrivateFolderError::Io)?;
+    judge_folder(&meta, user, is_the_parent)
+}
+
+/// Owned by this user or root.
+#[cfg(unix)]
+fn trusted_owner(owner: u32, user: u32) -> bool {
+    owner == user || owner == 0
+}
+
+/// One folder on the way: a folder, owned by this user or root, and not writable by group or others, unless it
+/// has the sticky bit and is not the folder the new name lives in.
+#[cfg(unix)]
+fn judge_folder(
+    meta: &fs::Metadata,
+    user: u32,
+    is_the_parent: bool,
+) -> Result<(), PrivateFolderError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = meta.permissions().mode();
+    let others_may_write = mode & 0o022 != 0;
+    let sticky = mode & 0o1000 != 0;
+    let swappable = others_may_write && (is_the_parent || !sticky);
+    if meta.is_dir() && trusted_owner(meta.uid(), user) && !swappable {
+        Ok(())
+    } else {
+        Err(PrivateFolderError::UnsafeAncestor)
+    }
+}
+
+/// The user ID of a file created in `folder` by this process, removed again before returning.
+#[cfg(unix)]
+fn probe_owner(folder: &Path) -> Result<u32, PrivateFolderError> {
+    probe_owner_with(folder, next_probe_name)
+}
+
+/// A name no other call in this process uses: the process ID and a counter.
+#[cfg(unix)]
+fn next_probe_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".meep-owner-probe-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// `probe_owner` with the names given: a name already taken (a leftover, or another process) is skipped
+/// once, and the file found there is never touched.
+#[cfg(unix)]
+fn probe_owner_with(
+    folder: &Path,
+    mut next_name: impl FnMut() -> String,
+) -> Result<u32, PrivateFolderError> {
+    use std::os::unix::fs::MetadataExt;
+    let mut retries = 0;
+    let (probe, file) = loop {
+        let probe = folder.join(next_name());
+        match create_owner_only(&probe) {
+            Ok(file) => break (probe, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && retries < 1 => retries += 1,
+            Err(e) => return Err(PrivateFolderError::Io(e)),
+        }
+    };
+    let uid = file.metadata().map(|m| m.uid());
+    drop(file);
+    remove_if_present(&probe).map_err(PrivateFolderError::Io)?;
+    uid.map_err(PrivateFolderError::Io)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{
+        PrivateFolderError, check_ancestors, check_private_folder, probe_owner, probe_owner_with,
+    };
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    // ERR-01: test code may unwrap; a helper is not itself a test, so clippy needs the allow.
+    #[allow(clippy::unwrap_used)]
+    fn private_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    /// F1, N8: the owner test on a real folder, through the function `private_folder` uses, with a
+    /// foreign user ID passed in (the real second user is a manual case, quickstart 38).
+    #[test]
+    fn another_owner_is_refused() {
+        let dir = private_dir();
+        // Not the temporary folder itself: its parent is a shared one, refused as the folder's parent.
+        let folder = dir.path().join("f");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let me = probe_owner(&folder).unwrap();
+        assert!(check_private_folder(&folder, || Ok(me)).is_ok());
+        let err = check_private_folder(&folder, || Ok(me.wrapping_add(1))).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::OtherOwner), "{err:?}");
+    }
+
+    /// A folder above, owned by someone else, is refused (skipped as root, which is trusted as an owner).
+    #[test]
+    fn an_ancestor_of_another_owner_is_refused() {
+        let dir = private_dir();
+        let me = probe_owner(dir.path()).unwrap();
+        if me == 0 {
+            return;
+        }
+        let folder = dir.path().join("f");
+        let err = check_ancestors(&folder, me.wrapping_add(1)).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::UnsafeAncestor), "{err:?}");
+        assert!(check_ancestors(&folder, me).is_ok());
+    }
+
+    /// A loop of links ends in its own error, not a hang. (Through `private_folder` the system itself
+    /// reports the loop first, as an I/O error, so this goes to the route walk directly.)
+    #[test]
+    fn a_loop_of_links_ends_in_its_own_error() {
+        let dir = private_dir();
+        let me = probe_owner(dir.path()).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("b"), dir.path().join("a")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("b")).unwrap();
+        let folder = dir.path().join("a").join("private");
+        let err = check_ancestors(&folder, me).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::TooManyLinks), "{err:?}");
+    }
+
+    /// A leftover probe name is skipped once, left alone, and does not stop the check.
+    #[test]
+    fn a_leftover_probe_file_does_not_refuse() {
+        let dir = private_dir();
+        fs::write(dir.path().join("taken"), b"synthetic").unwrap();
+        let mut names = ["taken", "free"].into_iter().map(String::from);
+        probe_owner_with(dir.path(), || names.next().unwrap()).unwrap();
+        assert!(dir.path().join("taken").exists());
+        assert!(!dir.path().join("free").exists());
+    }
+
+    /// Two names taken in a row is an error, not a loop.
+    #[test]
+    fn two_taken_probe_names_are_an_error() {
+        let dir = private_dir();
+        fs::write(dir.path().join("taken"), b"synthetic").unwrap();
+        let err = probe_owner_with(dir.path(), || "taken".to_string()).unwrap_err();
+        assert!(matches!(err, PrivateFolderError::Io(_)), "{err:?}");
     }
 }
 
