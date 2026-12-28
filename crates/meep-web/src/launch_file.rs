@@ -5,10 +5,11 @@
 //!
 //! What this file does not do: say what the file contains (`launch_page.rs`), make the token (slice 7),
 //! start the browser (slice 2), or decide where the folder is. The folder is a parameter; it is
-//! never built from the store folder (F1). Nothing calls this yet.
+//! never built from the store folder (F1). `start.rs` calls this; the program does not yet.
 //!
 //! The file has no expiry of its own. The token's 60 seconds end in memory (slice 7); the file stays
-//! until the caller removes it, as the last step under the lock (SEC-08). Nothing here reads a clock.
+//! until the caller removes it, as the last step under the lock (SEC-08). Nothing here reads a clock;
+//! `has_waiting_launch` compares the file's date with the time its caller gives.
 //!
 //! Order of a start (F9): the caller holds the store lock and lends it (`&StoreLock`), so no second
 //! lock is taken here and the lock cannot be dropped while the file handle is still used: the borrow
@@ -36,6 +37,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// How old a launch file may be, by its date, to be the sign of a Meep that still waits for its
+/// sign-in: the token's 60 seconds, and 10 for that Meep to close (SEC-08).
+pub const SIGN_AGE_LIMIT: Duration = Duration::from_secs(70);
 
 const NAME_PREFIX: &str = "meep-launch-";
 const NAME_SUFFIX: &str = ".html";
@@ -68,6 +74,28 @@ pub fn is_launch_file_name(name: &str) -> bool {
         && digits
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `folder` holds the sign of a Meep that still waits for its sign-in (SEC-08, "How a second
+/// start waits"): a regular file with a launch file's name whose date is 0 to 70 seconds before `now`.
+/// A link, a folder, another name, an older date, a date in the future and a folder that cannot be
+/// listed are no sign. The file is not opened. It is a sign only: the store's lock decides.
+pub fn has_waiting_launch(folder: &Path, now: SystemTime) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_str().is_some_and(is_launch_file_name)
+            && is_young_file(&entry.path(), now)
+    })
+}
+
+fn is_young_file(path: &Path, now: SystemTime) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let age = metadata.modified().map(|date| now.duration_since(date));
+    metadata.file_type().is_file() && matches!(age, Ok(Ok(age)) if age <= SIGN_AGE_LIMIT)
 }
 
 /// Where the clean-up of old launch files went wrong.
@@ -361,6 +389,15 @@ impl<'l> LaunchFile<'l> {
         remove_durably(&self.folder, &self.path)
     }
 
+    /// The same file without the loan of the lock, for a caller that has to close the store, and so to
+    /// move the lock, before it removes the file (SEC-08). Its `remove` asks for the lock instead.
+    pub fn keep(self) -> KeptLaunchFile {
+        KeptLaunchFile {
+            path: self.path,
+            folder: self.folder,
+        }
+    }
+
     /// After a failed write: tell "the file is still there" from "only the folder's flush failed".
     fn clean_up(self) -> Cleanup<'l> {
         match remove_if_present(&self.path) {
@@ -373,6 +410,31 @@ impl<'l> LaunchFile<'l> {
                 error,
             },
         }
+    }
+}
+
+/// A launch file whose handle lives on while the store closes (`LaunchFile::keep`). It is removed only
+/// by `remove`, and only under the store's lock.
+pub struct KeptLaunchFile {
+    path: PathBuf,
+    folder: PathBuf,
+}
+
+impl KeptLaunchFile {
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// As `LaunchFile::remove`. `_lock` is the lock the file was written under.
+    pub fn remove(&self, _lock: &StoreLock) -> io::Result<()> {
+        remove_durably(&self.folder, &self.path)
+    }
+}
+
+impl fmt::Debug for KeptLaunchFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeptLaunchFile(..)")
     }
 }
 
@@ -637,6 +699,12 @@ mod tests {
             _lock: PhantomData,
         };
         let shown = format!("{file:?}");
+        let kept = LaunchFile {
+            path: file.path.clone(),
+            folder: file.folder.clone(),
+            _lock: PhantomData,
+        };
+        let shown = format!("{shown} {:?}", kept.keep());
         let error = LaunchFileError::Write {
             source: inside(),
             cleanup: Cleanup::Remains {
