@@ -323,22 +323,41 @@ pub fn recovery_prompt(dir: &Path, lead: Vec<OwnerMessage>) -> Result<Vec<OwnerM
     Ok(messages)
 }
 
-/// Take the store in `dir`: create it on first run, open it on every later run.
+/// Take the store in `dir`: create it on first run, open it on every later run. It tries the lock
+/// once; a start that waits for another Meep to stop (SEC-08) takes the lock itself, with `try_lock`,
+/// and goes on with `start_holding`.
 pub fn start(
     dir: &Path,
     key_store: &dyn KeyStore,
     recovery: Recovery<'_>,
     clock: &dyn Clock,
 ) -> Result<Started, Refusal> {
+    let lock = match try_lock(dir)? {
+        LockOutcome::Acquired(lock) => lock,
+        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
+    };
+    start_holding(dir, lock, key_store, recovery, clock)
+}
+
+/// The first step of a start: make the store folder if there is none, and try its lock once, without
+/// waiting. It may be called again after `Held`.
+pub fn try_lock(dir: &Path) -> Result<LockOutcome, Refusal> {
     // FOUND-07 item 3, D13a: a build with a test-only feature changes nothing outside tests, not
     // even the files of an unfinished first run, so the guard comes before anything else.
     crate::test_features::check(&crate::test_features::BuildProfile::current())
         .map_err(Refusal::Failed)?;
     make_dir(dir).map_err(Refusal::Failed)?;
-    let lock = match lock::acquire(dir) {
-        LockOutcome::Acquired(lock) => lock,
-        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
-    };
+    Ok(lock::acquire(dir))
+}
+
+/// The rest of a start, under `lock`, which `try_lock` took for this `dir`.
+pub fn start_holding(
+    dir: &Path,
+    lock: StoreLock,
+    key_store: &dyn KeyStore,
+    recovery: Recovery<'_>,
+    clock: &dyn Clock,
+) -> Result<Started, Refusal> {
     // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
     // and the store files are looked at; a refusal there has changed nothing.
     // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as
