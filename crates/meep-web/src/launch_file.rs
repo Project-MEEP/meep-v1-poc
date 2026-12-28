@@ -7,9 +7,10 @@
 //! never built from the store folder (F1). Nothing calls this yet.
 //!
 //! Order of a start (F9): the caller holds the store lock and lends it (`&StoreLock`), so no second
-//! lock is taken here and the lock cannot be dropped while the file lives: the borrow ends only
-//! after the file is gone from the caller's hands. Then the folder is judged, old launch files are
-//! deleted, and the new one is written with `create_new`. A start that does not get the lock has
+//! lock is taken here and the lock cannot be dropped while the file handle is still used: the borrow
+//! ends when the handle is last used. The file itself can stay on disk after that, until the next
+//! start deletes it. The start then judges the folder, deletes old launch files,
+//!  and the new one is written with `create_new`. A start that does not get the lock has
 //! nothing to lend and so never reaches this code: the first start's file stays.
 //!
 //! A start with another `XDG_DATA_HOME` holds another store lock, and could delete the first
@@ -83,7 +84,6 @@ pub enum OldFileStage {
 
 /// One failure while cleaning up. An old file holds a dead token, so the start goes on; the caller
 /// decides what each failure means. It carries no name or path.
-#[derive(Debug)]
 pub struct OldFileProblem {
     pub stage: OldFileStage,
     pub source: io::Error,
@@ -124,6 +124,18 @@ pub enum LaunchFileError<'l> {
         cleanup: Cleanup<'l>,
         old_files: Vec<OldFileProblem>,
     },
+}
+
+impl fmt::Debug for OldFileProblem {
+    /// The stage and the kind of error only: an operating-system error can carry a file name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "OldFileProblem({:?}, {:?})",
+            self.stage,
+            self.source.kind()
+        )
+    }
 }
 
 /// What `LaunchFile::expire` found.
@@ -249,22 +261,29 @@ fn fill(mut file: fs::File, content: &[u8], folder: &Path) -> io::Result<()> {
 
 /// Delete the launch files an earlier start left. Only a regular file whose whole name has the launch
 /// file's shape is touched: a link, a folder and any other name (a name that is not text included) are
-/// left alone. Every failure is collected, none is skipped silently; an entry that vanished meanwhile
-/// (`NotFound`) is not one.
+/// left alone. Every failure is collected, none is skipped silently; only an entry that vanished
+/// meanwhile (`NotFound` on its inspection or removal) is not one, and a folder that cannot be listed is.
 pub(crate) fn remove_old(disk: &dyn Disk, folder: &Path) -> Vec<OldFileProblem> {
     let mut problems = Vec::new();
     let names = match disk.names(folder) {
         Ok(names) => names,
-        Err(e) => {
-            note(&mut problems, OldFileStage::ReadFolder, e);
+        Err(source) => {
+            // The folder was judged a moment ago: a missing one is a problem, not a vanished entry.
+            problems.push(OldFileProblem {
+                stage: OldFileStage::ReadFolder,
+                source,
+            });
             return problems;
         }
     };
     for entry in names {
         let name = match entry {
             Ok(name) => name,
-            Err(e) => {
-                note(&mut problems, OldFileStage::ReadFolder, e);
+            Err(source) => {
+                problems.push(OldFileProblem {
+                    stage: OldFileStage::ReadFolder,
+                    source,
+                });
                 continue;
             }
         };
@@ -287,6 +306,7 @@ pub(crate) fn remove_old(disk: &dyn Disk, folder: &Path) -> Vec<OldFileProblem> 
     problems
 }
 
+/// Only an entry that vanished meanwhile (`NotFound`) is passed over.
 fn note(problems: &mut Vec<OldFileProblem>, stage: OldFileStage, source: io::Error) {
     if source.kind() != io::ErrorKind::NotFound {
         problems.push(OldFileProblem { stage, source });
@@ -384,8 +404,10 @@ mod tests {
     use std::cell::RefCell;
 
     /// Gives one byte value, over and over, so a test knows the name that will be made.
+    #[cfg(all(unix, not(target_os = "macos")))]
     struct Constant(u8);
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     impl Source for Constant {
         fn fill(&mut self, dst: &mut [u8]) -> Result<(), RandomError> {
             dst.fill(self.0);
@@ -559,6 +581,7 @@ mod tests {
     fn debug_shows_neither_a_path_nor_a_name() {
         let name = launch_name(7);
         let hex = &name[NAME_PREFIX.len()..name.len() - NAME_SUFFIX.len()];
+        let inside = || io::Error::other(format!("/some/folder/{name}"));
         let file = LaunchFile {
             path: PathBuf::from("/some/folder").join(&name),
             folder: PathBuf::from("/some/folder"),
@@ -567,28 +590,31 @@ mod tests {
         };
         let shown = format!("{file:?}");
         let error = LaunchFileError::Write {
-            source: io::Error::other("x"),
+            source: inside(),
             cleanup: Cleanup::Remains {
                 file: Box::new(file),
-                error: io::Error::other("y"),
+                error: inside(),
             },
             old_files: vec![OldFileProblem {
                 stage: OldFileStage::Remove,
-                source: io::Error::other("z"),
+                source: inside(),
             }],
         };
+        let problem = OldFileProblem {
+            stage: OldFileStage::Inspect,
+            source: inside(),
+        };
         let all = format!(
-            "{shown} {error:?} {:?}",
-            OldFileProblem {
-                stage: OldFileStage::Inspect,
-                source: io::Error::other("z"),
-            }
+            "{shown} {error:?} {problem:?} {:?}",
+            Cleanup::RemovedNotFlushed(inside())
         );
         for secret in [hex, "some", "folder", NAME_PREFIX] {
             assert!(!all.contains(secret), "{secret} shows in: {all}");
         }
     }
 
+    // Compiled out on Windows and macOS: there the folder is never judged good, so no file is
+    // written and a name cannot be taken (see `FolderNotJudged`).
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn an_existing_file_stops_the_launch() {

@@ -3,10 +3,10 @@
 //! clean-up's failures, one at a time, are tested in the module with a disk that fails on demand.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use meep_storage::lock::{self, LockOutcome, StoreLock};
-use meep_web::launch_file::{LaunchFileError, is_launch_file_name, write_launch_file};
+use meep_web::launch_file::{LaunchFileError, write_launch_file};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -57,7 +57,9 @@ fn launch_name(byte: u8) -> String {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod judged {
     use super::*;
-    use meep_web::launch_file::{Expiry, LAUNCH_LIFETIME};
+    use meep_web::launch_file::{
+        Cleanup, Expiry, LAUNCH_LIFETIME, OldFileStage, is_launch_file_name,
+    };
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::time::Duration;
 
@@ -231,6 +233,59 @@ mod judged {
         );
         assert_eq!(names_in(&p.folder), vec![launch_name(7)]);
     }
+
+    // The folder flush is made to fail with meep-durable's own test feature `probe` (a dev-only edge
+    // of meep-web, no new package): the next flush of that exact folder on this thread fails, once.
+
+    #[test]
+    fn a_failed_write_that_is_cleaned_up_says_removed() {
+        let p = place();
+        let lock = held(&p.store);
+        meep_durable::probe::fail_next_sync(&p.folder);
+        let err = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap_err();
+        let LaunchFileError::Write {
+            cleanup, old_files, ..
+        } = err
+        else {
+            panic!("expected Write");
+        };
+        assert!(matches!(cleanup, Cleanup::Removed), "{cleanup:?}");
+        assert!(old_files.is_empty());
+        assert!(names_in(&p.folder).is_empty(), "the failed file remains");
+    }
+
+    #[test]
+    fn a_failed_write_whose_cleanup_flush_also_fails_says_removed_not_flushed() {
+        let p = place();
+        let lock = held(&p.store);
+        meep_durable::probe::fail_next_sync(&p.folder);
+        meep_durable::probe::fail_next_sync(&p.folder);
+        let err = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap_err();
+        let LaunchFileError::Write { cleanup, .. } = err else {
+            panic!("expected Write");
+        };
+        assert!(
+            matches!(cleanup, Cleanup::RemovedNotFlushed(_)),
+            "{cleanup:?}"
+        );
+        assert!(
+            names_in(&p.folder).is_empty(),
+            "the file is gone either way"
+        );
+    }
+
+    #[test]
+    fn a_failed_flush_after_removing_an_old_file_comes_back_beside_the_new_one() {
+        let p = place();
+        let _judged = meep_durable::private_folder(&p.folder).unwrap();
+        fs::write(p.folder.join(launch_name(9)), b"old").unwrap();
+        let lock = held(&p.store);
+        meep_durable::probe::fail_next_sync(&p.folder);
+        let written = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        assert_eq!(written.old_files.len(), 1);
+        assert_eq!(written.old_files[0].stage, OldFileStage::Remove);
+        assert!(written.file.path().exists());
+    }
 }
 
 /// Where permissions are not judged, the answer is an error of its own, and nothing is written or deleted.
@@ -239,6 +294,12 @@ mod judged {
 fn a_folder_that_is_not_judged_is_an_error_and_nothing_is_written() {
     let p = place();
     fs::create_dir(&p.folder).unwrap();
+    // Private on Unix, so that macOS reaches the answer under test and not `TooWide`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&p.folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let old = p.folder.join(launch_name(8));
     fs::write(&old, b"old").unwrap();
     let lock = held(&p.store);

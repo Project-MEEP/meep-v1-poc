@@ -22,3 +22,5 @@ fluent-templates = { version = "=0.15.1", default-features = false, features = [
 
 [dev-dependencies]
 tempfile = "3"
+# The flush probe makes one folder flush fail in the launch-file tests; a dev-only edge, as meep-storage has (FOUND-07).
+meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe"] }
