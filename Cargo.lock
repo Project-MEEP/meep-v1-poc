@@ -1643,8 +1643,10 @@ dependencies = [
  "cookie",
  "fluent-templates",
  "meep-core",
+ "meep-durable",
  "meep-storage",
  "rand",
+ "tempfile",
  "tokio",
  "tower-http",
 ]

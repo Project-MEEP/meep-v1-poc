@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 meep-core = { path = "../meep-core", version = "0.0.0" }
+meep-durable = { path = "../meep-durable", version = "0.0.0" }
 meep-storage = { path = "../meep-storage", version = "0.0.0" }
 axum = "0.8.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"] }
@@ -18,3 +19,6 @@ tower-http = "0.7.1"
 rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
 cookie = "0.18.2"
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
+
+[dev-dependencies]
+tempfile = "3"
