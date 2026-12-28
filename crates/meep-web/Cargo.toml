@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 meep-core = { path = "../meep-core", version = "0.0.0" }
+meep-durable = { path = "../meep-durable", version = "0.0.0" }
 meep-storage = { path = "../meep-storage", version = "0.0.0" }
 axum = "0.8.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
@@ -25,3 +26,8 @@ fluent-templates = { version = "=0.15.1", default-features = false, features = [
 # Windows only: the exclusive-port option (SO_EXCLUSIVEADDRUSE) has a safe setter here (L4, D-4).
 [target.'cfg(windows)'.dependencies]
 socket2 = { version = "0.6.7", features = ["all"] }
+
+[dev-dependencies]
+tempfile = "3"
+# The flush probe makes one folder flush fail in the launch-file tests; a dev-only edge, as meep-storage has (FOUND-07).
+meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe"] }

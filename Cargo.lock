@@ -1644,9 +1644,11 @@ dependencies = [
  "fluent-templates",
  "hyper-util",
  "meep-core",
+ "meep-durable",
  "meep-storage",
  "rand",
  "socket2",
+ "tempfile",
  "tokio",
  "tower-http",
 ]

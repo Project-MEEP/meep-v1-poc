@@ -212,7 +212,8 @@ pub fn links_unsupported(e: &io::Error) -> bool {
 }
 
 /// Create a new file at `path` that only its owner can read: `create_new`, so an existing name is never
-/// opened, and mode 0600 on Unix from its first byte, whatever the umask allows. Windows has no mode bits;
+/// opened, and mode 0600 on Unix from its first byte, less whatever the umask takes away (the umask can only take rights
+/// away, so under umask 0777 the file has no rights at all). Windows has no mode bits;
 /// there the file takes the protection of its folder (FR-003). One owner for the store, its key slots and
 /// the backup writer (review F7).
 pub fn create_owner_only(path: &Path) -> io::Result<fs::File> {
@@ -246,6 +247,8 @@ pub enum PrivateFolderError {
     TooWide(u32),
     /// The folder's own user may not read, write or enter it; the mode found is given, for example `0o500`.
     /// A new folder can come out like this: the process umask can take rights away from the 0700 asked for.
+    /// Nothing repairs it: the folder stays as it is, empty, until its user puts it right, so every later call
+    /// is refused the same way until then. The words that tell the user how are the caller's, not this crate's.
     OwnerShutOut(u32),
     /// The folder belongs to another user.
     OtherOwner,
@@ -306,6 +309,8 @@ pub struct ModeOwnerAncestorsJudged {
 /// **What remains between check and use.** The user's own programs and root can do anything. Any folder
 /// judged here may be replaced by its owner or root between this call and the use; the checks narrow who can
 /// do that, they do not freeze the path. A refusal for a race after creation leaves the folder just made.
+/// So does a refusal as `OwnerShutOut` for a new folder, when the umask took rights from the 0700 asked for: the
+/// empty folder stays until its user puts it right, and each later call is refused the same way.
 pub fn private_folder(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
     if path.components().any(|c| c == Component::ParentDir) {
         return Err(PrivateFolderError::ParentDir);
