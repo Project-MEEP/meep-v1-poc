@@ -8,7 +8,7 @@ use crate::launch_file::LaunchFileError;
 use crate::message_page;
 use crate::opener::OpenerError;
 use crate::random::RandomError;
-use crate::refusal::report;
+use crate::refusal::{report, write_text};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::startup::Refusal;
@@ -186,6 +186,22 @@ pub fn tell(
     })
 }
 
+/// Tells the owner that this start waits for another Meep to close: on `err`, and as a page. It is no
+/// failure, so it gives no exit code. The browser may take a few seconds, in which nobody tries the lock.
+pub fn tell_waiting(launch_folder: &Path, err: &mut dyn Write) {
+    let message = waiting_message();
+    write_text(&message, err);
+    // The text is on `err` already, and there is no other place to show it.
+    let _ = message_page::show(launch_folder, &message);
+}
+
+fn waiting_message() -> OwnerMessage {
+    OwnerMessage {
+        id: MessageId::StartWaiting,
+        args: Vec::new(),
+    }
+}
+
 /// One look at the store's lock. A lock the look gets is released before this returns.
 fn is_held(store: &Path) -> bool {
     matches!(lock::acquire(store), LockOutcome::Held)
@@ -312,6 +328,17 @@ mod tests {
         drop(free);
         let cannot_tell = shows(&root.path().join("no-such-store"));
         assert!(matches!(cannot_tell, Some(LockOutcome::CannotTell(_))));
+    }
+
+    /// The folder cannot be made, so no browser opens here.
+    #[test]
+    fn a_wait_is_told_in_one_line() {
+        let root = tempfile::tempdir().unwrap();
+        let nowhere = root.path().join("no-such-folder").join("launch");
+        let mut err = Vec::new();
+        tell_waiting(&nowhere, &mut err);
+        let text = crate::i18n::render(&waiting_message()).unwrap();
+        assert_eq!(String::from_utf8(err).unwrap(), text + "\n");
     }
 
     /// The whole of it on this computer. The store is held, so nothing is shown; and the launch folder

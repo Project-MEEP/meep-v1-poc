@@ -17,6 +17,12 @@ pub fn report_refusal(refusal: &Refusal, err: &mut dyn Write) -> ExitCode {
 
 /// Write the owner text of `message`, which ends a start, as one line to `err`, and give the exit code.
 pub(crate) fn report(message: &OwnerMessage, err: &mut dyn Write) -> ExitCode {
+    write_text(message, err);
+    ExitCode::from(REFUSED_EXIT)
+}
+
+/// Write the owner text of `message` as one line to `err`.
+pub(crate) fn write_text(message: &OwnerMessage, err: &mut dyn Write) {
     // Every message ID has catalog text (tests/i18n.rs); the ID itself is the last resort.
     let text = render(message).unwrap_or_else(|| message.id.as_str().to_string());
     // If standard error cannot be written, the exit code still reports the refusal.
@@ -24,5 +30,4 @@ pub(crate) fn report(message: &OwnerMessage, err: &mut dyn Write) -> ExitCode {
         .write_all(text.as_bytes())
         .and_then(|()| err.write_all(b"\n"))
         .and_then(|()| err.flush());
-    ExitCode::from(REFUSED_EXIT)
 }

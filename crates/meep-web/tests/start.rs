@@ -125,11 +125,11 @@ fn closing_message_stays_off_the_screen_when_the_lock_is_held() {
 fn on_a_mac_meep_refuses_to_launch() {
     let root = tempfile::tempdir().unwrap();
     let (store, launch) = (root.path().join("store"), root.path().join("launch"));
-    let refused = take_store_lock(System::MacOs, &store, &launch);
+    let refused = take_store_lock(System::MacOs, &store, &launch, || {});
     assert_eq!(refused.err(), Some(StartFailure::NotOnMacs));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     for system in [System::Windows, System::Linux] {
-        assert!(take_store_lock(system, &store, &launch).is_ok());
+        assert!(take_store_lock(system, &store, &launch, || {}).is_ok());
     }
 }
 
@@ -665,6 +665,7 @@ mod launched {
         let clock = setup.place.clock.clone();
         let (at, seen) = oneshot::channel();
         let launched = setup.launch(move |opened| {
+            let began = Instant::now();
             let silent: Vec<TcpStream> = (0..meep_web::server::MAX_CONNECTIONS)
                 .map(|_| TcpStream::connect(opened.address).unwrap())
                 .collect();
@@ -677,11 +678,15 @@ mod launched {
                 .unwrap();
             let waiting = browser.read(&mut [0; 1]).unwrap_err().kind();
             clock.set_seconds(60);
-            assert!(at.send((silent, browser, waiting)).is_ok());
+            assert!(at.send((silent, browser, waiting, began)).is_ok());
             Ok(())
         });
         assert_eq!(stopped(launched.await), StartFailure::NoSignIn);
-        let (silent, mut browser, waiting) = seen.await.unwrap();
+        let (silent, mut browser, waiting, began) = seen.await.unwrap();
+        assert!(
+            began.elapsed() < meep_web::server::HEADER_READ_TIMEOUT,
+            "the stop ends the silent connections, not their own limit"
+        );
         assert!(
             matches!(waiting, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
             "{waiting:?}"
@@ -711,7 +716,7 @@ mod launched {
     }
 
     fn real_records(store_folder: &Path, launch_folder: &Path) -> Arc<Records> {
-        let lock = take_store_lock(System::current(), store_folder, launch_folder).unwrap();
+        let lock = take_store_lock(System::current(), store_folder, launch_folder, || {}).unwrap();
         let clock = Arc::new(SystemClock);
         let started = startup::start_holding(
             store_folder,

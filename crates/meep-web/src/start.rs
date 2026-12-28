@@ -54,7 +54,8 @@ const REMOVE_AGAIN: Duration = Duration::from_secs(1);
 
 /// The first step of a start: the lock of the store in `store`. It blocks its thread while it waits for a
 /// Meep that nobody signed in to, at most about 70 seconds (SEC-08). On a Mac it refuses before it
-/// touches anything (D203, Q7).
+/// touches anything (D203, Q7). `say_waiting` runs once when the wait takes longer than 3 seconds; the
+/// program gives it `start_failure::tell_waiting`.
 ///
 /// # Errors
 /// `NotOnMacs`, or `Refused` when the store stays held or its folder cannot be used.
@@ -62,11 +63,12 @@ pub fn take_store_lock(
     system: System,
     store: &Path,
     launch_folder: &Path,
+    say_waiting: impl FnMut(),
 ) -> Result<StoreLock, StartFailure> {
     if system == System::MacOs {
         return Err(StartFailure::NotOnMacs);
     }
-    Ok(wait_for_store(store, launch_folder)?)
+    Ok(wait_for_store(store, launch_folder, say_waiting)?)
 }
 
 /// An open store that holds its lock.

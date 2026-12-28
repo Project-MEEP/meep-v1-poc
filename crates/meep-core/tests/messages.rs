@@ -61,8 +61,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
-    // start that fails or ends without a sign-in (N2, N3, SEC-08).
-    assert_eq!(MessageId::ALL.len(), 88);
+    // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting` (Proposed).
+    assert_eq!(MessageId::ALL.len(), 89);
 }
 
 #[test]

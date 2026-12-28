@@ -81,6 +81,7 @@ Changed with S2 (D203: the token travels in a form, the file is never under `sto
 - **How a start ends without a sign-in** (slice 10; what SEC-08 leaves open is **Proposed**):
   - **The order:** the token is dead; the server ends, with every connection; the store closes; the launch file goes under the lock; the lock is released. The server ends before the store, because its pages hold the store, and an open connection holds the pages. If something still holds the store after that, the file stays and the lock goes when the program ends.
   - **The browser could not be opened:** the token ends at once, and the text says so. If the browser has signed in all the same, Meep goes on. If the opener has not returned in time, the browser may have the page, so Meep waits for the 60 seconds.
+  - **A second start that waits** says so once, after 3 seconds, with `start-waiting` on standard error and as a page.
   - **After a sign-in** a launch file that could not be removed is tried again every second.
   - **The text** goes to standard error, with exit code 1. A small page shows it too (`meep-message.html`, one file, replaced each time), except when the browser or the launch folder is what failed. That page is written only into a launch folder that passed the check of the launch file. On Windows and macOS nothing checks that folder yet, so there the text is on standard error only.
   - **On Windows no launch file can be written yet,** for the same reason: a start there ends with `E-LAUNCH-FOLDER-NOT-JUDGED`.

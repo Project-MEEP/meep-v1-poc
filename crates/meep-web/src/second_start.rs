@@ -6,6 +6,9 @@
 //! the lock will probably come free, and it can be wrong in two ways that the owner accepted: the start
 //! refuses too early when the release of the lock is held up, and too late when a used launch file could
 //! not be removed.
+//!
+//! The owner sees nothing of a short wait. A longer one is said once, because the person who opened Meep
+//! would otherwise take it for a start that did not work (Proposed: the text and the 3 seconds).
 
 use crate::launch_file::has_waiting_launch;
 use meep_storage::lock::{LockOutcome, StoreLock};
@@ -21,6 +24,10 @@ const LIMIT_WITHOUT_SIGN: Duration = Duration::from_secs(2);
 /// Meep to close. Nothing extends it.
 const LIMIT: Duration = Duration::from_secs(70);
 
+/// How long a start waits before it says so. Longer than `LIMIT_WITHOUT_SIGN`, so a start that finds
+/// Meep in use says only that.
+const SAY_AFTER: Duration = Duration::from_secs(3);
+
 /// The pause between two tries.
 const PAUSE: Duration = Duration::from_millis(100);
 
@@ -28,22 +35,28 @@ const PAUSE: Duration = Duration::from_millis(100);
 trait World {
     fn try_lock(&mut self) -> Result<LockOutcome, Refusal>;
     fn has_sign(&mut self) -> bool;
+    fn say_waiting(&mut self);
     fn now(&self) -> Instant;
     fn pause(&mut self, length: Duration);
 }
 
-struct ThisComputer<'a> {
+struct ThisComputer<'a, F: FnMut()> {
     store: &'a Path,
     launch_folder: &'a Path,
+    say_waiting: F,
 }
 
-impl World for ThisComputer<'_> {
+impl<F: FnMut()> World for ThisComputer<'_, F> {
     fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
         startup::try_lock(self.store)
     }
 
     fn has_sign(&mut self) -> bool {
         has_waiting_launch(self.launch_folder, SystemTime::now())
+    }
+
+    fn say_waiting(&mut self) {
+        (self.say_waiting)();
     }
 
     fn now(&self) -> Instant {
@@ -56,20 +69,27 @@ impl World for ThisComputer<'_> {
 }
 
 /// Takes the lock of the store in the folder `store`, waiting for a Meep that nobody has signed in to.
-/// It blocks its thread for at most 70 seconds and a try.
+/// It blocks its thread for at most 70 seconds and a try. `say_waiting` runs at most once, on this
+/// thread and between two tries, when the wait takes longer than 3 seconds.
 ///
 /// # Errors
 /// `AlreadyOpen` when the store stays held, or at once when Meep cannot tell whether it is held.
-pub(crate) fn wait_for_store(store: &Path, launch_folder: &Path) -> Result<StoreLock, Refusal> {
+pub(crate) fn wait_for_store(
+    store: &Path,
+    launch_folder: &Path,
+    say_waiting: impl FnMut(),
+) -> Result<StoreLock, Refusal> {
     wait(&mut ThisComputer {
         store,
         launch_folder,
+        say_waiting,
     })
 }
 
 fn wait(world: &mut impl World) -> Result<StoreLock, Refusal> {
     let first_look = world.now();
     let mut without_sign_since = None;
+    let mut has_said = false;
     loop {
         match world.try_lock()? {
             LockOutcome::Acquired(lock) => return Ok(lock),
@@ -86,6 +106,10 @@ fn wait(world: &mut impl World) -> Result<StoreLock, Refusal> {
         }
         if left.is_zero() {
             return Err(Refusal::AlreadyOpen);
+        }
+        if !has_said && now.saturating_duration_since(first_look) >= SAY_AFTER {
+            has_said = true;
+            world.say_waiting();
         }
         world.pause(left.min(PAUSE));
     }
@@ -109,6 +133,8 @@ mod tests {
         begin: Instant,
         passed: Duration,
         folder: tempfile::TempDir,
+        /// When the start said that it waits.
+        said: Vec<u64>,
     }
 
     const NEVER: u64 = u64::MAX;
@@ -130,6 +156,7 @@ mod tests {
             begin: Instant::now(),
             passed: Duration::ZERO,
             folder: tempfile::tempdir().unwrap(),
+            said: Vec::new(),
         }
     }
 
@@ -140,7 +167,11 @@ mod tests {
 
         /// Whether the start opened, and when it ended.
         fn meets_a_start(mut self) -> (bool, u64) {
-            let opened = match wait(&mut self) {
+            self.meets_one()
+        }
+
+        fn meets_one(&mut self) -> (bool, u64) {
+            let opened = match wait(self) {
                 Ok(_lock) => true,
                 Err(Refusal::AlreadyOpen) => false,
                 Err(other) => panic!("another refusal: {other:?}"),
@@ -163,6 +194,10 @@ mod tests {
         fn has_sign(&mut self) -> bool {
             let at = self.at();
             self.sign.iter().any(|there| there.contains(&at))
+        }
+
+        fn say_waiting(&mut self) {
+            self.said.push(self.at());
         }
 
         fn now(&self) -> Instant {
@@ -252,6 +287,19 @@ mod tests {
         assert_eq!(first.meets_a_start(), (true, seconds(70)));
     }
 
+    /// Once, and only in a wait that goes on: not in the 2 seconds of a Meep in use.
+    #[test]
+    fn a_long_wait_is_said_once_after_3_seconds() {
+        let mut long = other(&[there(0, seconds(60))], seconds(60));
+        assert_eq!(long.meets_one(), (true, seconds(60)));
+        assert_eq!(long.said, [seconds(3)]);
+        let mut short = other(&[there(0, seconds(60))], 2_900);
+        assert_eq!(short.meets_one(), (true, 2_900));
+        let mut in_use = other(&[], NEVER);
+        assert_eq!(in_use.meets_one(), (false, seconds(2)));
+        assert!(short.said.is_empty() && in_use.said.is_empty());
+    }
+
     /// A Meep that has closed looks at the lock for a moment (`start_failure::tell`).
     #[test]
     fn third_start_opens_when_it_meets_the_short_try() {
@@ -279,6 +327,9 @@ mod tests {
             fn has_sign(&mut self) -> bool {
                 true
             }
+            fn say_waiting(&mut self) {
+                panic!("it waits");
+            }
             fn now(&self) -> Instant {
                 Instant::now()
             }
@@ -295,10 +346,10 @@ mod tests {
     fn second_start_refuses_when_the_folder_cannot_be_listed() {
         let root = tempfile::tempdir().unwrap();
         let (store, nowhere) = (root.path().join("store"), root.path().join("nowhere"));
-        let first = wait_for_store(&store, &nowhere).unwrap();
+        let first = wait_for_store(&store, &nowhere, || {}).unwrap();
         for launch_folder in [nowhere, store.join("store.lock")] {
             let began = Instant::now();
-            let refusal = wait_for_store(&store, &launch_folder).err();
+            let refusal = wait_for_store(&store, &launch_folder, || {}).err();
             assert_eq!(refusal, Some(Refusal::AlreadyOpen));
             let took = began.elapsed();
             assert!((LIMIT_WITHOUT_SIGN..LIMIT / 2).contains(&took), "{took:?}");
@@ -315,15 +366,15 @@ mod tests {
         std::fs::create_dir(&launch_folder).unwrap();
         let others = launch_folder.join(format!("meep-launch-{}.html", "0".repeat(64)));
         std::fs::write(&others, b"another store's").unwrap();
-        let first = wait_for_store(&store, &launch_folder).unwrap();
+        let first = wait_for_store(&store, &launch_folder, || {}).unwrap();
         let file = std::fs::File::options().write(true).open(&others).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(71))
             .unwrap();
         drop(file);
-        let refusal = wait_for_store(&store, &launch_folder).err();
+        let refusal = wait_for_store(&store, &launch_folder, || {}).err();
         assert_eq!(refusal, Some(Refusal::AlreadyOpen));
         assert_eq!(std::fs::read(&others).unwrap(), b"another store's");
         drop(first);
-        assert!(wait_for_store(&store, &launch_folder).is_ok());
+        assert!(wait_for_store(&store, &launch_folder, || {}).is_ok());
     }
 }
