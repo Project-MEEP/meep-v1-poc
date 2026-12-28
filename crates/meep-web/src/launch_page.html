@@ -109,8 +109,9 @@ const tokenForm = (launch) => {
   return form;
 };
 
-// For a browser that declines the replace: it says nothing, and this page is still there. After a
-// sleep nobody knows who answers at the address now.
+// For a browser that declines the replace: it says nothing, and this page is still there. Too late,
+// nobody knows who answers at the address now: for example when the page was held up; a sleep counts
+// only where the clock runs on.
 const sendDirectly = (form, startedAt) => {
   try {
     if (performance.now() - startedAt <= directSendLimitMilliseconds) {

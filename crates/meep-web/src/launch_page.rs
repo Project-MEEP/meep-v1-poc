@@ -5,8 +5,8 @@
 //! only this Meep can give (`launch_proof.rs`), checks it itself, and only then makes the form that
 //! brings the launch token. The form stands in a second page that takes this one's place in the
 //! browser's history, so Back does not lead to a used launch file (owner, 2026-12-28). Without a valid
-//! proof it sends no token and shows the owner's text for that. Its markup alone sends nothing, so with JavaScript off nothing leaves it, and the text for
-//! that case stands in it from the start.
+//! proof it sends no token and shows the owner's text for that. Its markup alone sends nothing, so with
+//! JavaScript off nothing leaves it, and the text for that case stands in it from the start.
 //!
 //! The script is the same in every launch file. What differs stands in the attributes of the script's
 //! element, escaped like every value here. Nothing calls this yet.
@@ -32,9 +32,9 @@ const PAGE: &str = include_str!("launch_page.html");
 /// # Errors
 ///
 /// The launch file was not written whole and safe, and the pass is gone. The caller has to:
-/// 1. **Stop serving the `Exchange` that belongs to the pass.** It does not know of the failure and
-///    takes the token for the rest of its 60 seconds, and a file that stayed may hold that token in a
-///    form that can be read.
+/// 1. **Retire the `Exchange` that belongs to the pass** (`Exchange::retire`). It does not know of the
+///    failure and takes the token for the rest of its 60 seconds, and a file that stayed may hold that
+///    token in a form that can be read.
 /// 2. **Try the removal again** when the error, `LaunchFileError::Write` or `NotOwnerOnly`, comes with
 ///    `Cleanup::Remains`: the file is still there, and its handle has `remove`. Nothing else tries
 ///    again before the next start.
