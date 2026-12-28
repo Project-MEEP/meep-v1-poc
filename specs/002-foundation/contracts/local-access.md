@@ -53,8 +53,8 @@ Changes with S2 (D203: the token travels in a form, the file is never under `sto
 - Each launch creates a cryptographically random token, **one-time**, that **expires 60 seconds after launch**. It is never passed on a command line and never left in a URL.
 - Meep writes a launch file readable only by the current operating-system user that redirects into Meep. Windows: under `%LOCALAPPDATA%\Meep`, which inherits the per-user permissions. Linux and macOS: a file with mode 0600 in a directory with mode 0700. Never a shared temporary folder.
 - The server exchanges a valid, unused token for the cookie and answers with a page that moves on by itself to a clean URL (D203). The cookie is the session credential afterwards. A request without a valid cookie is refused with `request-refused`.
-- The file is deleted after the exchange or on expiry; stale launch files are deleted at start-up.
-- **Without an exchange (owner, 2026-12-27, SEC-08, not built yet)** Meep stops when the token runs out, on the monotonic clock, and releases the store. After an exchange it does not. A second start that meets a Meep still waiting for its exchange waits for it, for a limited time a little above the token's life, and then opens; only after that does it say that Meep may already be open. Proposed, not confirmed by the owner: it knows such a Meep by the launch file being there, without opening it, and waits at most 70 seconds (SEC-08, "How a second start waits"). The lock alone says who holds the store.
+- The file is deleted at once after the exchange. Without one it stays until Meep has closed the store, and goes as the last step before the lock is released (SEC-08); the token in it is dead from the 60 seconds on. Stale launch files are deleted at start-up.
+- **Without an exchange (owner, 2026-12-27, SEC-08, not built yet)** Meep stops when the token runs out, on the monotonic clock, and releases the store. After an exchange it does not. A second start that meets a Meep still waiting for its exchange waits for it and then opens. Technical additions, not the owner's words (SEC-08, "How a second start waits"): it knows such a Meep by a launch file that is at most 70 seconds old, without opening it; it waits at most 70 seconds from its first look; without such a file it tries for 2 seconds; then it says that Meep may already be open. The lock alone says who holds the store.
 - The token is never logged. This is not a sign-in (R5).
 - **Start-up check (SEC-08, slices 7 and 8, not built yet).** Before it sends the token, the launch file sends Meep a fresh random number, without credentials, and checks the proof that comes back. The forms, sizes and lifetimes are in SEC-08, "Additions of the design review". Without a valid proof no token is sent: the launch file shows the text the owner chose (`owner-messages.md`, "Planned messages") and nothing it received. Until then nothing in the file can send the token, by script or by a click. A program that passes everything on to the real Meep does get a valid proof, and then the token; SEC-08 lists this and what else the check does not protect against.
 - **JavaScript off at launch:** the launch file sends neither number nor token and shows its text for that case; Meep does not start. **JavaScript switched off later,** with Meep open: pages stay readable and forms are off (010:FR-040).
@@ -108,15 +108,22 @@ Also (FR-052, changes with S2): a reused token, an expired token and a missing o
   - **Secrecy:** key, token, random part and number are in no log, error text or crash text.
   - **It works:** in Edge or Chrome, in Firefox and in one browser on Linux, with the launch file opened from disk and the browser set to prefer https, the check passes with the real Meep and the browser asks nothing.
   - **No valid proof, no token:** a proxy that cannot reach Meep answers with a page of its own, a false proof, a redirect, or without ever ending. Browsers normally go round a proxy for loopback addresses, so the test forces them through it (Edge or Chrome: the bypass rule `<-loopback>`; Firefox: `network.proxy.allow_hijacking_localhost`). It counts only if the proxy's log shows the check arriving, and no token.
-  - **Usual proxy settings:** with a proxy entered by hand, and with one given by a set-up script, neither forced, the proxy's log shows nothing from the launch.
+  - **Usual proxy settings:** in Edge or Chrome, and in Firefox, with a proxy entered by hand, and with one given by a set-up script, neither forced, the proxy's log shows nothing from the launch.
   - **What the owner sees:** after a failed check, the fixed text and nothing received. With JavaScript off at launch, the text for that case, and no request at all.
   - **An old launch file,** opened while another program holds its address: no token is sent.
   - **A second real account** can neither share Meep's port nor read the launch file.
-  - **The tests themselves:** for each of these rules, a test fails when the rule is taken out of the code.
-  - **The stop and the second start** (the times come from a clock the test sets):
-    - `stops_and_releases_the_store_when_no_exchange_came`: at the token's end, also if the launch file cannot be removed.
-    - `keeps_running_when_the_exchange_came`: well past the 60 seconds, also after an exchange in the last moment.
-    - `second_start_opens_when_the_first_has_ended`: two programs, one store; the second changes nothing while it waits.
-    - `second_start_refuses_when_the_wait_is_over`: a held store and a launch file that stays; "already open" at 70 seconds, not before and not much later.
-    - `second_start_refuses_at_once_when_no_launch_file_is_there`: a Meep in use; "already open" without a wait, and the first one's data and files untouched.
-  - **Recorded, not stopped:** a program on this computer that relays everything to Meep gets the token. That run, a proxy set after the launch, and an old tab are written down as they behave.
+  - **The tests themselves:** for each of these rules, and each rule in SEC-08's "Additions of the design review" and "How a second start waits", a test fails when the rule is taken out of the code.
+  - **The stop and the second start** (the times come from a clock the test sets; "refuses" means "already open"):
+    - `stops_and_releases_the_store_when_no_exchange_came`: at 60 seconds the exchange refuses at once; then the store closes, the launch file goes, the lock is released, in this order. Also if the file cannot be removed.
+    - `keeps_running_when_the_exchange_came`: the file goes at once, the lock stays, well past 60 seconds; also after an exchange in the last moment.
+    - `second_start_opens_when_the_first_closes_late`: the file is seen, the token ends at 60, closing takes until 63. The file is there until then, and the second start opens.
+    - `second_start_opens_when_the_first_has_died`: the file is left and the lock is free. It opens at once and removes the file.
+    - `second_start_refuses_when_an_exchange_comes_during_the_wait`: the file goes and the lock stays. It refuses about 2 seconds later.
+    - `second_start_refuses_when_no_launch_file_is_written_yet`: the lock is held and there is no file. It refuses after 2 seconds; if the file appears within them, it waits.
+    - `second_start_refuses_when_a_stale_file_is_left_after_an_exchange`: a file older than 70 seconds does not count, so it refuses after 2 seconds. A younger one counts until it is 70 seconds old; then the same.
+    - `second_start_refuses_when_the_launch_file_is_of_another_store`: not supported. It waits as long as the file counts, then refuses, and leaves the file alone.
+    - `second_start_refuses_when_the_folder_cannot_be_listed`: as with no file, after 2 seconds.
+    - `launch_file_does_not_count_when_its_kind_name_or_date_is_wrong`: a link, a folder, another name, a date in the future.
+    - `second_start_refuses_when_the_limit_is_reached`: 70 seconds after its first look, also if a new launch file appears during the wait.
+    - `closing_message_stays_off_the_screen_when_another_meep_has_opened`: 3 seconds after the release the lock is held: standard error only. If it is free: released again, and the page shows.
+  - **Recorded, not stopped:** a program on this computer that relays everything to Meep gets the token. That run is written down as it behaves, in Edge or Chrome and in Firefox. So are a proxy set after the launch, and an old tab after Meep has closed: reloaded and restored, also with a program of a second account at the old address.

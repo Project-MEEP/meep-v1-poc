@@ -1,7 +1,7 @@
 # SEC-08: The launch file checks that it reached Meep before it hands over the token
 
 - **ID:** SEC-08
-- **Status:** Confirmed (owner, 2026-12-27) for the check, its two exceptions, the failure text, and what happens when Meep is opened again. Not confirmed by the owner: the sections "Additions of the design review" and "How a second start waits". Not decided: the points under "Open"
+- **Status:** Confirmed (owner, 2026-12-27) for the check, its two exceptions, the failure text, and what happens when Meep is opened again. Not confirmed by the owner: the sections "Additions of the design review" and "How a second start waits"
 - **Date:** 2026-12-27
 - **Owner:** Owner
 - **Amends:** SEC-05 item 3, FOUND-11, FOUND-04 item 1 and PLAN-19 (and with them 002:FR-021, 002:FR-024 and 002:FR-052)
@@ -19,7 +19,7 @@ The owner's answers, 2026-12-27, on question cards:
 
 - The start-up check: "Yes, add the check (Recommended)". Recorded with that answer: the tests must still prove that the check works, and two exceptions to confirmed rules come with it. Exactly one route answers with a CORS header, and without JavaScript Meep does not start.
 - The text when the check fails: "Full warning (Recommended)", then, later that day, "Take the sentence out", which removed one sentence. The text was proposed to the owner, who chose it. It is in `specs/002-foundation/contracts/owner-messages.md`, "Planned messages".
-
+- The text of the launch file when JavaScript is off: "Yes, as written (Recommended)". It stands in the same place.
 - Opening Meep again after a failed check: "Second one waits (Recommended)". The card explained it: "A Meep that nobody signed in to stops by itself after its 60 seconds, and the second one waits for that and then opens. Opening again just works, with up to a minute's wait."
 
 What the owner's answers mean:
@@ -29,7 +29,7 @@ What the owner's answers mean:
 3. **Exception 2, JavaScript.** The check needs JavaScript. If it is off when the launch file opens, Meep does not start, and the launch file sends neither the number nor the token. JavaScript switched off later, in a Meep that is open, is the other case: pages stay readable and forms are off (D207, 010:FR-040).
 4. **Every other route keeps the rules of SEC-05, FR-021, FR-052 and FOUND-11.**
 5. **No exchange, no Meep.** A Meep that has had no exchange when its token runs out stops and releases the store. After an exchange it does not stop for this reason.
-6. **A second start waits for such a Meep.** If a start finds the store held by a Meep that has had no exchange, it waits until that one has stopped, and then opens. The wait has a limit a little above the token's life. Only then does the start say that Meep may already be open.
+6. **A second start waits for such a Meep.** If a start finds the store held by a Meep that has had no exchange, it waits until that one has stopped, and then opens. The owner's card speaks of "up to a minute's wait". The exact limit, what happens when it is reached, and how the start knows such a Meep are not the owner's words; they are in "How a second start waits".
 
 ## Additions of the design review
 
@@ -42,7 +42,7 @@ The owner has not confirmed these one by one. They carry out the decision, and n
 - The CORS header is on a valid proof only, with exactly the value `null`, and it is the only `Access-Control-*` header there. The answer to the exchange and every refusal, this route's included, have none. The refusal stays the same bytes as everywhere.
 - The value `null` does not say that the launch file is asking, because a website can also produce a page with that origin. So the route relies on its secret random part, the exact `Host`, and an answer with only the proof in it.
 - The launch address has a random part of its own, at least 128 bits from the system's random source. It is never the session's, because the request for the proof may reach a proxy.
-- The check ends with the token: at the exchange, or 60 seconds after launch, measured on the monotonic clock. Then the key is gone, and the address refuses everything with the one refusal.
+- The check ends with the token: at the exchange, or 60 seconds after launch, measured on the monotonic clock. From that moment the key and the token are dead in memory, and the address refuses everything with the one refusal, whether or not the launch file is still on the disk.
 
 **The proof:**
 - The number is 128 bits, new for every check, written as exactly 32 lowercase hex characters. Any other form gets the one refusal.
@@ -60,14 +60,26 @@ The tests that must hold this are in `specs/002-foundation/contracts/local-acces
 
 ## How a second start waits
 
-Proposed with this record, to carry out points 5 and 6. The owner has not confirmed these details.
+Technical decisions of the project that carry out points 5 and 6. The owner has not confirmed them one by one.
 
-- **It tells the two apart by the launch file, which is there already.** The file stands in the user's private folder from the launch until the exchange or the token's end (FOUND-11). So while the store is held, a launch file in that folder means that a Meep still waits for its exchange, and none means that Meep is in use. The start looks only at whether a file with a launch file's name is there; it never opens it. Nothing new is written, and no other account can see more than before.
-- The file never decides who holds the store. Only the operating system's lock does (FOUND-04). A wrong reading of the file costs time or an early refusal, never a second holder.
-- **With a launch file there,** the start tries the lock again at short intervals, for at most 70 seconds on the monotonic clock: the token's 60, and 10 for the other Meep to end. If the file goes away first, it stops trying 2 seconds later.
-- **With no launch file there,** it tries the lock once more and then refuses at once, as today. A Meep in use costs no wait.
+**The order at the end.** The launch file says whether the store's lock will come free, so it goes last:
+- **No exchange:** when the token runs out it is dead in memory at once. The launch file stays while Meep closes the store. Removing the file is the last step under the lock, directly before the lock is released. A file that cannot be removed does not keep Meep running.
+- **An exchange:** the launch file goes at once, and the lock stays. An exchange and the end of the token cannot both win: one of them takes the token.
+- **A Meep that dies** leaves its file and frees the lock, so the next start opens, and removes the file as an old one.
+
+So "the file is there" means that the lock will come free. "The file is gone, and the lock is still held 2 seconds later" means that Meep is in use.
+
+**What a second start does:**
+- **It looks for a launch file, which is there already.** Nothing new is written, and no other account can see more than before. A file counts only if it is a regular file, its whole name is a launch file's, and by its date it is between 0 and 70 seconds old. A link, another name, an older date and a date in the future do not count. The start never opens the file.
+- **While a file counts,** it tries the lock again at short intervals, and opens when it gets it.
+- **When no file counts,** or the folder cannot be listed, it tries for 2 seconds and then says that Meep may already be open. This is so when Meep is in use. It is also so while the first Meep holds the store and has not written its file yet: if its check of the data takes longer than that, the refusal is right.
+- **The limit is 70 seconds** on the monotonic clock: the token's 60, and 10 for the other Meep to close. It is counted once, from the start's first look, and never begins again, whatever files come and go. Then the start says that Meep may already be open.
 - If Meep cannot tell whether the store is held (FOUND-04 item 3), it refuses without waiting, as today.
-- A Meep whose token has run out closes the store, removes its launch file and then releases the lock, in this order. A file that cannot be removed does not keep it running. An exchange and the end of the token cannot both win: one of them takes the token.
+- The file never decides who holds the store. Only the operating system's lock does (FOUND-04). A wrong reading of the file costs time or an early refusal, never a second holder. For example, a file that could not be removed after an exchange delays the "already open", but only until the file is 70 seconds old.
+
+**Two stores in one account are not supported.** The folder for launch files belongs to the user, not to one store. The file of a Meep with another store can delay a refusal, and a Meep that starts can remove the live file of the other. Where Meep can tell that this is the case, an error says that it is not supported. No such place is known yet: a fresh file of another store looks the same as one left by a Meep that has just died.
+
+**The closing message** (reported to the owner, who may veto it). A Meep that stopped without an exchange has a message for the owner. It would be wrong on the screen if a second start has just opened. So after it has released the lock, the first Meep waits 3 seconds and tries the lock once. Held means that another Meep has opened: the message goes to standard error only. Free means that nobody has: it releases the lock and shows the message as a page.
 
 ## Standards
 
@@ -105,19 +117,13 @@ Proposed with this record, to carry out points 5 and 6. The owner has not confir
 - Forms without JavaScript (D207, 010:FR-040): pages stay readable without JavaScript only in a Meep that is already open.
 - The access documentation (T116, T140) states what the check does not protect against.
 - `crates/meep-storage/src/lock.rs` tries once, without waiting. That stays true of one try; the start repeats it (T145).
-
-## Open
-
-For the owner. The card on the second start named none of these:
-
-- **A late "already open".** Meep is in use, but its launch file could not be removed after the exchange. A second start then waits up to 70 seconds before it says so. In the ordinary case there is no such delay.
-- **Two stores in one account.** The folder for launch files belongs to the user, not to one store. The launch file of a Meep with another store can cause the same late answer. And a Meep that starts removes old launch files, that of the other store too, so a second start can find none although the Meep it meets has had no exchange; then it refuses at once.
-- **An early "already open".** The first Meep holds the store but its launch file is not there: not written yet, because Meep is still checking the data, or removed a moment before the lock is released. A second start in that moment refuses at once, as today.
-- **Two messages at once.** A Meep that stops without an exchange tells the owner so and asks them to open Meep again. A second start that was waiting opens at about the same moment. How the two fit together is not settled.
+- The order at the end needs something the code does not give yet. `OpenStore` and `Records` hold the lock inside them, so closing the store releases it. Before the launch is wired in, the store must be able to close and leave the lock held, so that the launch file can go in between, still under the lock.
+- The launch file's own expiry must not remove it when the 60 seconds end; the caller removes it after the store has closed.
 
 ## Look at it again
 
 - When the trial before slice 7 fails: then the one address has to be thought through again.
 - When a test of the acceptance run fails, above all with a proxy, with Firefox or on Linux.
 - When a browser stops letting a page from a file reach an address of this computer, or starts asking the owner first.
+- When the owner vetoes how the closing message is shown.
 - When Meep gets a window of its own, or a launch on macOS is planned.
