@@ -182,6 +182,10 @@ pub fn origin(address: SocketAddrV4) -> String {
 /// Like `launch`, with the serve limits handed in (a test passes a short header timeout).
 pub async fn launch_with(used: &mut HashSet<Ipv4Addr>, limits: Limits) -> SocketAddrV4 {
     let (listener, address) = bind_fresh(used).await.expect("a fresh address");
-    tokio::spawn(serve_with(listener, guarded(dummy_routes(), address), limits));
+    tokio::spawn(serve_with(
+        listener,
+        guarded(dummy_routes(), address),
+        limits,
+    ));
     address
 }

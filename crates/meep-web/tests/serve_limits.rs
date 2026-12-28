@@ -158,7 +158,7 @@ async fn connections_beyond_the_cap_wait() {
     let asked = Instant::now();
     let reply = tokio::time::timeout(GUARD, send(address, request("GET", address, &[])))
         .await
-    .expect("the good request is answered once the holders time out");
+        .expect("the good request is answered once the holders time out");
     let waited = asked.elapsed();
     assert_eq!(reply.status, 200, "{reply:?}");
     assert_eq!(reply.body_text(), DUMMY_BODY);

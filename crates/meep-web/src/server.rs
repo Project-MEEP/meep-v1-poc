@@ -111,7 +111,9 @@ pub async fn serve_with(
                 .timer(TokioTimer::new())
                 .header_read_timeout(limits.header_read_timeout);
             // A failed or timed-out connection says nothing: no reply, no log (FR-033).
-            let _ = builder.serve_connection(TokioIo::new(stream), service).await;
+            let _ = builder
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
             drop(slot);
         });
     }
