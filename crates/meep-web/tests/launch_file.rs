@@ -112,7 +112,7 @@ mod judged {
         let secret = Secret::generate().unwrap();
         let victim = p._root.path().join("victim");
         fs::write(&victim, b"keep").unwrap();
-        meep_durable::private_folder(&p.folder).unwrap();
+        let _judged = meep_durable::private_folder(&p.folder).unwrap();
         let taken = p.folder.join(launch_file_name(&secret));
         symlink(&victim, &taken).unwrap();
         let err =
@@ -130,7 +130,7 @@ mod judged {
     #[test]
     fn old_launch_files_go_before_a_new_one_is_written() {
         let p = place();
-        meep_durable::private_folder(&p.folder).unwrap();
+        let _judged = meep_durable::private_folder(&p.folder).unwrap();
         let old = [name(), name()];
         for n in &old {
             fs::write(p.folder.join(n), b"old").unwrap();
@@ -226,7 +226,7 @@ mod judged {
     #[test]
     fn only_launch_files_are_deleted() {
         let p = place();
-        meep_durable::private_folder(&p.folder).unwrap();
+        let _judged = meep_durable::private_folder(&p.folder).unwrap();
         let good = name();
         let keep_files = [
             "notes.txt".to_owned(),
