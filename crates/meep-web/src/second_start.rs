@@ -172,6 +172,7 @@ mod tests {
         fn pause(&mut self, length: Duration) {
             assert!(length <= PAUSE, "the tries come at short intervals");
             self.passed += length;
+            assert!(self.at() < seconds(100), "the wait ends");
         }
     }
 
@@ -299,7 +300,8 @@ mod tests {
             let began = Instant::now();
             let refusal = wait_for_store(&store, &launch_folder).err();
             assert_eq!(refusal, Some(Refusal::AlreadyOpen));
-            assert!(began.elapsed() >= LIMIT_WITHOUT_SIGN);
+            let took = began.elapsed();
+            assert!((LIMIT_WITHOUT_SIGN..LIMIT / 2).contains(&took), "{took:?}");
         }
         drop(first);
     }

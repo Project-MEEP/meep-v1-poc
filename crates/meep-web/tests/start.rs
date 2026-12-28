@@ -350,8 +350,14 @@ mod launched {
         ) -> Launched<SpyStore> {
             let bound = bind_fresh(&mut HashSet::new()).await;
             let store = self.place.store();
-            launch_on(bound, store, pages(), self.computer(open)).await
+            in_time(launch_on(bound, store, pages(), self.computer(open))).await
         }
+    }
+
+    /// Far longer than any launch here takes: one that never ends fails its test.
+    async fn in_time<T>(work: impl Future<Output = T>) -> T {
+        let ended = tokio::time::timeout(Duration::from_secs(20), work).await;
+        ended.expect("it does not end")
     }
 
     fn pages() -> Router {
@@ -507,11 +513,11 @@ mod launched {
         assert!(setup.place.launch_file().exists());
         tokio::select! {
             never = meep.run() => match never {},
-            () = async {
+            () = in_time(async {
                 while setup.place.launch_file().exists() {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-            } => {}
+            }) => {}
         }
         let stays = "file stays, lock held: true";
         assert_eq!(
@@ -569,10 +575,10 @@ mod launched {
         assert_eq!(stopped(launched), StartFailure::NoSignIn);
     }
 
-    /// The launch file could not be written. Whatever is left of it can still hold the token, so the
-    /// token is dead before anything else ends, and the leftover goes last, as a whole file would.
+    /// The launch file could not be written. Whatever is left of it can still hold the token, so nobody
+    /// reaches Meep any more when the store closes, and the leftover goes last, as a whole file would.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_file_that_was_not_written_ends_the_start_and_its_token() {
+    async fn a_file_that_was_not_written_ends_the_start() {
         let setup = setup();
         let bound = bind_fresh(&mut HashSet::new()).await;
         let store = setup.place.store();
@@ -753,7 +759,7 @@ mod launched {
             Ok(())
         });
         let bound = bind_fresh(&mut HashSet::new()).await;
-        let launched = launch_on(bound, records, pages, computer).await;
+        let launched = in_time(launch_on(bound, records, pages, computer)).await;
         assert_eq!(stopped(launched), StartFailure::NoSignIn);
         assert!(!setup.place.is_locked());
         assert!(!log.exists(), "the store is closed");
@@ -798,7 +804,7 @@ mod launched {
                 ..Computer::real(launch_folder.clone())
             };
             let bound = bind_fresh(&mut HashSet::new()).await;
-            let meep = opened(launch_on(bound, records, pages, computer).await);
+            let meep = opened(in_time(launch_on(bound, records, pages, computer)).await);
             assert_eq!(fs::read_dir(&launch_folder).unwrap().count(), 0);
             assert!(place.is_locked());
             meep.close().await;
