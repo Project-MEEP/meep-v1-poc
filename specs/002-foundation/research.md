@@ -80,7 +80,7 @@ Phase 0 output. Every technology choice is **Proposed** until the owner confirms
 
 ### D7. One running copy (PLAN-19, implements FOUND-04)
 
-- **Decision**: at start, open or create `store.lock` beside the store and call the standard library's `File::try_lock`; hold the file handle for the life of the process; on `WouldBlock` or any error, refuse with `store-already-open`; never read a "who owns this" marker. After an unexpected stop the operating system has already released the lock, so the next start checks the store and the chain before opening normally (FR-034).
+- **Decision**: at start, open or create `store.lock` beside the store and call the standard library's `File::try_lock`; hold the file handle for the life of the process; on `WouldBlock` or any error, refuse with `store-already-open`; never read a "who owns this" marker. After an unexpected stop the operating system has already released the lock, so the next start checks the store and the chain before opening normally (FR-034). Amended 2026-12-27 (owner, SEC-08): the start repeats the try for a limited time when it meets a Meep that has had no launch exchange.
 - **Rationale**: verified on this PC that the lock is refused while held and free after a hard kill; no crate, no guessing (FOUND-04).
 - **Alternatives**: `fs4` 1.1.0 or `fd-lock` 4.0.4 (same OS mechanism with an extra dependency; the API I tried for `fs4` did not match, and the standard library suffices); a PID marker file (the stale-marker problem FOUND-04 rules out).
 - **Limit**: network drives and some cloud-synced folders may not honor file locks; the default store location is a local application-data folder, and the documentation says not to place the store on a network share.

@@ -75,8 +75,8 @@ pub(crate) fn pick_address(
 /// or the listener is closed and the try counts as failed. After up to `MAX_TRIES` failed tries
 /// (fewer, even none, if the picker gives up after `MAX_DRAWS` draws) the result is
 /// `BindError::NoFreshAddress`. When a draw itself fails it is `BindError::RandomSource`: no bind
-/// is made for that draw, but earlier draws of the same call may already have tried one. There is no fallback address. The addresses come from the operating system's
-/// random source only (L2, I6).
+/// is made for that draw, but earlier draws of the same call may already have tried one. There is
+/// no fallback address. The addresses come from the operating system's random source only (L2, I6).
 pub async fn bind_fresh(
     used: &mut HashSet<Ipv4Addr>,
 ) -> Result<(TcpListener, SocketAddrV4), BindError> {
