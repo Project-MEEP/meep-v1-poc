@@ -5,6 +5,7 @@
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 002)
 - **Update 2026-11-29 (owner, D22 accepted):** SQLCipher's crypto provider may differ by platform, as `libsqlite3-sys` selects it when `OPENSSL_DIR` is not set: vendored OpenSSL on Windows, Apple CommonCrypto on macOS, and the system `libcrypto` on Linux. The choice is reversible by changing the `rusqlite` feature. Not yet verified: whether a store written with one provider opens with another.
+- **Update 2026-12-28 (dependency bump, PR 247):** the version is now `rusqlite` 0.44.0 (SQLCipher 4.21.0). The decision stands; a store written by SQLCipher 4.20 opens with 4.21 (`tests/cross_version_store.rs`).
 
 ## Decision
 

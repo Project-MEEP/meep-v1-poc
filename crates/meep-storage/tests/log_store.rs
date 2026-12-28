@@ -135,7 +135,7 @@ fn body_from_row(row: &Row) -> Vec<u8> {
 /// True when `result` failed because a trigger raised (SQLITE_CONSTRAINT_TRIGGER).
 fn refused_by_trigger(result: rusqlite::Result<usize>) -> bool {
     matches!(result, Err(rusqlite::Error::SqliteFailure(e, _))
-        if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)
+        if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)
 }
 
 /// data-model.md change_log: the table has exactly the body's members plus `hash`, and nothing

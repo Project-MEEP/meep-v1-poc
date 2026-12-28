@@ -1,6 +1,6 @@
 //! The SQLCipher build each platform gets (spec 002 T038; PLAN-14, research.md open item 1).
 //! A raw keyed connection on a synthetic store reports its SQLCipher version and crypto provider.
-//! The build script of `libsqlite3-sys` 0.40.0 picks the provider: the vendored OpenSSL on
+//! The build script of `libsqlite3-sys` 0.41.0 picks the provider: the vendored OpenSSL on
 //! Windows, the system OpenSSL on Linux, and Apple CommonCrypto on macOS.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
@@ -30,10 +30,10 @@ fn pragma(conn: &Connection, name: &str) -> String {
 }
 
 #[test]
-fn the_build_is_sqlcipher_4_20() {
+fn the_build_is_sqlcipher_4_21() {
     let (conn, _dir) = keyed_store();
     let version = pragma(&conn, "cipher_version");
-    assert!(version.starts_with("4.20."), "cipher_version was {version}");
+    assert!(version.starts_with("4.21."), "cipher_version was {version}");
 }
 
 #[test]
