@@ -12,12 +12,14 @@
 mod support;
 
 use meep_web::guard::Guard;
-use meep_web::launch::Exchange;
 use meep_web::launch::testing::{Carried, carried};
+use meep_web::launch::{Exchange, TokenEnd};
 use meep_web::random::SECRET_BYTES;
 use meep_web::session::Session;
 use meep_web::session::testing::{SignedIn, signed_in};
 use std::collections::{BTreeSet, HashSet};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +27,7 @@ use std::time::{Duration, Instant};
 use support::{
     Ask, DUMMY_BODY, Meep, Reply, answer, assert_refused, in_chunks, launch, launch_at, near_miss,
     origin, the_refusal, with_body, with_cookies, with_line, with_lines, with_method, with_target,
+    without_date,
 };
 use tokio::task::JoinSet;
 
@@ -239,6 +242,47 @@ async fn a_token_older_than_60_seconds_is_refused() {
         passed.store(0, Ordering::SeqCst);
         assert_refused(&meep, &meep.sign_in(), "dead for good").await;
     }
+}
+
+/// After a retire the right form gets the one refusal, like a used or an old one. A retire after the
+/// exchange takes nothing back: the session still opens its pages.
+#[tokio::test]
+async fn a_retired_launch_signs_nobody_in() {
+    let meep = server().await;
+    assert_eq!(meep.exchange.retire(), TokenEnd::NoExchange);
+    for _ in 0..2 {
+        assert_refused(&meep, &meep.sign_in(), "retired").await;
+    }
+    let meep = server().await;
+    assert_signed_in(&meep, &meep.sign_in(), "the exchange").await;
+    assert_eq!(meep.exchange.retire(), TokenEnd::Exchanged);
+    assert_eq!(meep.send(&meep.ask("GET")).await.status, 200);
+}
+
+/// A request that is on its way when the exchange is retired: Meep has all of it but the last byte of
+/// the token. The last byte brings the one refusal. (Nothing shows from outside how far the guard had
+/// got; `src/launch.rs` tests a retire between its steps.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retire_ends_a_request_on_its_way() {
+    let meep = server().await;
+    let refusal = the_refusal(&meep, "POST").await;
+    let (asked, address) = (meep.sign_in().raw(), meep.address);
+    let exchange = Arc::clone(&meep.exchange);
+    let received = tokio::task::spawn_blocking(move || {
+        let (last, before) = asked.split_last().unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(before).unwrap();
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        stream.write_all(&[*last]).unwrap();
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).unwrap();
+        received
+    });
+    let received = received.await.expect("the client task");
+    assert!(without_date(&received) == refusal, "not the one refusal");
 }
 
 /// F9: the same exchange eight times at once, on a server with several threads. One gets the
