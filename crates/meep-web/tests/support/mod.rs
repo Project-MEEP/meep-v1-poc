@@ -11,7 +11,7 @@ use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use meep_web::address::bind_fresh;
-use meep_web::server::{guarded, serve};
+use meep_web::server::{Limits, guarded, serve, serve_with};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
@@ -177,4 +177,15 @@ pub fn request_with_host(method: &str, host: Option<&str>, extra: &[&str]) -> St
 /// `Origin` value of this launch.
 pub fn origin(address: SocketAddrV4) -> String {
     format!("http://{address}")
+}
+
+/// Like `launch`, with the serve limits handed in (a test passes a short header timeout).
+pub async fn launch_with(used: &mut HashSet<Ipv4Addr>, limits: Limits) -> SocketAddrV4 {
+    let (listener, address) = bind_fresh(used).await.expect("a fresh address");
+    tokio::spawn(serve_with(
+        listener,
+        guarded(dummy_routes(), address),
+        limits,
+    ));
+    address
 }
