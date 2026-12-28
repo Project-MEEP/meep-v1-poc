@@ -11,3 +11,5 @@
 2. After an unexpected stop, the next start checks that the store is intact and the change log verifies before opening normally; if either fails, FOUND-03 applies (read-only, rescue backup).
 3. If Meep cannot determine whether another copy holds the store, it does not ask the owner to confirm. It refuses with: "Meep may already be open. If it isn't, restart your computer and try again."
 4. "Copy" means a running Meep program, not a browser tab or window. Several tabs on one running Meep are allowed; concurrent edits follow the NAMES-05 stale-save warning.
+
+- **Update 2026-12-27 (owner, [SEC-08](SEC-08.md); not built yet):** a Meep that has had no launch exchange when its token runs out stops and releases the store. A second start that meets such a Meep waits for it and then opens. Items 1 and 3 stay: the operating system's lock decides, and a start that cannot tell refuses. The limit of the wait, and refusing when it is reached, are technical additions in SEC-08, not the owner's words.
