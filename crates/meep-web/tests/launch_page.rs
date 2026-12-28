@@ -23,7 +23,8 @@
 //!    Where the warning shows, nothing was sent and nothing arrives later.
 //! 8. Nothing of the answer is shown or run, and nothing is loaded from elsewhere.
 //! 9. With JavaScript on, the text for JavaScript that is off goes away.
-//! 10. After the sign-in no launch file is in the tab's history, so Back does not lead to it.
+//! 10. After the sign-in no launch file is in the tab's history, so Back does not lead to it. Only a
+//!     browser that declines the replace keeps it there.
 //!
 //! macOS is left out because Meep does not launch there. No assertion prints a request, an answer or a
 //! secret.
@@ -678,10 +679,12 @@ async fn the_page_leaves_the_history() {
         "const directSendLimitMilliseconds = 2000;",
         "const startedAt = performance.now(); \
          location.replace(URL.createObjectURL(new Blob([page], { type: \"text/html\" }))); \
-         // Only now: a replace that throws ends in the warning, and no timer may send after that. \
+         // Only now: a replace that throws at once ends in the warning, and no timer may send after \
+         that. \
          setTimeout(() => sendDirectly(form, startedAt), directSendMilliseconds); };",
         "const sendDirectly = (form, startedAt) => { try { \
          window.stop(); document.body.append(form); \
+         // Right before the submit, so that everything above counts. \
          if (performance.now() - startedAt <= directSendLimitMilliseconds) { \
          form.submit(); return; } \
          } catch { \

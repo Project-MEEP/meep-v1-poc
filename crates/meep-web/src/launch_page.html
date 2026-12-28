@@ -63,34 +63,38 @@ const isProofOf = async (launch, number, proof) => {
     "HMAC", key, fromHex(proof), new TextEncoder().encode(message));
 };
 
-// The timer ends a request that hangs. It may come late, so the clock decides.
+const askForProof = async (launch, signal) => {
+  const number = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const answer = await fetch(addressOf(launch), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "number=" + number,
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    signal,
+  });
+  const hasProofForm =
+    answer.status === 200 && answer.headers.get("Content-Type") === proofType;
+  if (!hasProofForm) {
+    return false;
+  }
+  return isProofOf(launch, number, await readProof(answer));
+};
+
+// The whole check has one deadline, the comparison included. The first to end decides, and what the
+// other one says later changes nothing. The timer may come late, so the clock has the last word.
 const reachedMeep = async (launch) => {
   const deadline = performance.now() + waitMilliseconds;
-  const inTime = () => performance.now() < deadline;
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), waitMilliseconds);
+  let timer;
+  const tooLate = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), waitMilliseconds);
+  });
   try {
-    const number = toHex(crypto.getRandomValues(new Uint8Array(16)));
-    const answer = await fetch(addressOf(launch), {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "number=" + number,
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      referrerPolicy: "no-referrer",
-      signal: stop.signal,
-    });
-    const hasProofForm =
-      answer.status === 200 && answer.headers.get("Content-Type") === proofType;
-    if (!hasProofForm) {
-      return false;
-    }
-    const proof = await readProof(answer);
-    if (!inTime()) {
-      return false;
-    }
-    return await isProofOf(launch, number, proof) && inTime();
+    const isProven = await Promise.race([askForProof(launch, stop.signal), tooLate]);
+    return isProven && performance.now() < deadline;
   } finally {
     clearTimeout(timer);
     stop.abort();
@@ -109,13 +113,16 @@ const tokenForm = (launch) => {
   return form;
 };
 
-// For a browser that declines the replace: it says nothing, and this page is still there. Too late,
-// nobody knows who answers at the address now: for example when the page was held up; a sleep counts
-// only where the clock runs on.
+// For a browser that declines the replace without a word: this page is still there. A replace that is
+// only slow is stopped first, so that not both pages send. (Whether a browser really ends it there is
+// for the run in real browsers, SHELL S2 slice 11.) Too late, nobody knows who answers at the address
+// now: for example when the page was held up; a sleep counts only where the clock runs on.
 const sendDirectly = (form, startedAt) => {
   try {
+    window.stop();
+    document.body.append(form);
+    // Right before the submit, so that everything above counts.
     if (performance.now() - startedAt <= directSendLimitMilliseconds) {
-      document.body.append(form);
       form.submit();
       return;
     }
@@ -126,14 +133,15 @@ const sendDirectly = (form, startedAt) => {
 };
 
 // A second page takes this one's place in the browser's history and sends the form while it is
-// still being read, so Meep takes its place in turn, and Back never leads to a used launch file.
+// still being read, so Meep takes its place in turn, and Back does not lead to a used launch file.
+// Where the browser declines the replace, the direct send signs in and the history keeps this page.
 const sendToken = (launch) => {
   const form = tokenForm(launch);
   const page = "<!doctype html><title>Meep</title>" + form.outerHTML +
     "<script>document.forms[0].submit();<\/script>";
   const startedAt = performance.now();
   location.replace(URL.createObjectURL(new Blob([page], { type: "text/html" })));
-  // Only now: a replace that throws ends in the warning, and no timer may send after that.
+  // Only now: a replace that throws at once ends in the warning, and no timer may send after that.
   setTimeout(() => sendDirectly(form, startedAt), directSendMilliseconds);
 };
 
