@@ -2,14 +2,25 @@
 //! of a router and serves it on the listener from `address::bind_fresh`. The address is not
 //! printed: a typed address has no session cookie (SHELL work order, clause table, T113).
 //!
-//! Serve limits (#243, review item I7, F4): at most `MAX_CONNECTIONS` connections are served at
-//! once, and each connection has `HEADER_READ_TIMEOUT` to deliver the head of every request. The
-//! two belong together. A cap alone is worse than none: a local program that opens that many
-//! connections and says nothing would hold every slot for good. The timeout is what frees the
-//! slots again, so a silent or slow connection can only keep the owner's browser waiting for the
-//! length of the timeout. `axum::serve` gives hyper no timer, so hyper's own header limit would
-//! never run there; this module runs the accept loop itself on hyper-util's HTTP/1 builder and
-//! hands it hyper-util's Tokio timer.
+//! Serve limits (#243, review item I7, F4). Three limits work together:
+//! - at most `MAX_CONNECTIONS` connections are served at once;
+//! - each connection has `HEADER_READ_TIMEOUT` to deliver the head of a request;
+//! - each connection lives at most `CONNECTION_TIME_LIMIT` from accept to its end, and is never
+//!   kept alive for a second request.
+//!
+//! A cap alone is worse than none: a local program that opens that many connections and says
+//! nothing would hold every slot for good. The header timeout frees a slot held by a silent or
+//! slow head. It does not free a slot held by requests that are admitted, so the connection limit
+//! (and no keep-alive) bounds every connection whatever it sends or leaves unread. `axum::serve`
+//! gives hyper no timer, so hyper's own header limit would never run there; this module runs the
+//! accept loop itself on hyper-util's HTTP/1 builder and hands it hyper-util's Tokio timer.
+//!
+//! What stays open (said plainly): the limits bound each connection, not the length of the
+//! queue. Connections past the cap wait in the operating system's queue (about 128 places); a
+//! local program that fills the 64 slots costs the owner's browser up to `CONNECTION_TIME_LIMIT`
+//! per refill, and one that keeps refilling them keeps the browser waiting for as long as it
+//! does. Past the queue the operating system refuses new connections. Limits per program are out
+//! of scope (Meep cannot tell local programs apart).
 
 use crate::guard::{Guard, guard};
 use axum::Router;
@@ -26,29 +37,37 @@ use tokio::sync::Semaphore;
 /// The most connections served at the same time. The owner's browser holds a handful per tab (a
 /// browser opens up to six per host) and FR-024 allows several tabs, so 64 is about ten tabs with
 /// room to spare; a socket is cheap, so there is no reason to go lower. The brief's starting
-/// value (SHELL S2, slice 4). The connections past the cap are not refused: they wait in the
-/// operating system's queue until a slot is free, so a refusal says nothing about the server.
+/// value (SHELL S2, slice 4). Connections past the cap are not served until a slot is free; they
+/// wait in the operating system's queue (see the module text for its end).
 pub const MAX_CONNECTIONS: usize = 64;
 
 /// How long a connection has to deliver the head (request line and headers) of a request,
 /// counted from when the server starts waiting for it. It is a deadline for the whole head, not a
-/// pause between bytes, so a client that sends one byte at a time is cut off too. It also ends an
-/// idle kept-alive connection, because the wait for the next request's head is timed the same way.
-/// A browser on this computer sends a head within milliseconds; 10 seconds is the brief's starting
-/// value and leaves room for a machine that is stalled. Timed out means closed with no reply.
+/// pause between bytes, so a client that sends one byte at a time is cut off too. A browser on
+/// this computer sends a head within milliseconds; 10 seconds is the brief's starting value and
+/// leaves room for a machine that is stalled. A head that times out is closed with no reply.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The longest a connection lives, from accept to its end, whatever it does: a request every few
+/// seconds, or answers that are never read (a client that does not read keeps the write pending,
+/// and hyper does not time a pending write). The owner's decision: 30 seconds. Every route today
+/// is a small page. A later route that needs longer (a stream, a big download) has to change this
+/// knowingly, in the owner's sight, not work around it.
+pub const CONNECTION_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// The pause after `accept` fails for a reason other than one connection going away (for example
 /// no file handles left), so the loop does not spin. The pause `axum::serve` uses.
 const ACCEPT_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
-/// The two serve limits. Production uses `Limits::STANDARD`; a test hands in a shorter timeout.
+/// The serve limits. Production uses `Limits::STANDARD`; a test hands in shorter times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Connections served at once (see `MAX_CONNECTIONS`). Zero would serve nothing.
     pub max_connections: usize,
     /// Time to deliver one request head (see `HEADER_READ_TIMEOUT`).
     pub header_read_timeout: Duration,
+    /// Life of one connection from accept to its end (see `CONNECTION_TIME_LIMIT`).
+    pub connection_time_limit: Duration,
 }
 
 impl Limits {
@@ -56,6 +75,7 @@ impl Limits {
     pub const STANDARD: Limits = Limits {
         max_connections: MAX_CONNECTIONS,
         header_read_timeout: HEADER_READ_TIMEOUT,
+        connection_time_limit: CONNECTION_TIME_LIMIT,
     };
 }
 
@@ -72,15 +92,20 @@ pub fn guarded(router: Router, address: SocketAddrV4) -> Router {
     router.layer(from_fn_with_state(Guard::new(address), guard))
 }
 
-/// Serves `router` on `listener` under `Limits::STANDARD` until the listener fails.
+/// Serves `router` on `listener` under `Limits::STANDARD`. It does not return: an accept error is
+/// tried again after a pause.
 pub async fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
     serve_with(listener, router, Limits::STANDARD).await
 }
 
-/// Serves `router` on `listener` under `limits`. HTTP/1 only, and the builder is told so: it does
-/// not read the first bytes to look for an HTTP/2 preface, a step that has no timeout of its own
-/// and would let a silent connection stay for ever. `hyper-util`'s `http2` feature is not enabled
-/// (the lock file has no `h2` crate), so an HTTP/2 request is never served as one.
+/// Serves `router` on `listener` under `limits`. It does not return (unless the slot counter were
+/// closed, which nothing does): an accept error is tried again after a pause.
+///
+/// HTTP/1 only, and the builder is told so: it does not read the first bytes to look for an
+/// HTTP/2 preface, a step that has no timeout of its own and would let a silent connection stay
+/// for ever. `hyper-util`'s `http2` feature is not enabled (the lock file has no `h2` crate), so
+/// an HTTP/2 request is never served as one. Keep-alive is off: each connection serves one
+/// request and ends.
 ///
 /// A slot is taken before the next connection is accepted, so a full server leaves the rest in
 /// the operating system's queue. The slot is given back when the connection ends, whichever way.
@@ -109,11 +134,13 @@ pub async fn serve_with(
             builder
                 .http1()
                 .timer(TokioTimer::new())
-                .header_read_timeout(limits.header_read_timeout);
-            // A failed or timed-out connection says nothing: no reply, no log (FR-033).
-            let _ = builder
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+                .header_read_timeout(limits.header_read_timeout)
+                .keep_alive(false);
+            let connection = builder.serve_connection(TokioIo::new(stream), service);
+            // A connection that times out or fails is dropped, which closes it. A head that times
+            // out gets no reply; hyper itself answers a malformed head with 400 or 431, before
+            // the guard sees it, and the guard's one refusal covers the rest (FR-033).
+            let _ = tokio::time::timeout(limits.connection_time_limit, connection).await;
             drop(slot);
         });
     }
