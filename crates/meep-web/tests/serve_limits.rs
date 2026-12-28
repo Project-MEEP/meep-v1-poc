@@ -7,7 +7,7 @@
 //! macOS is left out because Meep does not bind there (D203, Q7; `binding.rs`).
 #![cfg(not(target_os = "macos"))]
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
