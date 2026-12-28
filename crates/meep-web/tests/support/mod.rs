@@ -18,7 +18,7 @@ use meep_web::server::{guarded, serve};
 use meep_web::session::testing::{SignedIn, signed_in};
 use meep_web::session::{FORM_TOKEN_FIELD, Session};
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::Duration;
 
@@ -106,6 +106,7 @@ impl Meep {
             } else {
                 String::new()
             },
+            content_type: Some("application/x-www-form-urlencoded"),
             chunked: false,
             close: true,
         }
@@ -128,6 +129,8 @@ pub struct Ask {
     pub lines: Vec<String>,
     /// A form; no body and no length when it is empty.
     pub body: String,
+    /// The `Content-Type` sent with a body, or none.
+    pub content_type: Option<&'static str>,
     /// The body goes out in two chunks, cut in its middle, instead of with a `Content-Length`.
     pub chunked: bool,
     /// The client asks for `Connection: close`. Without it, only the server can end the connection.
@@ -152,7 +155,9 @@ impl Ask {
         }
         let body = self.body.as_bytes();
         if !body.is_empty() {
-            line(&[b"Content-Type: application/x-www-form-urlencoded"]);
+            if let Some(content_type) = self.content_type {
+                line(&[b"Content-Type: ", content_type.as_bytes()]);
+            }
             if self.chunked {
                 line(&[b"Transfer-Encoding: chunked"]);
             } else {
@@ -214,6 +219,25 @@ impl Reply {
 /// Sends `raw` on a new connection and reads until the server closes it (or 5 seconds pass).
 /// Returns the raw bytes received; empty when the connection was refused or reset at once.
 pub async fn exchange_raw(address: SocketAddr, raw: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    match exchange(address, raw).await? {
+        (received, Some(error)) if received.is_empty() => Err(error),
+        (received, _) => Ok(received),
+    }
+}
+
+/// The same for a test that is also about the end of the connection: the server must close it, so
+/// one that is still open after 5 seconds without a byte is a failure.
+pub async fn exchange_until_closed(address: SocketAddrV4, raw: Vec<u8>) -> Vec<u8> {
+    let exchanged = exchange(SocketAddr::V4(address), raw).await;
+    let (received, error) = exchanged.expect("a connection to Meep");
+    let still_open =
+        error.is_some_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+    assert!(!still_open, "the server left the connection open");
+    received
+}
+
+/// The bytes received, and the error that ended the reading when it was not the server's close.
+async fn exchange(address: SocketAddr, raw: Vec<u8>) -> std::io::Result<(Vec<u8>, Option<Error>)> {
     tokio::task::spawn_blocking(move || {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -222,13 +246,11 @@ pub async fn exchange_raw(address: SocketAddr, raw: Vec<u8>) -> std::io::Result<
         let mut chunk = [0u8; 4096];
         loop {
             match stream.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => return Ok((received, None)),
                 Ok(n) => received.extend_from_slice(&chunk[..n]),
-                Err(e) if received.is_empty() => return Err(e),
-                Err(_) => break,
+                Err(error) => return Ok((received, Some(error))),
             }
         }
-        Ok(received)
     })
     .await
     .expect("the client task")

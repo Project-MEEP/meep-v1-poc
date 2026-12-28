@@ -37,7 +37,7 @@ The checks of the request head come first. Then the guard itself reads the body 
 
 **What the guard does not catch:** a page that changes data on a GET or HEAD. The form token is asked for by the method, so a page must change data only on the other methods. A review of a new page looks for this.
 
-**The one refusal:** status 403, the English text of `request-refused` (`text/plain; charset=utf-8`), the response headers below and `Connection: close` (the project's own choice, so that an HTTP/1.0 refusal and an HTTP/1.1 one carry the same headers). It is the same bytes for every cause, apart from the `Date` header the HTTP library adds and the version in the status line, which follows the request's. Never a redirect; it never echoes the address, the `Host`, the path or any other request value, and no request value is logged.
+**The one refusal:** status 403, the English text of `request-refused` (`text/plain; charset=utf-8`), the response headers below and `Connection: close` (the project's own choice, so that an HTTP/1.0 refusal and an HTTP/1.1 one carry the same headers). It is the same bytes for every cause, apart from the `Date` header the HTTP library adds and the version in the status line, which follows the request's. A refused HEAD has the same head and, as HTTP requires, no body, so a HEAD's refusal is compared with a HEAD's. Never a redirect; it never echoes the address, the `Host`, the path or any other request value, and no request value is logged.
 
 Changes with S2 (D203: the exchange becomes POST only and answers with a page that moves on by itself; S1 has no exchange route, so no route is exempt yet).
 

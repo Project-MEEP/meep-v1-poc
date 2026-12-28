@@ -19,9 +19,9 @@ use meep_web::session::testing::signed_in;
 use meep_web::session::{COOKIE_NAME, FORM_TOKEN_FIELD, Session};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::time::{Duration, Instant};
-use support::{Ask, DUMMY_BODY, Meep, exchange_raw, launch, launch_pages};
+use support::{Ask, DUMMY_BODY, Meep, exchange_until_closed, launch, launch_pages};
 
 /// What a refusal looks like on the wire, without the `Date` line hyper adds.
 fn without_date(raw: &[u8]) -> String {
@@ -31,9 +31,9 @@ fn without_date(raw: &[u8]) -> String {
         .collect()
 }
 
+/// The whole answer; a connection that the server leaves open is a failure.
 async fn answer(meep: &Meep, ask: &Ask) -> String {
-    let raw = exchange_raw(SocketAddr::V4(meep.address), ask.raw()).await;
-    without_date(&raw.expect("an answer"))
+    without_date(&exchange_until_closed(meep.address, ask.raw()).await)
 }
 
 /// The one refusal of this launch: what a wrong `Host` gets, a cause that has nothing to do with
@@ -356,8 +356,26 @@ async fn a_form_in_chunks_is_checked() {
     assert_refused(&meep, &none, "no token").await;
 }
 
+/// The content type is not checked: the same bytes count under another media type and under none,
+/// and neither spares a form the token.
+#[tokio::test]
+async fn the_content_type_changes_nothing() {
+    let meep = server().await;
+    for content_type in [Some("text/plain"), Some("application/json"), None] {
+        let what = content_type.unwrap_or("no content type");
+        let right = Ask {
+            content_type,
+            ..meep.ask("POST")
+        };
+        assert_accepted(&meep, &right, what).await;
+        let none = with_body(right, "note=synthetic".into());
+        assert_refused(&meep, &none, what).await;
+    }
+}
+
 /// `Expect: 100-continue` asks for an answer between the head and the body. Meep refuses it in the
 /// head: a `100 Continue` before some refusals and not before others would show which head was right.
+/// Any other value is refused too.
 #[tokio::test]
 async fn an_expect_header_is_refused() {
     let meep = server().await;
@@ -367,13 +385,16 @@ async fn an_expect_header_is_refused() {
         (with_body(meep.ask("POST"), form("x")), "a wrong token"),
         (with_cookies(meep.ask("POST"), vec![]), "no cookie"),
     ] {
-        let ask = with_line(ask, "Expect: 100-continue");
-        assert_refused(&meep, &ask, what).await;
+        for expect in ["Expect: 100-continue", "Expect: made-up"] {
+            assert_refused(&meep, &with_line(ask.clone(), expect), what).await;
+        }
     }
 }
 
 /// A refusal ends the connection, whatever the client asks for: a request sent right behind the
-/// refused one, or inside its unread body, gets no answer.
+/// refused one gets no answer. Nor does one inside the refused one's body, but that case does not
+/// show the close: the HTTP library drops a body that has already arrived, so it holds without the
+/// close too.
 #[tokio::test]
 async fn nothing_after_a_refusal_is_answered() {
     let meep = server().await;
@@ -392,8 +413,7 @@ async fn nothing_after_a_refusal_is_answered() {
         ([no_token.raw(), good].concat(), "after a body"),
         (inside.raw(), "inside a body"),
     ] {
-        let received = exchange_raw(SocketAddr::V4(meep.address), raw).await;
-        let answer = without_date(&received.expect("an answer"));
+        let answer = without_date(&exchange_until_closed(meep.address, raw).await);
         assert!(answer == refusal, "{what}: more than the one refusal");
     }
 }
@@ -652,8 +672,9 @@ fn drip(address: SocketAddrV4, raw: &[u8], held_back: usize) -> CutOff {
 
 /// The same bytes sent at once are accepted, so nothing but the time is wrong with the slow ones. A
 /// byte comes every half second, so a limit on the pause between bytes would not end this; and the
-/// answer comes while most of the body is still unsent, so it is not the end of the body that
-/// brings it. The time is the real one: the test takes ten seconds.
+/// request is still incomplete when it is refused, so it is not the end of the body that brings the
+/// answer. The test shows that the refusal does not come before the limit, not how soon after it.
+/// The time is the real one: the test takes at least ten seconds.
 #[tokio::test]
 async fn a_slow_body_is_cut_off() {
     assert_eq!(FORM_READ_TIMEOUT, Duration::from_secs(10));
