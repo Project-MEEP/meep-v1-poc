@@ -36,6 +36,8 @@ Changes with S2 (D203: the exchange becomes POST only and answers with a page th
 
 **One narrow exemption (SEC-05, FR-052, owner decision T153, 2026-11-20):** the exchange route accepts a request that carries no cookie yet, may carry `Origin: null` (a page opened from a file) and may carry `Sec-Fetch-Site: cross-site`, because the launch file is a page opened from disk; for this route only, the cookie check, the `Origin: null` refusal and the `Sec-Fetch-Site: cross-site` refusal do not apply, while the `Host` check still does. It is GET only, changes no data, accepts only a valid, unused, unexpired token, and redirects to a clean URL. No other route has this exemption.
 
+**The start-up check (owner decision SEC-08, 2026-12-27; a rule for SHELL S2 slices 7 and 8, not built yet):** the one route that answers the launch file's check is open in the same way (no cookie, `Origin: null`, `Sec-Fetch-Site: cross-site`), for the proof only. The checks of `Host`, the request target, proxy signs, `Upgrade` and workers still apply to it, and so does the refusal of any other foreign `Origin`. The session's random part and form token are issued only by the exchange, so the launch file cannot send them yet: the route has a random part of its own, never the session's, and changes no data. A request it does not accept gets the one refusal, and it ends with the launch token. Whether it is the exchange route's own address or one beside it is open (SEC-08).
+
 ## Session token
 
 Changes with S2 (D203: the cookie is limited to the random path part, and the cookie and the form token are each compared with Meep's own secret).
@@ -53,6 +55,7 @@ Changes with S2 (D203: the token travels in a form, the file is never under `sto
 - The server exchanges a valid, unused token for the cookie and redirects to a clean URL. The cookie is the session credential afterwards. A request without a valid cookie is refused with `request-refused`.
 - The file is deleted after the exchange or on expiry; stale launch files are deleted at start-up.
 - The token is never logged. This is not a sign-in (R5).
+- **Start-up check (SEC-08, slices 7 and 8, not built yet).** Before it sends the token, the launch file sends Meep a fresh random number and checks the answer: an HMAC over the number, under a key that is new at every launch, is written only in the launch file and is never sent. Whatever else happens (a false proof, any other kind of answer, none within a set time, or a browser that cannot do the calculation), the launch file keeps the token, shows nothing it was sent, and shows the owner's text (`owner-messages.md`, "Planned messages"). Without JavaScript it sends nothing either, and Meep does not start. What the check does not protect against is in SEC-08.
 - Residual risk, stated in the documentation: the same operating-system account, and an administrator or root, can still reach Meep; other operating-system accounts are blocked at the port.
 
 ## Responses
@@ -66,7 +69,7 @@ Rewritten 2026-12-13 (D203 clause table, SHELL S1; `crates/meep-web/src/headers.
 | `Content-Security-Policy` | `default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'` |
 | `Referrer-Policy` | `same-origin` |
 
-They are set by the outermost layer, which replaces any value an inner route gave, so no route can omit or weaken them. No inline script and no inline style needing `unsafe-inline`. The server sends **no CORS headers** at all: there is no CORS layer, and the outer layer removes any `Access-Control-*` header (SEC-05). Templates escape output by default; `|safe` is forbidden by CI.
+They are set by the outermost layer, which replaces any value an inner route gave, so no route can omit or weaken them. No inline script and no inline style needing `unsafe-inline`. The server sends **no CORS headers** at all: there is no CORS layer, and the outer layer removes any `Access-Control-*` header (SEC-05). One exception comes with SHELL S2 slice 8 (SEC-08, not built yet): a correct proof from the one route that answers the start-up check carries `Access-Control-Allow-Origin: null`, and never `Access-Control-Allow-Credentials` or a cookie; that route's refusals and every other route stay without any CORS header. Templates escape output by default; `|safe` is forbidden by CI.
 
 **Known exception (independent security review of S1, 2026-12-13, accepted):** the HTTP library's own answers to a request it cannot parse (for example a status 400 for a malformed request line; an HTTP/2 preface gets no answer, the connection is reset) are written before any route or layer runs and carry none of these headers; they carry no body and no record data.
 
@@ -94,3 +97,9 @@ Also (FR-052, changes with S2): a reused token, an expired token and a missing o
 - Responses (`crates/meep-web/tests/response_headers.rs`): the four headers exactly, on an accepted response, a refusal and the router's own 404; no `Access-Control-*` header; an inner route cannot weaken them; the refusal has no `Location` and does not show the address, port or path.
 - These are Rust integration tests that send raw HTTP/1.x over a real socket to a server bound with `bind_fresh` and dummy routes. Raw requests are needed because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface cannot be sent through tower `oneshot`, and S1 adds no dependency; no browser is needed (SEC-05). Browser-level tests stay with spec 010.
 - No egress (`crates/meep-web/tests/no_egress.rs`): no crate in the `deny.toml` ban list is in `Cargo.lock` (FR-027). The check that Meep makes no outbound connection when started comes with S2, when `main` starts the server.
+- Start-up check (SEC-08). None of these tests exists yet; slice 8 is accepted only when they hold:
+  - The CORS header is on a correct proof only. The check's refusals, the exchange, every other route and the router's own 404 have none. The proof sets no cookie and holds no data.
+  - Every route but the exchange and the check still refuses `Origin: null` and `Sec-Fetch-Site: cross-site`. These tests run against Meep's own guard.
+  - The check is refused once the token is used or 60 seconds old, and for a number of the wrong form.
+  - In Edge or Chrome, in Firefox and in one browser on Linux, with the launch file opened from disk: with the real Meep the check passes. The token stays in the launch file if a proxy or another program answers in Meep's place, whatever it sends (a page, a false proof, a redirect, an answer without an end), and if JavaScript is off.
+  - What the check cannot stop is tried too and written down as it behaves: the cases in SEC-08, "What it does not protect against".

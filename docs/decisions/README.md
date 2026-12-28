@@ -72,6 +72,7 @@ Naming rules for IDs, files and statuses: [STD-01](STD-01.md) (Confirmed) and [N
 | [SEC-05](SEC-05.md) | Input validation and injection: static SQL, autoescape, localhost hardening, name input rules, hostile-input tests | Confirmed | 2026-11-20 |
 | [SEC-06](SEC-06.md) | Local user paths: guard fails on account-naming paths in tracked files and in pull request text | Confirmed | 2026-11-28 |
 | [SEC-07](SEC-07.md) | Secrets management: aligned with the owner's secrets standard; agent shell hook, versioned pre-commit hook, leak response | Confirmed | 2026-12-06 |
+| [SEC-08](SEC-08.md) | Start-up check: the launch file checks that it reached Meep before it hands over the token; one route with a CORS header; no start without JavaScript; amends SEC-05 item 3 and FOUND-11 | Confirmed | 2026-12-27 |
 | [LANG-02](LANG-02.md) | UI language: Language setting from v1.0, English only until LTS; never affects names; English fallback; test-only pseudo-locale | Confirmed | 2026-11-21 |
 | [VAL-01](VAL-01.md) | Shared field validation: server is the authority, all failures at once, input kept | Confirmed | 2026-11-21 |
 | [STD-01](STD-01.md) | Meep naming standards (docs/standards/NAMING.md) | Confirmed | 2026-11-21 |

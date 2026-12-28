@@ -104,6 +104,10 @@ The rows from `restore-leftovers` to `recovery-key-mismatch-group` are the texts
 
 history-from-newer-version = Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it.
 
+**The start-up check fails** (SEC-08; shown by the launch file, built with SHELL S2 slice 8). The owner's words of 2026-12-27 ("Full warning (Recommended)"), fixed, not to be reworded. The message ID comes with the code:
+
+"This page could not confirm that it reached Meep, so it stopped and did not sign you in. Do not type anything into a page that opened instead. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer."
+
 ## Rules
 
 - The two fixed owner-specified texts are `store-already-open` and `backup-changes-after` (with `{time}`); tests assert them exactly.
