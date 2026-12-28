@@ -122,9 +122,9 @@ The short try can itself be in the way of a third start. That start keeps trying
   - The cookie, limited to the session's path, is stored and comes back after the page in between and on later clicks. It is withheld after a redirect, because the request still counts as cross-site; so the exchange answers with a page, never with a redirect.
   - No https was tried and no prompt came, also with the browser set to prefer or to demand https.
   - A cookie never went to another address. A program at the same address on another port does get it when it is asked for the session's path, because browsers do not separate cookies by port. That is why the path has a random part.
-- **Tested (2026-12-27), on 127.0.0.1 only:** after a false or an old proof, a redirect, a foreign page, silence, an endless answer, and a proxy forced on the browser, no token left the page. With the check taken out the token did leave, and the trial saw it.
-- **Not tested:** Meep's own request checks in front of the route, one use of the token and its 60 seconds (the stand-in repeats the first and has not the others); Firefox; Linux; JavaScript turned off; add-ons; an everyday profile. macOS does not launch at all (D203).
-- So the design works in two browsers on one system. That Meep itself keeps to it is for the tests of slices 7, 8 and 11.
+- **Tested (2026-12-27), headless and on 127.0.0.1 only:** after a false or an old proof, a redirect, a foreign page, silence, an endless answer, and a proxy forced on the browser, no token left the page. With the check taken out the token did leave, and the trial saw it.
+- **Not tested:** Meep's own request checks in front of the route, one use of the token and its 60 seconds (the stand-in repeats the first and has not the others); Firefox; Linux; JavaScript turned off; add-ons; a set-up script for a proxy; a program that passes everything on to the real Meep; a second account of the system; an everyday profile. macOS does not launch at all (D203).
+- So the two forms and the page in between work in two browsers on one system, against a stand-in. That Meep itself keeps to it is for the tests of slices 7, 8 and 11.
 
 ## Consequences
 
