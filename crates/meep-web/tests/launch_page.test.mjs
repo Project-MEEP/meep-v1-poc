@@ -54,14 +54,17 @@ const settle = async () => {
  * - `answer(browser, number, signal)` gives the response to the check.
  * - `replace(browser)` runs inside `location.replace`. The page it goes to opens at
  *   `finishNavigation`; a replace that returns "declined" goes nowhere and says nothing.
- * - `verifying(browser)` runs when the browser has compared a proof.
+ * - `hashing(browser, step)` runs when `step`, "importKey" or "verify", has its result. The script gets
+ *   the result once this has ended.
+ * - `stopping(browser)` runs inside `window.stop`.
  * - `missing` names parts that this browser does not have, `submitThrows` makes each submit fail.
  */
 class Browser {
   constructor({
     answer,
     replace = () => {},
-    verifying = () => {},
+    hashing = () => {},
+    stopping = () => {},
     missing = [],
     submitThrows = false,
     launch = LAUNCH,
@@ -80,14 +83,14 @@ class Browser {
       "launch-needs-javascript": { hidden: false },
       "launch-check-failed": { hidden: true },
     };
-    const parts = this.parts(answer, replace, verifying, launch);
+    const parts = this.parts({ answer, replace, hashing, stopping, launch });
     for (const name of missing) {
       parts[name] = undefined;
     }
     new Function(...Object.keys(parts), script)(...Object.values(parts));
   }
 
-  parts(answer, replace, verifying, launch) {
+  parts({ answer, replace, hashing, stopping, launch }) {
     const attached = new Set();
     const document = {
       currentScript: launch && { dataset: launch },
@@ -97,7 +100,12 @@ class Browser {
     };
     return {
       document,
-      window: { stop: () => { this.pending = null; } },
+      window: {
+        stop: () => {
+          this.pending = null;
+          stopping(this);
+        },
+      },
       location: {
         replace: (address) => {
           this.replaced.push(address);
@@ -133,10 +141,14 @@ class Browser {
       crypto: {
         getRandomValues: (values) => webcrypto.getRandomValues(values),
         subtle: {
-          importKey: (...values) => webcrypto.subtle.importKey(...values),
+          importKey: async (...values) => {
+            const key = await webcrypto.subtle.importKey(...values);
+            await hashing(this, "importKey");
+            return key;
+          },
           verify: async (...values) => {
             const isValid = await webcrypto.subtle.verify(...values);
-            verifying(this);
+            await hashing(this, "verify");
             return isValid;
           },
         },
@@ -153,10 +165,10 @@ class Browser {
         if (this.submitThrows) {
           throw new Error("no submit");
         }
-        // By the standard, a form that is not in the document sends nothing and says nothing.
+        // By the standard, a form that is not in the document sends nothing and says nothing. The
+        // worst case for the rest: a submit ends neither this page nor a page change that is on its
+        // way, only `window.stop` does. What a browser really does is for slice 11.
         if (attached.has(form)) {
-          this.pending = null;
-          this.isOpen = false;
           this.send(form.method, form.action, form.fields);
         }
       },
@@ -429,11 +441,30 @@ test("a proof that is read too late is none, also when no timer came", async () 
 });
 
 test("a proof that is compared too late is none", async () => {
-  const verifying = (browser) => {
-    browser.now = WAIT;
+  const hashing = (browser, step) => {
+    if (step === "verify") {
+      browser.now = WAIT;
+    }
   };
-  await assertGivenUp(await open({ verifying }));
+  await assertGivenUp(await open({ hashing }));
 });
+
+for (const hanging of ["importKey", "verify"]) {
+  for (const end of ["resolve", "reject"]) {
+    test(`given up after 10 seconds: ${hanging} hangs, and later ends with ${end}`, async () => {
+      const later = Promise.withResolvers();
+      const hashing = (_, step) => (step === hanging ? later.promise : undefined);
+      const browser = await open({ hashing });
+      await browser.advance(WAIT - 1);
+      assert.deepEqual(browser.shown(), []);
+      await browser.advance(1);
+      assert.deepEqual(browser.shown(), ["launch-check-failed"]);
+      later[end]();
+      await settle();
+      await assertGivenUp(browser);
+    });
+  }
+}
 
 const FAILING_SETUPS = {
   "no AbortController": { missing: ["AbortController"] },
@@ -500,6 +531,7 @@ test("replace throws: the warning, and nothing is sent, then or later", async ()
 test("replace slow: the token is sent once, not by both pages", async () => {
   const browser = await open();
   await browser.advance(DIRECT_SEND_AFTER);
+  assertSentOnce(browser);
   await browser.finishNavigation();
   await browser.advance(LONG_AFTER);
   assertSentOnce(browser);
@@ -526,6 +558,15 @@ test("the time that replace itself takes counts", async () => {
       return "declined";
     },
   });
+  await browser.advance(DIRECT_SEND_AFTER);
+  await assertWarnedAndNothingSent(browser);
+});
+
+test("the clock is read right at the submit: a stop that takes too long sends nothing", async () => {
+  const stopping = (browser) => {
+    browser.now = DIRECT_SEND_LIMIT + 1;
+  };
+  const browser = await open({ replace: () => "declined", stopping });
   await browser.advance(DIRECT_SEND_AFTER);
   await assertWarnedAndNothingSent(browser);
 });

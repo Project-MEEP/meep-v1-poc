@@ -480,7 +480,6 @@ async fn the_page_loads_nothing_from_elsewhere() {
         "form.submit()",
         "document.forms[0].submit()",
         "location.replace(",
-        "window.stop()",
         " + form.outerHTML + ",
         "http://",
         "createElement(\"form\")",
@@ -491,7 +490,8 @@ async fn the_page_loads_nothing_from_elsewhere() {
     assert_eq!(page.script.matches("createElement").count(), 2);
     assert_eq!(page.script.matches(".submit()").count(), 2);
     assert_eq!(page.script.matches("location").count(), 1);
-    assert_eq!(page.script.matches("window").count(), 1);
+    assert_eq!(page.script.matches("window").count(), 2);
+    assert_eq!(page.script.matches("window.stop();").count(), 2);
     assert_eq!(page.script.matches("outerHTML").count(), 1, "read, not set");
     for never in [
         "https:",
@@ -531,7 +531,7 @@ async fn the_check_is_sent_as_the_rules_say() {
         "const answer = await fetch(addressOf(launch), { method: \"POST\", \
          headers: { \"Content-Type\": \"application/x-www-form-urlencoded\" }, \
          body: \"number=\" + number, credentials: \"omit\", redirect: \"error\", \
-         cache: \"no-store\", referrerPolicy: \"no-referrer\", signal: stop.signal, });",
+         cache: \"no-store\", referrerPolicy: \"no-referrer\", signal, });",
     ] {
         page.says(code);
     }
@@ -572,7 +572,7 @@ async fn only_an_answer_of_the_exact_form_is_compared() {
         "if (length + value.length > proofLength) { throw new Error(\"not a proof\"); }",
         "bytes.set(value, length); length += value.length;",
         "if (!hasProofForm) { return false; }",
-        "const proof = await readProof(answer);",
+        "return isProofOf(launch, number, await readProof(answer));",
     ] {
         page.says(code);
     }
@@ -590,20 +590,19 @@ async fn the_page_asks_for_the_type_that_meep_sends() {
     assert_eq!(answer.body.len(), 64);
 }
 
-/// SEC-08: a late answer is no proof. One constant holds the limit. The timer gives up on a request
-/// that hangs; the time itself is read on the monotonic clock, once the whole answer has been read
-/// and again after the comparison, because a timer may come late.
+/// SEC-08: a late answer is no proof. One constant holds the limit. It is one for the whole check, the
+/// comparison included: the first to end decides, the check or the timer. The time is read on the
+/// monotonic clock afterwards, because a timer may come late.
 #[tokio::test]
 async fn a_late_answer_is_given_up() {
     let page = Page::of(&server().await);
     for code in [
         "const waitMilliseconds = 10000;",
         "const reachedMeep = async (launch) => { \
-         const deadline = performance.now() + waitMilliseconds; \
-         const inTime = () => performance.now() < deadline;",
-        "const timer = setTimeout(() => stop.abort(), waitMilliseconds);",
-        "const proof = await readProof(answer); if (!inTime()) { return false; }",
-        "return await isProofOf(launch, number, proof) && inTime();",
+         const deadline = performance.now() + waitMilliseconds;",
+        "timer = setTimeout(() => resolve(false), waitMilliseconds);",
+        "const isProven = await Promise.race([askForProof(launch, stop.signal), tooLate]); \
+         return isProven && performance.now() < deadline;",
         "finally { clearTimeout(timer); stop.abort(); }",
     ] {
         page.says(code);
@@ -669,8 +668,8 @@ async fn the_form_sends_exactly_the_token() {
 }
 
 /// Owner, 2026-12-28 ("Yes, normal pattern"): the page takes itself out of the browser's history. The
-/// timer for a browser that declines is set only after `replace` has returned, and it sends nothing
-/// once more than 2 seconds have passed.
+/// timer for a browser that declines is set only after `replace` has returned. It first stops a page
+/// change that is still on its way, and sends nothing once more than 2 seconds have passed.
 #[tokio::test]
 async fn the_page_leaves_the_history() {
     let page = Page::of(&server().await);
@@ -682,8 +681,9 @@ async fn the_page_leaves_the_history() {
          // Only now: a replace that throws ends in the warning, and no timer may send after that. \
          setTimeout(() => sendDirectly(form, startedAt), directSendMilliseconds); };",
         "const sendDirectly = (form, startedAt) => { try { \
+         window.stop(); document.body.append(form); \
          if (performance.now() - startedAt <= directSendLimitMilliseconds) { \
-         document.body.append(form); form.submit(); return; } \
+         form.submit(); return; } \
          } catch { \
          // The form was not sent. \
          } stopWithWarning(); };",
