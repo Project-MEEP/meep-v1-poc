@@ -207,8 +207,8 @@ impl fmt::Debug for LaunchPass {
 /// is for a browser that does not follow the refresh. There is no script, and nothing of the launch
 /// address or the token. The session's random part is hex digits, so it needs no escaping.
 ///
-/// The form token is not in it: without a script the browser could not keep it. The pages behind
-/// the cookie put it into their forms.
+/// The form token is not in it. The exchange issues only the cookie, and the form token is given only
+/// inside the forms of pages that require that cookie (FR-052, FOUND-11).
 pub(crate) fn page_that_moves_on(session: &Session) -> Response {
     let start = session.address_prefix();
     let page = format!(

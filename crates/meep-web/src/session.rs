@@ -9,6 +9,8 @@
 //!
 //! Nothing outside this crate can read a secret out of a `Session`: the exchange (`launch.rs`),
 //! inside this crate, is the one place that hands the cookie to a browser that has none (FR-052).
+//! The form token goes only into the forms of pages that require that cookie, never into an address,
+//! a link or a GET form (FOUND-11). No page has a form yet.
 //! The exception is the module `testing`, which exists only under the test-only feature of that
 //! name (FOUND-07).
 
