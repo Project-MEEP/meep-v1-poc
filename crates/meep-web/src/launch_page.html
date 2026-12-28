@@ -7,13 +7,22 @@
 <script data-host="[[host]]" data-path="[[path]]" data-token="[[token]]" data-proof-key="[[proof-key]]">
 "use strict";
 // How long the whole check may take. The one place that says so.
-const waitMilliseconds = 3000;
+const waitMilliseconds = 10000;
 // What a proof looks like: this type, and this many bytes, each a lowercase hex digit.
 const proofType = "text/plain; charset=utf-8";
 const proofLength = 64;
+// When a page that is still there sends the token itself, and until when it may.
+const directSendMilliseconds = 1000;
+const directSendLimitMilliseconds = 2000;
 
 const show = (id, visible) => {
   document.getElementById(id).hidden = !visible;
+};
+
+// The warning says that nothing was sent, so nothing that is still on its way may arrive.
+const stopWithWarning = () => {
+  show("launch-check-failed", true);
+  window.stop();
 };
 
 const addressOf = (launch) => "http://" + launch.host + launch.path;
@@ -88,7 +97,7 @@ const reachedMeep = async (launch) => {
   }
 };
 
-const sendToken = (launch) => {
+const tokenForm = (launch) => {
   const field = document.createElement("input");
   field.type = "hidden";
   field.name = "token";
@@ -97,8 +106,34 @@ const sendToken = (launch) => {
   form.method = "post";
   form.action = addressOf(launch);
   form.append(field);
-  document.body.append(form);
-  form.submit();
+  return form;
+};
+
+// For a browser that declines the replace: it says nothing, and this page is still there. After a
+// sleep nobody knows who answers at the address now.
+const sendDirectly = (form, startedAt) => {
+  try {
+    if (performance.now() - startedAt <= directSendLimitMilliseconds) {
+      document.body.append(form);
+      form.submit();
+      return;
+    }
+  } catch {
+    // The form was not sent.
+  }
+  stopWithWarning();
+};
+
+// A second page takes this one's place in the browser's history and sends the form while it is
+// still being read, so Meep takes its place in turn, and Back never leads to a used launch file.
+const sendToken = (launch) => {
+  const form = tokenForm(launch);
+  const page = "<!doctype html><title>Meep</title>" + form.outerHTML +
+    "<script>document.forms[0].submit();<\/script>";
+  const startedAt = performance.now();
+  location.replace(URL.createObjectURL(new Blob([page], { type: "text/html" })));
+  // Only now: a replace that throws ends in the warning, and no timer may send after that.
+  setTimeout(() => sendDirectly(form, startedAt), directSendMilliseconds);
 };
 
 const openMeep = async () => {
@@ -112,7 +147,7 @@ const openMeep = async () => {
   } catch {
     // Whatever failed, no token was sent.
   }
-  show("launch-check-failed", true);
+  stopWithWarning();
 };
 
 show("launch-needs-javascript", false);
