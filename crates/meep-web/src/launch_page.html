@@ -6,14 +6,17 @@
 <p id="launch-check-failed" role="alert" hidden>[[check-failed]]</p>
 <script data-host="[[host]]" data-path="[[path]]" data-token="[[token]]" data-proof-key="[[proof-key]]">
 "use strict";
-const launch = { ...document.currentScript.dataset };
-const address = "http://" + launch.host + launch.path;
+// How long the whole check may take. The one place that says so.
 const waitMilliseconds = 3000;
+// What a proof looks like: this type, and this many bytes, each a lowercase hex digit.
+const proofType = "text/plain; charset=utf-8";
 const proofLength = 64;
 
 const show = (id, visible) => {
   document.getElementById(id).hidden = !visible;
 };
+
+const addressOf = (launch) => "http://" + launch.host + launch.path;
 
 const toHex = (bytes) =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -21,24 +24,25 @@ const toHex = (bytes) =>
 const fromHex = (digits) =>
   Uint8Array.from(digits.match(/../g), (pair) => parseInt(pair, 16));
 
-// Reads no further than one piece past the length of a proof.
+// The body, one character for each byte as it came. Keeps no more bytes than a proof has.
 const readProof = async (answer) => {
   const reader = answer.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
+  const bytes = new Uint8Array(proofLength);
+  let length = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
-      return text;
+      return String.fromCharCode(...bytes.subarray(0, length));
     }
-    text += decoder.decode(value, { stream: true });
-    if (text.length > proofLength) {
+    if (length + value.length > proofLength) {
       throw new Error("not a proof");
     }
+    bytes.set(value, length);
+    length += value.length;
   }
 };
 
-const isProofOf = async (number, proof) => {
+const isProofOf = async (launch, number, proof) => {
   if (!/^[0-9a-f]{64}$/.test(proof)) {
     return false;
   }
@@ -50,12 +54,15 @@ const isProofOf = async (number, proof) => {
     "HMAC", key, fromHex(proof), new TextEncoder().encode(message));
 };
 
-const reachedMeep = async () => {
+// The timer ends a request that hangs. It may come late, so the clock decides.
+const reachedMeep = async (launch) => {
+  const deadline = performance.now() + waitMilliseconds;
+  const inTime = () => performance.now() < deadline;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), waitMilliseconds);
   try {
     const number = toHex(crypto.getRandomValues(new Uint8Array(16)));
-    const answer = await fetch(address, {
+    const answer = await fetch(addressOf(launch), {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: "number=" + number,
@@ -65,35 +72,50 @@ const reachedMeep = async () => {
       referrerPolicy: "no-referrer",
       signal: stop.signal,
     });
-    return answer.status === 200 && await isProofOf(number, await readProof(answer));
-  } catch {
-    return false;
+    const hasProofForm =
+      answer.status === 200 && answer.headers.get("Content-Type") === proofType;
+    if (!hasProofForm) {
+      return false;
+    }
+    const proof = await readProof(answer);
+    if (!inTime()) {
+      return false;
+    }
+    return await isProofOf(launch, number, proof) && inTime();
   } finally {
     clearTimeout(timer);
     stop.abort();
   }
 };
 
-const sendToken = () => {
+const sendToken = (launch) => {
   const field = document.createElement("input");
   field.type = "hidden";
   field.name = "token";
   field.value = launch.token;
   const form = document.createElement("form");
   form.method = "post";
-  form.action = address;
+  form.action = addressOf(launch);
   form.append(field);
   document.body.append(form);
   form.submit();
 };
 
-show("launch-needs-javascript", false);
-reachedMeep().then((reached) => {
-  if (reached === true) {
-    sendToken();
-  } else {
-    show("launch-check-failed", true);
+const openMeep = async () => {
+  try {
+    const launch = { ...document.currentScript.dataset };
+    const reached = await reachedMeep(launch);
+    if (reached === true) {
+      sendToken(launch);
+      return;
+    }
+  } catch {
+    // Whatever failed, no token was sent.
   }
-});
+  show("launch-check-failed", true);
+};
+
+show("launch-needs-javascript", false);
+openMeep();
 </script>
 </html>

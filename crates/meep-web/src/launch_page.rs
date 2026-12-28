@@ -27,8 +27,18 @@ const PAGE: &str = include_str!("launch_page.html");
 ///
 /// The pass is used up here, whether or not the file could be written: after this call the launch
 /// file is the only place that holds the token and the proof key as text. (Their bytes in memory are
-/// dropped, not overwritten.) So a start whose file was not written needs a new `Exchange` for
-/// another try.
+/// dropped, not overwritten.)
+///
+/// # Errors
+///
+/// The launch file was not written whole and safe, and the pass is gone. The caller has to:
+/// 1. **Stop serving the `Exchange` that belongs to the pass.** It does not know of the failure and
+///    takes the token for the rest of its 60 seconds, and a file that stayed may hold that token in a
+///    form that can be read.
+/// 2. **Try the removal again** when the error is `LaunchFileError::Write` with `Cleanup::Remains`:
+///    the file is still there, and its handle has `remove`. Nothing else tries again before the next
+///    start.
+/// 3. **Begin anew** for another try, with a new `Exchange` and its pass.
 ///
 /// ```no_run
 /// use meep_web::{launch::LaunchPass, launch_page::write_launch_page};
