@@ -9,15 +9,16 @@
 //! Order of a start (F9): the caller holds the store lock and lends it (`&StoreLock`), so no second
 //! lock is taken here and the lock cannot be dropped while the file handle is still used: the borrow
 //! ends when the handle is last used. The file itself can stay on disk after that, until the next
-//! start deletes it. The start then judges the folder, deletes old launch files,
-//!  and the new one is written with `create_new`. A start that does not get the lock has
+//! start deletes it. The start then judges the folder, deletes old launch files and
+//! writes the new one with `create_new`. A start that does not get the lock has
 //! nothing to lend and so never reaches this code: the first start's file stays.
 //!
 //! A start with another `XDG_DATA_HOME` holds another store lock, and could delete the first
 //! start's live file in a shared launch folder. That is not supported.
 //!
 //! Nothing here prints a path or a name: the file's name is the one place where a token-sized
-//! secret could show, so no error or `Debug` output carries it.
+//! secret could show, so no `Debug` output or error text of this module shows it. The raw
+//! `io::Error` in `OldFileProblem::source` may hold one: a caller must not print it.
 
 use crate::random::{RandomError, SECRET_BYTES, Secret, Source, System};
 use meep_durable::{
@@ -83,7 +84,8 @@ pub enum OldFileStage {
 }
 
 /// One failure while cleaning up. An old file holds a dead token, so the start goes on; the caller
-/// decides what each failure means. It carries no name or path.
+/// decides what each failure means. `Debug` shows the stage and the kind of error only; `source` is
+/// the raw error and may name a path, so it must not be printed.
 pub struct OldFileProblem {
     pub stage: OldFileStage,
     pub source: io::Error,
