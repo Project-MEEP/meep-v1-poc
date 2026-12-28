@@ -218,11 +218,9 @@ impl Drop for Serving {
 /// route that was asked for was really reached, and the slot stayed taken for the whole limit.
 ///
 /// The clock starts just before the connect and stops when the second request reaches its route
-/// on the server (not when the reply is read). The deadline is taken at accept, so the second
-/// request cannot arrive sooner than the limit after the accept; the clock started before the
-/// accept, so the only set-up time inside the measure is the connect itself (the write of the
-/// ask comes after the accept and is not in it). A slot ended early (a system that took the whole
-/// answer into its buffers) would need a connect slower than the limit to hide.
+/// on the server (not when the reply is read), so it also counts the connect, the delivery of the
+/// second request and the scheduler. A slot ended early (a system that took the whole answer into
+/// its buffers) could hide only behind delays that add up to the limit.
 #[tokio::test]
 async fn a_connection_that_never_reads_its_answer_is_cut_off() {
     const LIMIT: Duration = Duration::from_secs(1);
@@ -284,12 +282,14 @@ async fn a_connection_that_never_reads_its_answer_is_cut_off() {
 }
 
 /// With all 64 slots held by requests that are being served, a 65th request is not served until
-/// a slot is free. No time decides this: the 64 are held by a gate route that never answers (a
+/// a slot is free. The 64 are held by a gate route that never answers (a
 /// short connection limit ends them in the end, so that the 65th can be served at all), the test
 /// waits until all 64 are inside the gate, then sends the 65th, and the 65th's own route records
 /// how many are inside the gate when it is reached. With the cap that is at most 63, because a
 /// slot is given back only after its connection, and the gate with it, has ended. Without the cap
-/// the 65th is reached at once and finds all 64.
+/// the 65th is reached at once and finds all 64. The test sees the order, not its cause: a stall
+/// of about the connection limit between the 64th and the 65th could let a holder end by itself,
+/// and all 64 have to reach the gate within that limit.
 #[tokio::test]
 async fn connections_beyond_the_cap_wait() {
     let limits = Limits {
