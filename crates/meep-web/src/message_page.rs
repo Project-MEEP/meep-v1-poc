@@ -71,11 +71,11 @@ mod tests {
     /// The whole page, so that nothing else can come into it. A value cannot become markup.
     #[test]
     fn the_page_is_the_escaped_text_and_nothing_else() {
-        let message = refused("/home/<b>\"x\"&'y'");
+        let message = refused("/made-up/<b>\"x\"&'y'");
         let text = render(&message).unwrap();
         let shown = text.replace(
-            "/home/<b>\"x\"&'y'",
-            "/home/&lt;b&gt;&quot;x&quot;&amp;&#39;y&#39;",
+            "/made-up/<b>\"x\"&'y'",
+            "/made-up/&lt;b&gt;&quot;x&quot;&amp;&#39;y&#39;",
         );
         assert_ne!(text, shown);
         assert_eq!(
