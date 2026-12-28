@@ -4,7 +4,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 
 | Fluent ID | When | Text |
 |---|---|---|
-| `store-already-open` | Another running Meep holds the store, or Meep cannot tell (FR-024, FR-035, FOUND-04); with SEC-08, not built yet: only after the wait for a Meep that has had no exchange | "Meep may already be open. If it isn't, restart your computer and try again." |
+| `store-already-open` | Another running Meep holds the store, or Meep cannot tell (FR-024, FR-035, FOUND-04); with SEC-08 (built, not used by the program yet): only after the wait for a Meep that has had no exchange | "Meep may already be open. If it isn't, restart your computer and try again." |
 | `store-created-recovery-key` | First run (FR-002) | "Your recovery key is shown below. It is shown only once. Print it or write it down and keep it somewhere safe. If you lose both this key and the one on your computer, your data cannot be recovered." |
 | `store-needs-recovery-key` | The normal key is not available (FR-004) | "Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data." |
 | `store-lost-both-keys` | Neither key works (FR-004) | "Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store." |
