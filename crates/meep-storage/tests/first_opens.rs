@@ -147,6 +147,8 @@ fn run_bounded(mut child: std::process::Child, deadline: std::time::Duration) ->
             None => std::thread::park_timeout(std::time::Duration::from_millis(10)),
         }
     }
+    // An error of `try_wait` panics; an error of `kill` is ignored, so "killed" assumes the system's
+    // clean-up worked. The null-stream test takes this branch after the streams' end, not a real pipe closing.
     let Some(status) = ended else {
         let _ = child.kill();
         let _ = child.wait();
