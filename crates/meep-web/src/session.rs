@@ -7,9 +7,10 @@
 //! with a form token to match is worth nothing (F6). They live in memory only and end with the
 //! program (D135-A), so nothing from one launch opens the next.
 //!
-//! Nothing outside this crate can read a secret out of a `Session`: slice 7's exchange, inside
-//! this crate, will be the one place that hands them to a browser (FR-052). The exception is the
-//! module `testing`, which exists only under the test-only feature of that name (FOUND-07).
+//! Nothing outside this crate can read a secret out of a `Session`: the exchange (`launch.rs`),
+//! inside this crate, is the one place that hands the cookie to a browser that has none (FR-052).
+//! The exception is the module `testing`, which exists only under the test-only feature of that
+//! name (FOUND-07).
 
 use crate::random::{RandomError, Secret};
 use axum::http::{HeaderMap, header};
@@ -26,10 +27,11 @@ pub const FORM_TOKEN_FIELD: &str = "form_token";
 
 /// A secret as the text a browser sends back: lower-case hex digits, two for each byte, so it
 /// stands unchanged in a path, a cookie and a form. Its `Debug` shows nothing of it (SEC-07).
-struct SecretText(String);
+pub(crate) struct SecretText(String);
 
 impl SecretText {
-    fn generate() -> Result<Self, RandomError> {
+    /// A new one from the operating system's random source.
+    pub(crate) fn generate() -> Result<Self, RandomError> {
         let secret = Secret::generate()?;
         let digits = secret.as_bytes().iter().map(|byte| format!("{byte:02x}"));
         Ok(Self(digits.collect()))
@@ -37,8 +39,18 @@ impl SecretText {
 
     /// Whether `given` is this secret, in a time that does not depend on where the two differ
     /// (F5). A value of another length is refused at once: the length is no secret.
-    fn matches(&self, given: &[u8]) -> bool {
+    pub(crate) fn matches(&self, given: &[u8]) -> bool {
         self.0.as_bytes().ct_eq(given).into()
+    }
+
+    /// The digits, for the code that hands the secret to the browser.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `/<digits>/`: the secret as the random part of an address.
+    pub(crate) fn as_path(&self) -> String {
+        ["/", &self.0, "/"].concat()
     }
 }
 
@@ -68,7 +80,7 @@ impl Session {
 
     /// `/<random>/`: what every page address of this launch starts with, and the cookie's `Path`.
     pub(crate) fn address_prefix(&self) -> String {
-        ["/", &self.path.0, "/"].concat()
+        self.path.as_path()
     }
 
     /// Whether `path` lies under this launch's random part. `/<random>` without the slash after it
@@ -107,12 +119,8 @@ impl Session {
     /// The `Set-Cookie` value that gives a browser this session. `HttpOnly` and `SameSite=Strict`,
     /// sent only under the random part, no `Domain`, and no end time: it lasts as long as Meep runs
     /// (FR-052, D135-A). `Secure` as well, although Meep serves plain http: an address in
-    /// 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). That browsers keep and
-    /// send the cookie there is to be shown with real ones in slice 11.
-    #[cfg_attr(
-        not(feature = "testing"),
-        expect(dead_code, reason = "slice 7's exchange is its first caller")
-    )]
+    /// 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). A trial has shown that
+    /// Chrome and Edge on Windows keep and send it there; Firefox and Linux come with slice 11.
     pub(crate) fn set_cookie(&self) -> String {
         Cookie::build((COOKIE_NAME, self.cookie.0.as_str()))
             .path(self.address_prefix())

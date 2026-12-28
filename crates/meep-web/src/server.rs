@@ -23,6 +23,7 @@
 //! of scope (Meep cannot tell local programs apart).
 
 use crate::guard::{Guard, guard};
+use crate::launch::Exchange;
 use crate::session::Session;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
@@ -62,7 +63,8 @@ pub const CONNECTION_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// no file handles left), so the loop does not spin. The pause `axum::serve` uses.
 const ACCEPT_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
-/// The serve limits. Production uses `Limits::STANDARD`; a test hands in shorter times.
+/// The serve limits. The program runs with `Limits::STANDARD` and cannot choose others: only the
+/// crate's own tests can hand in shorter times (`testing::serve_with`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Connections served at once (see `MAX_CONNECTIONS`). Zero would serve nothing.
@@ -94,21 +96,26 @@ impl Default for Limits {
 /// hold the random part.
 ///
 /// ```no_run
-/// use meep_web::{server::{guarded, serve}, session::Session};
-/// # use std::net::SocketAddrV4;
+/// use meep_web::{launch::Exchange, server::{guarded, serve}, session::Session};
+/// # use std::{net::SocketAddrV4, sync::Arc};
 /// # use tokio::net::TcpListener;
-/// async fn run(listener: TcpListener, pages: axum::Router, at: SocketAddrV4, session: Session) {
-///     let _ = serve(listener, guarded(pages, at, session)).await;
+/// async fn run(
+///     listener: TcpListener,
+///     pages: axum::Router,
+///     at: SocketAddrV4,
+///     session: Session,
+///     exchange: Arc<Exchange>,
+/// ) {
+///     let _ = serve(listener, guarded(pages, at, session, exchange)).await;
 /// }
 /// ```
 ///
 /// The same without `guarded`:
 ///
 /// ```compile_fail
-/// use meep_web::{server::{guarded, serve}, session::Session};
-/// # use std::net::SocketAddrV4;
+/// use meep_web::server::serve;
 /// # use tokio::net::TcpListener;
-/// async fn run(listener: TcpListener, pages: axum::Router, at: SocketAddrV4, session: Session) {
+/// async fn run(listener: TcpListener, pages: axum::Router) {
 ///     let _ = serve(listener, pages).await;
 /// }
 /// ```
@@ -116,7 +123,9 @@ pub struct Guarded(Router);
 
 /// `pages` under this launch's random part (`/` becomes `/<random>/`), with the request checks and
 /// the security headers in front of every route and the fallback. No CORS layer is added, ever
-/// (SEC-05).
+/// (SEC-05). `exchange` gives this launch's session to the browser that brings its launch token;
+/// the guard answers that one address itself, so no page can take it over. It is shared with the
+/// caller, who asks it how the token ended.
 ///
 /// What this does not catch: a page that changes data on a GET or HEAD. The guard asks for the form
 /// token by the method, so a page must change data only on the other methods.
@@ -126,10 +135,16 @@ pub struct Guarded(Router);
 /// inner router the guard would therefore run only after the path had been matched against the
 /// random part, by a compare that is not constant in time (F5), and a refusal on a page's address
 /// would carry that page's `Allow` header.
-pub fn guarded(pages: Router, address: SocketAddrV4, session: Session) -> Guarded {
+pub fn guarded(
+    pages: Router,
+    address: SocketAddrV4,
+    session: Session,
+    exchange: Arc<Exchange>,
+) -> Guarded {
     let inner = Router::new().nest(&session.address_prefix(), pages);
     let router = Router::new().fallback_service(inner);
-    Guarded(router.layer(from_fn_with_state(Guard::new(address, session), guard)))
+    let state = Guard::new(address, session, exchange);
+    Guarded(router.layer(from_fn_with_state(state, guard)))
 }
 
 /// Serves the guarded `router` on `listener` under `Limits::STANDARD`. It does not return: an
@@ -153,7 +168,7 @@ pub async fn serve(listener: TcpListener, router: Guarded) -> std::io::Result<()
     clippy::disallowed_methods,
     reason = "the one place that serves, and only a guarded router"
 )]
-pub async fn serve_with(
+async fn serve_with(
     listener: TcpListener,
     Guarded(router): Guarded,
     limits: Limits,
@@ -196,4 +211,21 @@ pub async fn serve_with(
 fn connection_went_away(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
     matches!(error.kind(), ConnectionAborted | ConnectionReset)
+}
+
+/// Serving under other limits, for this crate's own server tests. Only under the test-only feature
+/// `testing`, which no release build can have (FOUND-07; `lib.rs`): the program always runs with
+/// `Limits::STANDARD`.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use super::{Guarded, Limits};
+    use tokio::net::TcpListener;
+
+    pub async fn serve_with(
+        listener: TcpListener,
+        router: Guarded,
+        limits: Limits,
+    ) -> std::io::Result<()> {
+        super::serve_with(listener, router, limits).await
+    }
 }

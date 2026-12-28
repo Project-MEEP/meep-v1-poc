@@ -14,48 +14,19 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::routing::any;
 use meep_web::guard::{FORM_READ_TIMEOUT, Guard, Launch, MAX_FORM_BYTES};
+use meep_web::launch::Exchange;
 use meep_web::random::SECRET_BYTES;
 use meep_web::session::testing::signed_in;
 use meep_web::session::{COOKIE_NAME, FORM_TOKEN_FIELD, Session};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use support::{Ask, DUMMY_BODY, Meep, exchange_until_closed, launch, launch_pages};
-
-/// What a refusal looks like on the wire, without the `Date` line hyper adds.
-fn without_date(raw: &[u8]) -> String {
-    let text = String::from_utf8(raw.to_vec()).expect("an answer in UTF-8");
-    text.split_inclusive("\r\n")
-        .filter(|line| !line.to_ascii_lowercase().starts_with("date:"))
-        .collect()
-}
-
-/// The whole answer; a connection that the server leaves open is a failure.
-async fn answer(meep: &Meep, ask: &Ask) -> String {
-    without_date(&exchange_until_closed(meep.address, ask.raw()).await)
-}
-
-/// The one refusal of this launch: what a wrong `Host` gets, a cause that has nothing to do with
-/// the secrets. A refused HEAD has the same head and no body, so it has its own.
-async fn the_refusal(meep: &Meep, method: &str) -> String {
-    let ask = Ask {
-        host: Some("localhost".into()),
-        ..meep.ask(if method == "HEAD" { "HEAD" } else { "GET" })
-    };
-    let refusal = answer(meep, &ask).await;
-    assert!(refusal.starts_with("HTTP/1.1 403 "));
-    refusal
-}
-
-/// `ask` gets the one refusal, byte for byte.
-async fn assert_refused(meep: &Meep, ask: &Ask, what: &str) {
-    let refusal = the_refusal(meep, &ask.method).await;
-    assert!(
-        answer(meep, ask).await == refusal,
-        "{what}: not the one refusal"
-    );
-}
+use support::{
+    Ask, DUMMY_BODY, Meep, assert_refused, exchange_until_closed, in_chunks, launch, launch_pages,
+    near_miss, the_refusal, with_body, with_cookies, with_line, with_target, without_date,
+};
 
 async fn assert_accepted(meep: &Meep, ask: &Ask, what: &str) {
     let reply = meep.send(ask).await;
@@ -65,12 +36,6 @@ async fn assert_accepted(meep: &Meep, ask: &Ask, what: &str) {
 
 async fn server() -> Meep {
     launch(&mut HashSet::new()).await
-}
-
-/// `secret` with its last digit changed: as near a miss as there is.
-fn near_miss(secret: &str) -> String {
-    let (start, last) = secret.split_at(secret.len() - 1);
-    format!("{start}{}", if last == "0" { "1" } else { "0" })
 }
 
 fn cookie(value: &str) -> Vec<u8> {
@@ -90,30 +55,6 @@ fn cookie_value(meep: &Meep) -> String {
 /// The random part alone, without its slashes.
 fn random_part(meep: &Meep) -> String {
     meep.browser.address_prefix.trim_matches('/').to_string()
-}
-
-fn with_target(ask: Ask, target: String) -> Ask {
-    Ask { target, ..ask }
-}
-
-fn with_cookies(ask: Ask, cookies: Vec<Vec<u8>>) -> Ask {
-    Ask { cookies, ..ask }
-}
-
-fn with_body(ask: Ask, body: String) -> Ask {
-    Ask { body, ..ask }
-}
-
-fn in_chunks(ask: Ask) -> Ask {
-    Ask {
-        chunked: true,
-        ..ask
-    }
-}
-
-fn with_line(mut ask: Ask, line: &str) -> Ask {
-    ask.lines.push(line.into());
-    ask
 }
 
 // The path.
@@ -285,7 +226,7 @@ async fn the_cookie_has_every_attribute() {
     assert!(given == expected, "the attributes differ");
 }
 
-/// FR-052: only the exchange will issue the cookie, never an ordinary answer.
+/// FR-052: only the exchange issues the cookie (`launch_token.rs`), never an ordinary answer.
 #[tokio::test]
 async fn no_ordinary_page_sets_a_cookie() {
     let meep = server().await;
@@ -583,10 +524,11 @@ fn no_secret_shows_in_debug() {
     let session = Session::generate().unwrap();
     let browser = signed_in(&session);
     let shown_session = format!("{session:?} {session:#?}");
-    let launch = Launch::new(address, session);
+    let exchange = || Arc::new(Exchange::begin().unwrap().0);
+    let launch = Launch::new(address, session, exchange());
     let other = Session::generate().unwrap();
     let other_browser = signed_in(&other);
-    let guard = Guard::new(address, other);
+    let guard = Guard::new(address, other, exchange());
     let shown = format!("{shown_session} {launch:?} {guard:?}");
     assert!(shown.contains("Session"), "the types were printed");
     for browser in [browser, other_browser] {

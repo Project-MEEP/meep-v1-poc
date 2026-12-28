@@ -14,13 +14,17 @@ use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use meep_web::address::bind_fresh;
-use meep_web::server::{Guarded, Limits, guarded, serve, serve_with};
+use meep_web::launch::testing::{Carried, begin_with_clock, carried};
+use meep_web::launch::{Exchange, LaunchPass};
+use meep_web::server::testing::serve_with;
+use meep_web::server::{Guarded, Limits, guarded, serve};
 use meep_web::session::testing::{SignedIn, signed_in};
 use meep_web::session::{FORM_TOKEN_FIELD, Session};
 use std::collections::HashSet;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 /// The body of every dummy route, so a test can tell Meep's answer from anyone else's.
@@ -50,10 +54,11 @@ pub fn dummy_routes() -> Router {
         )
 }
 
-/// One running Meep, and what the owner's browser holds after sign-in.
+/// One running Meep, what its launch file carries, and what the owner's browser holds after sign-in.
 #[derive(Clone)]
 pub struct Meep {
     pub address: SocketAddrV4,
+    pub file: Carried,
     pub browser: SignedIn,
 }
 
@@ -65,6 +70,17 @@ pub async fn launch(used: &mut HashSet<Ipv4Addr>) -> Meep {
 /// The same with the test's own pages.
 pub async fn launch_pages(used: &mut HashSet<Ipv4Addr>, pages: Router) -> Meep {
     let (listener, router, meep) = ready(used, pages).await;
+    tokio::spawn(serve(listener, router));
+    meep
+}
+
+/// The same as `launch`, with the clock that the launch token lives by.
+pub async fn launch_at(
+    used: &mut HashSet<Ipv4Addr>,
+    clock: impl Fn() -> Instant + Send + Sync + 'static,
+) -> Meep {
+    let begun = begin_with_clock(clock).expect("the system source works");
+    let (listener, router, meep) = ready_with(used, dummy_routes(), begun).await;
     tokio::spawn(serve(listener, router));
     meep
 }
@@ -88,11 +104,25 @@ pub async fn launch_pages_with(
 /// A fresh address, the guarded pages for it and what the owner's browser holds: all that a launch
 /// needs before it serves.
 async fn ready(used: &mut HashSet<Ipv4Addr>, pages: Router) -> (TcpListener, Guarded, Meep) {
+    let begun = Exchange::begin().expect("the system source works");
+    ready_with(used, pages, begun).await
+}
+
+/// The same with a launch that has begun.
+async fn ready_with(
+    used: &mut HashSet<Ipv4Addr>,
+    pages: Router,
+    (exchange, pass): (Exchange, LaunchPass),
+) -> (TcpListener, Guarded, Meep) {
     let (listener, address) = bind_fresh(used).await.expect("a fresh address");
     let session = Session::generate().expect("the system source works");
-    let browser = signed_in(&session);
-    let router = guarded(pages, address, session);
-    (listener, router, Meep { address, browser })
+    let meep = Meep {
+        address,
+        file: carried(&pass),
+        browser: signed_in(&session),
+    };
+    let router = guarded(pages, address, session, Arc::new(exchange));
+    (listener, router, meep)
 }
 
 impl Meep {
@@ -131,6 +161,30 @@ impl Meep {
             } else {
                 String::new()
             },
+            content_type: Some("application/x-www-form-urlencoded"),
+            chunked: false,
+            close: true,
+        }
+    }
+
+    /// The exchange as Chrome and Edge send it from the launch file (SEC-08, "Evidence"): a POST form
+    /// with the launch token and no cookie.
+    pub fn sign_in(&self) -> Ask {
+        Ask {
+            method: "POST".to_string(),
+            target: self.file.path.clone(),
+            host: Some(self.address.to_string()),
+            cookies: Vec::new(),
+            lines: [
+                "Origin: null",
+                "Sec-Fetch-Site: cross-site",
+                "Sec-Fetch-Mode: navigate",
+                "Sec-Fetch-Dest: document",
+                "Upgrade-Insecure-Requests: 1",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            body: format!("token={}", self.file.token),
             content_type: Some("application/x-www-form-urlencoded"),
             chunked: false,
             close: true,
@@ -204,6 +258,30 @@ impl Ask {
         }
         raw
     }
+}
+
+pub fn with_target(ask: Ask, target: String) -> Ask {
+    Ask { target, ..ask }
+}
+
+pub fn with_cookies(ask: Ask, cookies: Vec<Vec<u8>>) -> Ask {
+    Ask { cookies, ..ask }
+}
+
+pub fn with_body(ask: Ask, body: String) -> Ask {
+    Ask { body, ..ask }
+}
+
+pub fn in_chunks(ask: Ask) -> Ask {
+    Ask {
+        chunked: true,
+        ..ask
+    }
+}
+
+pub fn with_line(mut ask: Ask, line: &str) -> Ask {
+    ask.lines.push(line.into());
+    ask
 }
 
 /// A reply read off the wire.
@@ -336,4 +414,44 @@ pub fn request_with_host(method: &str, meep: &Meep, host: Option<&str>, extra: &
 /// `Origin` value of this launch.
 pub fn origin(address: SocketAddrV4) -> String {
     format!("http://{address}")
+}
+
+/// What a refusal looks like on the wire, without the `Date` line hyper adds.
+pub fn without_date(raw: &[u8]) -> String {
+    let text = String::from_utf8(raw.to_vec()).expect("an answer in UTF-8");
+    text.split_inclusive("\r\n")
+        .filter(|line| !line.to_ascii_lowercase().starts_with("date:"))
+        .collect()
+}
+
+/// The whole answer; a connection that the server leaves open is a failure.
+pub async fn answer(meep: &Meep, ask: &Ask) -> String {
+    without_date(&exchange_until_closed(meep.address, ask.raw()).await)
+}
+
+/// The one refusal of this launch: what a wrong `Host` gets, a cause that has nothing to do with
+/// the secrets. A refused HEAD has the same head and no body, so it has its own.
+pub async fn the_refusal(meep: &Meep, method: &str) -> String {
+    let ask = Ask {
+        host: Some("localhost".into()),
+        ..meep.ask(if method == "HEAD" { "HEAD" } else { "GET" })
+    };
+    let refusal = answer(meep, &ask).await;
+    assert!(refusal.starts_with("HTTP/1.1 403 "));
+    refusal
+}
+
+/// `ask` gets the one refusal, byte for byte.
+pub async fn assert_refused(meep: &Meep, ask: &Ask, what: &str) {
+    let refusal = the_refusal(meep, &ask.method).await;
+    assert!(
+        answer(meep, ask).await == refusal,
+        "{what}: not the one refusal"
+    );
+}
+
+/// `secret` with its last digit changed: as near a miss as there is.
+pub fn near_miss(secret: &str) -> String {
+    let (start, last) = secret.split_at(secret.len() - 1);
+    format!("{start}{}", if last == "0" { "1" } else { "0" })
 }
