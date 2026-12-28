@@ -143,8 +143,10 @@ mod listening {
 
 /// L4, D-4: on Windows Meep sets `SO_EXCLUSIVEADDRUSE` before it binds (Microsoft: "Using
 /// SO_REUSEADDR and SO_EXCLUSIVEADDRUSE"). The option is read back from the listener `bind_fresh`
-/// returns, and a second socket that asks to share the address and port with `SO_REUSEADDR` is
-/// refused. Which account makes the second bind is for the acceptance run (a second account).
+/// returns; that read-back is the only proof the option is on. The refusal of a second socket that
+/// asks to share the address and port with `SO_REUSEADDR` proves nothing about the option: the
+/// contract records the same refusal without it (same user, build 26300). Which account makes the
+/// second bind is for the acceptance run (a second account).
 #[cfg(windows)]
 mod exclusive {
     use meep_web::address::bind_fresh;

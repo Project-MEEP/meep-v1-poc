@@ -159,8 +159,8 @@ async fn open_listener(address: SocketAddrV4) -> Result<TcpListener, OpenFailed>
 #[cfg(windows)]
 async fn open_listener(address: SocketAddrV4) -> Result<TcpListener, OpenFailed> {
     use socket2::{Domain, Protocol, Socket, Type};
-    /// The backlog tokio's own `TcpListener::bind` uses.
-    const BACKLOG: i32 = 1024;
+    /// The backlog the plain bind had: tokio 1.54.1 binds through mio 1.2.5, whose backlog is 128.
+    const BACKLOG: i32 = 128;
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
         .map_err(|_| OpenFailed::Bind)?;
     if !exclusive_confirmed(
