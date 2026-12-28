@@ -21,6 +21,7 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["http1"
 tower-http = "0.7.1"
 rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
 cookie = "0.18.2"
+subtle = "2"
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
 
 # Windows only: the exclusive-port option (SO_EXCLUSIVEADDRUSE) has a safe setter here (L4, D-4).
@@ -31,3 +32,11 @@ socket2 = { version = "0.6.7", features = ["all"] }
 tempfile = "3"
 # The flush probe makes one folder flush fail in the launch-file tests; a dev-only edge, as meep-storage has (FOUND-07).
 meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe"] }
+# The server tests sign in through the `testing` feature; a dev-only edge, so a release build never sees it
+# (FOUND-07, as meep-core and meep-durable do).
+meep-web = { path = ".", version = "0.0.0", features = ["testing"] }
+
+[features]
+# Test-only: lets this crate's server tests read a session's secrets. Never default, never in a release build
+# (FOUND-07).
+testing = []
