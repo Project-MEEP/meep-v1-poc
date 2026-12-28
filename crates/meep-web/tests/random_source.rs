@@ -56,7 +56,7 @@ const ALLOWED_LINES: [&str; 4] = [
 ];
 
 /// Bodies, whitespace collapsed, that must appear as written: the system source's whole impl, the
-/// public secret's draw, and the two draws of the address.
+/// secret's `generate` and `generate_from`, and the one call that draws the address.
 const PINNED: [(&str, &str); 4] = [
     (
         "random.rs",
