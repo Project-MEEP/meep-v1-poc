@@ -74,7 +74,7 @@ async fn the_refusal_is_403_with_the_request_refused_text() {
     let (_, reference) = server().await;
     assert_eq!(
         reference.body_text(),
-        "Meep refused a request that did not come from this computer's own Meep page."
+        "Meep could not accept this page's request. Close this page and open Meep again. If this keeps happening, clear your browser's cookies."
     );
 }
 
