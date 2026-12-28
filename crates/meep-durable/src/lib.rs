@@ -244,6 +244,9 @@ pub enum PrivateFolderError {
     NotAFolder,
     /// A group or other permission is set; the mode found is given, for example `0o755`.
     TooWide(u32),
+    /// The folder's own user may not read, write or enter it; the mode found is given, for example `0o500`.
+    /// A new folder can come out like this: the process umask can take rights away from the 0700 asked for.
+    OwnerShutOut(u32),
     /// The folder belongs to another user.
     OtherOwner,
     /// A folder above it, or a link on the way, could be changed by another user: it is owned by neither
@@ -260,15 +263,16 @@ pub enum PrivateFolderError {
     NotJudged,
     /// The folder could not be created or read. This includes "permission denied" on the file created
     /// to learn the user ID: another user's 0700 folder, but also this user's own folder that is not
-    /// writable, so it is not reported as `OtherOwner`.
+    /// writable (the mode shows it as `OwnerShutOut`; a read-only disk is seen only here), so it is not
+    /// reported as `OtherOwner`.
     Io(io::Error),
 }
 
 /// The good answer of `private_folder`, and what it stands for: on Unix, the folder is a real folder (not a
-/// link), its mode gives group and others nothing, it belongs to this user, and every folder above it, and
-/// every link on the way, is owned by this user or root and cannot be changed by others (the folder it lives in
-/// by no one else at all). It says nothing about access control lists, mounts or what the user's own programs
-/// do, and nothing about a later moment.
+/// link), its mode gives its user every right and group and others nothing, it belongs to this user, and every
+/// folder above it, and every link on the way, is owned by this user or root and cannot be changed by others
+/// (the folder it lives in by no one else at all). It says nothing about access control lists, mounts or what
+/// the user's own programs do, and nothing about a later moment.
 #[must_use = "this says only what was judged; read the doc of `private_folder`"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModeOwnerAncestorsJudged {
@@ -287,9 +291,10 @@ pub struct ModeOwnerAncestorsJudged {
 /// or others unless it has the sticky bit (the folder
 /// it lives in must not be writable by them at all, so a shared temporary folder is refused as parent: others
 /// could block the name). All of that is judged before a folder is created, so such a refusal leaves no new
-/// folder (a short-lived file is made and removed in the parent to learn this user's ID). A new folder gets
-/// mode 0700 whatever the umask allows; then it is read back with `symlink_metadata`: a link, a non-folder,
-/// any group or other permission, or another owner is refused. The owner test needs no new crate: the user ID
+/// folder (a short-lived file is made and removed in the parent to learn this user's ID). A new folder is asked
+/// for with mode 0700, from which the umask can only take rights away; then it is read back with
+/// `symlink_metadata`: a link, a non-folder, any group or other permission, a right its own user lacks, or
+/// another owner is refused. The owner test needs no new crate: the user ID
 /// of the folder is compared with that of a file Meep has just created in it.
 ///
 /// **Not judged: `NotJudged`.** Where permissions are not judged (Windows, and macOS, where an inherited
@@ -391,6 +396,9 @@ fn check_private_folder(
     let mode = meta.permissions().mode();
     if mode & 0o077 != 0 {
         return Err(PrivateFolderError::TooWide(mode & 0o777));
+    }
+    if mode & 0o700 != 0o700 {
+        return Err(PrivateFolderError::OwnerShutOut(mode & 0o777));
     }
     let user = user()?;
     if meta.uid() != user {

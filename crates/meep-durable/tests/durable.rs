@@ -399,6 +399,55 @@ mod private_folder_check {
     }
 
     #[test]
+    fn a_folder_its_own_user_cannot_use_is_refused_and_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [0o000, 0o300, 0o500, 0o600] {
+            let folder = dir.path().join(format!("shut-{mode:o}"));
+            make_dir(&folder, mode);
+            let err = private_folder(&folder).unwrap_err();
+            assert!(
+                matches!(err, PrivateFolderError::OwnerShutOut(found) if found == mode),
+                "{mode:o}: {err:?}"
+            );
+            assert_eq!(mode_of(&folder), mode);
+            // So that the temporary folder can be removed.
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    /// The umask belongs to the whole process, so a child of its own runs this same test under the umask that
+    /// takes every right away, and makes the folder; the variable tells the child where.
+    #[test]
+    fn a_new_folder_a_umask_shuts_its_user_out_of_is_refused() {
+        const NAME: &str =
+            "private_folder_check::a_new_folder_a_umask_shuts_its_user_out_of_is_refused";
+        const FOLDER: &str = "MEEP_TEST_UMASK_FOLDER";
+        if let Some(folder) = std::env::var_os(FOLDER) {
+            let err = private_folder(Path::new(&folder)).unwrap_err();
+            assert!(
+                matches!(err, PrivateFolderError::OwnerShutOut(0)),
+                "{err:?}"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("private");
+        let child = std::process::Command::new("sh")
+            .args(["-c", "umask 0777; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(FOLDER, &folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        assert_eq!(mode_of(&folder), 0o000, "the umask was not in force");
+        // So that the temporary folder can be removed.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
     fn a_link_in_the_folders_place_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
