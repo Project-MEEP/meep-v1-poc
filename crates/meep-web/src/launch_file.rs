@@ -610,8 +610,14 @@ mod tests {
             "{shown} {error:?} {problem:?} {:?}",
             Cleanup::RemovedNotFlushed(inside())
         );
-        for secret in [hex, "some", "folder", NAME_PREFIX] {
-            assert!(!all.contains(secret), "{secret} shows in: {all}");
+        // The message names the part and does not print it, so a failing run leaks no name either.
+        for (part, secret) in [
+            ("the random part", hex),
+            ("the folder", "some"),
+            ("the folder", "folder"),
+            ("the name's prefix", NAME_PREFIX),
+        ] {
+            assert!(!all.contains(secret), "{part} shows");
         }
     }
 
