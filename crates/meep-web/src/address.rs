@@ -39,6 +39,10 @@ pub enum BindError {
     /// macOS answers only on 127.0.0.1 by default, so Meep does not launch there until option B
     /// is tested on a Mac (owner decision D203, question Q7).
     UnsupportedPlatform,
+    /// On Windows the exclusive-port option (`SO_EXCLUSIVEADDRUSE`) could not be set or did not
+    /// read back as on, so no listener was returned (L4, D-4). Not retried on another address:
+    /// the option is the same for every address.
+    ExclusivePortNotSet,
     /// The operating system's random source failed. Never replaced by another source (L2, I6).
     RandomSource(RandomError),
 }
@@ -115,8 +119,10 @@ async fn bind_fresh_with(
             break;
         };
         used.insert(ip);
-        let Ok(listener) = TcpListener::bind(SocketAddrV4::new(ip, 0)).await else {
-            continue;
+        let listener = match open_listener(SocketAddrV4::new(ip, 0)).await {
+            Ok(listener) => listener,
+            Err(OpenFailed::Exclusive) => return Err(BindError::ExclusivePortNotSet),
+            Err(OpenFailed::Bind) => continue,
         };
         match read_back(&listener) {
             Ok(SocketAddr::V4(bound)) if *bound.ip() == ip && bound.port() != 0 => {
@@ -127,6 +133,54 @@ async fn bind_fresh_with(
         }
     }
     Err(BindError::NoFreshAddress)
+}
+
+/// Why a listener could not be opened on one address.
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(windows), allow(dead_code))] // `Exclusive` is only produced on Windows
+enum OpenFailed {
+    /// The address or port could not be bound (or the socket not made): the next try may work.
+    Bind,
+    /// The exclusive-port option is not on: no try may work, the start stops (fails closed).
+    Exclusive,
+}
+
+/// Linux: the plain bind, as before.
+#[cfg(not(any(target_os = "macos", windows)))]
+async fn open_listener(address: SocketAddrV4) -> Result<TcpListener, OpenFailed> {
+    TcpListener::bind(address)
+        .await
+        .map_err(|_| OpenFailed::Bind)
+}
+
+/// Windows: a socket with `SO_EXCLUSIVEADDRUSE` set before the bind (L4; Microsoft: "Using
+/// SO_REUSEADDR and SO_EXCLUSIVEADDRUSE"), non-blocking, then handed to tokio. Safe code only:
+/// `socket2` holds the system calls.
+#[cfg(windows)]
+async fn open_listener(address: SocketAddrV4) -> Result<TcpListener, OpenFailed> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    /// The backlog tokio's own `TcpListener::bind` uses.
+    const BACKLOG: i32 = 1024;
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
+        .map_err(|_| OpenFailed::Bind)?;
+    if !exclusive_confirmed(
+        socket.set_exclusive_address(true),
+        socket.exclusive_address(),
+    ) {
+        return Err(OpenFailed::Exclusive);
+    }
+    socket.set_nonblocking(true).map_err(|_| OpenFailed::Bind)?;
+    socket
+        .bind(&SocketAddr::V4(address).into())
+        .map_err(|_| OpenFailed::Bind)?;
+    socket.listen(BACKLOG).map_err(|_| OpenFailed::Bind)?;
+    TcpListener::from_std(socket.into()).map_err(|_| OpenFailed::Bind)
+}
+
+/// The option counts as on only when it was set without error and reads back as on.
+#[cfg(any(windows, test))]
+fn exclusive_confirmed(set: std::io::Result<()>, read_back: std::io::Result<bool>) -> bool {
+    set.is_ok() && matches!(read_back, Ok(true))
 }
 
 #[cfg(test)]
@@ -246,6 +300,15 @@ mod tests {
     fn a_stuck_source_gives_none_instead_of_a_hang() {
         let none = HashSet::new();
         assert_eq!(pick(&mut Draws(|| 1), &none), None);
+    }
+
+    #[test]
+    fn the_option_counts_as_on_only_when_set_and_read_back_on() {
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(exclusive_confirmed(Ok(()), Ok(true)));
+        assert!(!exclusive_confirmed(Err(denied()), Ok(true)));
+        assert!(!exclusive_confirmed(Ok(()), Ok(false)));
+        assert!(!exclusive_confirmed(Ok(()), Err(denied())));
     }
 
     #[cfg(not(target_os = "macos"))]

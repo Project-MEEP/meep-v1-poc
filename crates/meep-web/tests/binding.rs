@@ -99,8 +99,8 @@ mod listening {
     }
 
     /// A second listener on Meep's exact address and port, with default options, is refused by
-    /// the operating system, on every system (security review of S1, L4; Windows: enhanced socket
-    /// security, which Meep relies on instead of `SO_EXCLUSIVEADDRUSE`, see local-access.md).
+    /// the operating system, on every system (security review of S1, L4; on Windows Meep also sets
+    /// `SO_EXCLUSIVEADDRUSE`, tested in `exclusive` below).
     #[tokio::test]
     async fn a_second_listener_on_meeps_exact_address_is_refused() {
         let meep = launch(&mut HashSet::new()).await;
@@ -138,5 +138,32 @@ mod listening {
             .unwrap();
         assert_eq!(parse(&raw).status, 200);
         drop(after);
+    }
+}
+
+/// L4, D-4: on Windows Meep sets `SO_EXCLUSIVEADDRUSE` before it binds (Microsoft: "Using
+/// SO_REUSEADDR and SO_EXCLUSIVEADDRUSE"). The option is read back from the listener `bind_fresh`
+/// returns, and a second socket that asks to share the address and port with `SO_REUSEADDR` is
+/// refused. Which account makes the second bind is for the acceptance run (a second account).
+#[cfg(windows)]
+mod exclusive {
+    use meep_web::address::bind_fresh;
+    use socket2::{Domain, Protocol, SockRef, Socket, Type};
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+
+    #[tokio::test]
+    async fn the_listener_is_exclusive_on_windows() {
+        let (listener, meep) = bind_fresh(&mut HashSet::new()).await.unwrap();
+        assert!(
+            SockRef::from(&listener).exclusive_address().unwrap(),
+            "SO_EXCLUSIVEADDRUSE reads back on"
+        );
+        let second = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        second.set_reuse_address(true).unwrap();
+        assert!(
+            second.bind(&SocketAddr::V4(meep).into()).is_err(),
+            "a bind with SO_REUSEADDR on Meep's address and port is refused"
+        );
     }
 }
