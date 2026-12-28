@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Meep</title>
+<p id="launch-needs-javascript">[[needs-javascript]]</p>
+<p id="launch-check-failed" role="alert" hidden>[[check-failed]]</p>
+<script data-host="[[host]]" data-path="[[path]]" data-token="[[token]]" data-proof-key="[[proof-key]]">
+"use strict";
+const launch = { ...document.currentScript.dataset };
+const address = "http://" + launch.host + launch.path;
+const waitMilliseconds = 3000;
+const proofLength = 64;
+
+const show = (id, visible) => {
+  document.getElementById(id).hidden = !visible;
+};
+
+const toHex = (bytes) =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const fromHex = (digits) =>
+  Uint8Array.from(digits.match(/../g), (pair) => parseInt(pair, 16));
+
+// Reads no further than one piece past the length of a proof.
+const readProof = async (answer) => {
+  const reader = answer.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return text;
+    }
+    text += decoder.decode(value, { stream: true });
+    if (text.length > proofLength) {
+      throw new Error("not a proof");
+    }
+  }
+};
+
+const isProofOf = async (number, proof) => {
+  if (!/^[0-9a-f]{64}$/.test(proof)) {
+    return false;
+  }
+  const algorithm = { name: "HMAC", hash: "SHA-256" };
+  const key = await crypto.subtle.importKey(
+    "raw", fromHex(launch.proofKey), algorithm, false, ["verify"]);
+  const message = "meep-launch-proof-v1 " + launch.host + " " + number;
+  return crypto.subtle.verify(
+    "HMAC", key, fromHex(proof), new TextEncoder().encode(message));
+};
+
+const reachedMeep = async () => {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), waitMilliseconds);
+  try {
+    const number = toHex(crypto.getRandomValues(new Uint8Array(16)));
+    const answer = await fetch(address, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "number=" + number,
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      signal: stop.signal,
+    });
+    return answer.status === 200 && await isProofOf(number, await readProof(answer));
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    stop.abort();
+  }
+};
+
+const sendToken = () => {
+  const field = document.createElement("input");
+  field.type = "hidden";
+  field.name = "token";
+  field.value = launch.token;
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = address;
+  form.append(field);
+  document.body.append(form);
+  form.submit();
+};
+
+show("launch-needs-javascript", false);
+reachedMeep().then((reached) => {
+  if (reached === true) {
+    sendToken();
+  } else {
+    show("launch-check-failed", true);
+  }
+});
+</script>
+</html>

@@ -34,9 +34,12 @@ pub(crate) struct SecretText(String);
 impl SecretText {
     /// A new one from the operating system's random source.
     pub(crate) fn generate() -> Result<Self, RandomError> {
-        let secret = Secret::generate()?;
-        let digits = secret.as_bytes().iter().map(|byte| format!("{byte:02x}"));
-        Ok(Self(digits.collect()))
+        Secret::generate().map(|secret| Self::of(&secret))
+    }
+
+    /// The text of a secret that something else keeps as bytes.
+    pub(crate) fn of(secret: &Secret) -> Self {
+        Self(hex(secret.as_bytes()))
     }
 
     /// Whether `given` is this secret, in a time that does not depend on where the two differ
@@ -134,8 +137,13 @@ impl Session {
     }
 }
 
+/// `bytes` as lower-case hex digits, two for each byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The value of `pair` when it is `<name>=<value>`.
-fn value_of<'a>(pair: &'a [u8], name: &str) -> Option<&'a [u8]> {
+pub(crate) fn value_of<'a>(pair: &'a [u8], name: &str) -> Option<&'a [u8]> {
     pair.strip_prefix(name.as_bytes())?.strip_prefix(b"=")
 }
 

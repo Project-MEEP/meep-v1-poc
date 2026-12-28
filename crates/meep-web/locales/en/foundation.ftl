@@ -83,3 +83,6 @@ recovery-key-group-mistyped = Group { $group } of your recovery key has a typing
 recovery-key-id = Recovery key ID: { $key_id }
 record-delete-backups-note = Backups you made before this deletion still contain this item until you delete those backups.
 recovery-key-not-valid = That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again.
+# The launch file: Confirmed (SEC-08)
+launch-check-failed = This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer.
+launch-needs-javascript = Meep needs JavaScript to open. Turn it on in your browser, then open Meep again.

@@ -2,7 +2,7 @@
 //! T139, file part). A file with a random name in the private launch folder, written from bytes the
 //! caller hands in, and gone after use, after expiry and at the next start.
 //!
-//! What this file does not do: say what the file contains (slice 8), make the token (slice 7),
+//! What this file does not do: say what the file contains (`launch_page.rs`), make the token (slice 7),
 //! start the browser (slice 2), or decide where the folder is. The folder is a parameter; it is
 //! never built from the store folder (F1). Nothing calls this yet.
 //!

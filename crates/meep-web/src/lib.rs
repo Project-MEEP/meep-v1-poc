@@ -7,6 +7,8 @@ pub mod headers;
 pub mod i18n;
 pub mod launch;
 pub mod launch_file;
+pub mod launch_page;
+mod launch_proof;
 pub mod opener;
 pub mod random;
 pub mod refusal;
