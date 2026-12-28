@@ -1,5 +1,5 @@
 //! The launch file on disk (SHELL work order slice 6; FR-052, FOUND-11, F1, F9, T138 and T139, file
-//! part). Made-up bytes only; the expiry is driven by handed-in instants, so nothing sleeps. The
+//! part). Made-up bytes only; nothing here sleeps or reads a clock. The
 //! clean-up's failures, one at a time, are tested in the module with a disk that fails on demand.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
@@ -9,7 +9,6 @@ use meep_storage::lock::{self, LockOutcome, StoreLock};
 use meep_web::launch_file::{LaunchFileError, write_launch_file};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 const CONTENT: &[u8] = b"<html>made-up launch page</html>";
 
@@ -57,17 +56,14 @@ fn launch_name(byte: u8) -> String {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod judged {
     use super::*;
-    use meep_web::launch_file::{
-        Cleanup, Expiry, LAUNCH_LIFETIME, OldFileStage, is_launch_file_name,
-    };
+    use meep_web::launch_file::{Cleanup, OldFileStage, is_launch_file_name};
     use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::time::Duration;
 
     #[test]
     fn the_file_holds_the_bytes_and_is_exactly_0600() {
         let p = place();
         let lock = held(&p.store);
-        let written = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        let written = write_launch_file(&lock, &p.folder, CONTENT).unwrap();
         let path = written.file.path();
         assert_eq!(path.parent().unwrap(), p.folder);
         assert!(is_launch_file_name(
@@ -88,7 +84,7 @@ mod judged {
             fs::write(p.folder.join(n), b"old").unwrap();
         }
         let lock = held(&p.store);
-        let written = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        let written = write_launch_file(&lock, &p.folder, CONTENT).unwrap();
         let now_there = names_in(&p.folder);
         assert_eq!(
             now_there,
@@ -112,7 +108,7 @@ mod judged {
     fn a_refused_second_start_leaves_the_first_ones_file() {
         let p = place();
         let lock = held(&p.store);
-        let first = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        let first = write_launch_file(&lock, &p.folder, CONTENT).unwrap();
         assert!(matches!(lock::acquire(&p.store), LockOutcome::Held));
         assert_eq!(fs::read(first.file.path()).unwrap(), CONTENT);
         assert_eq!(names_in(&p.folder).len(), 1);
@@ -125,7 +121,7 @@ mod judged {
         let in_store = p.store.join(launch_name(3));
         fs::write(&in_store, b"not yours").unwrap();
         let lock = held(&p.store);
-        let written = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        let written = write_launch_file(&lock, &p.folder, CONTENT).unwrap();
         assert_eq!(written.file.path().parent().unwrap(), p.folder);
         assert!(in_store.exists(), "a file in the store folder was deleted");
         let own = in_store.file_name().unwrap().to_str().unwrap().to_owned();
@@ -137,40 +133,36 @@ mod judged {
     }
 
     #[test]
-    fn the_file_is_gone_after_use_and_after_expiry() {
+    fn the_file_stays_however_old_until_it_is_removed() {
         let p = place();
         let lock = held(&p.store);
-        let t0 = Instant::now();
-        let file = write_launch_file(&lock, &p.folder, CONTENT, t0)
+        let file = write_launch_file(&lock, &p.folder, CONTENT).unwrap().file;
+        // The type has no way to remove by time and no clock: only `remove` takes the file away
+        // (SEC-08: the caller removes it after the store has closed, under the lock).
+        let aged = std::fs::FileTimes::new()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1));
+        fs::File::options()
+            .write(true)
+            .open(file.path())
             .unwrap()
-            .file;
-        let almost = t0 + LAUNCH_LIFETIME - Duration::from_secs(1);
-        assert_eq!(file.expire(almost).unwrap(), Expiry::NotYet);
-        assert!(file.path().exists());
-        assert_eq!(file.expire(t0 + LAUNCH_LIFETIME).unwrap(), Expiry::Removed);
-        assert!(!file.path().exists());
+            .set_times(aged)
+            .unwrap();
+        assert!(file.path().exists(), "an old file is still there");
+        assert_eq!(fs::read(file.path()).unwrap(), CONTENT);
+        file.remove().unwrap();
+        assert!(!file.path().exists(), "gone after `remove`");
         file.remove().unwrap(); // already gone: not an error
-
-        let again = write_launch_file(&lock, &p.folder, CONTENT, Instant::now())
-            .unwrap()
-            .file;
-        again.remove().unwrap();
-        assert!(!again.path().exists(), "gone after use");
     }
 
     #[test]
     fn a_failure_to_delete_is_reported() {
         let p = place();
         let lock = held(&p.store);
-        let t0 = Instant::now();
-        let file = write_launch_file(&lock, &p.folder, CONTENT, t0)
-            .unwrap()
-            .file;
+        let file = write_launch_file(&lock, &p.folder, CONTENT).unwrap().file;
         let path = file.path().to_path_buf();
         fs::remove_file(&path).unwrap();
         // A folder in the file's place cannot be removed as a file, whoever runs the test.
         fs::create_dir(&path).unwrap();
-        assert!(file.expire(t0 + LAUNCH_LIFETIME).is_err());
         assert!(file.remove().is_err());
     }
 
@@ -201,7 +193,7 @@ mod judged {
         fs::write(&old, b"old").unwrap();
 
         let lock = held(&p.store);
-        let written = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        let written = write_launch_file(&lock, &p.folder, CONTENT).unwrap();
 
         assert!(!old.exists(), "the old launch file is deleted");
         for n in &keep_files {
@@ -223,7 +215,7 @@ mod judged {
         fs::write(&old, b"old").unwrap();
         fs::set_permissions(&p.folder, fs::Permissions::from_mode(0o755)).unwrap();
         let lock = held(&p.store);
-        let err = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap_err();
+        let err = write_launch_file(&lock, &p.folder, CONTENT).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -234,6 +226,44 @@ mod judged {
         assert_eq!(names_in(&p.folder), vec![launch_name(7)]);
     }
 
+    /// FOUND-11: under a umask that takes the owner's read right away (0777), or only the write right
+    /// (0200, mode 0400), the file would be made with a mode other than 0600. The umask belongs to the whole process, so a child of its own runs this same test under
+    /// umask 0777 and then 0200 (as the umask test of `meep-durable` does); the variable tells it where. The parent
+    /// makes the folder and the lock file first, since the child's umask would shut its own user out.
+    #[test]
+    fn a_file_that_is_not_exactly_0600_is_refused_and_removed() {
+        const NAME: &str = "judged::a_file_that_is_not_exactly_0600_is_refused_and_removed";
+        const ROOT: &str = "MEEP_TEST_UMASK_LAUNCH_ROOT";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            let lock = held(&root.join("store"));
+            let folder = root.join("launch");
+            let err = write_launch_file(&lock, &folder, CONTENT).unwrap_err();
+            let LaunchFileError::NotOwnerOnly { cleanup, old_files } = err else {
+                panic!("expected NotOwnerOnly, found {err:?}");
+            };
+            assert!(matches!(cleanup, Cleanup::Removed), "{cleanup:?}");
+            assert!(old_files.is_empty());
+            assert!(names_in(&folder).is_empty(), "the unreadable file remains");
+            return;
+        }
+        for umask in ["0777", "0200"] {
+            let p = place();
+            drop(held(&p.store)); // makes `store.lock` under the normal umask
+            let _judged = meep_durable::private_folder(&p.folder).unwrap();
+            let child = std::process::Command::new("sh")
+                .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\"")])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(ROOT, p._root.path())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "umask {umask}: {said}");
+            assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        }
+    }
+
     // The folder flush is made to fail with meep-durable's own test feature `probe` (a dev-only edge
     // of meep-web, no new package): the next flush of that exact folder on this thread fails, once.
 
@@ -242,7 +272,7 @@ mod judged {
         let p = place();
         let lock = held(&p.store);
         meep_durable::probe::fail_next_sync(&p.folder);
-        let err = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap_err();
+        let err = write_launch_file(&lock, &p.folder, CONTENT).unwrap_err();
         let LaunchFileError::Write {
             cleanup, old_files, ..
         } = err
@@ -260,7 +290,7 @@ mod judged {
         let lock = held(&p.store);
         meep_durable::probe::fail_next_sync(&p.folder);
         meep_durable::probe::fail_next_sync(&p.folder);
-        let err = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap_err();
+        let err = write_launch_file(&lock, &p.folder, CONTENT).unwrap_err();
         let LaunchFileError::Write { cleanup, .. } = err else {
             panic!("expected Write");
         };
@@ -281,7 +311,7 @@ mod judged {
         fs::write(p.folder.join(launch_name(9)), b"old").unwrap();
         let lock = held(&p.store);
         meep_durable::probe::fail_next_sync(&p.folder);
-        let written = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap();
+        let written = write_launch_file(&lock, &p.folder, CONTENT).unwrap();
         assert_eq!(written.old_files.len(), 1);
         assert_eq!(written.old_files[0].stage, OldFileStage::Remove);
         assert!(written.file.path().exists());
@@ -303,7 +333,7 @@ fn a_folder_that_is_not_judged_is_an_error_and_nothing_is_written() {
     let old = p.folder.join(launch_name(8));
     fs::write(&old, b"old").unwrap();
     let lock = held(&p.store);
-    let err = write_launch_file(&lock, &p.folder, CONTENT, Instant::now()).unwrap_err();
+    let err = write_launch_file(&lock, &p.folder, CONTENT).unwrap_err();
     assert!(matches!(err, LaunchFileError::FolderNotJudged), "{err:?}");
     assert_eq!(names_in(&p.folder), vec![launch_name(8)]);
 }

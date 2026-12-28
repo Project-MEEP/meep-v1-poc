@@ -17,7 +17,6 @@ use meep_core::messages::{MessageId, OwnerMessage};
 use meep_storage::lock::StoreLock;
 use std::net::SocketAddrV4;
 use std::path::Path;
-use std::time::Instant;
 
 /// The page, with a place such as `[[host]]` for each value.
 const PAGE: &str = include_str!("launch_page.html");
@@ -65,7 +64,7 @@ pub fn write_launch_page<'l>(
     address: SocketAddrV4,
 ) -> Result<Written<'l>, LaunchFileError<'l>> {
     let page = page_for(pass, address);
-    write_launch_file(lock, folder, page.as_bytes(), Instant::now())
+    write_launch_file(lock, folder, page.as_bytes())
 }
 
 /// The page for one launch. It takes the pass by value, so the page is all that is left of it.

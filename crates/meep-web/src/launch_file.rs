@@ -1,10 +1,14 @@
 //! The launch file on disk (spec 002 FR-052, FOUND-11; SHELL work order slice 6, F1, F9, T138 and
 //! T139, file part). A file with a random name in the private launch folder, written from bytes the
-//! caller hands in, and gone after use, after expiry and at the next start.
+//! caller hands in, and removed by the caller: at once after an exchange, without one after the store
+//! has closed, and by the next start if the caller never did (SEC-08, "The order at the end").
 //!
 //! What this file does not do: say what the file contains (`launch_page.rs`), make the token (slice 7),
 //! start the browser (slice 2), or decide where the folder is. The folder is a parameter; it is
 //! never built from the store folder (F1). Nothing calls this yet.
+//!
+//! The file has no expiry of its own. The token's 60 seconds end in memory (slice 7); the file stays
+//! until the caller removes it, as the last step under the lock (SEC-08). Nothing here reads a clock.
 //!
 //! Order of a start (F9): the caller holds the store lock and lends it (`&StoreLock`), so no second
 //! lock is taken here and the lock cannot be dropped while the file handle is still used: the borrow
@@ -32,11 +36,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
-/// How long a launch file lives (FR-052: 60 seconds after launch). Nothing schedules the expiry:
-/// the caller drives `LaunchFile::expire`.
-pub const LAUNCH_LIFETIME: Duration = Duration::from_secs(60);
 
 const NAME_PREFIX: &str = "meep-launch-";
 const NAME_SUFFIX: &str = ".html";
@@ -120,6 +119,13 @@ pub enum LaunchFileError<'l> {
     FolderNotJudged,
     /// A file or link with the new name is already there; it was left alone and no launch file was written.
     AlreadyExists { old_files: Vec<OldFileProblem> },
+    /// The file was made, but its mode is not exactly 0600 (FOUND-11): its owner cannot read it (a
+    /// umask took the right away) or others can (for example on a file system without modes). Nothing
+    /// was written into it; `cleanup` says what became of it. Unix only: Windows has no mode bits.
+    NotOwnerOnly {
+        cleanup: Cleanup<'l>,
+        old_files: Vec<OldFileProblem>,
+    },
     /// The new file could not be made, written or made durable. `cleanup` says what became of it.
     Write {
         source: io::Error,
@@ -140,22 +146,13 @@ impl fmt::Debug for OldFileProblem {
     }
 }
 
-/// What `LaunchFile::expire` found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Expiry {
-    /// Time remains. This says nothing about whether the file is still there.
-    NotYet,
-    /// The time was up and the file is gone.
-    Removed,
-}
-
 /// A launch file that was written, kept from outliving the store lock it was written under. It is not
-/// removed by dropping it, and neither a panic nor an abort removes it: use, expiry and the next start
-/// remove it, and each of those reports a failure to the caller. Nothing retries a failed removal.
+/// removed by dropping it, and neither a panic nor an abort removes it, and no time removes it: the
+/// caller calls `remove` (see there), or the next start removes it as an old file. A failure to remove
+/// is reported to the caller; nothing retries it.
 pub struct LaunchFile<'l> {
     path: PathBuf,
     folder: PathBuf,
-    written_at: Instant,
     _lock: PhantomData<&'l StoreLock>,
 }
 
@@ -192,22 +189,19 @@ impl Disk for Os {
 }
 
 /// Judge `folder`, delete old launch files in it, then write `content` to a new file with a random name.
-/// `lock` is the store lock the caller holds (F9); it is lent, never taken or kept here. `now` is the
-/// monotonic moment the file counts as written, for `expire`.
+/// `lock` is the store lock the caller holds (F9); it is lent, never taken or kept here.
 pub fn write_launch_file<'l>(
     lock: &'l StoreLock,
     folder: &Path,
     content: &[u8],
-    now: Instant,
 ) -> Result<Written<'l>, LaunchFileError<'l>> {
-    write_with(lock, folder, content, now, &mut System, &Os)
+    write_with(lock, folder, content, &mut System, &Os)
 }
 
 pub(crate) fn write_with<'l>(
     _lock: &'l StoreLock,
     folder: &Path,
     content: &[u8],
-    now: Instant,
     source: &mut dyn Source,
     disk: &dyn Disk,
 ) -> Result<Written<'l>, LaunchFileError<'l>> {
@@ -231,9 +225,25 @@ pub(crate) fn write_with<'l>(
     let handle = LaunchFile {
         path,
         folder: folder.to_path_buf(),
-        written_at: now,
         _lock: PhantomData,
     };
+    // FOUND-11: a file its owner cannot read is no launch file, whatever the umask did to the 0600.
+    match file_is_owner_only(&file) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(LaunchFileError::NotOwnerOnly {
+                cleanup: handle.clean_up(),
+                old_files,
+            });
+        }
+        Err(source) => {
+            return Err(LaunchFileError::Write {
+                source,
+                cleanup: handle.clean_up(),
+                old_files,
+            });
+        }
+    }
     match fill(file, content, folder) {
         Ok(()) => Ok(Written {
             file: handle,
@@ -252,6 +262,26 @@ fn judge<'l>(folder: &Path) -> Result<ModeOwnerAncestorsJudged, LaunchFileError<
         PrivateFolderError::NotJudged => LaunchFileError::FolderNotJudged,
         other => LaunchFileError::Folder(other),
     })
+}
+
+/// Whether the open file's mode is exactly 0600, read from the file itself and not from the path,
+/// before any content is written. Anything else is refused: unreadable for the owner, or readable
+/// for others.
+#[cfg(unix)]
+fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(mode_is_owner_only(file.metadata()?.permissions().mode()))
+}
+
+/// Windows has no mode bits: the file takes its folder's protection (FR-003).
+#[cfg(not(unix))]
+fn file_is_owner_only(_file: &fs::File) -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn mode_is_owner_only(mode: u32) -> bool {
+    mode & 0o777 == 0o600
 }
 
 fn fill(mut file: fs::File, content: &[u8], folder: &Path) -> io::Result<()> {
@@ -321,20 +351,13 @@ impl<'l> LaunchFile<'l> {
         &self.path
     }
 
-    /// Remove the file after use. A file already gone is not an error. An error means the file may
-    /// still be there, or only its folder could not be flushed: trying again is safe.
+    /// The one way to remove the file; nothing removes it by time. The caller calls it at once after
+    /// an exchange. Without an exchange it calls it after the store has closed, directly before the
+    /// store lock is released (SEC-08, "The order at the end"). A file already gone is not an error.
+    /// An error means the file may still be there, or only its folder could not be flushed: trying
+    /// again is safe.
     pub fn remove(&self) -> io::Result<()> {
         remove_durably(&self.folder, &self.path)
-    }
-
-    /// Remove the file if `LAUNCH_LIFETIME` has passed at `now`, which the caller reads from its own
-    /// monotonic clock (or hands in, in a test). A failure to remove is returned.
-    pub fn expire(&self, now: Instant) -> io::Result<Expiry> {
-        if now.saturating_duration_since(self.written_at) < LAUNCH_LIFETIME {
-            return Ok(Expiry::NotYet);
-        }
-        self.remove()?;
-        Ok(Expiry::Removed)
     }
 
     /// After a failed write: tell "the file is still there" from "only the folder's flush failed".
@@ -386,6 +409,11 @@ impl fmt::Debug for LaunchFileError<'_> {
             LaunchFileError::AlreadyExists { old_files } => {
                 write!(f, "AlreadyExists(old_file_problems: {})", old_files.len())
             }
+            LaunchFileError::NotOwnerOnly { cleanup, old_files } => write!(
+                f,
+                "NotOwnerOnly({cleanup:?}, old_file_problems: {})",
+                old_files.len()
+            ),
             LaunchFileError::Write {
                 source,
                 cleanup,
@@ -463,6 +491,24 @@ mod tests {
         Fake {
             names: vec![OsString::from(launch_name(1))],
             ..Fake::default()
+        }
+    }
+
+    /// FOUND-11: exactly 0600 and nothing else is owner-only.
+    #[cfg(unix)]
+    #[test]
+    fn only_exactly_0600_is_owner_only() {
+        for (mode, ok) in [
+            (0o600, true),
+            (0o100600, true),
+            (0o400, false),
+            (0o200, false),
+            (0o000, false),
+            (0o644, false),
+            (0o640, false),
+            (0o700, false),
+        ] {
+            assert_eq!(mode_is_owner_only(mode), ok, "{mode:o}");
         }
     }
 
@@ -587,7 +633,6 @@ mod tests {
         let file = LaunchFile {
             path: PathBuf::from("/some/folder").join(&name),
             folder: PathBuf::from("/some/folder"),
-            written_at: Instant::now(),
             _lock: PhantomData,
         };
         let shown = format!("{file:?}");
@@ -610,8 +655,14 @@ mod tests {
             "{shown} {error:?} {problem:?} {:?}",
             Cleanup::RemovedNotFlushed(inside())
         );
-        for secret in [hex, "some", "folder", NAME_PREFIX] {
-            assert!(!all.contains(secret), "{secret} shows in: {all}");
+        // The message names the part and does not print it, so a failing run leaks no name either.
+        for (part, secret) in [
+            ("the random part", hex),
+            ("the folder", "some"),
+            ("the folder", "folder"),
+            ("the name's prefix", NAME_PREFIX),
+        ] {
+            assert!(!all.contains(secret), "{part} shows");
         }
     }
 
@@ -633,8 +684,7 @@ mod tests {
         // The name `Constant(5)` will draw, taken by a link: the clean-up leaves links alone.
         let taken = folder.join(launch_name(5));
         symlink(&victim, &taken).unwrap();
-        let err =
-            write_with(&held, &folder, b"x", Instant::now(), &mut Constant(5), &Os).unwrap_err();
+        let err = write_with(&held, &folder, b"x", &mut Constant(5), &Os).unwrap_err();
         assert!(
             matches!(err, LaunchFileError::AlreadyExists { .. }),
             "{err:?}"
@@ -658,7 +708,6 @@ mod tests {
         let file = LaunchFile {
             path: path.clone(),
             folder: root.path().to_path_buf(),
-            written_at: Instant::now(),
             _lock: PhantomData,
         };
         let Cleanup::Remains { file, error } = file.clean_up() else {
