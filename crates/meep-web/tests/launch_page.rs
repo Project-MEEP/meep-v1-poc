@@ -4,23 +4,26 @@
 //! Two kinds of test, and they prove different things:
 //! - **The check at the server** is asked over a real socket, as `support/mod.rs` explains, through
 //!   Meep's own guard. The expected proof is calculated here from the contract's words.
-//! - **The page** is read as text, because there is no browser here. The tests show that the markup
-//!   sends nothing and that the owner's texts stand in it. Of the script they check the wording only.
+//! - **The page** is read as text here. The tests show that the markup sends nothing and that the
+//!   owner's texts stand in it. Of the script they check the wording only.
 //!
-//! **Rules that rest on the script's wording alone,** until the run in real browsers (SHELL S2 slice
-//! 11), which has to show each of them:
+//! What the script does is tested in `launch_page.test.mjs`, which runs it in Node against stand-ins
+//! for a browser. **No browser is in either,** so these rules wait for the run in real browsers (SHELL
+//! S2 slice 11), which has to show each of them:
 //! 1. The number is fresh and has 128 bits. The check goes out without credentials, and a redirect
 //!    ends it.
 //! 2. Only status 200, the agreed media type and exactly 64 bytes of lowercase hex are compared. A
 //!    byte order mark, a line end, one byte more or less, or another type is no proof.
 //! 3. The comparison is the HMAC under this launch's key, for this address and this number.
 //! 4. An answer that is late or never ends is given up after one limit, on the monotonic clock, also
-//!    when the timer comes late.
-//! 5. The token is sent only after that, in a form that is exactly `token=<token>`.
+//!    when the timer comes late. That clock goes on while the computer sleeps.
+//! 5. The token is sent only after that, once, in a form that is exactly `token=<token>`.
 //! 6. The key is never sent.
 //! 7. Every failure, one in the set-up included, shows the owner's warning, and never a blank page.
+//!    Where the warning shows, nothing was sent and nothing arrives later.
 //! 8. Nothing of the answer is shown or run, and nothing is loaded from elsewhere.
 //! 9. With JavaScript on, the text for JavaScript that is off goes away.
+//! 10. After the sign-in no launch file is in the tab's history, so Back does not lead to it.
 //!
 //! macOS is left out because Meep does not launch there. No assertion prints a request, an answer or a
 //! secret.
@@ -437,7 +440,8 @@ async fn javascript_off_shows_what_to_do() {
 }
 
 /// The script holds nothing of the launch, and it has no way but these to send, load, run, show or
-/// keep something: one request, one form, and two texts that are there already.
+/// keep something: one request, one form, one second page made here, and two texts that are there
+/// already.
 #[tokio::test]
 async fn the_page_loads_nothing_from_elsewhere() {
     let mut used = HashSet::new();
@@ -446,7 +450,11 @@ async fn the_page_loads_nothing_from_elsewhere() {
     assert!(page.script == Page::of(&next).script, "it differs");
     for once in [
         "fetch(",
-        ".submit()",
+        "form.submit()",
+        "document.forms[0].submit()",
+        "location.replace(",
+        "window.stop()",
+        " + form.outerHTML + ",
         "http://",
         "createElement(\"form\")",
         "createElement(\"input\")",
@@ -454,13 +462,16 @@ async fn the_page_loads_nothing_from_elsewhere() {
         page.says(once);
     }
     assert_eq!(page.script.matches("createElement").count(), 2);
+    assert_eq!(page.script.matches(".submit()").count(), 2);
+    assert_eq!(page.script.matches("location").count(), 1);
+    assert_eq!(page.script.matches("window").count(), 1);
+    assert_eq!(page.script.matches("outerHTML").count(), 1, "read, not set");
     for never in [
         "https:",
         "import(",
         "eval",
         "Function(",
         "innerHTML",
-        "outerHTML",
         "insertAdjacent",
         "textContent",
         "innerText",
@@ -471,9 +482,7 @@ async fn the_page_loads_nothing_from_elsewhere() {
         "WebSocket",
         "EventSource",
         "Worker",
-        "window",
-        "location",
-        "history",
+        "history.",
         "open(",
         "postMessage",
         "Storage",
@@ -561,7 +570,7 @@ async fn the_page_asks_for_the_type_that_meep_sends() {
 async fn a_late_answer_is_given_up() {
     let page = Page::of(&server().await);
     for code in [
-        "const waitMilliseconds = 3000;",
+        "const waitMilliseconds = 10000;",
         "const reachedMeep = async (launch) => { \
          const deadline = performance.now() + waitMilliseconds; \
          const inTime = () => performance.now() < deadline;",
@@ -572,7 +581,7 @@ async fn a_late_answer_is_given_up() {
     ] {
         page.says(code);
     }
-    assert_eq!(page.script.matches("3000").count(), 1);
+    assert_eq!(page.script.matches("10000").count(), 1);
     assert_eq!(page.script.matches("waitMilliseconds").count(), 3);
     assert!(!page.script.contains("Date"), "a clock that can be set");
 }
@@ -590,9 +599,11 @@ async fn every_failure_shows_the_warning() {
          if (reached === true) { sendToken(launch); return; } \
          } catch { \
          // Whatever failed, no token was sent. \
-         } show(\"launch-check-failed\", true); };",
+         } stopWithWarning(); };",
     );
-    assert_eq!(page.script.matches("catch").count(), 1);
+    page.says(
+        "const stopWithWarning = () => { show(\"launch-check-failed\", true); window.stop(); };",
+    );
     assert!(
         page.script
             .ends_with("show(\"launch-needs-javascript\", false); openMeep();")
@@ -612,17 +623,47 @@ async fn the_proof_key_is_never_sent() {
     page.says("const launch = { ...document.currentScript.dataset };");
 }
 
-/// The exchange's form is exactly `token=<token>`: one hidden field, and no button with a name.
+/// The exchange's form is exactly `token=<token>`: one hidden field, and no button with a name. The
+/// second page holds that form and nothing else that could send or load.
 #[tokio::test]
 async fn the_form_sends_exactly_the_token() {
     let page = Page::of(&server().await);
     page.says(
-        "const sendToken = (launch) => { const field = document.createElement(\"input\"); \
+        "const tokenForm = (launch) => { const field = document.createElement(\"input\"); \
          field.type = \"hidden\"; field.name = \"token\"; field.value = launch.token; \
          const form = document.createElement(\"form\"); form.method = \"post\"; \
-         form.action = addressOf(launch); form.append(field); document.body.append(form); form.submit(); };",
+         form.action = addressOf(launch); form.append(field); return form; };",
+    );
+    page.says(
+        "const page = \"<!doctype html><title>Meep</title>\" + form.outerHTML + \
+         \"<script>document.forms[0].submit();<\\/script>\";",
     );
     page.says("launch.token");
+}
+
+/// Owner, 2026-12-28 ("Yes, normal pattern"): the page takes itself out of the browser's history. The
+/// timer for a browser that declines is set only after `replace` has returned, and it sends nothing
+/// once more than 2 seconds have passed.
+#[tokio::test]
+async fn the_page_leaves_the_history() {
+    let page = Page::of(&server().await);
+    for code in [
+        "const directSendMilliseconds = 1000;",
+        "const directSendLimitMilliseconds = 2000;",
+        "const startedAt = performance.now(); \
+         location.replace(URL.createObjectURL(new Blob([page], { type: \"text/html\" }))); \
+         // Only now: a replace that throws ends in the warning, and no timer may send after that. \
+         setTimeout(() => sendDirectly(form, startedAt), directSendMilliseconds); };",
+        "const sendDirectly = (form, startedAt) => { try { \
+         if (performance.now() - startedAt <= directSendLimitMilliseconds) { \
+         document.body.append(form); form.submit(); return; } \
+         } catch { \
+         // The form was not sent. \
+         } stopWithWarning(); };",
+    ] {
+        page.says(code);
+    }
+    assert_eq!(page.script.matches("sendDirectly").count(), 2);
 }
 
 /// With JavaScript on, the text for the other case goes first of all. While the check runs the page
