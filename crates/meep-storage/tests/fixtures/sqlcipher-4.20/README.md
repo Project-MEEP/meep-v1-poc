@@ -16,4 +16,13 @@ To write them again, on a checkout whose `Cargo.lock` has SQLCipher 4.20 (commit
 
     cargo test -p meep-storage --test cross_version_store -- --ignored write_the_fixtures
 
+SHA-256 of the files as written (pinned in the test; a changed file fails every test with a message):
+
+    fff45cd2364e75d0ec68a3aaf19702831c1502cd8acbe57b6be60e26f04e5bc7  closed/store.db
+    87de29282d601bc877cab8352aeb6b51d7ddce27e69f23edbdfbbc1399ff0ac4  pending-log/store.db
+    88b560ad1ff9a1f20f688284985a790a11aa0bfadc29e8be3f8c6b8fefc1274e  pending-log/store.db-wal
+
+The generator refuses to run unless the engine reports SQLCipher 4.20.x, and it writes to a
+temporary folder first. After writing again, pin the sums it prints (`PIN ...`) here and in the test.
+
 Do not regenerate them with a newer SQLCipher: the point is the older writer.

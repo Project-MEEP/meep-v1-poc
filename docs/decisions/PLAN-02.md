@@ -5,6 +5,8 @@
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 001, names)
 
+- **Update 2026-12-28 (dependency bump, PR 247):** the version is now `rusqlite` 0.44.0 (SQLCipher 4.21.0). The decision stands; this note only keeps the number current.
+
 ## Decision
 
 `rusqlite` 0.43.0 with `bundled-sqlcipher` (implements R2).

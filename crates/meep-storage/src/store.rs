@@ -567,8 +567,13 @@ fn read_settings(conn: &Connection) -> Result<StoreSettings, rusqlite::Error> {
 /// back on a free list without being wiped. `SQLITE_PREPARE_PERSISTENT` turns lookaside off for
 /// this one prepare, so all three copies come from the heap, and the heap is wiped on free because
 /// `start` has turned SQLCipher's memory security on (bundled sqlcipher.c, around lines
-/// 32374-32400 and 155192-155195, from the orchestrator's research F1 to F3, not re-checked here). SQLite documents the flag
-/// as a hint, so re-check this on every SQLCipher upgrade. `PRAGMA key` returns a row, so the
+/// 32374-32400 and 155192-155195 of 4.20.0, from the orchestrator's research F1 to F3). SQLite
+/// documents the flag as a hint, so re-check this on every SQLCipher upgrade. Re-checked 2026-12-28
+/// for 4.20.0 to 4.21.0 (rusqlite 0.43.0 to 0.44.0): `diff` of the two `sqlcipher.c` has no hunk
+/// in these places. In 4.21.0 the flag still turns lookaside off (line 155337), the free hook still
+/// overwrites the block when memory security is on (`sqlcipher_mem_free`, lines 111782 to 111792)
+/// and the pragma still sets it (line 114267). `prepare_with_flags` of rusqlite 0.44.0 passes the
+/// flag on as before. `PRAGMA key` returns a row, so the
 /// statement is stepped through its rows. Not covered: rusqlite copies the text into the error
 /// value if a prepare fails with a syntax error (unwiped; the key statement has a fixed form, so
 /// this should not occur), and the caller's own `[u8; 32]` passed to `DbKey::from_bytes`.
