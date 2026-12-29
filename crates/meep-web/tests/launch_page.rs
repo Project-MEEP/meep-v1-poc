@@ -707,8 +707,7 @@ async fn the_texts_are_shown_and_hidden_not_written() {
 }
 
 /// The written launch file is this page, readable by its user only (slice 6 tests how it is written).
-/// Windows is left out: its folder permissions are not judged yet, so no launch file is written there.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn the_launch_file_holds_the_page() {
     use meep_storage::lock::{self, LockOutcome};
@@ -716,6 +715,7 @@ fn the_launch_file_holds_the_page() {
     use meep_web::launch::testing::carried;
     use meep_web::launch_page::write_launch_page;
     use std::net::SocketAddrV4;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
@@ -739,6 +739,10 @@ fn the_launch_file_holds_the_page() {
         assert_eq!(page.matches(value).count(), 1, "{what}");
     }
     assert!(!page.contains("[["), "a place without its value");
+    #[cfg(windows)]
+    assert!(meep_durable::judge_new_file(&std::fs::File::open(path).unwrap()).unwrap());
+    #[cfg(unix)]
     let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    #[cfg(unix)]
     assert_eq!(mode, 0o600);
 }

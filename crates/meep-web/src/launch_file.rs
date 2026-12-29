@@ -25,10 +25,10 @@
 //! secret could show, so no `Debug` output or error text of this module shows it. The raw
 //! `io::Error` in `OldFileProblem::source` may hold one: a caller must not print it.
 
+use crate::launch_folders::{self, Guards};
 use crate::random::{RandomError, SECRET_BYTES, Secret, Source, System};
 use meep_durable::{
-    ModeOwnerAncestorsJudged, PrivateFolderError, create_owner_only, private_folder,
-    remove_durably, remove_if_present, sync_dir,
+    PrivateFolderError, create_owner_only, remove_durably, remove_if_present, sync_dir,
 };
 use meep_storage::lock::StoreLock;
 use std::ffi::OsString;
@@ -140,17 +140,15 @@ pub enum LaunchFileError<'l> {
     /// The private folder was refused. A folder that shuts its own user out (`OwnerShutOut`) stays as it
     /// is until its user puts it right; this crate does not repair it. Nothing in the folder was deleted.
     Folder(PrivateFolderError),
-    /// This system's permissions are not judged (Windows, macOS): the folder is a real folder but nothing
+    /// This system's permissions are not judged (macOS): the folder is a real folder but nothing
     /// says only its user can use it. This is not a good answer, no launch file was written or deleted,
     /// and the caller must not go on as if it were one. What the user reads is the caller's to decide.
     /// (A new folder may have been made.)
     FolderNotJudged,
     /// A file or link with the new name is already there; it was left alone and no launch file was written.
     AlreadyExists { old_files: Vec<OldFileProblem> },
-    /// The file was made, but its permission bits differ from 0600 (FOUND-11): its owner lacks the right
-    /// to read or to write (a umask took it away), or there is a right too many (for example on a file
-    /// system without modes). Nothing was written into it; `cleanup` says what became of it. Unix only:
-    /// Windows has no mode bits.
+    /// The new file failed the permission check (0600 on Unix, private access list on Windows).
+    /// Nothing was written into it. The caller can see whether cleanup succeeded.
     NotOwnerOnly {
         cleanup: Cleanup<'l>,
         old_files: Vec<OldFileProblem>,
@@ -182,6 +180,8 @@ impl fmt::Debug for OldFileProblem {
 pub struct LaunchFile<'l> {
     path: PathBuf,
     folder: PathBuf,
+    #[cfg(windows)]
+    guards: Guards,
     _lock: PhantomData<&'l StoreLock>,
 }
 
@@ -235,7 +235,7 @@ pub(crate) fn write_with<'l>(
     disk: &dyn Disk,
 ) -> Result<Written<'l>, LaunchFileError<'l>> {
     let secret = Secret::generate_from(source).map_err(LaunchFileError::Random)?;
-    let _judged = judge(folder)?;
+    let _guards = judge(folder)?;
     let old_files = remove_old(disk, folder);
     let path = folder.join(launch_file_name(&secret));
     let file = match create_owner_only(&path) {
@@ -254,18 +254,22 @@ pub(crate) fn write_with<'l>(
     let handle = LaunchFile {
         path,
         folder: folder.to_path_buf(),
+        #[cfg(windows)]
+        guards: _guards,
         _lock: PhantomData,
     };
-    // FOUND-11: a file its owner cannot read is no launch file, whatever the umask did to the 0600.
+    // Check the actual file before writing any bytes of the page.
     match file_is_owner_only(&file) {
         Ok(true) => {}
         Ok(false) => {
+            drop(file);
             return Err(LaunchFileError::NotOwnerOnly {
                 cleanup: handle.clean_up(),
                 old_files,
             });
         }
         Err(source) => {
+            drop(file);
             return Err(LaunchFileError::Write {
                 source,
                 cleanup: handle.clean_up(),
@@ -286,8 +290,8 @@ pub(crate) fn write_with<'l>(
     }
 }
 
-fn judge<'l>(folder: &Path) -> Result<ModeOwnerAncestorsJudged, LaunchFileError<'l>> {
-    private_folder(folder).map_err(|e| match e {
+fn judge<'l>(folder: &Path) -> Result<Guards, LaunchFileError<'l>> {
+    launch_folders::guard(folder).map_err(|e| match e {
         PrivateFolderError::NotJudged => LaunchFileError::FolderNotJudged,
         other => LaunchFileError::Folder(other),
     })
@@ -302,10 +306,14 @@ pub(crate) fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
     Ok(mode_is_owner_only(file.metadata()?.permissions().mode()))
 }
 
-/// Windows has no mode bits: the file takes its folder's protection (FR-003).
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
+    meep_durable::judge_new_file(file)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn file_is_owner_only(_file: &fs::File) -> io::Result<bool> {
-    Ok(true)
+    Ok(false)
 }
 
 #[cfg(unix)]
@@ -395,6 +403,8 @@ impl<'l> LaunchFile<'l> {
         KeptLaunchFile {
             path: self.path,
             folder: self.folder,
+            #[cfg(windows)]
+            _guards: self.guards,
         }
     }
 
@@ -416,6 +426,8 @@ impl<'l> LaunchFile<'l> {
 /// A launch file whose handle lives on while the store closes (`LaunchFile::keep`). It is removed only
 /// by `remove`, and only under the store's lock.
 pub struct KeptLaunchFile {
+    #[cfg(windows)]
+    _guards: Guards,
     path: PathBuf,
     folder: PathBuf,
 }
@@ -428,7 +440,7 @@ impl KeptLaunchFile {
 
     /// As `LaunchFile::remove`. `_lock` is the lock the file was written under.
     pub fn remove(&self, _lock: &StoreLock) -> io::Result<()> {
-        let Self { path, folder } = self;
+        let Self { path, folder, .. } = self;
         remove_durably(folder, path)
     }
 }
@@ -689,20 +701,48 @@ mod tests {
         assert!(disk.removed.borrow().is_empty());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_open_to_others_by_inheritance_is_refused() {
+        use std::process::Command;
+
+        // Same children-only fixture as meep-windows-access, confined to an empty test folder.
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("fixture");
+        fs::create_dir(&folder).unwrap();
+        let system_root = std::env::var_os("SystemRoot").unwrap();
+        let output = Command::new(Path::new(&system_root).join("System32").join("icacls.exe"))
+            .arg(&folder)
+            .args(["/grant", "*S-1-1-0:(OI)(IO)R"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "icacls failed");
+        let file = fs::File::create_new(folder.join("empty")).unwrap();
+        assert!(!file_is_owner_only(&file).unwrap());
+    }
+
     #[test]
     fn debug_shows_neither_a_path_nor_a_name() {
+        #[cfg(windows)]
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let guard = || launch_folders::guard(&root.path().join("Meep").join("launch")).unwrap();
         let name = launch_name(7);
         let hex = &name[NAME_PREFIX.len()..name.len() - NAME_SUFFIX.len()];
         let inside = || io::Error::other(format!("/some/folder/{name}"));
         let file = LaunchFile {
             path: PathBuf::from("/some/folder").join(&name),
             folder: PathBuf::from("/some/folder"),
+            #[cfg(windows)]
+            guards: guard(),
             _lock: PhantomData,
         };
         let shown = format!("{file:?}");
         let kept = LaunchFile {
             path: file.path.clone(),
             folder: file.folder.clone(),
+            #[cfg(windows)]
+            guards: guard(),
             _lock: PhantomData,
         };
         let shown = format!("{shown} {:?}", kept.keep());
@@ -736,8 +776,7 @@ mod tests {
         }
     }
 
-    // Compiled out on Windows and macOS: there the folder is never judged good, so no file is
-    // written and a name cannot be taken (see `FolderNotJudged`).
+    // This test uses a Unix symlink and needs a system that judges the folder.
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn an_existing_file_stops_the_launch() {
@@ -748,7 +787,7 @@ mod tests {
             panic!("the lock was not taken");
         };
         let folder = root.path().join("launch");
-        let _judged = private_folder(&folder).unwrap();
+        let _judged = meep_durable::private_folder(&folder).unwrap();
         let victim = root.path().join("victim");
         fs::write(&victim, b"keep").unwrap();
         // The name `Constant(5)` will draw, taken by a link: the clean-up leaves links alone.
@@ -773,11 +812,18 @@ mod tests {
     #[test]
     fn a_file_that_remains_after_a_failed_write_is_handed_back_for_a_retry() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join(launch_name(9));
+        let folder = root.path().join("Meep").join("launch");
+        #[cfg(windows)]
+        let guards = launch_folders::guard(&folder).unwrap();
+        #[cfg(not(windows))]
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(launch_name(9));
         fs::create_dir(&path).unwrap();
         let file = LaunchFile {
             path: path.clone(),
-            folder: root.path().to_path_buf(),
+            folder,
+            #[cfg(windows)]
+            guards,
             _lock: PhantomData,
         };
         let Cleanup::Remains { file, error } = file.clean_up() else {

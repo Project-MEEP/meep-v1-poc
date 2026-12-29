@@ -97,3 +97,10 @@ From the clean-code and maintainability review of main at d5c71d6 plus proto/dur
 | URI-01 | The safety copy's verify opens `store.db` through a `file:` URI with `immutable=1`; a store folder on a UNC path (`\\server\share`) is untested there. A failure refuses the restore (`E-RESTORE-NO-SAFETY-COPY`) and changes nothing. | Low | Open (7c2b3). Issue #214. |
 | SLOTS-01 | Another program on the same computer can keep Meep busy, so that your browser cannot get in. It reads nothing and changes nothing. If nobody has signed in, Meep closes after a minute; once somebody has, it stays open. | Low | Accepted as a known limit (owner, 2026-12-28); a test holds every connection and shows the stop (`crates/meep-web/tests/start.rs`) Issue #260. |
 | RELAY-01 | A program of the same account on this computer can sit between your browser and Meep and pass everything on. The check before the sign-in does not notice it, and the program gets the session. Meep refuses requests that show signs of a proxy, but such a program can leave those signs out. | Medium | Accepted as a known limit (owner, 2026-12-28) | SEC-08, "What it does not protect against" |
+
+### Windows startup when the folder is refused
+
+Meep reports a refused folder on standard error only. It cannot put a
+message page in a folder it cannot trust. A double-click can therefore
+leave the owner with no visible message. Track the visible warning in
+slice 11.

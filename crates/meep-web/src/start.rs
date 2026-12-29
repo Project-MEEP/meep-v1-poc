@@ -74,7 +74,20 @@ pub fn take_store_lock(
     if system == System::MacOs {
         return Err(StartFailure::NotOnMacs);
     }
-    Ok(wait_for_store(store, launch_folder, say_waiting)?)
+    // The wait itself looks for a launch file. Judge before even that look.
+    #[cfg(windows)]
+    let held = {
+        let store_guard = meep_durable::private_folder(store)
+            .map_err(|_| StartFailure::FolderRefused(store.to_owned()))?;
+        let [parent, launch] = crate::launch_folders::guard(launch_folder)
+            .map_err(|_| StartFailure::FolderRefused(launch_folder.to_owned()))?
+            .into_pair();
+        [store_guard, parent, launch]
+    };
+    let locked = wait_for_store(store, launch_folder, say_waiting)?;
+    #[cfg(windows)]
+    let locked = locked.holding_folders(held);
+    Ok(locked)
 }
 
 /// An open store that holds its lock.

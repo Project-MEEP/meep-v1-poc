@@ -1,6 +1,6 @@
 //! T103, PLAN-20. The copy boundary owns the lock through cleanup and verification.
 //! Classification opens only the verified copy and returns no writable handle.
-//! The explicit T104 viewing entry consumes a LockedFolder. Automatic startup still
+//! The explicit T104 viewing entry consumes a LockedFolder. Automatic startup
 //! still uses its original check until copy-first startup is enabled.
 //! macOS remains unjudged. No writable store or ordinary backup source escapes.
 
