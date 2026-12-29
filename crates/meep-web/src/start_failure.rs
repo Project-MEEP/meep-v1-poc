@@ -355,7 +355,9 @@ mod tests {
     }
 
     /// SEC-08, "The closing message", with the real look at the lock. A lock the look got is free again
-    /// before the page shows, or the next start would meet it.
+    /// before the page shows, or the next start would meet it. On Linux a child that another test launches
+    /// at that moment has a copy of the look's lock until its exec, so the whole message is tried again for a
+    /// while; a lock that the look keeps fails at the end of it.
     #[test]
     fn closing_message_shows_as_a_page_when_the_lock_is_free_or_cannot_be_told() {
         let root = tempfile::tempdir().unwrap();
@@ -369,8 +371,18 @@ mod tests {
             assert!(!err.is_empty());
             shown
         };
-        let free = shows(root.path());
-        assert!(matches!(free, Some(LockOutcome::Acquired(_))));
+        const FREE_DEADLINE: Duration = Duration::from_secs(10);
+        let start = Instant::now();
+        let free = loop {
+            match shows(root.path()) {
+                Some(LockOutcome::Acquired(lock)) => break lock,
+                other => assert!(
+                    start.elapsed() < FREE_DEADLINE,
+                    "no page with a free lock within {FREE_DEADLINE:?}: {other:?}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(shows(root.path()).is_none(), "held");
         drop(free);
         let cannot_tell = shows(&root.path().join("no-such-store"));

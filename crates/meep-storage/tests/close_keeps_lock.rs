@@ -12,6 +12,7 @@ use meep_storage::startup::{self, CREATING_FILE, FolderOutcome, Recovery, Refusa
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use support::startup_kit::*;
 
 fn records_of(dir: &Path, keys: &Keys) -> Records {
@@ -22,6 +23,24 @@ fn records_of(dir: &Path, keys: &Keys) -> Records {
 
 fn is_held(dir: &Path) -> bool {
     matches!(lock::acquire(dir), LockOutcome::Held)
+}
+
+/// The lock is free. On Linux a child that another test of this binary launches at that moment has a copy
+/// of every open file, this lock's included, until its exec closes them, so the release can lag. The wait
+/// is `lock.rs`'s for the same effect; a lock that is never released fails at its end.
+fn assert_released(dir: &Path) {
+    const RELEASE_DEADLINE: Duration = Duration::from_secs(10);
+    let start = Instant::now();
+    loop {
+        match lock::acquire(dir) {
+            LockOutcome::Acquired(_) => return,
+            other => assert!(
+                start.elapsed() < RELEASE_DEADLINE,
+                "the lock was not released within {RELEASE_DEADLINE:?}: {other:?}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The log beside the database is folded in and removed when the last connection closes, so its
@@ -43,7 +62,7 @@ fn a_closed_store_still_has_its_lock_until_the_lock_is_dropped() {
     assert!(is_closed(dir.path()));
     assert!(is_held(dir.path()), "still this Meep's");
     drop(lock);
-    assert!(!is_held(dir.path()), "released");
+    assert_released(dir.path());
 }
 
 /// A start under a lock that was taken before is the same start.
@@ -65,7 +84,7 @@ fn a_start_goes_on_under_the_lock_it_was_given() {
     };
     assert!(is_held(dir.path()));
     drop(open);
-    assert!(!is_held(dir.path()));
+    assert_released(dir.path());
 }
 
 /// The first try makes the folder, as a start does: without it the lock could not be told.
