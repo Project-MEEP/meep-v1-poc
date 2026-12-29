@@ -1,8 +1,13 @@
 //! T100, T103. The store and connection never leave the inspection.
 use super::{CheckFolder, private, run};
 use crate::{
-    keychain::KeyStore, keys::DataKey, log_store, records, recovery::RecoveryKey, slots, sql,
-    startup::Refusal, store::Store,
+    keychain::KeyStore,
+    keys::DataKey,
+    log_store, records,
+    recovery::RecoveryKey,
+    slots, sql,
+    startup::{FromKeychain, Refusal},
+    store::Store,
 };
 use meep_core::{
     errors::{Cause, Error},
@@ -112,7 +117,11 @@ pub(super) fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusa
     match unlock {
         Unlock::Keychain(keys) => {
             let id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-            crate::startup::keychain_data_key(dir, keys, &id)?.ok_or(Refusal::NeedsRecoveryKey)
+            match crate::startup::keychain_data_key(dir, keys, &id)? {
+                FromKeychain::Found(data_key) => Ok(data_key),
+                FromKeychain::Missing => Err(Refusal::NeedsRecoveryKey),
+                FromKeychain::Unreachable => Err(Refusal::KeychainUnreachable),
+            }
         }
         Unlock::Recovery(key) => slots::unwrap_with_recovery(dir, key).map_err(|e| match e {
             Error::StoreKeyRejected => Refusal::WrongKey,

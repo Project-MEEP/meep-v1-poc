@@ -279,6 +279,8 @@ pub enum Refusal {
     AlreadyOpen,
     /// The key on this computer is missing or does not fit; ask for the recovery key (FR-004).
     NeedsRecoveryKey,
+    /// The keychain cannot be reached, so Meep cannot tell whether its key is there (D167 C2 b).
+    KeychainUnreachable,
     /// Neither key is available; the store stays closed and there is no way around it (FR-004).
     LostBothKeys,
     /// The recovery key given does not open this store.
@@ -293,6 +295,7 @@ impl Refusal {
         let id = match self {
             Refusal::AlreadyOpen => MessageId::StoreAlreadyOpen,
             Refusal::NeedsRecoveryKey => MessageId::StoreNeedsRecoveryKey,
+            Refusal::KeychainUnreachable => MessageId::StoreKeychainUnreachable,
             Refusal::LostBothKeys => MessageId::StoreLostBothKeys,
             Refusal::WrongKey => MessageId::StoreWrongKey,
             Refusal::Failed(e) => {
@@ -656,12 +659,18 @@ fn open(
     lock: StoreLock,
 ) -> Result<Started, Refusal> {
     let store_id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-    let from_keychain = keychain_data_key(dir, key_store, &store_id)?;
-    if let Some(data_key) = from_keychain {
-        let open = checked_open(dir, &data_key, &store_id, lock)?;
-        return Ok(Started::Opened(open));
-    }
+    let keychain_reachable = match keychain_data_key(dir, key_store, &store_id)? {
+        FromKeychain::Found(data_key) => {
+            let open = checked_open(dir, &data_key, &store_id, lock)?;
+            return Ok(Started::Opened(open));
+        }
+        FromKeychain::Missing => true,
+        FromKeychain::Unreachable => false,
+    };
     let recovery_key = match recovery {
+        Recovery::NotGiven | Recovery::Lost if !keychain_reachable => {
+            return Err(Refusal::KeychainUnreachable);
+        }
         Recovery::NotGiven => return Err(Refusal::NeedsRecoveryKey),
         Recovery::Lost => return Err(Refusal::LostBothKeys),
         Recovery::Key(key) => key,
@@ -674,7 +683,8 @@ fn open(
     let open = checked_open(dir, &data_key, &store_id, lock)?;
     // D78-A: a store that failed the check is left as it was, key slots included (FR-029 takes
     // precedence over FR-004), so no fresh key is stored and the owner is asked again next time.
-    if open.health != Health::Sound {
+    // A keychain that cannot be reached is left alone too: nothing is written to it (D167 C2 b).
+    if open.health != Health::Sound || !keychain_reachable {
         return Ok(Started::Recovered {
             open,
             keychain_key_stored: false,
@@ -828,23 +838,30 @@ fn io_failed(e: &std::io::Error) -> Error {
     }
 }
 
+/// What the keychain gave for a store's data key.
+pub(crate) enum FromKeychain {
+    Found(DataKey),
+    /// No entry, or an entry that does not open the slot (FR-004): the recovery key is asked for.
+    Missing,
+    /// The keychain could not be read, so nothing is known about its entry (D167 C2 b).
+    Unreachable,
+}
+
 pub(crate) fn keychain_data_key(
     dir: &Path,
     key_store: &dyn KeyStore,
     store_id: &StoreId,
-) -> Result<Option<DataKey>, Refusal> {
-    // D27-A: a keychain that cannot be reached counts as a missing key, so the recovery key still
-    // opens the store (FR-004). Its failure has the same shape as an unreadable slot file, so the
-    // keychain is asked here, apart from the slot file.
-    let from_keychain = if key_store.get(store_id).is_err() {
-        None
-    } else {
-        match slots::unwrap_with_keychain(dir, key_store) {
-            Ok(found) => found,
-            // A key on this computer that does not open the slot counts as lost (FR-004).
-            Err(Error::StoreKeyRejected) => None,
-            Err(e) => return Err(Refusal::Failed(e)),
-        }
-    };
-    Ok(from_keychain)
+) -> Result<FromKeychain, Refusal> {
+    // A failed read has the same shape as an unreadable slot file, so the keychain is asked here,
+    // apart from the slot file.
+    if key_store.get(store_id).is_err() {
+        return Ok(FromKeychain::Unreachable);
+    }
+    match slots::unwrap_with_keychain(dir, key_store) {
+        Ok(Some(data_key)) => Ok(FromKeychain::Found(data_key)),
+        Ok(None) => Ok(FromKeychain::Missing),
+        // A key on this computer that does not open the slot counts as lost (FR-004).
+        Err(Error::StoreKeyRejected) => Ok(FromKeychain::Missing),
+        Err(e) => Err(Refusal::Failed(e)),
+    }
 }

@@ -4,6 +4,8 @@
 store-already-open = Meep may already be open. If it isn't, restart your computer and try again.
 store-created-recovery-key = Your recovery key is shown below. It is shown only once. Print it or write it down and keep it somewhere safe. If you lose both this key and the one on your computer, your data cannot be recovered.
 store-needs-recovery-key = Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data.
+# Confirmed (D167 C2 b)
+store-keychain-unreachable = Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key.
 store-lost-both-keys = Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store.
 store-wrong-key = That key does not open this store. Check it and try again.
 store-damaged-readonly = Some of your data could not be read. Meep has opened what it can, and you cannot make changes. You can make a rescue backup of what can be read.

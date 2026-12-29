@@ -63,8 +63,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
     // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
     // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
-    // the check of a damaged store (T103; owner, 2026-12-29).
-    assert_eq!(MessageId::ALL.len(), 95);
+    // the check of a damaged store (T103; owner, 2026-12-29); 96 with `store-keychain-unreachable` (D167 C2 b).
+    assert_eq!(MessageId::ALL.len(), 96);
 }
 
 #[test]
@@ -77,6 +77,15 @@ fn the_two_owner_specified_texts_are_exact() {
     assert_eq!(
         c["backup-changes-after"],
         "Changes you made after { $time } aren't in this backup."
+    );
+}
+
+/// The keychain text, as the owner decided it (D167 C2 b). Exact; do not reword.
+#[test]
+fn the_keychain_unreachable_text_is_exact() {
+    assert_eq!(
+        catalog()["store-keychain-unreachable"],
+        "Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key."
     );
 }
 

@@ -6,6 +6,7 @@
 
 mod support;
 
+use meep_storage::keychain::KeyStore;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::slots::SLOTS_FILE;
 use meep_storage::startup::{Recovery, Started};
@@ -53,11 +54,11 @@ fn a_recovery_that_cannot_store_a_fresh_key_changes_no_slot() {
 fn a_stored_key_whose_slot_cannot_be_rewrapped_leaves_the_recovery_key_needed() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    made_store(dir.path(), &keys);
+    let id = made_store(dir.path(), &keys);
     let slots_before = std::fs::read(dir.path().join(SLOTS_FILE)).unwrap();
-    // The keychain cannot be read, so start-up asks for the recovery key, but it takes the fresh
-    // key. A folder where the rewrap stages its file makes the rewrap fail.
-    keys.refuse_get.set(true);
+    // The keychain has lost the entry, so start-up asks for the recovery key, and it takes the
+    // fresh key. A folder where the rewrap stages its file makes the rewrap fail.
+    keys.delete(&id).unwrap();
     let staged = dir.path().join("store.keys.new");
     std::fs::create_dir(&staged).unwrap();
     let sets_before = keys.sets.get();
@@ -81,7 +82,6 @@ fn a_stored_key_whose_slot_cannot_be_rewrapped_leaves_the_recovery_key_needed() 
     // The keychain comes back, holding the fresh key: it does not open the slot, so the owner is
     // asked for the recovery key, and that key still opens the store.
     std::fs::remove_dir(&staged).unwrap();
-    keys.refuse_get.set(false);
     assert!(matches!(
         start(dir.path(), &keys, Recovery::NotGiven),
         Err(meep_storage::startup::Refusal::NeedsRecoveryKey)

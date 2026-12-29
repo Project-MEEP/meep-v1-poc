@@ -197,11 +197,11 @@ fn a_broken_table_keeps_ids_from_the_index() {
 }
 
 #[test]
-fn unreachable_keychain_asks_for_recovery() {
+fn unreachable_keychain_is_told_apart_from_a_missing_key() {
     let f = Fixture::new(Case::Healthy);
     f.kit.keys.refuse_get.set(true);
     let result = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![]);
-    assert!(matches!(result, Err(Refusal::NeedsRecoveryKey)));
+    assert!(matches!(result, Err(Refusal::KeychainUnreachable)));
 }
 
 #[test]

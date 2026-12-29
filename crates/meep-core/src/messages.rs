@@ -26,6 +26,7 @@ messages! {
     StoreAlreadyOpen => "store-already-open",
     StoreCreatedRecoveryKey => "store-created-recovery-key",
     StoreNeedsRecoveryKey => "store-needs-recovery-key",
+    StoreKeychainUnreachable => "store-keychain-unreachable",
     StoreLostBothKeys => "store-lost-both-keys",
     StoreWrongKey => "store-wrong-key",
     StoreDamagedReadonly => "store-damaged-readonly",
