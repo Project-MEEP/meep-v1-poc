@@ -218,7 +218,7 @@ fn valid(record: &RecordRead) -> Result<&RestoreRecord, Error> {
     }
 }
 
-fn key_for(which: Which) -> RestoreKeyFor {
+pub(crate) fn key_for(which: Which) -> RestoreKeyFor {
     match which {
         Which::Old => RestoreKeyFor::Old,
         Which::New => RestoreKeyFor::New,

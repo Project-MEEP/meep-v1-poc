@@ -155,7 +155,7 @@ impl Session {
         place: Place,
         by_row: bool,
     ) -> Result<Record, Error> {
-        let store = Store::open_read_only(&self.copy.path, &reader.db)?;
+        let store = Store::inspect_copy(&self.copy.path, &reader.db)?;
         let account: AccountId = store.header()?.account_id;
         if by_row {
             let key = place.key_row.ok_or(Error::Unreadable { id })?;
@@ -265,9 +265,11 @@ fn inspect_restore(dir: &std::path::Path, unlock: &Unlock<'_>) -> Result<(), Err
         Action::RefuseRecordUnreadable => Err(Error::RestoreRecordUnreadable),
         Action::RefuseTooNew => Err(Error::RestoreTooNew),
         Action::RefuseOtherComputer => Err(Error::RestoreOtherComputer),
-        Action::RefuseInconsistent
-        | Action::RollBack
-        | Action::RollForward
-        | Action::AskRecoveryKey(_) => Err(Error::RestoreInconsistent),
+        Action::RefuseInconsistent | Action::RollBack | Action::RollForward => {
+            Err(Error::RestoreInconsistent)
+        }
+        Action::AskRecoveryKey(which) => Err(Error::RestoreCannotTell {
+            which: Some(crate::restore::at_start::key_for(which)),
+        }),
     }
 }
