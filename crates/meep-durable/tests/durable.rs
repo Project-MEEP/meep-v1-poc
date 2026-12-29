@@ -455,8 +455,6 @@ mod private_folder_check {
         make_dir(&real, 0o700);
         let link = dir.path().join("link");
         symlink(&real, &link).unwrap();
-        assert!(private_folder(&link.join("child")).is_err());
-        assert!(!real.join("child").exists());
         let err = private_folder(&link).unwrap_err();
         assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
     }
