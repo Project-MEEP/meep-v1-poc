@@ -116,10 +116,14 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
+          components: clippy
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: hashFiles('Cargo.toml') != ''
         run: cargo build --workspace --all-targets
+      - if: hashFiles('Cargo.toml') != ''
+        # VZ-03: the lints on the one module with unsafe code. The lint job runs on Linux, where it is compiled out.
+        run: cargo clippy -p meep-windows-access --all-targets -- -D warnings
       - if: hashFiles('Cargo.toml') != ''
         # The OS keychain tests (T046, PLAN-15); ignored elsewhere, since Linux runners have no keychain.
         run: cargo test -p meep-storage --test os_keystore -- --ignored --test-threads=1
@@ -183,7 +187,7 @@ jobs:
   forbid-unsafe:
     name: forbid-unsafe
     runs-on: ubuntu-latest
-    # VZ-01 item 2: no unsafe code in any Meep crate.
+    # VZ-01 item 2: no unsafe code in any Meep crate, but for the one module VZ-03 names.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: hashFiles('Cargo.toml') != ''
@@ -191,6 +195,7 @@ jobs:
         with:
           toolchain: stable
       - run: bash .github/scripts/check-forbid-unsafe.sh
+      - run: bash .github/scripts/test-forbid-unsafe.sh
 
   ai-security-review:
     name: ai-security-review
