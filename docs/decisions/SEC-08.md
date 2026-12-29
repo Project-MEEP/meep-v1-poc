@@ -110,7 +110,7 @@ The short try can itself be in the way of a third start. That start keeps trying
 
 ## What it does not protect against
 
-- **A program on the same computer that passes everything on to the real Meep.** It gets a valid proof, then the token, and with it the owner's session. The check does not stop this. Meep refuses requests that show signs of a proxy, but such a program can leave those signs out.
+- **A program on the same computer that passes everything on to the real Meep.** It gets a valid proof, then the token, and with it the owner's session. The check does not stop this. Meep refuses requests that show signs of a proxy, but such a program can leave those signs out. The owner accepted this, for a program of the same account, as a known limit on 2026-12-28 (RELAY-01 in `docs/known-issues.md`).
 - **Anything after the check.** Each request is separate. A valid proof says nothing about where the browser sends the next one, for example when a proxy is set after the start or when an add-on picks a way per request.
 - **An old tab.** The launch file, and so the check, plays no part when a page is reloaded or restored. After Meep has closed, another program at the old address could show a false page there. This remaining risk came with the sign-in design (D203) and stays.
 - **Someone who can read the launch file while it is live.** It holds the key and the token. The file's permissions are the barrier (FOUND-11); the same operating-system account and an administrator are out of scope (FR-022).
