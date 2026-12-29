@@ -1,7 +1,7 @@
 //! T019, FR-001a/b, FR-004. A spy for PLAN-06 verifies the order and inputs of
-//! the two Unicode operations. These are contract tests, not Unicode conformance tests.
+//! the two Unicode operations against the production provider.
 #![allow(clippy::unwrap_used)]
-use meep_core::text::{Limits, TextError, Unicode, normalize};
+use meep_core::text::{Limits, NameUnicode, TextError, Unicode, normalize};
 
 struct Vector<'a> {
     raw: &'a str,
@@ -13,10 +13,12 @@ struct Vector<'a> {
 impl Unicode for Vector<'_> {
     fn nfc(&self, text: &str) -> String {
         assert_eq!(text, self.raw);
+        assert_eq!(NameUnicode.nfc(text), self.nfc);
         self.nfc.to_owned()
     }
     fn grapheme_count(&self, normalized: &str) -> usize {
         assert_eq!(normalized, self.collapsed);
+        assert_eq!(NameUnicode.grapheme_count(normalized), self.graphemes);
         self.graphemes
     }
 }
@@ -206,4 +208,82 @@ fn fr001c_controls_are_refused_before_trimming() {
             Err(TextError::ControlCharacter)
         );
     }
+}
+
+#[test]
+fn plan06_table_versions_match() {
+    let (major, minor, patch) = unicode_normalization::UNICODE_VERSION;
+    let version = (u64::from(major), u64::from(minor), u64::from(patch));
+    assert_eq!(version, (18, 0, 0));
+    assert_eq!(version, unicode_segmentation::UNICODE_VERSION);
+}
+
+#[test]
+fn plan06_hebrew_extend_at_the_part_limit() {
+    let raw = format!("{}\u{5c8}", "J".repeat(128));
+    assert_eq!(normalize(&raw, Limits::Part, &NameUnicode).unwrap(), raw);
+    assert_eq!(
+        normalize(&(raw + "J"), Limits::Part, &NameUnicode),
+        Err(TextError::TooManyCharacters)
+    );
+}
+
+#[test]
+fn sec05_transport_ceiling_applies_before_nfc_can_allocate() {
+    // Spec 002 local-access.md bounds the whole form at 16 KiB.
+    // The spy expects empty input so any call on the oversized value fails.
+    let unused = Vector {
+        raw: "",
+        nfc: "",
+        collapsed: "",
+        graphemes: 0,
+    };
+    for limits in [Limits::Part, Limits::FullName] {
+        let mut input = format!("J{}", "\u{a0}".repeat(8191));
+        input.push(' ');
+        assert_eq!(input.len(), 16384);
+        assert_eq!(normalize(&input, limits, &NameUnicode).unwrap(), "J");
+        input.push(' ');
+        assert_eq!(
+            normalize(&input, limits, &unused),
+            Err(TextError::TooManyBytes)
+        );
+    }
+}
+
+#[test]
+fn sec05_long_combining_run_is_one_grapheme_but_exceeds_the_byte_limit() {
+    let raw = format!("J{}", "\u{301}".repeat(8191));
+    assert_eq!(NameUnicode.grapheme_count(&raw), 1);
+    assert_eq!(
+        normalize(&raw, Limits::FullName, &NameUnicode),
+        Err(TextError::TooManyBytes)
+    );
+}
+
+#[test]
+fn fr004_hangul_jamo_compose_under_nfc() {
+    let raw = "\u{1100}\u{1161}\u{11a8}".repeat(128);
+    assert_eq!(
+        normalize(&raw, Limits::Part, &NameUnicode).unwrap(),
+        "각".repeat(128)
+    );
+}
+
+#[test]
+fn names03_emoji_joiners_keep_a_single_grapheme_at_the_limit() {
+    let raw = format!("{}👩‍💻", "J".repeat(127));
+    assert_eq!(normalize(&raw, Limits::Part, &NameUnicode).unwrap(), raw);
+    assert_eq!(
+        normalize(&(raw + "J"), Limits::Part, &NameUnicode),
+        Err(TextError::TooManyCharacters)
+    );
+}
+
+#[test]
+fn fr004_turkish_i_preserves_case_and_dots() {
+    assert_eq!(
+        normalize("I\u{307}ıIi", Limits::Part, &NameUnicode).unwrap(),
+        "İıIi"
+    );
 }

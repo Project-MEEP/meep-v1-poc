@@ -20,6 +20,9 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.10.5"
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
 zeroize = "1"
+# PLAN-06: keep the two Unicode tables on the same release.
+unicode-normalization = "=0.1.26"
+unicode-segmentation = "=1.14.0"
 
 [dev-dependencies]
 # The fakes tests need the `testing` feature; a dev-only edge, so a release build never sees it (FOUND-07).
