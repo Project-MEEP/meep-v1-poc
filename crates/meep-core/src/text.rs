@@ -20,14 +20,15 @@ pub trait Unicode {
 }
 
 /// FR-001c rejects Cc controls, including tabs and control line breaks.
-/// FR-004 trims and collapses ordinary spaces (U+0020). No-break spaces
-/// (U+00A0) stay as entered pending clarification of the spacing rule.
+/// Proposed FR-004 clarification: trim Unicode whitespace at the edges.
+/// Only ordinary spaces (U+0020) collapse inside the name.
 pub fn normalize(raw: &str, limits: Limits, unicode: &impl Unicode) -> Result<String, TextError> {
     let nfc = unicode.nfc(raw);
     if nfc.chars().any(char::is_control) {
         return Err(TextError::ControlCharacter);
     }
     let text = nfc
+        .trim()
         .split(' ')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()

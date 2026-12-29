@@ -150,13 +150,60 @@ fn fr001c_tabs_and_control_line_breaks_are_refused() {
 }
 
 #[test]
-fn fr004_preserves_no_break_spaces_pending_clarification() {
-    let raw = "\u{a0}Jordan\u{a0}\u{a0}Rivera\u{a0}";
+fn fr004_trims_unicode_whitespace_from_both_ends() {
+    let raw = " \u{a0}\u{2003}Jordan Rivera\u{202f}\u{3000} ";
     let spy = Vector {
         raw,
         nfc: raw,
-        collapsed: raw,
-        graphemes: 16,
+        collapsed: "Jordan Rivera",
+        graphemes: 13,
     };
-    assert_eq!(normalize(raw, Limits::Part, &spy).unwrap(), raw);
+    assert_eq!(
+        normalize(raw, Limits::FullName, &spy).unwrap(),
+        "Jordan Rivera"
+    );
+}
+
+#[test]
+fn fr004_refuses_only_unicode_whitespace_as_empty() {
+    for raw in ["\u{a0}", " \u{2003}\u{a0}\u{202f}\u{3000} "] {
+        let spy = Vector {
+            raw,
+            nfc: raw,
+            collapsed: "",
+            graphemes: 0,
+        };
+        for limits in [Limits::Part, Limits::FullName] {
+            assert_eq!(normalize(raw, limits, &spy), Err(TextError::Empty));
+        }
+    }
+}
+
+#[test]
+fn fr004_only_collapses_ordinary_spaces_inside_a_name() {
+    let raw = "Jordan   Lee\u{a0}\u{a0}Rivera\u{2003}\u{2003}Okafor";
+    let collapsed = "Jordan Lee\u{a0}\u{a0}Rivera\u{2003}\u{2003}Okafor";
+    let spy = Vector {
+        raw,
+        nfc: raw,
+        collapsed,
+        graphemes: 26,
+    };
+    assert_eq!(normalize(raw, Limits::Part, &spy).unwrap(), collapsed);
+}
+
+#[test]
+fn fr001c_controls_are_refused_before_trimming() {
+    for raw in ["\tJordan", "Jordan\n", "\u{85}Jordan "] {
+        let spy = Vector {
+            raw,
+            nfc: raw,
+            collapsed: "Jordan",
+            graphemes: 6,
+        };
+        assert_eq!(
+            normalize(raw, Limits::Part, &spy),
+            Err(TextError::ControlCharacter)
+        );
+    }
 }
