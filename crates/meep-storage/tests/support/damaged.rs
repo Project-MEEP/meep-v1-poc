@@ -20,6 +20,7 @@ pub enum Case {
     Both,
     Unreadable,
     Warning,
+    /// Single use. Closing kit.records() checkpoints the WAL. Copy the files before opening to reuse.
     PendingLog,
 }
 

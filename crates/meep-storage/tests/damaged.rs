@@ -11,7 +11,7 @@ mod kit;
 mod support;
 
 use damaged::{Case, Fixture};
-use meep_core::errors::Error;
+use meep_core::errors::{Cause, Error};
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
 use meep_storage::startup::{self, Recovery, Refusal};
@@ -64,6 +64,8 @@ fn check_records(case: Case) {
         }
         let content = read.unwrap().content;
         let text = std::str::from_utf8(&content).unwrap();
+        // T098 checks the fixture and its own warning double only. Piece 3 (T100/T103)
+        // must replace this with the product classification check.
         let warning = damaged::sample_warning(text);
         if case == Case::Warning && index == 1 {
             assert_eq!(text, "synthetic\0middle");
@@ -146,5 +148,9 @@ fn unreadable_file_with_valid_slots() {
     let refusal = support::start(&kit.dir, &kit.keys, kit.clock.as_ref())
         .err()
         .unwrap();
+    assert_eq!(
+        refusal,
+        Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None })
+    );
     assert_eq!(refusal.message().id, MessageId::StoreUnreadable);
 }
