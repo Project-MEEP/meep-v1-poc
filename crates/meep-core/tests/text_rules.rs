@@ -287,3 +287,19 @@ fn fr004_turkish_i_preserves_case_and_dots() {
         "İıIi"
     );
 }
+
+#[test]
+fn plan06_devanagari_spacing_mark_requires_extended_graphemes() {
+    assert_eq!(NameUnicode.grapheme_count("नि"), 1);
+}
+
+#[test]
+fn fr004_inner_ideographic_space_survives_and_nfc_is_idempotent() {
+    let raw = "  Jordan\u{3000}Lee\u{2000}Rivera   Okafor ";
+    let once = normalize(raw, Limits::FullName, &NameUnicode).unwrap();
+    assert_eq!(once, "Jordan\u{3000}Lee\u{2002}Rivera Okafor");
+    assert_eq!(
+        normalize(&once, Limits::FullName, &NameUnicode).unwrap(),
+        once
+    );
+}
