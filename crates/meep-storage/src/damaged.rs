@@ -1,5 +1,10 @@
 //! T103, PLAN-20. The copy boundary owns the lock through cleanup and verification.
-//! Key handling, classification and the read-only session belong to the caller.
+//! Classification opens only the verified copy and returns no writable handle.
+
+mod classify;
+#[cfg(feature = "failpoints")]
+pub use classify::classify_fixture;
+pub use classify::{Inspection, State, Unlock, classify};
 
 use crate::lock::{self, LockOutcome, StoreLock};
 use crate::restore::fs::{RestoreFs, StdFs};
@@ -15,8 +20,9 @@ use std::{
 type Hash = [u8; 32];
 type CheckFolder = fn(&Path) -> io::Result<()>;
 
-/// Execute one operation against a fresh copy. The operation must close its
-/// database connections before returning. Never hand it a path to the source.
+/// Exercise the real folder judgement with a synthetic store. Only tests
+/// receive the copy path. Product callers receive a classification.
+#[cfg(feature = "failpoints")]
 pub fn with_working_copy(
     dir: &Path,
     inspect: impl FnOnce(&Path) -> io::Result<()>,
@@ -43,23 +49,22 @@ pub fn with_fixture_copy(
     dir: &Path,
     inspect: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    run(
-        dir,
-        |path| {
-            if !path.try_exists()? {
-                fs::create_dir(path)?;
-            }
-            Ok(())
-        },
-        inspect,
-    )
+    run(dir, fixture_folder, inspect)
 }
 
-fn run(
+#[cfg(feature = "failpoints")]
+fn fixture_folder(path: &Path) -> io::Result<()> {
+    if !path.try_exists()? {
+        fs::create_dir(path)?;
+    }
+    Ok(())
+}
+
+fn run<T>(
     dir: &Path,
     check: CheckFolder,
-    inspect: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
+    inspect: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     crate::test_features::check(&crate::test_features::BuildProfile::current())
         .map_err(|_| ErrorKind::PermissionDenied)?;
     let LockOutcome::Acquired(lock) = lock::acquire(dir) else {
@@ -68,12 +73,12 @@ fn run(
     under_lock(dir, &lock, check, inspect)
 }
 
-fn under_lock(
+fn under_lock<T>(
     dir: &Path,
     lock: &StoreLock,
     check: CheckFolder,
-    inspect: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
+    inspect: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     let work = dir.join(WORK);
     verified(dir, |before| {
         sweep(&work, check, lock)?;
@@ -85,7 +90,7 @@ fn under_lock(
 }
 
 // Check again on every Result path, including a failed copy or cleanup.
-fn verified(dir: &Path, operation: impl FnOnce(&Originals) -> io::Result<()>) -> io::Result<()> {
+fn verified<T>(dir: &Path, operation: impl FnOnce(&Originals) -> io::Result<T>) -> io::Result<T> {
     let before = Originals::read(dir)?;
     let result = operation(&before);
     before.verify(dir)?;
@@ -228,7 +233,7 @@ mod tests {
         for name in [DB, SLOTS_FILE] {
             fs::write(dir.join(name), b"synthetic").unwrap();
         }
-        let result = run(
+        let result = run::<()>(
             dir,
             |work| {
                 if !work.exists() {
@@ -249,7 +254,7 @@ mod tests {
         for name in [DB, WAL, SLOTS_FILE] {
             fs::write(dir.join(name), b"synthetic").unwrap();
         }
-        let result = run(
+        let result = run::<()>(
             dir,
             |work| {
                 if !work.exists() {

@@ -140,3 +140,30 @@ fn validation_warnings_keep_the_original_readable() {
     assert_eq!(report.readable, fixture.ids);
     assert_eq!(report.warnings, [(fixture.ids[1], "SAMPLE-CONTROL")]);
 }
+
+#[test]
+fn damaged_page_with_no_readable_records_is_not_empty() {
+    use meep_core::ports::RecordStore;
+    let f = Fixture::new(Case::Healthy);
+    let kit = &f.kit;
+    let clock: std::sync::Arc<dyn meep_core::clock::Clock> = kit.clock.clone();
+    damage_kit::damage_page(&kit.dir, &kit.keys, &clock, |records| {
+        f.ids.iter().all(|&id| records.read(id).is_err())
+    });
+    let before = damage_kit::store_bytes(&kit.dir);
+    let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]).unwrap();
+    assert_eq!(report.state(), State::Unreadable);
+    assert_eq!(report.messages()[0].id, StoreUnreadable);
+    assert!(before == damage_kit::store_bytes(&kit.dir));
+}
+
+#[test]
+fn busy_store_refuses_before_key_access() {
+    let f = Fixture::new(Case::Healthy);
+    let kit = &f.kit;
+    let _held = kit.records();
+    kit.keys.take_calls();
+    let result = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]);
+    assert!(matches!(result, Err(Refusal::AlreadyOpen)));
+    assert!(kit.keys.take_calls().is_empty());
+}
