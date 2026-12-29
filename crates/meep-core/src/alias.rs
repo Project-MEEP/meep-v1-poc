@@ -40,6 +40,7 @@ impl Alias {
 
     /// The alias kept as `text` in `records.alias`, or `None` if `text` is not in the alias
     /// shape. The match is exact, since the store writes only what `new` makes.
+    /// Only for text read from the store. Never use this to accept user input.
     pub fn from_stored(text: &str) -> Option<Alias> {
         let in_shape = text.len() == LEN
             && text.chars().enumerate().all(|(i, c)| {
