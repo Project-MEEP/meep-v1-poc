@@ -922,15 +922,27 @@ mod launched {
 }
 
 #[cfg(windows)]
+fn first_start_paths(root: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
+    use meep_web::store_dir::{Platform, store_dir_for};
+    let store = store_dir_for(Platform::Windows, |name| {
+        (name == "LOCALAPPDATA").then(|| root.as_os_str().to_owned())
+    })
+    .unwrap();
+    let parent = root.join("Meep");
+    assert_eq!(store, parent.join("store"));
+    let launch = parent.join("launch");
+    (parent, store, launch)
+}
+
+#[cfg(windows)]
 #[test]
 fn unsafe_parent_or_launch_folder_refuses_before_lock_or_cleanup() {
     use std::fs;
     for parent in [true, false] {
         let temp = tempfile::tempdir().unwrap();
-        let store = temp.path().join("Meep");
-        let launch = store.join("launch");
+        let (meep, store, launch) = first_start_paths(temp.path());
         fs::create_dir_all(&launch).unwrap();
-        let folder = if parent { &store } else { &launch };
+        let folder = if parent { &meep } else { &launch };
         let program =
             PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/icacls.exe");
         assert!(
@@ -949,19 +961,20 @@ fn unsafe_parent_or_launch_folder_refuses_before_lock_or_cleanup() {
             refusal.err(),
             Some(StartFailure::FolderRefused(folder.clone()))
         );
-        assert!(!store.join("store.lock").exists());
+        assert!(!store.exists());
         assert_eq!(fs::read(old).unwrap(), b"keep");
     }
 }
 
 #[cfg(windows)]
 #[test]
-fn locked_folder_keeps_the_launch_guard() {
+fn clean_windows_start_creates_meep_before_store_and_keeps_the_launch_guard() {
     let temp = tempfile::tempdir().unwrap();
-    let store = temp.path().join("Meep");
-    let launch = store.join("launch");
+    let (meep, store, launch) = first_start_paths(temp.path());
+    assert!(!meep.exists());
     let held = take_store_lock(System::Windows, &store, &launch, || {}).unwrap();
-    let moved = store.join("moved");
+    assert!(store.join("store.lock").is_file());
+    let moved = meep.join("moved");
     assert!(std::fs::rename(&launch, &moved).is_err());
     drop(held);
     std::fs::rename(&launch, &moved).unwrap();

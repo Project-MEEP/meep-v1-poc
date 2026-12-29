@@ -10,10 +10,20 @@ pub(crate) struct Guards {
 }
 
 pub(crate) fn guard(folder: &Path) -> Result<Guards, PrivateFolderError> {
+    guard_at(folder).map_err(|(_, reason)| reason)
+}
+
+/// Preserve the exact path for the start refusal. File and message
+/// writers need only the reason.
+pub(crate) fn guard_at(folder: &Path) -> Result<Guards, (&Path, PrivateFolderError)> {
+    #[cfg(windows)]
+    let parent = folder
+        .parent()
+        .ok_or((folder, PrivateFolderError::UnsafeAncestor))?;
     Ok(Guards {
         #[cfg(windows)]
-        parent: private_folder(folder.parent().ok_or(PrivateFolderError::UnsafeAncestor)?)?,
-        _launch: private_folder(folder)?,
+        parent: private_folder(parent).map_err(|e| (parent, e))?,
+        _launch: private_folder(folder).map_err(|e| (folder, e))?,
     })
 }
 

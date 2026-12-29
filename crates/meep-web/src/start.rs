@@ -77,11 +77,12 @@ pub fn take_store_lock(
     // The wait itself looks for a launch file. Judge before even that look.
     #[cfg(windows)]
     let held = {
+        // A first start has neither Meep nor its two children.
+        let [parent, launch] = crate::launch_folders::guard_at(launch_folder)
+            .map_err(|(path, _)| StartFailure::FolderRefused(path.to_owned()))?
+            .into_pair();
         let store_guard = meep_durable::private_folder(store)
             .map_err(|_| StartFailure::FolderRefused(store.to_owned()))?;
-        let [parent, launch] = crate::launch_folders::guard(launch_folder)
-            .map_err(|_| StartFailure::FolderRefused(launch_folder.to_owned()))?
-            .into_pair();
         [store_guard, parent, launch]
     };
     let locked = wait_for_store(store, launch_folder, say_waiting)?;
