@@ -1,5 +1,5 @@
 //! T104, T142. Viewing is explicit until startup can require a private copy.
-//! The only feature port is RecordStore. No snapshot source, ledger, key
+//! Listing is fallible, so this view cannot implement RecordStore. No snapshot source, ledger, key
 //! custody, restore sink or write connection is handed out.
 
 use super::classify::{Place, Places, data_key, inspect_with_key};
@@ -14,13 +14,14 @@ use meep_core::{
     errors::Error,
     ids::{AccountId, RecordId},
     messages::OwnerMessage,
-    ports::{ApplyError, Change, Envelope, Event, Provenance, Record, RecordStore},
+    ports::{ApplyError, Change, Envelope, Event, Provenance, Record},
 };
 use std::sync::{Mutex, MutexGuard};
 use time::OffsetDateTime;
 
 /// Only partial damage or a broken history opens a view. All other outcomes
 /// release the lock after cleanup. A later open must check again under its lock.
+#[must_use = "close an opened session explicitly"]
 pub enum View {
     Healthy,
     Unreadable(Inspection),
@@ -53,6 +54,20 @@ fn open(
     validate: impl Fn(&Record) -> Vec<&'static str>,
 ) -> Result<View, Refusal> {
     let (dir, lock) = folder.into_parts();
+    use crate::restore::{
+        fs::StdFs,
+        record::{self, RecordRead},
+    };
+    match record::read_highest(&StdFs, &dir).map_err(Refusal::Failed)? {
+        RecordRead::None => {}
+        RecordRead::Valid(_) => return Err(Refusal::Failed(Error::RestoreInconsistent)),
+        RecordRead::Unreadable => return Err(Refusal::Failed(Error::RestoreRecordUnreadable)),
+        RecordRead::TooNew => return Err(Refusal::Failed(Error::RestoreTooNew)),
+    }
+    match dir.join(crate::startup::CREATING_FILE).symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(Refusal::Failed(Error::StoreFirstRunUnproven)),
+    }
     let mut copy = WorkingCopy::begin(dir, lock, check).map_err(Failure::refusal)?;
     let (report, reader) = match inspect(&copy, unlock, validate) {
         Ok(checked) => checked,
@@ -110,6 +125,9 @@ struct Contents {
 /// use meep_storage::damaged::Session;
 /// fn backup(session: &Session) { let _ = session.snapshot(); }
 /// ```
+/// Call close to report cleanup or original verification errors. Drop is
+/// best effort only. A copy left after failed removal is swept at next start.
+#[must_use = "call close to check cleanup and the original files"]
 pub struct Session {
     copy: WorkingCopy,
     inner: Mutex<Contents>,
@@ -157,8 +175,8 @@ impl Session {
     }
 }
 
-impl RecordStore for Session {
-    fn read(&self, id: RecordId) -> Result<Record, Error> {
+impl Session {
+    pub fn read(&self, id: RecordId) -> Result<Record, Error> {
         let mut contents = self.contents();
         let Contents { reader, report } = &mut *contents;
         let Some(&place) = reader.places.get(&id) else {
@@ -168,12 +186,17 @@ impl RecordStore for Session {
                 Error::NotFound
             });
         };
-        if let Ok(record) = self
-            .fetch(reader, id, place, place.via_row)
-            .or_else(|_| self.fetch(reader, id, place, !place.via_row))
-        {
+        let first = super::classify::copy_result(self.fetch(reader, id, place, place.via_row));
+        if let Ok(Some(record)) = first {
             return Ok(record);
         }
+        let second = super::classify::copy_result(self.fetch(reader, id, place, !place.via_row));
+        if let Ok(Some(record)) = second {
+            return Ok(record);
+        }
+        // Either failure could be transient. Neither one may shrink the rescue set.
+        first?;
+        second?;
         reader.places.remove(&id);
         report.readable.retain(|known| *known != id);
         report.warnings.retain(|(known, _)| *known != id);
@@ -181,22 +204,32 @@ impl RecordStore for Session {
         Err(Error::Unreadable { id })
     }
 
-    fn list(&self, prefix: Option<&str>) -> Vec<Envelope> {
+    pub fn list(&self, prefix: Option<&str>) -> Result<Vec<Envelope>, Error> {
         let ids = self.contents().report.readable.clone();
-        let mut rows: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| self.read(id).ok())
-            .map(|r| r.envelope)
-            .filter(|e| prefix.is_none_or(|p| e.address.has_prefix(p)))
-            .collect();
+        let mut rows = Vec::new();
+        for id in ids {
+            match self.read(id) {
+                Ok(r) if prefix.is_none_or(|p| r.envelope.address.has_prefix(p)) => {
+                    rows.push(r.envelope)
+                }
+                Ok(_) | Err(Error::Unreadable { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
         rows.sort_by_key(|e| (e.created_at, e.id));
-        rows
+        Ok(rows)
     }
 
-    fn save(&self, _: &str, _: Vec<u8>, _: Provenance, _: Vec<Event>) -> Result<Envelope, Error> {
+    pub fn save(
+        &self,
+        _: &str,
+        _: Vec<u8>,
+        _: Provenance,
+        _: Vec<Event>,
+    ) -> Result<Envelope, Error> {
         Err(Error::StoreReadOnly)
     }
-    fn update(
+    pub fn update(
         &self,
         _: RecordId,
         _: OffsetDateTime,
@@ -205,10 +238,10 @@ impl RecordStore for Session {
     ) -> Result<Envelope, Error> {
         Err(Error::StoreReadOnly)
     }
-    fn delete(&self, _: RecordId, _: Vec<Event>) -> Result<(), Error> {
+    pub fn delete(&self, _: RecordId, _: Vec<Event>) -> Result<(), Error> {
         Err(Error::StoreReadOnly)
     }
-    fn apply(&self, _: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
+    pub fn apply(&self, _: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
         Err(ApplyError {
             index: None,
             error: Error::StoreReadOnly,

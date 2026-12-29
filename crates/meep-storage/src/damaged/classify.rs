@@ -124,10 +124,19 @@ pub(super) fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusa
 // An I/O failure opening a temporary file is not evidence that the
 // original is unreadable. Keep the full extended SQLite code for diagnostics.
 fn copy_open<T>(result: Result<T, Error>) -> Result<Option<T>, Refusal> {
+    copy_result(result).map_err(Refusal::Failed)
+}
+
+pub(super) fn copy_result<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
     use rusqlite::ffi::{SQLITE_CANTOPEN, SQLITE_FULL, SQLITE_IOERR, SQLITE_READONLY};
     let error = match result {
         Ok(value) => return Ok(Some(value)),
-        Err(Error::StoreTooNew) => return Err(Refusal::Failed(Error::StoreTooNew)),
+        Err(Error::StoreTooNew) => return Err(Error::StoreTooNew),
+        Err(Error::StoreMissing) => {
+            return Err(Error::WorkCopyFailed {
+                cause: Cause::Io(std::io::ErrorKind::NotFound),
+            });
+        }
         Err(error) => error,
     };
     let cause = error.cause();
@@ -141,7 +150,7 @@ fn copy_open<T>(result: Result<T, Error>) -> Result<Option<T>, Refusal> {
         },
         Cause::None => return Ok(None),
     };
-    Err(Refusal::Failed(reason))
+    Err(reason)
 }
 
 fn inspect(

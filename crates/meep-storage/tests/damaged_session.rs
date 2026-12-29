@@ -14,7 +14,7 @@ use damaged::{Case, Fixture};
 use meep_core::{
     errors::Error,
     messages::MessageId,
-    ports::{Change, Provenance, RecordStore},
+    ports::{Change, Provenance},
 };
 use meep_storage::{
     damaged::{Session, Unlock, View, view_fixture},
@@ -89,8 +89,13 @@ fn both_warnings_and_only_verified_rows() {
             MessageId::HistoryDoesNotVerify
         ]
     );
-    assert!(open.list(Some(kit::TASKS)).is_empty());
-    let mut visible: Vec<_> = open.list(Some(kit::NOTES)).iter().map(|e| e.id).collect();
+    assert!(open.list(Some(kit::TASKS)).unwrap().is_empty());
+    let mut visible: Vec<_> = open
+        .list(Some(kit::NOTES))
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
     visible.sort();
     let mut expected = [f.ids[0], f.ids[2]];
     expected.sort();
@@ -118,7 +123,7 @@ fn damaged_indexes_still_allow_every_saved_row() {
             assert_eq!(row.envelope.id, *id);
             assert!(row.content == expected.as_bytes());
         }
-        assert_eq!(open.list(None).len(), 3);
+        assert_eq!(open.list(None).unwrap().len(), 3);
     }
 }
 
@@ -139,7 +144,7 @@ fn a_late_failure_is_reported_once_and_never_reads_the_original() {
         open.messages()[0].id,
         MessageId::StoreDamagedReadonlyInterim
     );
-    assert_eq!(open.list(None).len(), 2);
+    assert_eq!(open.list(None).unwrap().len(), 2);
 }
 
 #[test]
@@ -246,4 +251,67 @@ fn a_wrong_recovery_key_releases_the_copy_and_lock() {
         startup::try_lock(&f.kit.dir),
         Ok(FolderOutcome::Locked(_))
     ));
+}
+
+#[test]
+fn interrupted_work_precedes_an_inspection() {
+    for (name, expected) in [
+        ("store.creating", Error::StoreFirstRunUnproven),
+        ("store.restore.2", Error::RestoreRecordUnreadable),
+    ] {
+        let f = Fixture::new(Case::History);
+        let file = f.kit.dir.join(name);
+        fs::write(&file, b"torn").unwrap();
+        let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
+            panic!("lock")
+        };
+        f.kit.keys.take_calls();
+        let answer = view_fixture(folder, Unlock::Keychain(&f.kit.keys), |_| {
+            panic!("must not inspect")
+        });
+        assert_eq!(answer.err(), Some(startup::Refusal::Failed(expected)));
+        assert!(f.kit.keys.take_calls().is_empty());
+        assert!(fs::read(file).unwrap() == b"torn");
+        assert!(!f.kit.dir.join(".meep-damaged").exists());
+    }
+}
+
+#[test]
+fn validation_panic_still_cleans_up() {
+    let f = Fixture::new(Case::History);
+    let before = damage_kit::store_bytes(&f.kit.dir);
+    let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
+        panic!("lock")
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = view_fixture(folder, Unlock::Keychain(&f.kit.keys), |_| {
+            panic!("validation")
+        });
+    }));
+    assert!(result.is_err());
+    assert!(!f.kit.dir.join(".meep-damaged").exists());
+    assert!(damage_kit::store_bytes(&f.kit.dir) == before);
+    assert!(matches!(
+        startup::try_lock(&f.kit.dir),
+        Ok(FolderOutcome::Locked(_))
+    ));
+}
+
+#[test]
+fn unavailable_copy_does_not_condemn_records() {
+    let f = Fixture::new(Case::History);
+    let open = session(&f);
+    let file = f.kit.dir.join(".meep-damaged/store.db");
+    let aside = file.with_extension("aside");
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    let result = open.read(f.ids[1]);
+    let listed = open.list(None);
+    fs::remove_dir(&file).unwrap();
+    fs::rename(aside, file).unwrap();
+    assert!(matches!(result, Err(Error::WorkCopyFailed { .. })));
+    assert!(matches!(listed, Err(Error::WorkCopyFailed { .. })));
+    assert!(open.unreadable().is_empty());
+    assert!(open.read(f.ids[1]).unwrap().content == b"synthetic middle");
+    assert_eq!(open.list(None).unwrap().len(), 3);
 }
