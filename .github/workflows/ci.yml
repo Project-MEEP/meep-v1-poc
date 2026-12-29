@@ -1,9 +1,12 @@
 name: CI
 
-# ENG-02 / ENG-03: runs on every push to any branch and every pull request to main.
+# ENG-02 / ENG-03: runs once per change: on every pull request to main, and on the push that merges
+# it to main. Owner, 2026-12-29: every change is tested on a Mac before it merges, not twice.
+# A branch without a pull request gets only the cheap checks of push-guard.yml.
 # The workspace is scaffolded; jobs that found no Cargo.toml used to skip, and those guards remain.
 on:
   push:
+    branches: [main]
   pull_request:
     # labeled and unlabeled: the review-path check re-runs when the owner adds its label (SEC-07, D142-A).
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
