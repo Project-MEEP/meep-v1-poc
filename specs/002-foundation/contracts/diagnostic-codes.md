@@ -20,7 +20,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-RECORD-STALE` | `Stale` | The record changed since it was read | `record-changed` |
 | `E-RECORD-NOT-FOUND` | `NotFound` | No such record | `record-not-found` |
 | `E-RECORD-UNREADABLE` | `Unreadable` | One record cannot be decrypted or validated | `record-unreadable` |
-| `E-RECORD-DELETED` | `RecordKeyDestroyed` | The record's key was lost or destroyed while the record is still there (a deleted record is `E-RECORD-NOT-FOUND`) | `record-unreadable` |
+| `E-RECORD-DELETED` | `RecordKeyDestroyed` | The record's key was lost or destroyed while the record is still there (a deleted record is `NotFound`) | `record-unreadable` |
 | `E-KIND-EXISTS` | `KindExists` | The event kind is already registered (programmer error) | `internal-error` |
 | `E-KIND-UNKNOWN` | `UnknownKind` | The event kind is not registered (programmer error) | `internal-error` |
 | `E-DETAIL-REFUSED` | `DetailRefused` | A detail key is not allowed for this event kind; the `DetailKey` goes to the Diagnostic log only (programmer error) | `internal-error` |
