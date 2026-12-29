@@ -71,7 +71,7 @@ The owner settled 48 items in this session (32 below plus Readiness R1 to R4 and
 | REL-01 | v1.0 is a generic app shell with the full names feature and standard UI elements, for owner hands-on feedback | Confirmed |
 | SPEC-NAME | Specs are named for the build version they target plus last-changed date and time | Confirmed |
 | ENG-01 | Clean code (Robert C. Martin) and Gang of Four design patterns, adapted to Rust | Confirmed |
-| ENG-02 | Every feature ships unit tests and acceptance tests; CI runs them on every push and pull request; main merges only when green | Confirmed |
+| ENG-02 | Every feature ships unit tests and acceptance tests; CI runs them on every pull request, and again when it merges into main; main merges only when green | Confirmed |
 | ENG-03 | Every change reaches main through a pull request, enforced by a branch protection rule; no direct pushes by anyone, including the owner and AI agents | Confirmed |
 | UI-01 | Light/dark toggle button with a sun/moon icon in the app header in v1.0, plus a theme setting, for sensory comfort | Confirmed |
 | PLAT-01 | v1 platforms are web browser and Android | Confirmed |
@@ -452,9 +452,9 @@ Every feature ships with unit and acceptance tests, follows clean-code practice,
 
 **Tests (ENG-02).** Unit tests per module. Acceptance tests per feature, written as Given/When/Then from the AT list, so the owner can read and run them. Candidates to verify at G2: the `cucumber` crate for behavior, Playwright with axe for the web screens.
 
-**CI workflow (`.github/workflows/ci.yml`, drafted).** Runs on every push to any branch and every pull request to main.
+**CI workflow (`.github/workflows/ci.yml`, drafted).** Runs on every pull request to main, and again on the push that merges it.
 
-Update 2026-12-29 (owner): "once per change". `ci.yml` runs on every pull request to main and on pushes to main only, so a commit of a pull request is not tested twice; every change is still tested on all three platforms, the Mac included, before it merges. A push to any other branch runs only the cheap checks of `push-guard.yml` (secret, data and personal-info guard, unsound-offset, SEC-05 and logging). ENG-02's "every push and pull request" and the sentence above stand as originally confirmed.
+Update 2026-12-29 (owner): "once per change". `ci.yml` runs on every pull request to main and on pushes to main only, so a commit of a pull request is not tested twice; every change is still tested on all three platforms, the Mac included, before it merges. A push to any other branch runs only the cheap checks of `push-guard.yml` (secret, data and personal-info guard, unsound-offset, SEC-05 and logging). Until then both ENG-02 and the sentence above said "every push".
 
 | Job | Checks |
 | --- | --- |

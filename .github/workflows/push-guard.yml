@@ -7,6 +7,7 @@ name: Push guard
 on:
   push:
     branches-ignore: [main]
+    tags: ['**']
 
 permissions:
   contents: read
