@@ -3,7 +3,7 @@
 //! caller hands in, and removed by the caller: at once after an exchange, without one after the store
 //! has closed, and by the next start if the caller never did (SEC-08, "The order at the end").
 //!
-//! What this file does not do: say what the file contains (slice 8), make the token (slice 7),
+//! What this file does not do: say what the file contains (`launch_page.rs`), make the token (slice 7),
 //! start the browser (slice 2), or decide where the folder is. The folder is a parameter; it is
 //! never built from the store folder (F1). Nothing calls this yet.
 //!
@@ -119,9 +119,10 @@ pub enum LaunchFileError<'l> {
     FolderNotJudged,
     /// A file or link with the new name is already there; it was left alone and no launch file was written.
     AlreadyExists { old_files: Vec<OldFileProblem> },
-    /// The file was made, but its mode is not exactly 0600 (FOUND-11): its owner cannot read it (a
-    /// umask took the right away) or others can (for example on a file system without modes). Nothing
-    /// was written into it; `cleanup` says what became of it. Unix only: Windows has no mode bits.
+    /// The file was made, but its permission bits differ from 0600 (FOUND-11): its owner lacks the right
+    /// to read or to write (a umask took it away), or there is a right too many (for example on a file
+    /// system without modes). Nothing was written into it; `cleanup` says what became of it. Unix only:
+    /// Windows has no mode bits.
     NotOwnerOnly {
         cleanup: Cleanup<'l>,
         old_files: Vec<OldFileProblem>,
@@ -264,9 +265,9 @@ fn judge<'l>(folder: &Path) -> Result<ModeOwnerAncestorsJudged, LaunchFileError<
     })
 }
 
-/// Whether the open file's mode is exactly 0600, read from the file itself and not from the path,
-/// before any content is written. Anything else is refused: unreadable for the owner, or readable
-/// for others.
+/// Whether the open file has the permission bits 0600, read from the file itself and not from the
+/// path, before any content is written. A file whose permission bits differ from 0600 is refused: its
+/// owner lacks the right to read or to write, or there is a right too many.
 #[cfg(unix)]
 fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;

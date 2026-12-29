@@ -5,7 +5,7 @@
 - **Date:** 2026-12-27
 - **Owner:** Owner
 - **Amends:** SEC-05 item 3, FOUND-11, FOUND-04 item 1 and PLAN-19 (and with them 002:FR-021, 002:FR-024 and 002:FR-052)
-- **State:** a rule for SHELL S2 slices 7 and 8. Of it, the exchange route is built (slice 7), with the token and its end after 60 seconds, but the program does not use it yet. The check is not built: Meep has no launch file page and no proof, and it removes every CORS header. The stop without an exchange and the wait of a second start are not built either: today a start tries once for the store.
+- **State:** a rule for SHELL S2 slices 7 and 8. Of it, the exchange route is built (slice 7), with the token and its end after 60 seconds, and so are the check and the launch file's page (slice 8), but the program does not use them yet, and no browser has run the page against Meep itself. What slice 8 chose where this decision leaves something open is marked Proposed in `specs/002-foundation/contracts/local-access.md`. The stop without an exchange and the wait of a second start are not built either: today a start tries once for the store.
 
 ## Context
 
@@ -52,7 +52,7 @@ The owner confirmed these and "How a second start waits" together, not one by on
 - The key, the token, the random part and the number appear in no log, no error text and no crash text.
 
 **The launch file:**
-- Its markup cannot send the token: it has no form, no link and no button for that. Its script makes the form only after a valid proof.
+- Its markup cannot send the token: it has no form, no link and no button for that. Its script makes the form only after a valid proof. The form then stands in a second page that takes the launch file's place in the browser's history, unless the browser declines that (owner, 2026-12-28; `specs/002-foundation/contracts/local-access.md`, "The launch file leaves the browser's history"). No rule of this decision changes with it.
 - It sends the number without credentials and follows no redirect. It never runs or shows anything it receives.
 - If the proof is missing, late or false, or the browser cannot calculate it, no token was sent, and the text the owner chose appears.
 - Without JavaScript it shows its own text for that case, which stands in the page from the start ("Planned messages" too).
@@ -131,6 +131,7 @@ The short try can itself be in the way of a third start. That start keeps trying
   - A cookie never went to another address. A program at the same address on another port does get it when it is asked for the session's path, because browsers do not separate cookies by port. That is why the path has a random part.
 - **Tested (2026-12-27), headless and on 127.0.0.1 only:** after a false or an old proof, a redirect, a foreign page, silence, an endless answer, and a proxy forced on the browser, no token left the page. With the check taken out the token did leave, and the trial saw it.
 - **Not tested:** Meep's own request checks in front of the route, one use of the token and its 60 seconds (the stand-in repeats the first and has not the others); Firefox; Linux; JavaScript turned off; add-ons; a set-up script for a proxy; a program that passes everything on to the real Meep; a second account of the system; an everyday profile. macOS does not launch at all (D203).
+- **Not evidence yet:** that the launch file leaves the browser's history was seen in a throwaway trial with Chrome 159 and Edge 159 on Windows 11 (2026-12-28), headless and against a stand-in. Its output was not kept, so the run in real browsers (slice 11) repeats it against the real Meep, with Firefox and Linux.
 - So the two forms and the page in between work in two browsers on one system, against a stand-in. That Meep itself keeps to it is for the tests of slices 7, 8 and 11.
 
 ## Consequences
@@ -141,7 +142,7 @@ The short try can itself be in the way of a third start. That start keeps trying
 - The access documentation (T116, T140) states what the check does not protect against.
 - `crates/meep-storage/src/lock.rs` tries once, without waiting. That stays true of one try; the start repeats it (T145).
 - The order at the end needs something the code does not give yet. `OpenStore` and `Records` hold the lock inside them, so closing the store releases it. Before the launch is wired in, the store must be able to close and leave the lock held, so that the launch file can go in between, still under the lock.
-- The launch file's own expiry must not remove it when the 60 seconds end; the caller removes it after the store has closed.
+- The launch file has no expiry of its own: nothing removes it when the 60 seconds end. Without an exchange the caller removes it after the store has closed.
 
 ## Look at it again
 

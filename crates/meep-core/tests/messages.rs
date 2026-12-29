@@ -60,8 +60,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
     // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
-    // `restore-live-unreadable`.
-    assert_eq!(MessageId::ALL.len(), 81);
+    // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08).
+    assert_eq!(MessageId::ALL.len(), 83);
 }
 
 #[test]
@@ -74,6 +74,20 @@ fn the_two_owner_specified_texts_are_exact() {
     assert_eq!(
         c["backup-changes-after"],
         "Changes you made after { $time } aren't in this backup."
+    );
+}
+
+/// The launch file's two texts, as the owner chose them (2026-12-27, SEC-08). Exact; do not reword.
+#[test]
+fn the_owner_chosen_launch_file_texts_are_exact() {
+    let c = catalog();
+    assert_eq!(
+        c["launch-check-failed"],
+        "This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer."
+    );
+    assert_eq!(
+        c["launch-needs-javascript"],
+        "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
     );
 }
 

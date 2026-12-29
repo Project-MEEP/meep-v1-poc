@@ -1,6 +1,7 @@
 //! The four security headers on every response, refusals and the router's own 404 included, and
 //! never a CORS header (spec 002 T111 headers part, T147; FR-021, FR-057, SEC-05 item 3 as
-//! amended by D203's clause table). Raw HTTP over a real socket, not tower `oneshot`: see
+//! amended by D203's clause table). The one answer with a CORS header, a valid proof, is tested in
+//! `launch_page.rs` (SEC-08). Raw HTTP over a real socket, not tower `oneshot`: see
 //! `support/mod.rs`.
 #![cfg(not(target_os = "macos"))]
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.

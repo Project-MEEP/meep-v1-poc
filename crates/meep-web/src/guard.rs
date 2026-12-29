@@ -9,8 +9,9 @@
 //! code has passed it. No request value is logged or echoed.
 //!
 //! One address is exempt from some of the checks, the launch address (FOUND-11, SEC-08): it is where
-//! a browser without a cookie brings its launch token from a page opened from a file. The guard
-//! answers it itself and passes nothing on, so the exemption can reach no page.
+//! the launch file, a page opened from a file in a browser without a cookie, asks for the proof that
+//! it reached Meep and then brings its launch token. The guard answers it itself and passes nothing
+//! on, so the exemption can reach no page.
 
 use crate::headers;
 use crate::i18n::render;
@@ -37,7 +38,7 @@ pub const MAX_FORM_BYTES: usize = 16 * 1024;
 /// deadline, not a pause between bytes, so a client that sends one byte at a time is cut off too.
 pub const FORM_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The media type of a plain HTML form, the only one the exchange takes.
+/// The media type of a plain HTML form, the only one the launch address takes.
 const FORM_MEDIA_TYPE: &[u8] = b"application/x-www-form-urlencoded";
 
 /// What a request must match for this launch. Built once from the bound address and the launch's
@@ -58,6 +59,8 @@ enum Admitted {
     Page(Body),
     /// The session: the request brought the valid launch token, which is now used up.
     Session,
+    /// The proof that this is Meep, for the number the launch file sent (SEC-08).
+    Proof(String),
 }
 
 /// Where a request may come from.
@@ -88,21 +91,23 @@ impl Launch {
             return None;
         }
         if self.exchange.is_at(&request.uri) {
-            return self.exchanged(request, body).await;
+            return self.launch_form(request, body).await;
         }
         self.admitted_body(request, body).await.map(Admitted::Page)
     }
 
-    /// The exchange (FR-052, FOUND-11): a POST of the form with the valid launch token, and nothing
-    /// else. Only here is there no cookie, no random part of the session's and no form token to ask
-    /// for, because a browser has none of them before the exchange, and only here may a request come
-    /// from the launch file. The token is looked at, and used up, only after everything else holds.
+    /// The two forms of the launch file, and nothing else: the exchange (FR-052, FOUND-11), a POST
+    /// with the valid launch token, and the start-up check (SEC-08), a POST with a number. Only here is
+    /// there no cookie, no random part of the session's and no form token to ask for, because a browser
+    /// has none of them before the exchange, and only here may a request come from the launch file.
+    /// The token is looked at, and used up, only after everything else holds. The check uses nothing
+    /// up, and it is answered only while the token waits.
     ///
     /// So a request with the right address and head waits for its body, up to `FORM_READ_TIMEOUT`,
     /// where a wrong address is refused at once. That confirms the address to someone who already
     /// has all of it. It is the same wait when the token has ended: a look at the token before the
     /// body would refuse sooner then, and so tell that the token was used or is too old.
-    async fn exchanged(&self, request: &Parts, body: Body) -> Option<Admitted> {
+    async fn launch_form(&self, request: &Parts, body: Body) -> Option<Admitted> {
         let headers = &request.headers;
         let head_ok = request.method == Method::POST
             && self.fetch_metadata_allows(&request.method, headers, Sender::LaunchFile)
@@ -111,7 +116,11 @@ impl Launch {
             return None;
         }
         let sent = read_form(body).await?;
-        self.exchange.takes(&sent).then_some(Admitted::Session)
+        if self.exchange.takes(&sent) {
+            return Some(Admitted::Session);
+        }
+        let proof = self.exchange.proof_for(&sent, &self.host);
+        proof.map(Admitted::Proof)
     }
 
     /// The body to hand to the page when every check holds, and `None` for the one refusal. A GET
@@ -298,16 +307,23 @@ impl Guard {
     }
 }
 
-/// The layer function: refuse, give the session or pass on, then set the security headers on
-/// whatever answers.
+/// The layer function: refuse, answer the launch file or pass on, then set the security headers on
+/// whatever answers. A valid proof, and no other answer, then gets the one CORS header (SEC-08).
 pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    let mut response = match guard.launch.admitted(&parts, body).await {
+    let admitted = guard.launch.admitted(&parts, body).await;
+    let is_proof = matches!(admitted, Some(Admitted::Proof(_)));
+    let mut response = match admitted {
         Some(Admitted::Page(checked)) => next.run(Request::from_parts(parts, checked)).await,
         Some(Admitted::Session) => page_that_moves_on(&guard.launch.session),
+        // A `String` body is sent as `text/plain; charset=utf-8`.
+        Some(Admitted::Proof(proof)) => proof.into_response(),
         None => guard.refusal.response(),
     };
     headers::apply(response.headers_mut());
+    if is_proof {
+        headers::let_the_launch_file_read(response.headers_mut());
+    }
     response
 }
 

@@ -104,6 +104,8 @@ messages! {
     RecoveryKeyId => "recovery-key-id",
     RecordDeleteBackupsNote => "record-delete-backups-note",
     RecoveryKeyNotValid => "recovery-key-not-valid",
+    LaunchCheckFailed => "launch-check-failed",
+    LaunchNeedsJavascript => "launch-needs-javascript",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

@@ -1,22 +1,24 @@
-//! The one-time launch token and its exchange for the session (spec 002 T139, token part; FR-052,
-//! FOUND-11, D203, SEC-08; SHELL work order F9, F13).
+//! The one-time launch token, its exchange for the session, and how long the start-up check answers
+//! (spec 002 T139, token part; FR-052, FOUND-11, D203, SEC-08; SHELL work order F9, F13).
 //!
-//! The owner's browser opens the launch file, and that page sends the token in a POST form to the
-//! launch address, `/<random>/`. The random part is the launch's own, never the session's: whoever
-//! sees a request to the one learns nothing about the other. A valid token gives the session once,
-//! within `TOKEN_LIFETIME`. The guard (`guard.rs`) checks the request and answers this address
-//! itself; this module holds the token and decides who gets it.
+//! The owner's browser opens the launch file. That page first asks the launch address, `/<random>/`,
+//! for a proof that Meep is there (`launch_proof.rs`), and then sends the token there in a POST form.
+//! The random part is the launch's own, never the session's: whoever sees a request to the one
+//! learns nothing about the other. A valid token gives the session once, within `TOKEN_LIFETIME`.
+//! The guard (`guard.rs`) checks the request and answers this address itself; this module holds the
+//! token and decides who gets it.
 //!
 //! `Exchange`, which checks the token, keeps only a hash of it. The token itself is in the
-//! `LaunchPass`, for as long as the caller holds that: slice 8 must use it up by writing the launch
-//! file. No log, error text or crash text shows the token or the address.
+//! `LaunchPass`, which `launch_page.rs` uses up by writing the launch file. No log, error text or
+//! crash text shows the token, the key of the proof or the address.
 //!
 //! The exchange and the end of the token's time both ask for the same lock, and the first to change
 //! the token's state wins. So a Meep that stops because nobody signed in cannot have given a session
-//! away, and one that gave a session away is not stopped (SEC-08). `Exchange::retire` ends a waiting
-//! exchange early, under that same lock. Stopping, the launch file and the start-up check are later
-//! slices; nothing calls this yet.
+//! away, and one that gave a session away is not stopped (SEC-08). The key of the proof is part of
+//! that state: whatever ends the token ends the key with the same assignment. `Exchange::retire` ends
+//! a waiting exchange early, under that same lock. Stopping is a later slice; nothing calls this yet.
 
+use crate::launch_proof::{ProofKey, number_in};
 use crate::random::RandomError;
 use crate::session::{SecretText, Session};
 use axum::http::{Uri, header};
@@ -51,10 +53,17 @@ impl TokenHash {
     }
 }
 
-/// Where a launch token is in its life. It leaves `Waiting` once and never comes back. The hash is
-/// dropped then; its bytes in memory are not overwritten.
+/// What Meep holds while the token waits: the token's hash, and the key of the proof that the launch
+/// file asks for before it sends the token.
+struct Live {
+    token: TokenHash,
+    proof_key: ProofKey,
+}
+
+/// Where a launch token is in its life. It leaves `Waiting` once and never comes back. The hash and
+/// the proof's key are dropped then, together; their bytes in memory are not overwritten.
 enum Token {
-    Waiting(TokenHash),
+    Waiting(Live),
     /// It gave the session to a browser.
     Exchanged,
     /// Its time ran out first, or its exchange was retired.
@@ -94,16 +103,21 @@ impl Exchange {
         let dies_at = clock() + TOKEN_LIFETIME;
         let place = SecretText::generate()?;
         let token = SecretText::generate()?;
+        let proof_key = ProofKey::generate()?;
         let hash = TokenHash::of(token.as_str().as_bytes());
         let pass = LaunchPass {
             path: place.as_path(),
             token,
+            proof_key: proof_key.as_text(),
         };
         let exchange = Self {
             place,
             dies_at,
             clock,
-            token: Mutex::new(Token::Waiting(hash)),
+            token: Mutex::new(Token::Waiting(Live {
+                token: hash,
+                proof_key,
+            })),
         };
         Ok((exchange, pass))
     }
@@ -128,11 +142,24 @@ impl Exchange {
         let given = TokenHash::of(given);
         let mut token = self.locked();
         self.expire(&mut token);
-        let valid = matches!(&*token, Token::Waiting(kept) if kept.equals(&given));
+        let valid = matches!(&*token, Token::Waiting(live) if live.token.equals(&given));
         if valid {
             *token = Token::Exchanged;
         }
         valid
+    }
+
+    /// The answer to the start-up check: when `form` is the check's form, the proof for its number, for
+    /// as long as the token waits. It uses nothing up. `host` is this launch's `<ip>:<port>`. The proof
+    /// is made under the lock, so none is made with a key whose token has ended.
+    pub(crate) fn proof_for(&self, form: &[u8], host: &str) -> Option<String> {
+        let number = number_in(form)?;
+        let mut token = self.locked();
+        self.expire(&mut token);
+        match &*token {
+            Token::Waiting(live) => live.proof_key.proof(host, number),
+            Token::Exchanged | Token::Dead => None,
+        }
     }
 
     /// For whoever stops a Meep that nobody signed in to (SEC-08): how the token ended. Once this says
@@ -196,23 +223,15 @@ fn token_in(form: &[u8]) -> Option<&[u8]> {
         .strip_prefix(b"=")
 }
 
-/// What the launch file carries to the browser. It holds the token itself, and nothing here ends it:
-/// not the exchange, not the 60 seconds. So its only user, slice 8, must take it by value, write it
-/// into the launch file and drop it there. No `Clone`, and its `Debug` shows nothing of it (SEC-07).
+/// What the launch file carries to the browser. It holds the token itself and the proof's key, and
+/// nothing here ends it: not the exchange, not the 60 seconds. So its only user, `write_launch_page`,
+/// takes it by value, writes it into the launch file and drops it. No `Clone`, and its `Debug` shows
+/// nothing of it (SEC-07).
 pub struct LaunchPass {
-    path: String,
-    token: SecretText,
-}
-
-impl LaunchPass {
-    /// The path of the launch address, and the token.
-    #[cfg_attr(
-        not(feature = "testing"),
-        expect(dead_code, reason = "slice 8's launch file is its first caller")
-    )]
-    pub(crate) fn path_and_token(&self) -> (&str, &str) {
-        (&self.path, self.token.as_str())
-    }
+    /// `/<random>/`, the path of the launch address.
+    pub(crate) path: String,
+    pub(crate) token: SecretText,
+    pub(crate) proof_key: SecretText,
 }
 
 impl fmt::Debug for LaunchPass {
@@ -258,13 +277,15 @@ pub mod testing {
         /// `/<random>/`, the path of the launch address.
         pub path: String,
         pub token: String,
+        /// The key of the start-up check's proof, in hex digits.
+        pub proof_key: String,
     }
 
     pub fn carried(pass: &LaunchPass) -> Carried {
-        let (path, token) = pass.path_and_token();
         Carried {
-            path: path.to_string(),
-            token: token.to_string(),
+            path: pass.path.clone(),
+            token: pass.token.as_str().to_string(),
+            proof_key: pass.proof_key.as_str().to_string(),
         }
     }
 
@@ -283,6 +304,10 @@ mod tests {
     use std::thread;
 
     const NO_TIME: Duration = Duration::ZERO;
+
+    /// A check's form with a made-up number, and a made-up address to prove.
+    const CHECK: &[u8] = b"number=000102030405060708090a0b0c0d0e0f";
+    const HOST: &str = "127.1.2.3:4567";
 
     /// A clock that stands where the test sets it, in milliseconds after the launch.
     struct SetClock(Arc<AtomicU64>);
@@ -327,7 +352,7 @@ mod tests {
         );
         let (exchange, pass) = Exchange::begin().unwrap();
         let hash = TokenHash::of(pass.token.as_str().as_bytes());
-        assert!(matches!(&*exchange.locked(), Token::Waiting(kept) if kept.0 == hash.0));
+        assert!(matches!(&*exchange.locked(), Token::Waiting(live) if live.token.0 == hash.0));
     }
 
     #[test]
@@ -378,6 +403,90 @@ mod tests {
         clock.set(seconds(3600));
         assert_eq!(exchange.end_if_due(), TokenEnd::Exchanged);
         assert!(!exchange.takes(&form), "a second time");
+    }
+
+    /// SEC-08: the check answers while the token waits, uses nothing up, and ends with the token, at
+    /// the exchange or at 60 seconds. The key is gone then, not only out of use.
+    #[test]
+    fn the_proofs_key_ends_with_the_token() {
+        let has_key = |exchange: &Exchange| matches!(&*exchange.locked(), Token::Waiting(_));
+        let (exchange, clock, form) = launch();
+        clock.set(seconds(60) - Duration::from_millis(1));
+        assert!(exchange.proof_for(CHECK, HOST).is_some());
+        assert!(exchange.proof_for(CHECK, HOST).is_some(), "a second check");
+        assert!(exchange.takes(&form), "the token is still good");
+        assert!(!has_key(&exchange), "after the exchange");
+        assert!(exchange.proof_for(CHECK, HOST).is_none());
+
+        let (exchange, clock, form) = launch();
+        clock.set(seconds(60));
+        assert!(exchange.proof_for(CHECK, HOST).is_none(), "at 60 seconds");
+        assert!(!has_key(&exchange), "after a late check");
+        clock.set(NO_TIME);
+        assert!(exchange.proof_for(CHECK, HOST).is_none(), "dead for good");
+        assert!(!exchange.takes(&form), "and the token with it");
+        assert_eq!(exchange.end_if_due(), TokenEnd::NoExchange);
+
+        let (exchange, clock, _) = launch();
+        clock.set(seconds(60));
+        assert_eq!(exchange.end_if_due(), TokenEnd::NoExchange);
+        clock.set(NO_TIME);
+        assert!(
+            exchange.proof_for(CHECK, HOST).is_none(),
+            "the end was told"
+        );
+    }
+
+    /// The key goes with a retire too: a check that Meep answered a moment before gets no proof any more,
+    /// not even on a clock that goes back.
+    #[test]
+    fn a_retired_exchange_answers_no_check() {
+        let (exchange, clock, _) = launch();
+        clock.set(seconds(30));
+        assert!(exchange.proof_for(CHECK, HOST).is_some(), "it still waits");
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        assert!(
+            matches!(&*exchange.locked(), Token::Dead),
+            "the key is gone"
+        );
+        for _ in 0..2 {
+            assert!(exchange.proof_for(CHECK, HOST).is_none());
+        }
+        clock.set(NO_TIME);
+        assert!(exchange.proof_for(CHECK, HOST).is_none(), "for good");
+    }
+
+    /// A check that has begun is no exception: the guard has looked at the address and is reading the
+    /// form when the retire comes, and then asks for the proof.
+    #[test]
+    fn a_retire_reaches_a_check_that_has_begun() {
+        let (exchange, pass) = Exchange::begin().unwrap();
+        let exchange = Arc::new(exchange);
+        let held_by_a_handler = Arc::clone(&exchange);
+        assert!(held_by_a_handler.is_at(&pass.path.parse().unwrap()));
+        assert_eq!(exchange.retire(), TokenEnd::NoExchange);
+        assert!(held_by_a_handler.proof_for(CHECK, HOST).is_none());
+    }
+
+    /// A retire that comes after the exchange does not bring the check back.
+    #[test]
+    fn a_retire_after_an_exchange_leaves_the_check_refused() {
+        let (exchange, _clock, form) = launch();
+        assert!(exchange.takes(&form));
+        assert_eq!(exchange.retire(), TokenEnd::Exchanged);
+        assert!(exchange.proof_for(CHECK, HOST).is_none());
+    }
+
+    /// Neither form passes for the other, and a form with both is neither.
+    #[test]
+    fn the_two_forms_are_told_apart() {
+        let (exchange, _clock, form) = launch();
+        let both = [&form[..], b"&", CHECK].concat();
+        assert!(!exchange.takes(CHECK));
+        assert!(!exchange.takes(&both));
+        assert!(exchange.proof_for(&form, HOST).is_none());
+        assert!(exchange.proof_for(&both, HOST).is_none());
+        assert!(exchange.takes(&form));
     }
 
     /// An exchange can be given up while its token is still good, and it stays given up: asked again,
@@ -454,7 +563,7 @@ mod tests {
         }
     }
 
-    /// The clock is read while the lock is held, in both calls that read it. A check made before the
+    /// The clock is read while the lock is held, in every call that reads it. A check made before the
     /// lock, or under a lock of its own, would read it without.
     #[test]
     fn the_clock_is_read_under_the_lock() {
@@ -477,8 +586,9 @@ mod tests {
         assert!(shared.set(exchange).is_ok());
         let exchange = shared.get().unwrap();
         assert!(matches!(exchange.end_if_due(), TokenEnd::NotYet { .. }));
+        assert!(exchange.proof_for(CHECK, HOST).is_some());
         assert!(exchange.takes(&form(&pass)));
-        assert!(reads.load(Ordering::SeqCst) >= 2, "each call read it");
+        assert_eq!(reads.load(Ordering::SeqCst), 3, "each call read it once");
         assert!(!free.load(Ordering::SeqCst), "read without the lock");
     }
 

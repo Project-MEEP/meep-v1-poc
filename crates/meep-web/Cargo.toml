@@ -22,6 +22,8 @@ tower-http = "0.7.1"
 rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
 cookie = "0.18.2"
 sha2 = "0.11.1"
+# For the start-up check's proof only (SEC-08).
+hmac = "0.13.0"
 subtle = "2"
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
 

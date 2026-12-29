@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Meep</title>
+<p id="launch-needs-javascript">[[needs-javascript]]</p>
+<p id="launch-check-failed" role="alert" hidden>[[check-failed]]</p>
+<script data-host="[[host]]" data-path="[[path]]" data-token="[[token]]" data-proof-key="[[proof-key]]">
+"use strict";
+// How long the whole check may take. The one place that says so.
+const waitMilliseconds = 10000;
+// What a proof looks like: this type, and this many bytes, each a lowercase hex digit.
+const proofType = "text/plain; charset=utf-8";
+const proofLength = 64;
+// When a page that is still there sends the token itself, and until when it may.
+const directSendMilliseconds = 1000;
+const directSendLimitMilliseconds = 2000;
+
+const show = (id, visible) => {
+  document.getElementById(id).hidden = !visible;
+};
+
+// The warning says that nothing was sent, so nothing that is still on its way may arrive.
+const stopWithWarning = () => {
+  show("launch-check-failed", true);
+  window.stop();
+};
+
+const addressOf = (launch) => "http://" + launch.host + launch.path;
+
+const toHex = (bytes) =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const fromHex = (digits) =>
+  Uint8Array.from(digits.match(/../g), (pair) => parseInt(pair, 16));
+
+// The body, one character for each byte as it came. Keeps no more bytes than a proof has.
+const readProof = async (answer) => {
+  const reader = answer.body.getReader();
+  const bytes = new Uint8Array(proofLength);
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return String.fromCharCode(...bytes.subarray(0, length));
+    }
+    if (length + value.length > proofLength) {
+      throw new Error("not a proof");
+    }
+    bytes.set(value, length);
+    length += value.length;
+  }
+};
+
+const isProofOf = async (launch, number, proof) => {
+  if (!/^[0-9a-f]{64}$/.test(proof)) {
+    return false;
+  }
+  const algorithm = { name: "HMAC", hash: "SHA-256" };
+  const key = await crypto.subtle.importKey(
+    "raw", fromHex(launch.proofKey), algorithm, false, ["verify"]);
+  const message = "meep-launch-proof-v1 " + launch.host + " " + number;
+  return crypto.subtle.verify(
+    "HMAC", key, fromHex(proof), new TextEncoder().encode(message));
+};
+
+const askForProof = async (launch, signal) => {
+  const number = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const answer = await fetch(addressOf(launch), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "number=" + number,
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    signal,
+  });
+  const hasProofForm =
+    answer.status === 200 && answer.headers.get("Content-Type") === proofType;
+  if (!hasProofForm) {
+    return false;
+  }
+  return isProofOf(launch, number, await readProof(answer));
+};
+
+// The whole check has one deadline, the comparison included. The first to end decides, and what the
+// other one says later changes nothing. The timer may come late, so the clock has the last word.
+const reachedMeep = async (launch) => {
+  const deadline = performance.now() + waitMilliseconds;
+  const stop = new AbortController();
+  let timer;
+  const tooLate = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), waitMilliseconds);
+  });
+  try {
+    const isProven = await Promise.race([askForProof(launch, stop.signal), tooLate]);
+    return isProven && performance.now() < deadline;
+  } finally {
+    clearTimeout(timer);
+    stop.abort();
+  }
+};
+
+const tokenForm = (launch) => {
+  const field = document.createElement("input");
+  field.type = "hidden";
+  field.name = "token";
+  field.value = launch.token;
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = addressOf(launch);
+  form.append(field);
+  return form;
+};
+
+// For a browser that declines the replace without a word: this page is still there. A replace that is
+// only slow is stopped first, so that not both pages send. (Whether a browser really ends it there is
+// for the run in real browsers, SHELL S2 slice 11.) Too late, nobody knows who answers at the address
+// now: for example when the page was held up; a sleep counts only where the clock runs on.
+const sendDirectly = (form, startedAt) => {
+  try {
+    window.stop();
+    document.body.append(form);
+    // Right before the submit, so that everything above counts.
+    if (performance.now() - startedAt <= directSendLimitMilliseconds) {
+      form.submit();
+      return;
+    }
+  } catch {
+    // The form was not sent.
+  }
+  stopWithWarning();
+};
+
+// A second page takes this one's place in the browser's history and sends the form while it is
+// still being read, so Meep takes its place in turn, and Back does not lead to a used launch file.
+// Where the browser declines the replace, the direct send signs in and the history keeps this page.
+const sendToken = (launch) => {
+  const form = tokenForm(launch);
+  const page = "<!doctype html><title>Meep</title>" + form.outerHTML +
+    "<script>document.forms[0].submit();<\/script>";
+  const startedAt = performance.now();
+  location.replace(URL.createObjectURL(new Blob([page], { type: "text/html" })));
+  // Only now: a replace that throws at once ends in the warning, and no timer may send after that.
+  setTimeout(() => sendDirectly(form, startedAt), directSendMilliseconds);
+};
+
+const openMeep = async () => {
+  try {
+    const launch = { ...document.currentScript.dataset };
+    const reached = await reachedMeep(launch);
+    if (reached === true) {
+      sendToken(launch);
+      return;
+    }
+  } catch {
+    // Whatever failed, no token was sent.
+  }
+  stopWithWarning();
+};
+
+show("launch-needs-javascript", false);
+openMeep();
+</script>
+</html>

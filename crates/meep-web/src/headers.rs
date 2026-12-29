@@ -16,7 +16,7 @@ pub const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 ];
 
 /// Sets the four headers, replacing any value an inner route gave, and removes every
-/// `Access-Control-*` header: Meep sends no CORS headers at all (SEC-05).
+/// `Access-Control-*` header: Meep sends no CORS headers (SEC-05), but for the one exception below.
 pub fn apply(headers: &mut HeaderMap) {
     for (name, value) in SECURITY_HEADERS {
         headers.insert(name, HeaderValue::from_static(value));
@@ -29,4 +29,14 @@ pub fn apply(headers: &mut HeaderMap) {
     for name in cors {
         headers.remove(name);
     }
+}
+
+/// The one exception to "no CORS headers" (SEC-05, SEC-08): lets the launch file read the answer. A
+/// page opened from a file has the origin `null`, and so has a page that any website can make, so
+/// this is for a valid proof and nothing else. Called after `apply`, which would remove the header.
+pub(crate) fn let_the_launch_file_read(headers: &mut HeaderMap) {
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("null"),
+    );
 }

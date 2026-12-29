@@ -382,10 +382,25 @@ jobs:
       # added with the web screens.
       - run: echo "No web screens yet; web acceptance skipped."
 
+  page-script:
+    name: page-script
+    runs-on: ubuntu-latest
+    # SEC-08: runs the script of the launch file's page against stand-ins for a browser. Tests only
+    # (owner, 2026-12-28): one fixed Node version, its own modules, no package, never part of Meep.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          package-manager-cache: false
+      - run: node --test crates/meep-web/tests/launch_page.test.mjs
+
   all-green:
     name: all-green
     if: always()
-    needs: [guard, lint, deps, unit, build-windows, build-macos, release-features, forbid-unsafe, ai-security-review, review-path, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web]
+    needs: [guard, lint, deps, unit, build-windows, build-macos, release-features, forbid-unsafe, ai-security-review, review-path, agent-rules, commit-identity, codeql, acceptance-domain, acceptance-web, page-script]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to pass
