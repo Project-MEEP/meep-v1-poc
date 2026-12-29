@@ -43,6 +43,7 @@ use meep_core::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
     LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
+use meep_core::restore::LiveStore;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::fmt;
 use std::ops::Range;
@@ -438,6 +439,18 @@ impl Records {
                 key_destroyed,
             },
         ))
+    }
+
+    /// `read` over this store as a restore reads it: one snapshot, or, when damage keeps one from being
+    /// taken, the account its header named when it was opened (owner decisions D197, D167 C1 b). The
+    /// preview's caller and prepare both read the live store through here, so they cannot disagree.
+    pub fn read_live<T>(&self, read: impl FnOnce(LiveStore<'_>) -> T) -> T {
+        match self.snapshot() {
+            Ok(snapshot) => read(LiveStore::Read(&snapshot)),
+            Err(_) => read(LiveStore::Unreadable {
+                account: Some(self.account_id),
+            }),
+        }
     }
 
     /// A restore's one write (spec 002 T097; owner decision D154 a; directive 7c2b P5): in ONE

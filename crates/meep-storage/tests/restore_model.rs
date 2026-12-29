@@ -128,7 +128,7 @@ struct ModelStore<'a> {
 
 impl PrepareStore for ModelStore<'_> {
     fn live_account(&self) -> Result<LiveAccount, Error> {
-        Ok(live_account(self.damaged))
+        Ok(LiveAccount::Of(account()))
     }
     fn live_head(&self, _: Option<u64>) -> Result<LiveHead, Error> {
         Ok(head(self.damaged))
@@ -241,19 +241,11 @@ fn head(damaged: bool) -> LiveHead {
     }
 }
 
-/// The one account of every run: the backup is the live store's own.
+/// The one account of every run: the backup is the live store's own, and its header names it even when it
+/// is damaged.
 fn account() -> AccountId {
     static ACCOUNT: OnceLock<AccountId> = OnceLock::new();
     *ACCOUNT.get_or_init(AccountId::new)
-}
-
-/// Whose data the live store holds, as the preview and prepare read it.
-fn live_account(damaged: bool) -> LiveAccount {
-    if damaged {
-        LiveAccount::Unreadable
-    } else {
-        LiveAccount::Of(account())
-    }
 }
 
 fn pin(damaged: bool) -> PreviewPin {
@@ -261,7 +253,7 @@ fn pin(damaged: bool) -> PreviewPin {
         archive_sha256: [0x5e; 32],
         head_seq: head(damaged),
         compared_at: Some(5),
-        live_account: live_account(damaged),
+        live_account: LiveAccount::Of(account()),
         account_id: account(),
         known_data_bytes: 4096,
     }

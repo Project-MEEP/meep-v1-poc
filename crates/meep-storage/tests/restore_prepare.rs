@@ -227,10 +227,38 @@ fn another_accounts_backup_needs_the_words_typed_twice() {
         records,
         &mut Cursor::new(bytes),
         &pin,
-        kit::replace_twice(),
+        kit::replace_twice(&pin),
         &Plenty,
     );
     assert!(prepared.is_ok(), "{:?}", prepared.err());
+}
+
+/// D167 C1 b (break: an answer typed on one preview taken for another): the words typed twice for one
+/// backup confirm no other backup, though both are of another account. Prepare refuses at P1, with nothing
+/// changed.
+#[test]
+fn a_confirmation_typed_for_one_backup_does_not_confirm_another() {
+    let _serial = serial();
+    let (kit, records, _) = kit_with_backup();
+    let shown = kit::pin(&records, &another_accounts_backup());
+    let bytes = another_accounts_backup();
+    let pin = kit::pin(&records, &bytes);
+    let live = kit::all(&records);
+    let before = kit.listing();
+    let result = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(bytes),
+        &pin,
+        kit::replace_twice(&shown),
+        &Plenty,
+    );
+    assert_eq!(
+        refused(&kit, result, &live),
+        Error::RestoreNeedsReplaceEverything
+    );
+    nothing_left(&kit, &before);
+    assert_eq!(kit.listing(), before, "refused before anything is made");
 }
 
 /// D167 C1 b, N11 (break 7: the live account not checked again): the store previewed was the backup's own,
@@ -246,7 +274,7 @@ fn a_store_of_another_account_than_previewed_refuses() {
     assert_eq!(kit::pin(&records, &bytes).head_seq, pin.head_seq);
     let live = kit::all(&records);
     let before = kit.listing();
-    for confirm in [kit::replace(), kit::replace_twice()] {
+    for confirm in [kit::replace(), kit::replace_twice(&pin)] {
         let result = prepare(
             &kit,
             records,
@@ -819,7 +847,7 @@ fn a_restore_keeps_ids_times_provenance_and_content() {
         records,
         &mut Cursor::new(bytes),
         &pin,
-        kit::replace_twice(),
+        kit::replace_twice(&pin),
         &Plenty,
     )
     .unwrap();

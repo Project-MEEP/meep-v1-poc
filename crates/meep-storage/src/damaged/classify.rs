@@ -116,8 +116,8 @@ fn classify_with(
 pub(super) fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
     match unlock {
         Unlock::Keychain(keys) => {
-            let id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-            match crate::startup::keychain_data_key(dir, keys, &id)? {
+            let slots = slots::read(dir).map_err(Refusal::Failed)?;
+            match crate::startup::keychain_data_key(&slots, keys)? {
                 FromKeychain::Found(data_key) => Ok(data_key),
                 FromKeychain::Missing => Err(Refusal::NeedsRecoveryKey),
                 FromKeychain::Unreachable => Err(Refusal::KeychainUnreachable),

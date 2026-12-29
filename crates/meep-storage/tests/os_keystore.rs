@@ -12,6 +12,7 @@
 mod key_store_rules;
 
 use key_store_rules::*;
+use meep_core::errors::Error;
 use meep_core::ids::StoreId;
 use meep_storage::keychain::{KEYCHAIN_SERVICE, KeyStore, OsKeyStore, keychain_opened};
 
@@ -100,8 +101,8 @@ fn entries_for_different_stores_are_separate() {
     entries_are_separate(&os(), &ids.0[0], &ids.0[1]);
 }
 
-// FOUND-12, ERR-01: an entry that does not hold exactly 32 bytes is refused with an error, never
-// returned as a key and never a panic.
+// FOUND-12, FR-004, ERR-01: an entry that does not hold exactly 32 bytes is refused as a key that does
+// not open the store, never returned as a key, never read as an unreachable keychain and never a panic.
 #[test]
 #[ignore = "touches the operating system's keychain; run in the Windows and macOS CI jobs"]
 fn an_entry_of_the_wrong_length_is_refused() {
@@ -109,7 +110,7 @@ fn an_entry_of_the_wrong_length_is_refused() {
     assert!(keychain_opened());
     let entry = keyring_core::Entry::new(SERVICE, &ids.0[0].to_string()).expect("create the entry");
     entry.set_secret(&[0x5a; 16]).expect("store 16 bytes");
-    assert!(os().get(&ids.0[0]).is_err());
+    assert!(matches!(os().get(&ids.0[0]), Err(Error::StoreKeyRejected)));
 }
 
 // Owner decision D21-A (PLAN-15, FR-005): on Windows the key is written with `Local`

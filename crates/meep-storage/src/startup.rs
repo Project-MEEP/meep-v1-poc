@@ -658,8 +658,9 @@ fn open(
     clock: &dyn Clock,
     lock: StoreLock,
 ) -> Result<Started, Refusal> {
-    let store_id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-    let keychain_reachable = match keychain_data_key(dir, key_store, &store_id)? {
+    let slots = slots::read(dir).map_err(Refusal::Failed)?;
+    let store_id = slots.store_id;
+    let keychain_reachable = match keychain_data_key(&slots, key_store)? {
         FromKeychain::Found(data_key) => {
             let open = checked_open(dir, &data_key, &store_id, lock)?;
             return Ok(Started::Opened(open));
@@ -841,26 +842,28 @@ fn io_failed(e: &std::io::Error) -> Error {
 /// What the keychain gave for a store's data key.
 pub(crate) enum FromKeychain {
     Found(DataKey),
-    /// No entry, or an entry that does not open the slot (FR-004): the recovery key is asked for.
+    /// No entry, an entry that is not a key, or a key that does not open the slot (FR-004): the
+    /// recovery key is asked for.
     Missing,
     /// The keychain could not be read, so nothing is known about its entry (D167 C2 b).
     Unreachable,
 }
 
+/// The data key in the slot file `slots`, through the keychain. The keychain is read once, and its one
+/// answer decides: a second read could fail where the first did not, and would then refuse a start that
+/// the first answer, or the recovery key, was enough for.
 pub(crate) fn keychain_data_key(
-    dir: &Path,
+    slots: &slots::Slots,
     key_store: &dyn KeyStore,
-    store_id: &StoreId,
 ) -> Result<FromKeychain, Refusal> {
-    // A failed read has the same shape as an unreadable slot file, so the keychain is asked here,
-    // apart from the slot file.
-    if key_store.get(store_id).is_err() {
-        return Ok(FromKeychain::Unreachable);
-    }
-    match slots::unwrap_with_keychain(dir, key_store) {
-        Ok(Some(data_key)) => Ok(FromKeychain::Found(data_key)),
-        Ok(None) => Ok(FromKeychain::Missing),
-        // A key on this computer that does not open the slot counts as lost (FR-004).
+    let keychain_key = match key_store.get(&slots.store_id) {
+        Ok(Some(key)) => key,
+        // An entry that is not a key counts as lost, as one that does not open the slot does (FR-004).
+        Ok(None) | Err(Error::StoreKeyRejected) => return Ok(FromKeychain::Missing),
+        Err(_) => return Ok(FromKeychain::Unreachable),
+    };
+    match slots::open_keychain_slot(slots, &keychain_key) {
+        Ok(data_key) => Ok(FromKeychain::Found(data_key)),
         Err(Error::StoreKeyRejected) => Ok(FromKeychain::Missing),
         Err(e) => Err(Refusal::Failed(e)),
     }

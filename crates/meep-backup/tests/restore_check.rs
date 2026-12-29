@@ -1069,28 +1069,45 @@ fn says_unreadable(preview: &Preview) {
     assert_eq!(preview.pin.unwrap().head_seq, LiveHead::Unreadable);
 }
 
+/// The preview of `bytes` over a live store no snapshot can be taken of, whose header names `account`.
+fn over_unreadable(account: Option<AccountId>, bytes: &[u8]) -> Preview {
+    let (notes, tasks) = support::fragments();
+    let live = LiveStore::Unreadable { account };
+    restore_preview(live, &mut source(bytes), &[&notes, &tasks]).unwrap()
+}
+
+/// D167 C1 b, D197, XDL13 (break: the account the header names left out of the answer): a live store no
+/// snapshot can be taken of still has the account its header names, so another account's backup is named,
+/// and the store's own backup is previewed as over any unreadable store.
+#[test]
+fn an_unreadable_store_with_a_known_account_still_names_another() {
+    let bytes = sample();
+    let backup = over_unreadable(None, &bytes).pin.unwrap().account_id;
+
+    let own = over_unreadable(Some(backup), &bytes);
+    says_unreadable(&own);
+    assert_eq!(own.pin.unwrap().live_account, LiveAccount::Of(backup));
+
+    let live = AccountId::new();
+    let another = over_unreadable(Some(live), &bytes);
+    assert!(another.needs_replace_everything);
+    assert_eq!(another.history, Some(History::OtherAccount));
+    let pin = another.pin.unwrap();
+    assert_eq!(pin.live_account, LiveAccount::Of(live));
+    assert_eq!(pin.head_seq, LiveHead::Unreadable);
+}
+
 /// D197, XDL12 (break LU1: a live store that cannot be read counts as empty): a live store whose snapshot
-/// cannot be taken is previewed as unreadable. "Replace everything" is needed, and nothing is said about
-/// how far back the backup goes.
+/// cannot be taken, and whose header cannot be read, is previewed as unreadable. "Replace everything" is
+/// needed, and nothing is said about how far back the backup goes.
 #[test]
 fn a_live_store_that_cannot_be_read_is_previewed_as_unreadable() {
-    let (notes, tasks) = support::fragments();
-    let preview = restore_preview(
-        LiveStore::Unreadable,
-        &mut source(&sample()),
-        &[&notes, &tasks],
-    )
-    .unwrap();
+    let preview = over_unreadable(None, &sample());
     says_unreadable(&preview);
     // Whose data it holds is not known, so the backup is not called another account's (D167 C1 b).
     assert_eq!(preview.pin.unwrap().live_account, LiveAccount::Unreadable);
     // A refused backup is still refused, with no comparison and no pin (7c2a Q2).
-    let refused = restore_preview(
-        LiveStore::Unreadable,
-        &mut source(&with_store_data(&sample(), b"[]")),
-        &[&notes, &tasks],
-    )
-    .unwrap();
+    let refused = over_unreadable(None, &with_store_data(&sample(), b"[]"));
     assert!(matches!(refused.checked, Checked::Refused(_)));
     assert!(refused.needs_replace_everything);
     assert_eq!(refused.history, None);

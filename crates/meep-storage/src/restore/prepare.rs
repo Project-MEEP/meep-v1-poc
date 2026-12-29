@@ -91,9 +91,9 @@ const MAX_PATH_UNITS: usize = 4095;
 /// The product adapter is `stage::SqlitePrepare`; the model check has its own double.
 pub trait PrepareStore {
     /// FR-017, N11: whose data the live store holds, if any, read as the preview read it
-    /// (`meep_core::restore::live_account`).
+    /// (`meep_core::restore::LiveStore`).
     fn live_account(&self) -> Result<LiveAccount, Error>;
-    /// N11: the live store's change-log head, read as the preview read it (`meep_core::restore::live_head`).
+    /// N11: the live store's change-log head, read as the preview read it (`meep_core::restore::LiveStore`).
     fn live_head(&self, compared_at: Option<u64>) -> Result<LiveHead, Error>;
     /// The live store's id: the restore's old store.
     fn live_store_id(&self) -> Result<StoreId, Error>;
@@ -343,20 +343,20 @@ fn preflight(
 }
 
 /// P1: whether the owner's confirmation covers the data the live store holds now, `live`. Any data needs
-/// "Replace everything" (DL18). Data of another account than the preview showed is a store that changed
+/// "Replace everything" (DL18), and the words typed twice on another preview are not typed on this one. Data of another account than the preview showed is a store that changed
 /// since (N11). A backup of another account than the data's needs the words typed twice (D167 C1 b).
 fn confirmation_covers(
     live: LiveAccount,
     pin: &PreviewPin,
     confirm: &ReplaceConfirmation,
 ) -> Result<(), Error> {
-    if live.holds_data() && !confirm.replaces_everything() {
+    if live.holds_data() && !confirm.replaces_everything(pin) {
         return Err(Error::RestoreNeedsReplaceEverything);
     }
     if live != pin.live_account {
         return Err(Error::RestoreStoreChanged);
     }
-    if live.is_other_than(pin.account_id) && !confirm.replaces_another_account() {
+    if live.is_other_than(pin.account_id) && !confirm.replaces_another_account(pin) {
         return Err(Error::RestoreOtherAccount);
     }
     Ok(())

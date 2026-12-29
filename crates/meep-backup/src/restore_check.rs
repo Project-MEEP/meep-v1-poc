@@ -17,9 +17,10 @@ use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
-/// The one rule for an "empty" store, shared with prepare (FR-017, T143).
-pub use meep_core::restore::store_is_empty;
-use meep_core::restore::{LiveAccount, LiveHead, PreviewPin, live_account, live_head};
+use meep_core::restore::{LiveHead, PreviewPin, live_account};
+/// The one rule for an "empty" store, and the live store as it can be read, both shared with prepare
+/// (FR-017, T143, D197).
+pub use meep_core::restore::{LiveStore, store_is_empty};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -211,7 +212,8 @@ pub enum History {
     /// one. A rescue backup, which records no head, reads this way too (7c2a Q9).
     CannotCompare,
     /// The live store's data could not be read, so nothing can be said about how far back the backup
-    /// goes (owner decision D197). Never `CannotCompare`: that text says the histories differ.
+    /// goes (owner decision D197). Never `CannotCompare`: that text says the histories differ. Never said
+    /// of a store known to be another account's, which is `OtherAccount`.
     LiveUnreadable,
 }
 
@@ -266,42 +268,24 @@ pub fn history(
     })
 }
 
-/// The live store as the caller could read it for a preview (owner decision D197). A store whose
-/// snapshot cannot be taken is `Unreadable`: the caller says so, and never passes an empty one in its
-/// place. A snapshot that opened converts by reference.
-#[derive(Clone, Copy)]
-pub enum LiveStore<'a> {
-    Read(&'a dyn Snapshot),
-    Unreadable,
-}
-
-impl<'a, S: Snapshot> From<&'a S> for LiveStore<'a> {
-    fn from(snapshot: &'a S) -> LiveStore<'a> {
-        LiveStore::Read(snapshot)
-    }
-}
-
-impl LiveStore<'_> {
-    /// Whose data the store holds. When it may hold any, "Replace everything" must be typed to replace it.
-    fn account(&self) -> LiveAccount {
-        match self {
-            LiveStore::Read(snapshot) => live_account(*snapshot),
-            LiveStore::Unreadable => LiveAccount::Unreadable,
-        }
-    }
-
-    /// How the backup's history, of the account `backup_account`, compares with this store's, and the head
-    /// prepare must find again. A store that cannot be read, or a history read that fails on one that
-    /// opened, is the same answer.
-    fn compare(&self, manifest: &Manifest, backup_account: AccountId) -> (History, LiveHead) {
-        const UNREADABLE: (History, LiveHead) = (History::LiveUnreadable, LiveHead::Unreadable);
-        let LiveStore::Read(snapshot) = self else {
-            return UNREADABLE;
-        };
-        match history(*snapshot, manifest, backup_account) {
-            Ok(history) => (history, live_head(*snapshot, compared_at(manifest))),
-            Err(_) => UNREADABLE,
-        }
+/// How the backup's history, of the account `backup_account`, compares with the live store's, and the head
+/// prepare must find again. A store that cannot be read, or a history read that fails on one that opened,
+/// is the same answer; another account is named in either case, since its header still names it.
+fn compare(
+    live: LiveStore<'_>,
+    manifest: &Manifest,
+    backup_account: AccountId,
+) -> (History, LiveHead) {
+    let known = match live {
+        LiveStore::Read(snapshot) => history(snapshot, manifest, backup_account).ok(),
+        LiveStore::Unreadable { .. } => live
+            .account()
+            .is_other_than(backup_account)
+            .then_some(History::OtherAccount),
+    };
+    match known {
+        Some(history) => (history, live.head(compared_at(manifest))),
+        None => (History::LiveUnreadable, LiveHead::Unreadable),
     }
 }
 
@@ -329,16 +313,16 @@ pub struct Preview {
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
     pub file_sha256: String,
-    /// What prepare must find again (N11): this file's SHA-256, the live store's head and account (or that
-    /// it could not be read), the backup's account and the known fragments' data size (D168's estimate). `None` when the check refused
-    /// the backup, which can never be restored.
+    /// What prepare must find again (N11): this file's SHA-256, the live store's head and account (each, or
+    /// that it could not be read), the backup's account and the known fragments' data size (D168's
+    /// estimate). `None` when the check refused the backup, which can never be restored.
     pub pin: Option<PreviewPin>,
 }
 
 /// Preview a restore: read `source` once, as a stream, check it once, and from that one check say
 /// whether it can be restored, how its history compares, and whether the live store is empty (R6).
-/// `live` is a snapshot of the live store, or `LiveStore::Unreadable` when none could be taken: damage
-/// never refuses the preview (owner decision D197). Writes nothing.
+/// `live` is a snapshot of the live store, or `LiveStore::Unreadable` when none could be taken, with the
+/// account its header names: damage never refuses the preview (owner decision D197). Writes nothing.
 pub fn restore_preview<'a>(
     live: impl Into<LiveStore<'a>>,
     source: &mut dyn ArchiveSource,
@@ -347,7 +331,7 @@ pub fn restore_preview<'a>(
     let live = live.into();
     let found = check_once(source, fragments)?;
     let compared = match (&found.checked, &found.store) {
-        (Checked::Ready, Some(store)) => Some(live.compare(&found.manifest, store.account_id)),
+        (Checked::Ready, Some(store)) => Some(compare(live, &found.manifest, store.account_id)),
         _ => None,
     };
     let pin = match (compared, &found.store) {

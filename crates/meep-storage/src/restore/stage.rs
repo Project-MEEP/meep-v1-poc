@@ -14,7 +14,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
-use meep_core::restore::{LiveAccount, LiveHead, RestoreImport, live_account, live_head};
+use meep_core::restore::{LiveAccount, LiveHead, RestoreImport};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,20 +68,14 @@ impl SqlitePrepare {
 }
 
 impl PrepareStore for SqlitePrepare {
-    /// Read as the preview read it: through a snapshot, by the rule both share (`live_account`).
+    /// Read as the preview read it, by the rule both share (`LiveStore`).
     fn live_account(&self) -> Result<LiveAccount, Error> {
-        Ok(self
-            .live()?
-            .snapshot()
-            .map_or(LiveAccount::Unreadable, |s| live_account(&s)))
+        Ok(self.live()?.read_live(|live| live.account()))
     }
 
-    /// Read as the preview read it: through a snapshot, by the rule both share (`live_head`).
+    /// Read as the preview read it, by the rule both share (`LiveStore`).
     fn live_head(&self, compared_at: Option<u64>) -> Result<LiveHead, Error> {
-        Ok(self
-            .live()?
-            .snapshot()
-            .map_or(LiveHead::Unreadable, |s| live_head(&s, compared_at)))
+        Ok(self.live()?.read_live(|live| live.head(compared_at)))
     }
 
     /// The header's id. When damage keeps it from being read, the slot file's: start-up refused any

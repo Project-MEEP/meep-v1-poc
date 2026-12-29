@@ -246,8 +246,18 @@ pub fn unwrap_with_keychain(
     let Some(keychain_key) = key_store.get(&slots.store_id)? else {
         return Ok(None);
     };
+    open_keychain_slot(&slots, &keychain_key).map(Some)
+}
+
+/// The data key in the keychain slot of `slots`, opened with the wrapping key the keychain gave;
+/// `StoreKeyRejected` when that key does not open it. No keychain is asked, so a caller that must tell an
+/// unreachable keychain apart reads it once and passes the key here (FR-004, D167 C2 b).
+pub(crate) fn open_keychain_slot(
+    slots: &Slots,
+    keychain_key: &KeychainKey,
+) -> Result<DataKey, Error> {
     let slot = slots.slot(Method::Keychain).ok_or_else(unreadable)?;
-    open(&slots.store_id, slot, keychain_key.expose()).map(Some)
+    open(&slots.store_id, slot, keychain_key.expose())
 }
 
 /// Unwrap the data key through the recovery slot. No keychain and no outside service is involved

@@ -204,6 +204,19 @@ fn unreachable_keychain_is_told_apart_from_a_missing_key() {
     assert!(matches!(result, Err(Refusal::KeychainUnreachable)));
 }
 
+/// Break: the keychain read a second time to open the slot. A read between the two that failed would end
+/// an inspection the first answer was enough for.
+#[test]
+fn an_inspection_reads_the_keychain_once() {
+    let f = Fixture::new(Case::Healthy);
+    f.kit.keys.take_calls();
+    let result = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![]);
+    assert!(result.is_ok());
+    let calls = f.kit.keys.take_calls();
+    let reads = calls.iter().filter(|c| c.starts_with("get")).count();
+    assert_eq!(reads, 1, "{calls:?}");
+}
+
 #[test]
 fn copy_space_failure_does_not_blame_the_data_file() {
     let f = Fixture::new(Case::Healthy);

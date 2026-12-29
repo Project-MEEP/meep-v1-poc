@@ -20,6 +20,14 @@ impl KeychainKey {
         KeychainKey(Zeroizing::new(bytes))
     }
 
+    /// The key a keychain entry holds. An entry of another length is `StoreKeyRejected`: the keychain
+    /// answered, with something that opens no slot, so it counts as a lost key (FR-004) that recovery
+    /// replaces, and never as a keychain that cannot be reached.
+    fn from_entry(secret: &[u8]) -> Result<KeychainKey, Error> {
+        let bytes: [u8; 32] = secret.try_into().map_err(|_| Error::StoreKeyRejected)?;
+        Ok(KeychainKey::from_bytes(bytes))
+    }
+
     /// Constant-time comparison, so tests can compare keys without exposing their bytes.
     pub fn ct_eq(&self, other: &KeychainKey) -> bool {
         self.0.as_slice().ct_eq(other.0.as_slice()).into()
@@ -80,6 +88,8 @@ pub const COMPUTER_ID_ENTRY: &str = "meep-computer-id";
 /// (data-model.md store_header.store_id). Every implementation follows the same rules, which
 /// `tests/key_store_double.rs` checks:
 /// - `get` of an entry that was never set, or was deleted, is `Ok(None)`;
+/// - `get` of an entry that does not hold exactly 32 bytes is `StoreKeyRejected`, and any other error
+///   means the keychain cannot be asked;
 /// - `set` replaces any key already held for that entry;
 /// - `delete` of an entry that is not there is `Ok(())`;
 /// - entries for different stores never affect each other.
@@ -156,7 +166,7 @@ fn platform_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> 
 ///
 /// Every platform failure maps to `Error::StoreOpenFailed` with a content-free cause, because
 /// the keychain is read and written only while a store is created or opened. A missing entry is
-/// `Ok(None)`, not an error.
+/// `Ok(None)`, not an error, and an entry of the wrong length is `StoreKeyRejected` (FR-004).
 pub struct OsKeyStore {
     service: &'static str,
 }
@@ -209,11 +219,7 @@ impl KeyStore for OsKeyStore {
         match self.entry(store_id)?.get_secret() {
             Ok(secret) => {
                 let secret = Zeroizing::new(secret);
-                let bytes: [u8; 32] = secret
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| keychain_failed())?;
-                Ok(Some(KeychainKey::from_bytes(bytes)))
+                KeychainKey::from_entry(&secret).map(Some)
             }
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(_) => Err(keychain_failed()),
@@ -369,13 +375,13 @@ mod file {
             .unwrap_or_default()
     }
 
-    fn bytes<const N: usize>(value: Option<&Value>) -> Result<Option<[u8; N]>, Error> {
+    fn bytes(value: Option<&Value>) -> Result<Option<Vec<u8>>, Error> {
         match value {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) => {
-                let bytes = HEXLOWER.decode(text.as_bytes()).map_err(|_| failed())?;
-                Ok(Some(bytes.try_into().map_err(|_| failed())?))
-            }
+            Some(Value::String(text)) => HEXLOWER
+                .decode(text.as_bytes())
+                .map(Some)
+                .map_err(|_| failed()),
             Some(_) => Err(failed()),
         }
     }
@@ -383,8 +389,8 @@ mod file {
     impl KeyStore for FileKeyStore {
         fn get(&self, store_id: &StoreId) -> Result<Option<KeychainKey>, Error> {
             let doc = self.load()?;
-            let key = bytes::<32>(entries(&doc).get(&store_id.to_string()))?;
-            Ok(key.map(KeychainKey::from_bytes))
+            let secret = bytes(entries(&doc).get(&store_id.to_string()))?;
+            secret.map(|s| KeychainKey::from_entry(&s)).transpose()
         }
 
         fn set(&self, store_id: &StoreId, key: &KeychainKey) -> Result<(), Error> {
@@ -408,7 +414,11 @@ mod file {
 
         fn computer_id(&self) -> Result<Option<ComputerId>, Error> {
             let doc = self.load()?;
-            Ok(bytes::<16>(doc.get("computer_id"))?.map(ComputerId::from_bytes))
+            let Some(id) = bytes(doc.get("computer_id"))? else {
+                return Ok(None);
+            };
+            let id = id.try_into().map_err(|_| failed())?;
+            Ok(Some(ComputerId::from_bytes(id)))
         }
 
         fn set_computer_id(&self, id: &ComputerId) -> Result<(), Error> {

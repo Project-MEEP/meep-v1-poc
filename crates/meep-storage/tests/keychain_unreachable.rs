@@ -8,10 +8,13 @@
 
 mod support;
 
+use meep_core::errors::{Cause, Error};
+use meep_core::ids::StoreId;
 use meep_core::messages::MessageId;
 use meep_storage::keychain::{KeyStore, KeychainKey};
 use meep_storage::recovery::RecoveryKey;
-use meep_storage::startup::{Recovery, Refusal, Started};
+use meep_storage::startup::{self, Recovery, Refusal, Started};
+use std::cell::Cell;
 use support::startup_kit::*;
 
 fn unreachable_keychain() -> (tempfile::TempDir, Keys) {
@@ -120,4 +123,79 @@ fn a_refusal_changes_nothing_on_disk_or_in_the_keychain() {
         start(dir.path(), &keys, Recovery::NotGiven).unwrap(),
         Started::Opened(_)
     ));
+}
+
+/// A keychain that answers its first read and fails every later one, as one that goes away during a
+/// start does.
+struct AnswersOnce {
+    keys: Keys,
+    reads: Cell<usize>,
+}
+
+impl AnswersOnce {
+    fn new(keys: Keys) -> AnswersOnce {
+        AnswersOnce {
+            keys,
+            reads: Cell::new(0),
+        }
+    }
+
+    fn start(&self, dir: &std::path::Path, recovery: Recovery<'_>) -> Started {
+        startup::start(dir, self, recovery, &support::clock()).expect("the store opens")
+    }
+}
+
+impl KeyStore for AnswersOnce {
+    fn get(&self, store_id: &StoreId) -> Result<Option<KeychainKey>, Error> {
+        if self.reads.replace(self.reads.get() + 1) > 0 {
+            return Err(Error::StoreOpenFailed { cause: Cause::None });
+        }
+        self.keys.get(store_id)
+    }
+
+    fn set(&self, store_id: &StoreId, key: &KeychainKey) -> Result<(), Error> {
+        self.keys.set(store_id, key)
+    }
+
+    fn delete(&self, store_id: &StoreId) -> Result<(), Error> {
+        self.keys.delete(store_id)
+    }
+}
+
+/// FR-003 (break: the keychain read a second time to open the slot): the one answer a start needs is
+/// enough, so a keychain that goes away after it still opens the store with no typing.
+#[test]
+fn a_keychain_that_goes_away_after_its_answer_still_opens_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(dir.path(), &keys);
+    let keys = AnswersOnce::new(keys);
+
+    let started = keys.start(dir.path(), Recovery::NotGiven);
+
+    assert!(matches!(started, Started::Opened(_)));
+    assert_eq!(keys.reads.get(), 1, "the keychain is read once");
+}
+
+/// FR-004 (the same break): with a key that does not open the slot, the right recovery key opens the
+/// store though the keychain cannot be read again.
+#[test]
+fn a_keychain_that_goes_away_after_a_wrong_key_does_not_block_the_recovery_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = made_store(dir.path(), &keys);
+    keys.set(&id, &KeychainKey::from_bytes([0x42; 32])).unwrap();
+    let keys = AnswersOnce::new(keys);
+    let recovery = RecoveryKey::from_bytes(RECOVERY_KEY);
+
+    let started = keys.start(dir.path(), Recovery::Key(&recovery));
+
+    assert!(matches!(
+        started,
+        Started::Recovered {
+            keychain_key_stored: true,
+            ..
+        }
+    ));
+    assert_eq!(keys.reads.get(), 1, "the keychain is read once");
 }
