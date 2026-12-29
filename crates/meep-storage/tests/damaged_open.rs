@@ -1,0 +1,78 @@
+//! T099, SC-012. Exercise the copy boundary independently of the later classification.
+#![cfg(feature = "failpoints")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/damage_kit.rs"]
+mod damage_kit;
+#[path = "support/damaged.rs"]
+mod damaged;
+#[path = "support/prepare_kit.rs"]
+mod kit;
+mod support;
+
+use damage_kit::{DB, KEYS, LOG};
+use damaged::{Case, Fixture};
+use meep_storage::damaged::with_fixture_copy;
+use meep_storage::lock::{self, LockOutcome};
+use sha2::{Digest, Sha256};
+use std::{fs, io, path::Path};
+
+fn hashes(dir: &Path) -> [Option<[u8; 32]>; 4] {
+    [DB, LOG, KEYS, "store.keys.new"].map(|name| {
+        let path = dir.join(name);
+        path.try_exists()
+            .unwrap()
+            .then(|| Sha256::digest(fs::read(path).unwrap()).into())
+    })
+}
+
+#[test]
+fn pending_wal_and_database_are_copied_under_lock() {
+    let fixture = Fixture::new(Case::PendingLog);
+    let dir = &fixture.kit.dir;
+    let before = hashes(dir);
+    assert!(before[1].is_some());
+    with_fixture_copy(dir, |copy| {
+        assert!(matches!(lock::acquire(dir), LockOutcome::Held));
+        assert_eq!(copy.parent(), Some(dir.as_path()));
+        assert_eq!(fs::read_dir(copy)?.count(), 2);
+        assert!(hashes(copy) == [before[0], before[1], None, None]);
+        fs::write(copy.join(DB), b"synthetic checkpoint")?;
+        fs::remove_file(copy.join(LOG))?;
+        assert!(hashes(dir) == before);
+        Ok(())
+    })
+    .unwrap();
+    assert!(hashes(dir) == before);
+}
+
+#[test]
+fn refusal_preserves_database_and_key_slots() {
+    for case in [Case::History, Case::Record, Case::Unreadable, Case::BadKey] {
+        let fixture = Fixture::new(case);
+        let dir = &fixture.kit.dir;
+        let before = hashes(dir);
+        let result = with_fixture_copy(dir, |copy| {
+            assert!(copy.join(DB).is_file());
+            assert!(!copy.join(KEYS).exists());
+            Err(io::ErrorKind::InvalidInput.into())
+        });
+        assert!(hashes(dir) == before);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(!dir.join(".meep-damaged").exists());
+    }
+}
+
+#[test]
+fn changed_original_overrides_even_a_refusal() {
+    for name in [DB, LOG, KEYS, "store.keys.new"] {
+        let fixture = Fixture::new(Case::PendingLog);
+        let dir = &fixture.kit.dir;
+        let result = with_fixture_copy(dir, |_| {
+            fs::write(dir.join(name), b"external change to synthetic fixture")?;
+            Err(io::ErrorKind::InvalidInput.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(!dir.join(".meep-damaged").exists());
+    }
+}
