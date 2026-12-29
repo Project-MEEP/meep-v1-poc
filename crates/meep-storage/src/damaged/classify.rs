@@ -124,24 +124,61 @@ fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
 // An I/O failure opening a temporary file is not evidence that the
 // original is unreadable. Keep the full extended SQLite code for diagnostics.
 fn copy_open<T>(result: Result<T, Error>) -> Result<Option<T>, Refusal> {
-    use rusqlite::ffi::{SQLITE_CANTOPEN, SQLITE_FULL, SQLITE_IOERR, SQLITE_READONLY};
+    copy_result(result).map_err(Refusal::Failed)
+}
+
+// Only positive evidence of damage can take a record out of the rescue set.
+// Match extended codes exactly. Unknown extensions are machine errors.
+pub(super) fn copy_result<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    use rusqlite::ffi::{
+        SQLITE_ABORT, SQLITE_AUTH, SQLITE_BUSY, SQLITE_CANTOPEN, SQLITE_CONSTRAINT, SQLITE_CORRUPT,
+        SQLITE_DONE, SQLITE_EMPTY, SQLITE_ERROR, SQLITE_FORMAT, SQLITE_FULL, SQLITE_INTERNAL,
+        SQLITE_INTERRUPT, SQLITE_IOERR, SQLITE_LOCKED, SQLITE_MISMATCH, SQLITE_MISUSE,
+        SQLITE_NOLFS, SQLITE_NOMEM, SQLITE_NOTADB, SQLITE_NOTFOUND, SQLITE_NOTICE, SQLITE_OK,
+        SQLITE_PERM, SQLITE_PROTOCOL, SQLITE_RANGE, SQLITE_READONLY, SQLITE_ROW, SQLITE_SCHEMA,
+        SQLITE_TOOBIG, SQLITE_WARNING,
+    };
     let error = match result {
         Ok(value) => return Ok(Some(value)),
-        Err(Error::StoreTooNew) => return Err(Refusal::Failed(Error::StoreTooNew)),
+        Err(Error::StoreTooNew) => return Err(Error::StoreTooNew),
+        Err(Error::StoreMissing) => {
+            return Err(Error::WorkCopyFailed {
+                cause: Cause::Io(std::io::ErrorKind::NotFound),
+            });
+        }
+        Err(Error::Unreadable { .. } | Error::StoreKeyRejected | Error::NotFound) => {
+            return Ok(None);
+        }
+        // Header and row decoders return a content error without an OS code.
+        Err(Error::StoreFailed { cause: Cause::None }) => return Ok(None),
         Err(error) => error,
     };
     let cause = error.cause();
+    let failed = Error::WorkCopyFailed { cause };
     let reason = match cause {
         Cause::Io(std::io::ErrorKind::StorageFull) => Error::WorkCopyNoSpace { cause },
-        Cause::Io(_) => Error::WorkCopyFailed { cause },
-        Cause::Sqlite(code) | Cause::SqliteAt { code, .. } => match code & 0xff {
+        Cause::Io(_) | Cause::None => failed,
+        Cause::Sqlite(code) | Cause::SqliteAt { code, .. } => match code {
+            SQLITE_CORRUPT
+            | SQLITE_NOTADB
+            | rusqlite::ffi::SQLITE_CORRUPT_INDEX
+            | rusqlite::ffi::SQLITE_CORRUPT_VTAB
+            | rusqlite::ffi::SQLITE_CORRUPT_SEQUENCE => return Ok(None),
             SQLITE_FULL => Error::WorkCopyNoSpace { cause },
-            SQLITE_IOERR | SQLITE_CANTOPEN | SQLITE_READONLY => Error::WorkCopyFailed { cause },
-            _ => return Ok(None),
+            SQLITE_OK | SQLITE_ERROR | SQLITE_INTERNAL | SQLITE_PERM | SQLITE_ABORT
+            | SQLITE_BUSY | SQLITE_LOCKED | SQLITE_NOMEM | SQLITE_READONLY | SQLITE_INTERRUPT
+            | SQLITE_IOERR | SQLITE_NOTFOUND | SQLITE_CANTOPEN | SQLITE_PROTOCOL | SQLITE_EMPTY
+            | SQLITE_SCHEMA | SQLITE_TOOBIG | SQLITE_CONSTRAINT | SQLITE_MISMATCH
+            | SQLITE_MISUSE | SQLITE_NOLFS | SQLITE_AUTH | SQLITE_FORMAT | SQLITE_RANGE
+            | SQLITE_NOTICE | SQLITE_WARNING | SQLITE_ROW | SQLITE_DONE => failed,
+            _ => failed,
         },
-        Cause::None => return Ok(None),
     };
-    Err(Refusal::Failed(reason))
+    Err(reason)
+}
+
+fn checked<T>(result: rusqlite::Result<T>) -> Result<Option<T>, Refusal> {
+    copy_open(result.map_err(|e| log_store::store_failed(&e)))
 }
 
 fn inspect(
@@ -175,11 +212,16 @@ fn inspect(
         }));
     }
     let text = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
-    let pages = sql::query_rows(conn, "PRAGMA cipher_integrity_check", [], text);
-    let structure = sql::query_rows(conn, "PRAGMA integrity_check", [], text);
+    let pages = checked(sql::query_rows(
+        conn,
+        "PRAGMA cipher_integrity_check",
+        [],
+        text,
+    ))?;
+    let structure = checked(sql::query_rows(conn, "PRAGMA integrity_check", [], text))?;
     let mut report = Inspection {
-        failed_check: !matches!(pages, Ok(rows) if rows.is_empty())
-            || !matches!(structure, Ok(rows) if rows == ["ok"]),
+        failed_check: !matches!(pages, Some(rows) if rows.is_empty())
+            || !matches!(structure, Some(rows) if rows == ["ok"]),
         ..Inspection::default()
     };
     // A page I/O failure can affect subsequent queries on the same
@@ -188,9 +230,24 @@ fn inspect(
     match log_store::verify_store(history.as_ref().map(Store::conn).unwrap_or(conn)) {
         Ok(_) => {}
         Err(Error::ChainBroken { first_seq }) => report.first_broken = Some(first_seq),
-        Err(_) => report.failed_check = true,
+        Err(error) => {
+            copy_open::<()>(Err(error))?;
+            report.failed_check = true;
+        }
     }
     let wrap = key.record_wrap_subkey().map_err(Refusal::Failed)?;
+    // A missing table is direct evidence. Do not infer it from a generic SQL error.
+    let schema = fresh()?;
+    let count = checked(sql::query_row(
+        schema.as_ref().map(Store::conn).unwrap_or(conn),
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('records','record_keys')",
+        [],
+        |r| r.get::<_, i64>(0),
+    ))?;
+    if count != Some(2) {
+        report.failed_check = true;
+        return Ok(report);
+    }
     let rows = locations(
         conn,
         &fresh,
@@ -211,23 +268,23 @@ fn inspect(
     ordered.sort_by_key(|(_, row)| *row);
     let mut by_row = None;
     for (id, row) in ordered {
-        let indexed = records::read_in(&wrap, header.account_id, conn, id);
-        let record = if indexed.is_err()
+        let indexed = copy_open(records::read_in(&wrap, header.account_id, conn, id))?;
+        let record = if indexed.is_none()
             && let Some(&key) = keys.get(&id)
         {
             report.failed_check = true;
             if by_row.is_none() {
                 by_row = fresh()?;
             }
-            let read = records::read_by_rowid(
+            let read = copy_open(records::read_by_rowid(
                 &wrap,
                 header.account_id,
                 by_row.as_ref().map(Store::conn).unwrap_or(conn),
                 id,
                 row,
                 key,
-            );
-            if read.is_err() {
+            ))?;
+            if read.is_none() {
                 by_row = None;
             }
             read
@@ -235,13 +292,13 @@ fn inspect(
             indexed
         };
         match record {
-            Ok(record) => {
+            Some(record) => {
                 report.readable.push(id);
                 report
                     .warnings
                     .extend(validate(&record).into_iter().map(|rule| (id, rule)));
             }
-            Err(_) => report.unreadable.push(id),
+            None => report.unreadable.push(id),
         }
     }
     Ok(report)
@@ -255,7 +312,7 @@ struct Scan {
 
 /// Keep each ID as SQLite delivers it. A later page failure must not erase
 /// a readable prefix. A malformed ID must not end the scan either.
-fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Scan {
+fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Result<Scan, Refusal> {
     let mut scan = Scan::default();
     let result = sql::query_rows(conn, statement, [], |r| {
         let id = r
@@ -270,10 +327,10 @@ fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Scan {
         }
         Ok(())
     });
-    if result.is_err() {
+    if checked(result)?.is_none() {
         scan.failed = true;
     }
-    scan
+    Ok(scan)
 }
 
 /// Walk the table from both ends and merge with the index. Prefer a
@@ -292,7 +349,7 @@ fn locations(
         let scan = scan_ids(
             separate.as_ref().map(Store::conn).unwrap_or(conn),
             statement,
-        );
+        )?;
         report.failed_check |= scan.failed;
         for (row, id) in scan.found {
             let known = locations.entry(id).or_insert(row);
@@ -343,6 +400,37 @@ mod tests {
     }
 
     #[test]
+    fn inspection_and_later_reads_keep_machine_failures_out_of_the_unread_list() {
+        for code in (0..=28).chain([100, 101, 517, 262, 522, 777, 255, -1, 267, 523, 779, 1035]) {
+            let cause = Cause::Sqlite(code);
+            let failure = || Err::<(), _>(Error::StoreFailed { cause });
+            let expected = match code {
+                11 | 26 | 267 | 523 | 779 => Ok(None),
+                13 => Err(Error::WorkCopyNoSpace { cause }),
+                _ => Err(Error::WorkCopyFailed { cause }),
+            };
+            assert_eq!(
+                copy_open(failure()),
+                expected.clone().map_err(Refusal::Failed)
+            );
+            assert_eq!(copy_result(failure()), expected);
+        }
+    }
+
+    #[test]
+    fn sqlite_step_failure_does_not_become_a_damaged_page() {
+        for code in [5, 6, 7, 10, 14, 517, 262] {
+            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            assert_eq!(
+                checked::<()>(Err(error)),
+                Err(Refusal::Failed(Error::WorkCopyFailed {
+                    cause: Cause::Sqlite(code)
+                }))
+            );
+        }
+    }
+
+    #[test]
     fn reverse_scan_recovers_the_tail_when_both_forward_paths_break() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let ids = [RecordId::new(), RecordId::new(), RecordId::new()];
@@ -354,9 +442,9 @@ mod tests {
         // from each direction. The failed index yields nothing.
         let mut report = Inspection::default();
         let found = locations(&db,&|| Ok(None),
-            "SELECT CASE rowid WHEN 2 THEN abs(-9223372036854775808) ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid",
-            "SELECT CASE rowid WHEN 2 THEN abs(-9223372036854775808) ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid DESC",
-            "SELECT rowid,id FROM sample INDEXED BY missing_index", &mut report).unwrap();
+            "SELECT CASE rowid WHEN 2 THEN 'bad row' ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid",
+            "SELECT CASE rowid WHEN 2 THEN 'bad row' ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid DESC",
+            "SELECT NULL,id FROM sample", &mut report).unwrap();
         assert!(report.failed_check);
         assert_eq!(found.len(), 2);
         assert_eq!(found[&ids[0]], 1);
@@ -369,11 +457,12 @@ mod tests {
         let id = RecordId::new();
         sql::execute(&db, "CREATE TABLE sample (id TEXT)", []).unwrap();
         sql::execute(&db, "INSERT INTO sample VALUES (?1)", [id.to_string()]).unwrap();
-        // SQLite reports integer overflow on the next row, after the first was delivered.
+        // SQLite returns a non-integer rowid on the next row, after the first was delivered.
         let scan = scan_ids(
             &db,
-            "SELECT rowid,id FROM sample UNION ALL SELECT abs(-9223372036854775808),id FROM sample",
-        );
+            "SELECT rowid,id FROM sample UNION ALL SELECT 'bad row',id FROM sample",
+        )
+        .unwrap();
         assert!(scan.failed);
         assert_eq!(scan.found, [(1, id)]);
     }
