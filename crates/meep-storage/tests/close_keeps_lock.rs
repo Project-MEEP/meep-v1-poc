@@ -1,14 +1,16 @@
 //! The store closes and its lock stays, so that a last step can happen under it (SEC-08, "The order at
-//! the end"; FR-024).
+//! the end"; FR-024). And a start goes on only in the folder it has locked.
 #![cfg(feature = "in-memory-key-store")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
+use meep_core::errors::Error;
 use meep_storage::lock::{self, LockOutcome, StoreLock};
 use meep_storage::records::Records;
-use meep_storage::startup::{self, Recovery, Refusal, Started};
+use meep_storage::startup::{self, CREATING_FILE, FolderOutcome, Recovery, Refusal, Started};
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use support::startup_kit::*;
 
@@ -50,20 +52,14 @@ fn a_start_goes_on_under_the_lock_it_was_given() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     made_store(dir.path(), &keys);
-    let LockOutcome::Acquired(lock) = startup::try_lock(dir.path()).unwrap() else {
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
         panic!("the lock is free");
     };
     assert_eq!(
         start(dir.path(), &keys, Recovery::NotGiven).err(),
         Some(Refusal::AlreadyOpen)
     );
-    let started = startup::start_holding(
-        dir.path(),
-        lock,
-        &keys,
-        Recovery::NotGiven,
-        &support::clock(),
-    );
+    let started = startup::start_holding(folder, &keys, Recovery::NotGiven, &support::clock());
     let Ok(Started::Opened(open)) = started else {
         panic!("the store opens");
     };
@@ -79,6 +75,103 @@ fn the_first_try_makes_the_store_folder() {
     let dir = root.path().join("Meep").join("store");
     assert!(matches!(
         startup::try_lock(&dir),
-        Ok(LockOutcome::Acquired(_))
+        Ok(FolderOutcome::Locked(_))
     ));
+}
+
+const CHILD_ENV: &str = "MEEP_TEST_START_CHILD_ROOT";
+
+/// Runs one ignored test of this file in a process of its own, because the working folder and the
+/// environment belong to a whole process. `root` is its working folder.
+fn run_child(name: &str, root: &Path, change: impl FnOnce(&mut Command)) {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args([name, "--exact", "--ignored"])
+        .env(CHILD_ENV, root)
+        .current_dir(root);
+    change(&mut child);
+    let output = child.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+}
+
+fn child_root() -> Option<std::path::PathBuf> {
+    std::env::var_os(CHILD_ENV).map(Into::into)
+}
+
+/// Two stores. The start locks A and goes on in A, although "store" means B by then. B is held by
+/// another program and holds an unfinished first run, which a start in B would remove.
+#[test]
+fn a_start_never_goes_on_in_another_folder_than_it_locked() {
+    let root = tempfile::tempdir().unwrap();
+    let b = root.path().join("b").join("store");
+    std::fs::create_dir(root.path().join("a")).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    made_store(&b, &Keys::new());
+    std::fs::write(b.join(CREATING_FILE), b"").unwrap();
+    let held = lock::acquire(&b);
+    assert!(matches!(held, LockOutcome::Acquired(_)));
+    let files_of_b = || {
+        let mut files = Vec::new();
+        for name in names(&b).into_iter().filter(|name| name != lock::LOCK_FILE) {
+            let bytes = std::fs::read(b.join(&name)).unwrap();
+            files.push((name, bytes));
+        }
+        files
+    };
+    let before = files_of_b();
+    assert!(before.len() > 2);
+
+    run_child("two_stores_child", root.path(), |_| {});
+
+    assert_eq!(files_of_b(), before);
+    assert!(
+        root.path()
+            .join("a")
+            .join("store")
+            .join("store.db")
+            .exists()
+    );
+    drop(held);
+}
+
+#[test]
+#[ignore = "runs only as the child process of the test of two stores"]
+fn two_stores_child() {
+    let Some(root) = child_root() else {
+        return;
+    };
+    std::env::set_current_dir(root.join("a")).unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(Path::new("store")).unwrap() else {
+        panic!("the lock of A is free");
+    };
+    std::env::set_current_dir(root.join("b")).unwrap();
+    let keys = Keys::new();
+    let started = startup::start_holding(folder, &keys, Recovery::NotGiven, &support::clock());
+    assert!(matches!(started, Ok(Started::Created { .. })));
+}
+
+/// FOUND-07 item 3: without the test variable this build refuses on every way to a started store, and
+/// makes nothing. `start_holding` has no way past `try_lock`: it takes only what that gives.
+#[test]
+fn a_test_build_refuses_every_start_and_makes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    run_child("test_build_child", root.path(), |child| {
+        child.env_remove(meep_storage::test_features::ALLOW_VAR);
+    });
+    assert!(names(root.path()).is_empty());
+}
+
+#[test]
+#[ignore = "runs only as the child process of the test of the test-build guard"]
+fn test_build_child() {
+    let Some(root) = child_root() else {
+        return;
+    };
+    let store = root.join("store");
+    let refused = Refusal::Failed(Error::TestBuildRefused);
+    assert_eq!(startup::try_lock(&store).err(), Some(refused.clone()));
+    let started = start(&store, &Keys::new(), Recovery::NotGiven);
+    assert_eq!(started.err(), Some(refused));
 }

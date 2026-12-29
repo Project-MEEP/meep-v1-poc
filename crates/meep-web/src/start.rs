@@ -3,8 +3,9 @@
 //! serves nothing before the page protection of a later slice exists.
 //!
 //! The order of a start:
-//! 1. `take_store_lock`: not on a Mac; the store's lock, with the wait for a Meep nobody signed in to.
-//! 2. The caller opens the store under that lock (`startup::start_holding`) and makes the pages.
+//! 1. `take_store_lock`: not on a Mac; the store folder, locked, with the wait for a Meep nobody signed
+//!    in to.
+//! 2. The caller opens the store in that locked folder (`startup::start_holding`) and makes the pages.
 //! 3. `launch`: an address, the token, the server, the launch file, the browser, and the wait for the
 //!    sign-in. It ends with an open Meep, or with the store closed and the reason.
 //! 4. `start_failure::tell` for a reason, which also gives the exit code.
@@ -18,6 +19,9 @@
 //! 5. The lock is released. A file that cannot be removed does not keep it: its token is dead, and the
 //!    next start removes it as an old one.
 //!
+//! If something still uses the store at step 3, it cannot close. Then steps 4 and 5 do not happen, the
+//! launch says so (`StoreEnd::StillHeld`), and the store comes free when the program ends.
+//!
 //! **Why it ended.** `TokenEnd::NoExchange` comes after the 60 seconds and after `Exchange::retire`. Only
 //! the first is `StartFailure::NoSignIn`; whoever retires here returns the failure it retired for.
 
@@ -30,10 +34,11 @@ use crate::random::RandomError;
 use crate::second_start::wait_for_store;
 use crate::server::{Server, guarded};
 use crate::session::Session;
-use crate::start_failure::StartFailure;
+use crate::start_failure::{StartFailure, StoreEnd};
 use axum::Router;
 use meep_storage::lock::StoreLock;
 use meep_storage::records::Records;
+use meep_storage::startup::LockedFolder;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::future::pending;
@@ -52,9 +57,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// How often an open Meep tries again to remove a used launch file.
 const REMOVE_AGAIN: Duration = Duration::from_secs(1);
 
-/// The first step of a start: the lock of the store in `store`. It blocks its thread while it waits for a
-/// Meep that nobody signed in to, at most about 70 seconds (SEC-08). On a Mac it refuses before it
-/// touches anything (D203, Q7). `say_waiting` runs once when the wait takes longer than 3 seconds; the
+/// The first step of a start: the locked folder of the store in `store`. It blocks its thread while it
+/// waits for a Meep that nobody signed in to, at most about 70 seconds (SEC-08). On a Mac it refuses
+/// before it touches anything (D203, Q7). `say_waiting` runs once when the wait takes longer than 3 seconds; the
 /// program gives it `start_failure::tell_waiting`.
 ///
 /// # Errors
@@ -64,7 +69,7 @@ pub fn take_store_lock(
     store: &Path,
     launch_folder: &Path,
     say_waiting: impl FnMut(),
-) -> Result<StoreLock, StartFailure> {
+) -> Result<LockedFolder, StartFailure> {
     if system == System::MacOs {
         return Err(StartFailure::NotOnMacs);
     }
@@ -115,7 +120,7 @@ pub struct NotWritten {
     pub leftover: Option<Box<dyn WrittenFile>>,
 }
 
-type Begin = dyn FnOnce() -> Result<(Exchange, LaunchPass), RandomError> + Send;
+type Begin = dyn FnOnce() -> Result<(Arc<Exchange>, LaunchPass), RandomError> + Send;
 type Write = dyn FnOnce(&StoreLock, LaunchPass, SocketAddrV4) -> Result<Box<dyn WrittenFile>, NotWritten>
     + Send;
 type Open = dyn FnOnce(&Path) -> Result<(), OpenerError> + Send;
@@ -135,7 +140,9 @@ impl Computer {
     /// This computer, with its launch files in `launch_folder`.
     pub fn real(launch_folder: PathBuf) -> Self {
         Self {
-            begin: Box::new(Exchange::begin),
+            begin: Box::new(|| {
+                Exchange::begin().map(|(exchange, pass)| (Arc::new(exchange), pass))
+            }),
             write: Box::new(move |lock, pass, address| {
                 write_kept_file(lock, &launch_folder, pass, address)
             }),
@@ -179,8 +186,11 @@ fn leftover(error: LaunchFileError<'_>) -> Option<Box<dyn WrittenFile>> {
 pub enum Launched<S: HeldStore> {
     /// A browser has signed in, and Meep goes on.
     Open(OpenMeep<S>),
-    /// Nobody can sign in any more. The store is closed and its lock released.
-    Stopped(StartFailure),
+    /// Nobody can sign in any more. Whether the store is closed and its lock released is in `store`.
+    Stopped {
+        failure: StartFailure,
+        store: StoreEnd,
+    },
 }
 
 /// What a launch has started so far, and what therefore has to end.
@@ -207,9 +217,9 @@ impl<S: HeldStore> OpenMeep<S> {
         pending().await
     }
 
-    /// Ends the server, closes the store and releases it.
-    pub async fn close(self) {
-        wind_down(self.store, self.begun).await;
+    /// Ends the server, closes the store and releases it, unless something still uses the store.
+    pub async fn close(self) -> StoreEnd {
+        wind_down(self.store, self.begun).await
     }
 
     fn remove_used_file(&mut self) {
@@ -248,8 +258,8 @@ async fn launch_on<S: HeldStore>(
             Launched::Open(open)
         }
         Err(failure) => {
-            wind_down(store, begun).await;
-            Launched::Stopped(failure)
+            let store = wind_down(store, begun).await;
+            Launched::Stopped { failure, store }
         }
     }
 }
@@ -266,7 +276,6 @@ async fn sign_in<S: HeldStore>(
     let session = Session::generate()?;
     // Directly before the file is written: a second start reads the file's date as the token's.
     let (exchange, pass) = (computer.begin)()?;
-    let exchange = Arc::new(exchange);
     let router = guarded(pages, address, session, Arc::clone(&exchange));
     begun.server = Some(Server::start(listener, router));
 
@@ -274,7 +283,8 @@ async fn sign_in<S: HeldStore>(
     let path = match (computer.write)(lock, pass, address) {
         Ok(file) => begun.file.insert(file).path().to_path_buf(),
         Err(not_written) => {
-            // No browser was given the file, so a sign-in could only be somebody else's.
+            // No browser was given the file, so a sign-in could only be somebody else's: Meep stops
+            // whatever the answer is.
             exchange.retire();
             begun.file = not_written.leftover;
             return Err(not_written.failure);
@@ -314,18 +324,19 @@ async fn wait_for_sign_in(
 }
 
 /// The end of a Meep, in the order the module text explains.
-async fn wind_down<S: HeldStore>(store: S, begun: Begun) {
+async fn wind_down<S: HeldStore>(store: S, begun: Begun) -> StoreEnd {
     if let Some(server) = begun.server {
         server.end().await;
     }
     // Without the lock the file stays: it goes with the next start, once this program has ended.
     let Some(lock) = store.close() else {
-        return;
+        return StoreEnd::StillHeld;
     };
     if let Some(file) = begun.file {
         let _ = file.remove(&lock);
     }
     drop(lock);
+    StoreEnd::Released
 }
 
 /// A launch on the test's own computer. Only under the test-only feature `testing`, which no release

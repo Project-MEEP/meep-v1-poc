@@ -12,6 +12,7 @@ use crate::refusal::{report, write_text};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::startup::Refusal;
+use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -33,8 +34,18 @@ mod codes {
     pub const NO_LOCK: &str = "E-LAUNCH-NO-LOCK";
 }
 
+/// Whether this program has let go of its store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a store that is still held is not closed, and only the end of the program releases it"]
+pub enum StoreEnd {
+    /// The store is closed and its lock released, or this start never had it.
+    Released,
+    /// Something in this program still used the store, so it is not closed and the lock is still held.
+    StillHeld,
+}
+
 /// Why a start ended without an open Meep.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum StartFailure {
     /// Meep does not launch on macOS yet (D203, Q7).
     NotOnMacs,
@@ -56,6 +67,24 @@ pub enum StartFailure {
     NoBrowser,
     /// No browser signed in within the token's 60 seconds (SEC-08).
     NoSignIn,
+}
+
+impl fmt::Debug for StartFailure {
+    /// Without the launch folder: its path can hold a user's name. Only the owner's text names it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotOnMacs => "NotOnMacs",
+            Self::Refused(refusal) => return write!(f, "Refused({refusal:?})"),
+            Self::NoAddress => "NoAddress",
+            Self::PortNotExclusive => "PortNotExclusive",
+            Self::NoRandom => "NoRandom",
+            Self::FolderRefused(_) => "FolderRefused(..)",
+            Self::FolderNotJudged => "FolderNotJudged",
+            Self::NoLock => "NoLock",
+            Self::NoBrowser => "NoBrowser",
+            Self::NoSignIn => "NoSignIn",
+        })
+    }
 }
 
 impl From<Refusal> for StartFailure {
@@ -170,22 +199,38 @@ impl StartFailure {
 /// and only if no other Meep has the store by then: the owner may have opened Meep again, and the page
 /// would be wrong beside it (SEC-08).
 ///
-/// It blocks its thread, and the store must be closed and its lock released before: a lock that this
-/// program still held would look like another Meep.
+/// `store_end` is what the launch gave, or `Released` for a start that never had the store. A lock this
+/// program still holds would look like another Meep's. No other can have opened then, so nothing is
+/// looked at and the page shows.
+///
+/// It blocks its thread.
 pub fn tell(
     failure: &StartFailure,
+    store_end: StoreEnd,
     store: &Path,
     launch_folder: &Path,
     err: &mut dyn Write,
 ) -> ExitCode {
-    let reopened = || {
-        thread::sleep(PAUSE_BEFORE_LOOK);
-        is_held(store)
-    };
-    tell_with(failure, err, reopened, |message| {
+    tell_after(failure, store_end, store, err, |message| {
         // The text is on `err` already, and there is no other place to show it.
         let _ = message_page::show(launch_folder, message);
     })
+}
+
+fn tell_after(
+    failure: &StartFailure,
+    store_end: StoreEnd,
+    store: &Path,
+    err: &mut dyn Write,
+    show: impl FnOnce(&OwnerMessage),
+) -> ExitCode {
+    let reopened = || {
+        store_end == StoreEnd::Released && {
+            thread::sleep(PAUSE_BEFORE_LOOK);
+            is_held(store)
+        }
+    };
+    tell_with(failure, err, reopened, show)
 }
 
 /// Tells the owner that this start waits for another Meep to close: on `err`, and as a page. It is no
@@ -332,6 +377,40 @@ mod tests {
         assert!(matches!(cannot_tell, Some(LockOutcome::CannotTell(_))));
     }
 
+    /// A store this program could not close: its own lock is not another Meep's, so the page shows, and
+    /// without the 3 seconds. With the same lock in another Meep's hands it does not.
+    #[test]
+    fn a_lock_this_program_still_holds_is_not_taken_for_another_meeps() {
+        let root = tempfile::tempdir().unwrap();
+        let _held = lock::acquire(root.path());
+        let shows = |store_end| {
+            let mut shown = false;
+            let show = |_: &OwnerMessage| shown = true;
+            let failure = StartFailure::NoSignIn;
+            let code = tell_after(
+                &failure,
+                store_end,
+                root.path(),
+                &mut Vec::<u8>::new(),
+                show,
+            );
+            assert_eq!(code, ExitCode::from(crate::refusal::REFUSED_EXIT));
+            shown
+        };
+        let began = Instant::now();
+        assert!(shows(StoreEnd::StillHeld));
+        assert!(began.elapsed() < PAUSE_BEFORE_LOOK);
+        assert!(!shows(StoreEnd::Released));
+    }
+
+    #[test]
+    fn debug_does_not_show_the_launch_folder() {
+        let shown = format!("{:?}", StartFailure::FolderRefused(folder()));
+        assert_eq!(shown, "FolderRefused(..)");
+        let refusal = StartFailure::Refused(Refusal::AlreadyOpen);
+        assert_eq!(format!("{refusal:?}"), "Refused(AlreadyOpen)");
+    }
+
     /// D203: a start on a Mac touches nothing, and saying so makes no folder for the page either.
     #[test]
     fn a_refusal_on_a_mac_makes_no_folder() {
@@ -340,6 +419,7 @@ mod tests {
         let mut err = Vec::new();
         let code = tell(
             &StartFailure::NotOnMacs,
+            StoreEnd::Released,
             root.path(),
             &launch_folder,
             &mut err,
@@ -368,7 +448,13 @@ mod tests {
         let nowhere = root.path().join("no-such-folder").join("launch");
         let _other = lock::acquire(root.path());
         let (mut err, began) = (Vec::new(), Instant::now());
-        let code = tell(&StartFailure::NoSignIn, root.path(), &nowhere, &mut err);
+        let code = tell(
+            &StartFailure::NoSignIn,
+            StoreEnd::Released,
+            root.path(),
+            &nowhere,
+            &mut err,
+        );
         assert!(began.elapsed() >= Duration::from_secs(3));
         assert_eq!(code, ExitCode::from(crate::refusal::REFUSED_EXIT));
         assert!(!err.is_empty());

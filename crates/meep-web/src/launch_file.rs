@@ -297,14 +297,14 @@ fn judge<'l>(folder: &Path) -> Result<ModeOwnerAncestorsJudged, LaunchFileError<
 /// path, before any content is written. A file whose permission bits differ from 0600 is refused: its
 /// owner lacks the right to read or to write, or there is a right too many.
 #[cfg(unix)]
-fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
+pub(crate) fn file_is_owner_only(file: &fs::File) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
     Ok(mode_is_owner_only(file.metadata()?.permissions().mode()))
 }
 
 /// Windows has no mode bits: the file takes its folder's protection (FR-003).
 #[cfg(not(unix))]
-fn file_is_owner_only(_file: &fs::File) -> io::Result<bool> {
+pub(crate) fn file_is_owner_only(_file: &fs::File) -> io::Result<bool> {
     Ok(true)
 }
 

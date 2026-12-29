@@ -61,7 +61,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
-    // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting` (Proposed).
+    // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
+    // (owner, 2026-12-28).
     assert_eq!(MessageId::ALL.len(), 89);
 }
 
@@ -123,6 +124,15 @@ fn the_owner_chosen_start_texts_are_exact() {
     for (id, text) in exact {
         assert_eq!(c[id], text, "{id}");
     }
+}
+
+/// The text of a start that waits, as the owner confirmed it (2026-12-28). Exact; do not reword.
+#[test]
+fn the_owner_confirmed_waiting_text_is_exact() {
+    assert_eq!(
+        catalog()["start-waiting"],
+        "Meep is waiting for the last start to finish. This can take up to a minute."
+    );
 }
 
 #[test]

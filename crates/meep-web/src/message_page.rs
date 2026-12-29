@@ -6,12 +6,17 @@
 //! file, because another account that could change it could show a page in Meep's name. Its name is not
 //! a launch file's, so no start takes it for the sign of a waiting Meep. There is one such file at most:
 //! each message replaces the one before, and the last one stays.
+//!
+//! Two starts share that one name. When both have a message at the same moment, a browser can show the
+//! other start's text, or find no file. Each text is on its own start's standard error in any case.
 
 use crate::i18n::render;
+use crate::launch_file::file_is_owner_only;
 use crate::launch_page::escaped;
 use crate::opener::{OpenerError, open_file};
 use meep_core::messages::OwnerMessage;
 use meep_durable::{PrivateFolderError, create_owner_only, private_folder, remove_if_present};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -24,6 +29,9 @@ pub enum NotShown {
     /// The folder was refused, or nothing on this system says that it is private (`NotJudged`).
     Folder(PrivateFolderError),
     File(io::Error),
+    /// The new file did not come out as 0600, for example under a umask that takes the owner's right to
+    /// read. It is removed again.
+    NotOwnerOnly,
     Browser(OpenerError),
 }
 
@@ -38,11 +46,31 @@ pub(crate) fn show(folder: &Path, message: &OwnerMessage) -> Result<(), NotShown
 
 fn write(folder: &Path, message: &OwnerMessage) -> Result<PathBuf, NotShown> {
     let _judged = private_folder(folder).map_err(NotShown::Folder)?;
+    write_into(folder, message, file_is_owner_only)
+}
+
+/// Into a folder that has passed the check. `is_owner_only` reads the mode from the open file.
+fn write_into(
+    folder: &Path,
+    message: &OwnerMessage,
+    is_owner_only: impl FnOnce(&File) -> io::Result<bool>,
+) -> Result<PathBuf, NotShown> {
     let path = folder.join(FILE_NAME);
-    remove_if_present(&path)
-        .and_then(|()| create_owner_only(&path))
-        .and_then(|mut file| file.write_all(page_for(message).as_bytes()))
-        .map_err(NotShown::File)?;
+    remove_if_present(&path).map_err(NotShown::File)?;
+    let mut file = create_owner_only(&path).map_err(NotShown::File)?;
+    let written = match is_owner_only(&file) {
+        Ok(true) => file
+            .write_all(page_for(message).as_bytes())
+            .map_err(NotShown::File),
+        Ok(false) => Err(NotShown::NotOwnerOnly),
+        Err(error) => Err(NotShown::File(error)),
+    };
+    drop(file);
+    if let Err(not_shown) = written {
+        // A page that nobody can read, or half of one, helps nobody.
+        let _ = remove_if_present(&path);
+        return Err(not_shown);
+    }
     Ok(path)
 }
 
@@ -107,6 +135,54 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// A file with another mode, or one whose mode cannot be read, is not shown and does not stay.
+    #[test]
+    fn a_page_that_is_not_owner_only_is_removed_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let message = refused("x");
+        let good = write_into(folder.path(), &message, |_| Ok(true)).unwrap();
+        assert_eq!(std::fs::read_to_string(good).unwrap(), page_for(&message));
+        let wrong = write_into(folder.path(), &message, |_| Ok(false));
+        assert!(matches!(wrong, Err(NotShown::NotOwnerOnly)));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        let unknown = write_into(folder.path(), &message, |_| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        assert!(matches!(unknown, Err(NotShown::File(_))));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    /// The same with a real umask that takes the owner's right to read (0777) or to write (0200). The umask
+    /// belongs to the whole process, so a child runs this same test under it, in a folder made before.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_page_under_a_umask_that_shuts_its_owner_out_is_removed_again() {
+        const NAME: &str =
+            "message_page::tests::a_page_under_a_umask_that_shuts_its_owner_out_is_removed_again";
+        const FOLDER: &str = "MEEP_TEST_UMASK_MESSAGE_FOLDER";
+        if let Some(folder) = std::env::var_os(FOLDER) {
+            let not_shown = write(Path::new(&folder), &refused("x"));
+            assert!(matches!(not_shown, Err(NotShown::NotOwnerOnly)));
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+            return;
+        }
+        for umask in ["0777", "0200"] {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("launch");
+            let _judged = private_folder(&folder).unwrap();
+            let child = std::process::Command::new("sh")
+                .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\"")])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(FOLDER, &folder)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "umask {umask}: {said}");
+            assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        }
     }
 
     /// Where the folder is not judged, no page is written: the text is on standard error only.

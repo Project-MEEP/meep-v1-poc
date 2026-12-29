@@ -45,6 +45,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -323,41 +324,90 @@ pub fn recovery_prompt(dir: &Path, lead: Vec<OwnerMessage>) -> Result<Vec<OwnerM
     Ok(messages)
 }
 
+/// A store folder that this program has checked and locked for a start, as one value: only `try_lock`
+/// makes it and only `start_holding` takes it, so a start cannot go on in one folder under the lock of
+/// another, nor past the test-feature guard. Dropping it releases the store.
+pub struct LockedFolder {
+    dir: PathBuf,
+    lock: StoreLock,
+}
+
+impl fmt::Debug for LockedFolder {
+    /// Without the folder: its path can hold a user's name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LockedFolder(..)")
+    }
+}
+
+/// What one try for a store folder found. As `LockOutcome`, with the folder.
+#[derive(Debug)]
+pub enum FolderOutcome {
+    Locked(LockedFolder),
+    /// Another running program holds the store.
+    Held,
+    /// Meep cannot tell whether another program holds the store (FOUND-04 item 3).
+    CannotTell(Cause),
+}
+
 /// Take the store in `dir`: create it on first run, open it on every later run. It tries the lock
-/// once; a start that waits for another Meep to stop (SEC-08) takes the lock itself, with `try_lock`,
-/// and goes on with `start_holding`.
+/// once; a start that waits for another Meep to stop (SEC-08) calls `try_lock` itself, as often as it
+/// needs, and goes on with `start_holding`.
 pub fn start(
     dir: &Path,
     key_store: &dyn KeyStore,
     recovery: Recovery<'_>,
     clock: &dyn Clock,
 ) -> Result<Started, Refusal> {
-    let lock = match try_lock(dir)? {
-        LockOutcome::Acquired(lock) => lock,
-        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
-    };
-    start_holding(dir, lock, key_store, recovery, clock)
+    match try_lock(dir)? {
+        FolderOutcome::Locked(folder) => start_holding(folder, key_store, recovery, clock),
+        FolderOutcome::Held | FolderOutcome::CannotTell(_) => Err(Refusal::AlreadyOpen),
+    }
 }
 
 /// The first step of a start: make the store folder if there is none, and try its lock once, without
 /// waiting. It may be called again after `Held`.
-pub fn try_lock(dir: &Path) -> Result<LockOutcome, Refusal> {
+pub fn try_lock(dir: &Path) -> Result<FolderOutcome, Refusal> {
     // FOUND-07 item 3, D13a: a build with a test-only feature changes nothing outside tests, not
     // even the files of an unfinished first run, so the guard comes before anything else.
     crate::test_features::check(&crate::test_features::BuildProfile::current())
         .map_err(Refusal::Failed)?;
-    make_dir(dir).map_err(Refusal::Failed)?;
-    Ok(lock::acquire(dir))
+    // Absolute, so that the locked folder stays the same one if the working folder changes.
+    let dir = std::path::absolute(dir).map_err(|e| Refusal::Failed(io_failed(&e)))?;
+    make_dir(&dir).map_err(Refusal::Failed)?;
+    Ok(match lock::acquire(&dir) {
+        LockOutcome::Acquired(lock) => FolderOutcome::Locked(LockedFolder { dir, lock }),
+        LockOutcome::Held => FolderOutcome::Held,
+        LockOutcome::CannotTell(cause) => FolderOutcome::CannotTell(cause),
+    })
 }
 
-/// The rest of a start, under `lock`, which `try_lock` took for this `dir`.
+/// The rest of a start, in the folder that `try_lock` locked.
+///
+/// ```no_run
+/// use meep_core::clock::Clock;
+/// use meep_storage::{keychain::KeyStore, startup};
+/// fn go_on(folder: startup::LockedFolder, keys: &dyn KeyStore, clock: &dyn Clock) {
+///     let _ = startup::start_holding(folder, keys, startup::Recovery::NotGiven, clock);
+/// }
+/// ```
+///
+/// A lock alone, from `lock::acquire` or from a store that has closed, does not compile:
+///
+/// ```compile_fail
+/// use meep_core::clock::Clock;
+/// use meep_storage::{keychain::KeyStore, startup};
+/// fn go_on(folder: meep_storage::lock::StoreLock, keys: &dyn KeyStore, clock: &dyn Clock) {
+///     let _ = startup::start_holding(folder, keys, startup::Recovery::NotGiven, clock);
+/// }
+/// ```
 pub fn start_holding(
-    dir: &Path,
-    lock: StoreLock,
+    folder: LockedFolder,
     key_store: &dyn KeyStore,
     recovery: Recovery<'_>,
     clock: &dyn Clock,
 ) -> Result<Started, Refusal> {
+    let LockedFolder { dir, lock } = folder;
+    let dir = dir.as_path();
     // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
     // and the store files are looked at; a refusal there has changed nothing.
     // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as

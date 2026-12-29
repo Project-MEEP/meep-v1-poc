@@ -4,7 +4,8 @@
 //! Every launch here runs on the test's own `Computer`: the browser is the test, the token's time is a
 //! clock the test sets, and the launch file is written into a throwaway folder, because Meep itself
 //! writes none on Windows yet. The server, its guard, the sign-in and the locks are Meep's own. The
-//! module `real_file` runs the same with Meep's own launch file, on Linux.
+//! module `real_file` does the same with Meep's own launch file, on Linux only. That test has been
+//! compiled but has never run yet: the first run is the one in CI.
 //!
 //! macOS is left out, but for the one test of it, because Meep does not launch there. No assertion
 //! prints a request, an answer or a secret.
@@ -147,11 +148,12 @@ mod launched {
     use meep_storage::startup::{self, Recovery, Started};
     use meep_web::address::{BindError, bind_fresh};
     use meep_web::launch::testing::{Carried, begin_with_clock, carried};
-    use meep_web::launch::{Exchange, LaunchPass};
+    use meep_web::launch::{Exchange, LaunchPass, TokenEnd};
     use meep_web::launch_page::testing::page_for;
     use meep_web::opener::OpenerError;
     use meep_web::start::testing::launch_on;
     use meep_web::start::{Computer, HeldStore, Launched, NotWritten, OpenMeep, WrittenFile};
+    use meep_web::start_failure::StoreEnd;
     use std::collections::HashSet;
     use std::fs;
     use std::io::{self, Read, Write};
@@ -335,7 +337,7 @@ mod launched {
                 events: self.place.events.clone(),
             };
             Computer {
-                begin: Box::new(move || Ok(begun)),
+                begin: Box::new(move || Ok((Arc::new(begun.0), begun.1))),
                 write: Box::new(move |_lock, pass, address| {
                     fs::write(&file.path, page_for(pass, address)).unwrap();
                     Ok(Box::new(file))
@@ -415,14 +417,17 @@ mod launched {
     fn opened<S: HeldStore>(launched: Launched<S>) -> OpenMeep<S> {
         match launched {
             Launched::Open(open) => open,
-            Launched::Stopped(failure) => panic!("stopped: {failure:?}"),
+            Launched::Stopped { failure, .. } => panic!("stopped: {failure:?}"),
         }
     }
 
     fn stopped<S: HeldStore>(launched: Launched<S>) -> StartFailure {
         match launched {
             Launched::Open(_) => panic!("it is open"),
-            Launched::Stopped(failure) => failure,
+            Launched::Stopped { failure, store } => {
+                assert_eq!(store, StoreEnd::Released);
+                failure
+            }
         }
     }
 
@@ -494,7 +499,7 @@ mod launched {
             assert!(is_open(address, &page).await);
             assert!(setup.place.is_locked());
 
-            meep.close().await;
+            assert_eq!(meep.close().await, StoreEnd::Released);
             assert!(!is_open(address, &page).await);
             assert!(!setup.place.is_locked());
         }
@@ -551,7 +556,7 @@ mod launched {
         });
         let meep = opened(launched.await);
         assert!(setup.place.is_locked());
-        meep.close().await;
+        assert_eq!(meep.close().await, StoreEnd::Released);
     }
 
     /// The opener was started and nothing more is known: the browser may have the page, so Meep waits
@@ -585,6 +590,11 @@ mod launched {
         let refused = StartFailure::FolderRefused(PathBuf::from("made-up"));
         let failure = refused.clone();
         let mut computer = setup.computer(|_| panic!("there is nothing to show"));
+        // The clock stands at 0 throughout, so only a retire can end this token.
+        let (exchange, pass) = setup.place.clock.begin();
+        let exchange = Arc::new(exchange);
+        let kept_exchange = Arc::clone(&exchange);
+        computer.begin = Box::new(move || Ok((exchange, pass)));
         let write = computer.write;
         let kept: Arc<Mutex<Option<Opened>>> = Arc::default();
         let leaked = Arc::clone(&kept);
@@ -611,6 +621,7 @@ mod launched {
         };
         let launched = launch_on(bound, store, pages(), computer).await;
         assert_eq!(stopped(launched), refused);
+        assert_eq!(kept_exchange.end_if_due(), TokenEnd::NoExchange);
         assert_eq!(
             setup.place.events.all(),
             [
@@ -716,15 +727,10 @@ mod launched {
     }
 
     fn real_records(store_folder: &Path, launch_folder: &Path) -> Arc<Records> {
-        let lock = take_store_lock(System::current(), store_folder, launch_folder, || {}).unwrap();
+        let locked =
+            take_store_lock(System::current(), store_folder, launch_folder, || {}).unwrap();
         let clock = Arc::new(SystemClock);
-        let started = startup::start_holding(
-            store_folder,
-            lock,
-            &NoKeys,
-            Recovery::NotGiven,
-            clock.as_ref(),
-        );
+        let started = startup::start_holding(locked, &NoKeys, Recovery::NotGiven, clock.as_ref());
         let Ok(Started::Created { open, .. }) = started else {
             panic!("a new store");
         };
@@ -771,6 +777,32 @@ mod launched {
         drop(seen.await.unwrap());
     }
 
+    /// Something besides the pages still uses the store. The launch does not claim that it closed: the
+    /// file stays, and the lock is still this program's until the last user is gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_that_is_still_used_is_not_called_closed() {
+        let setup = setup();
+        let folder = setup.place.store_folder();
+        let records = real_records(&folder, &setup.place.root.path().join("launch"));
+        let (user, pages) = (Arc::clone(&records), pages_of(&records));
+        let clock = setup.place.clock.clone();
+        let computer = setup.computer(move |_| {
+            clock.set_seconds(60);
+            Ok(())
+        });
+        let bound = bind_fresh(&mut HashSet::new()).await;
+        let launched = in_time(launch_on(bound, records, pages, computer)).await;
+        let Launched::Stopped { failure, store } = launched else {
+            panic!("it is open");
+        };
+        assert_eq!(failure, StartFailure::NoSignIn);
+        assert_eq!(store, StoreEnd::StillHeld);
+        assert!(setup.place.launch_file().exists());
+        assert!(setup.place.is_locked());
+        drop(user);
+        assert!(!setup.place.is_locked());
+    }
+
     fn sign_in_is_refused(opened: &Opened) -> bool {
         let wrong = Opened {
             address: opened.address,
@@ -783,7 +815,7 @@ mod launched {
     }
 
     /// Meep's own launch file, on a system where the folder can be judged. Only the browser is the
-    /// test's.
+    /// test's. Never run yet (2026-12-28): it was written on Windows, and CI is the first to run it.
     #[cfg(target_os = "linux")]
     mod real_file {
         use super::*;
@@ -812,7 +844,7 @@ mod launched {
             let meep = opened(in_time(launch_on(bound, records, pages, computer)).await);
             assert_eq!(fs::read_dir(&launch_folder).unwrap().count(), 0);
             assert!(place.is_locked());
-            meep.close().await;
+            assert_eq!(meep.close().await, StoreEnd::Released);
             assert!(!place.is_locked());
         }
     }

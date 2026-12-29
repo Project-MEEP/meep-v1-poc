@@ -92,4 +92,5 @@ start-no-browser = Meep could not open your browser. Check that a web browser is
 start-folder-refused = Meep could not use its own folder on this computer, so it did not start. Ask someone who looks after this computer to check the folder { $folder }, and report this code: { $code }
 start-no-sign-in = Meep did not hear from your browser within a minute, so it closed. Open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy).
 start-not-on-macs = Meep does not run on Macs yet.
+# A start that waits for the last one to finish: Confirmed (owner, 2026-12-28)
 start-waiting = Meep is waiting for the last start to finish. This can take up to a minute.

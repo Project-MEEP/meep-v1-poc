@@ -8,11 +8,10 @@
 //! not be removed.
 //!
 //! The owner sees nothing of a short wait. A longer one is said once, because the person who opened Meep
-//! would otherwise take it for a start that did not work (Proposed: the text and the 3 seconds).
+//! would otherwise take it for a start that did not work (owner, 2026-12-28).
 
 use crate::launch_file::has_waiting_launch;
-use meep_storage::lock::{LockOutcome, StoreLock};
-use meep_storage::startup::{self, Refusal};
+use meep_storage::startup::{self, FolderOutcome, LockedFolder, Refusal};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -33,7 +32,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 /// What the wait looks at, so that a test can bring its own time.
 trait World {
-    fn try_lock(&mut self) -> Result<LockOutcome, Refusal>;
+    fn try_lock(&mut self) -> Result<FolderOutcome, Refusal>;
     fn has_sign(&mut self) -> bool;
     fn say_waiting(&mut self);
     fn now(&self) -> Instant;
@@ -47,7 +46,7 @@ struct ThisComputer<'a, F: FnMut()> {
 }
 
 impl<F: FnMut()> World for ThisComputer<'_, F> {
-    fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
+    fn try_lock(&mut self) -> Result<FolderOutcome, Refusal> {
         startup::try_lock(self.store)
     }
 
@@ -78,7 +77,7 @@ pub(crate) fn wait_for_store(
     store: &Path,
     launch_folder: &Path,
     say_waiting: impl FnMut(),
-) -> Result<StoreLock, Refusal> {
+) -> Result<LockedFolder, Refusal> {
     wait(&mut ThisComputer {
         store,
         launch_folder,
@@ -86,40 +85,57 @@ pub(crate) fn wait_for_store(
     })
 }
 
-fn wait(world: &mut impl World) -> Result<StoreLock, Refusal> {
+/// The time is looked at before each try and before a sign may end the 2 seconds. So a pause that took
+/// longer than asked, as on a computer that slept, gives no try after the limit, and a file that shows up
+/// too late changes nothing. Exactly at the limit there is one last try.
+fn wait(world: &mut impl World) -> Result<LockedFolder, Refusal> {
     let first_look = world.now();
-    let mut without_sign_since = None;
+    let mut without_sign_since = Some(first_look);
     let mut has_said = false;
     loop {
-        match world.try_lock()? {
-            LockOutcome::Acquired(lock) => return Ok(lock),
-            LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
-            LockOutcome::Held => {}
-        }
-        let now = world.now();
-        let mut left = (first_look + LIMIT).saturating_duration_since(now);
-        if world.has_sign() {
-            without_sign_since = None;
-        } else {
-            let since = *without_sign_since.get_or_insert(now);
-            left = left.min((since + LIMIT_WITHOUT_SIGN).saturating_duration_since(now));
-        }
-        if left.is_zero() {
+        if time_left(first_look, without_sign_since, world.now()).is_none() {
             return Err(Refusal::AlreadyOpen);
         }
-        if !has_said && now.saturating_duration_since(first_look) >= SAY_AFTER {
+        match world.try_lock()? {
+            FolderOutcome::Locked(folder) => return Ok(folder),
+            FolderOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
+            FolderOutcome::Held => {}
+        }
+        let now = world.now();
+        if time_left(first_look, without_sign_since, now).is_none_or(|left| left.is_zero()) {
+            return Err(Refusal::AlreadyOpen);
+        }
+        let has_sign = world.has_sign();
+        without_sign_since = if has_sign {
+            None
+        } else {
+            without_sign_since.or(Some(now))
+        };
+        // Only beside a sign: the message may take seconds, which the 2 seconds do not have.
+        if has_sign && !has_said && now.saturating_duration_since(first_look) >= SAY_AFTER {
             has_said = true;
             world.say_waiting();
         }
+        let left = time_left(first_look, without_sign_since, now).unwrap_or_default();
         world.pause(left.min(PAUSE));
     }
+}
+
+/// The time to the earlier of the two limits; zero exactly at it, `None` after it.
+fn time_left(
+    first_look: Instant,
+    without_sign_since: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    let end = first_look + LIMIT;
+    let end = without_sign_since.map_or(end, |since| end.min(since + LIMIT_WITHOUT_SIGN));
+    end.checked_duration_since(now)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use meep_core::errors::{Cause, Error};
-    use meep_storage::lock;
     use std::ops::Range;
 
     /// What a start meets, in milliseconds after its first look. Time passes only in its pauses.
@@ -133,6 +149,8 @@ mod tests {
         begin: Instant,
         passed: Duration,
         folder: tempfile::TempDir,
+        /// A pause that ends after the first time does not end before the second: the clock jumps.
+        jump: Option<(u64, u64)>,
         /// When the start said that it waits.
         said: Vec<u64>,
     }
@@ -156,6 +174,7 @@ mod tests {
             begin: Instant::now(),
             passed: Duration::ZERO,
             folder: tempfile::tempdir().unwrap(),
+            jump: None,
             said: Vec::new(),
         }
     }
@@ -181,13 +200,13 @@ mod tests {
     }
 
     impl World for Other {
-        fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
+        fn try_lock(&mut self) -> Result<FolderOutcome, Refusal> {
             Ok(if self.cannot_tell {
-                LockOutcome::CannotTell(Cause::None)
+                FolderOutcome::CannotTell(Cause::None)
             } else if self.at() >= self.free_from {
-                lock::acquire(self.folder.path())
+                startup::try_lock(self.folder.path())?
             } else {
-                LockOutcome::Held
+                FolderOutcome::Held
             })
         }
 
@@ -207,6 +226,10 @@ mod tests {
         fn pause(&mut self, length: Duration) {
             assert!(length <= PAUSE, "the tries come at short intervals");
             self.passed += length;
+            let at = self.at();
+            if let Some((_, to)) = self.jump.take_if(|(from, _)| *from <= at) {
+                self.passed = Duration::from_millis(to);
+            }
             assert!(self.at() < seconds(100), "the wait ends");
         }
     }
@@ -287,6 +310,42 @@ mod tests {
         assert_eq!(first.meets_a_start(), (true, seconds(70)));
     }
 
+    /// Exactly at a limit there is one last try, and a file that shows up only then is too late.
+    #[test]
+    fn exactly_at_a_limit_there_is_one_last_try() {
+        assert_eq!(other(&[], 2_000).meets_a_start(), (true, 2_000));
+        assert_eq!(other(&[], 2_001).meets_a_start(), (false, 2_000));
+        let too_late = other(&[there(2_000, NEVER)], 3_000);
+        assert_eq!(too_late.meets_a_start(), (false, 2_000));
+        let in_time = other(&[there(1_900, NEVER)], 3_000);
+        assert_eq!(in_time.meets_a_start(), (true, 3_000));
+        let long = other(&[there(0, NEVER)], seconds(70));
+        assert_eq!(long.meets_a_start(), (true, seconds(70)));
+    }
+
+    /// A pause that takes far longer than asked, as on a computer that slept. After a limit there is no
+    /// try, though the lock is free by then; within the limits the start goes on as if nothing were.
+    #[test]
+    fn after_a_clock_jump_past_a_limit_there_is_no_try() {
+        let jumps = |sign: &[Range<u64>], free_from, from, to| {
+            let jump = Some((from, to));
+            Other {
+                jump,
+                ..other(sign, free_from)
+            }
+            .meets_a_start()
+        };
+        let sign = [there(0, NEVER)];
+        assert_eq!(jumps(&sign, 71_000, 69_000, 72_000), (false, 72_000));
+        assert_eq!(jumps(&sign, 71_000, 69_000, 70_001), (false, 70_001));
+        assert_eq!(jumps(&sign, 69_500, 69_000, 70_000), (true, 70_000));
+        assert_eq!(jumps(&sign, 40_000, 10_000, 60_000), (true, 60_000));
+        assert_eq!(jumps(&[], 1_500, 1_000, 2_001), (false, 2_001));
+        // A file that shows up during the jump does not end the 2 seconds after the fact.
+        let late_sign = [there(2_000, NEVER)];
+        assert_eq!(jumps(&late_sign, 5_000, 1_000, 2_500), (false, 2_500));
+    }
+
     /// Once, and only in a wait that goes on: not in the 2 seconds of a Meep in use.
     #[test]
     fn a_long_wait_is_said_once_after_3_seconds() {
@@ -295,6 +354,10 @@ mod tests {
         assert_eq!(long.said, [seconds(3)]);
         let mut short = other(&[there(0, seconds(60))], 2_900);
         assert_eq!(short.meets_one(), (true, 2_900));
+        // The file goes just before the 3 seconds: the lock is about to come free, so nothing is said.
+        let mut closing = other(&[there(0, 2_950)], 3_100);
+        assert_eq!(closing.meets_one(), (true, 3_100));
+        assert!(closing.said.is_empty());
         let mut in_use = other(&[], NEVER);
         assert_eq!(in_use.meets_one(), (false, seconds(2)));
         assert!(short.said.is_empty() && in_use.said.is_empty());
@@ -321,7 +384,7 @@ mod tests {
     fn another_refusal_ends_the_wait() {
         struct Broken;
         impl World for Broken {
-            fn try_lock(&mut self) -> Result<LockOutcome, Refusal> {
+            fn try_lock(&mut self) -> Result<FolderOutcome, Refusal> {
                 Err(Refusal::Failed(Error::TestBuildRefused))
             }
             fn has_sign(&mut self) -> bool {
