@@ -184,10 +184,8 @@ struct ComputerIdEntry;
 impl ComputerIdEntry {
     fn remove() {
         if keychain_opened()
-            && let Ok(entry) = keyring_core::Entry::new(
-                SERVICE,
-                &meep_storage::keychain::COMPUTER_ID_ENTRY.to_string(),
-            )
+            && let Ok(entry) =
+                keyring_core::Entry::new(SERVICE, meep_storage::keychain::COMPUTER_ID_ENTRY)
         {
             let _ = entry.delete_credential();
         }
