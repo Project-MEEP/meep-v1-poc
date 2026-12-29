@@ -1,0 +1,7 @@
+[
+  {"text":"Jordan Lee Rivera Okafor","use":"Legal","status":"Active","family":["Rivera Okafor"]},
+  {"text":"Jordan Rivera","use":"Preferred","status":"Active","family":["Rivera"]},
+  {"text":"Jordan L. Rivera","use":"Also known as","status":"Active","family":["Rivera"],"initial":"L."},
+  {"text":"Jordan Lee Pak","use":"Also known as","status":"No longer used","family":["Pak"],"qualifier":"birth"},
+  {"text":"María José García López","use":"Legal","status":"Active","given":"María José","family":["García","López"]}
+]

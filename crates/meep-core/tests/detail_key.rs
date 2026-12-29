@@ -30,7 +30,7 @@ fn every_detail_key_has_a_unique_snake_case_code() {
         assert!(seen.insert(code), "duplicate {code}");
         assert_eq!(k.to_string(), code);
     }
-    assert_eq!(DetailKey::ALL.len(), 7);
+    assert_eq!(DetailKey::ALL.len(), 13);
 }
 
 #[test]
