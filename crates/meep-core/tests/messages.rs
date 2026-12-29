@@ -61,7 +61,7 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08).
-    // 84 with the proposed T103 cleanup refusal.
+    // 84 with the Confirmed T103 cleanup refusal.
     assert_eq!(MessageId::ALL.len(), 84);
 }
 
@@ -693,9 +693,9 @@ fn every_text_that_says_nothing_was_changed_names_its_proof() {
 }
 
 #[test]
-fn proposed_t103_cleanup_refusal_names_the_copy() {
+fn confirmed_t103_cleanup_refusal_names_the_copy_and_next_step() {
     assert_eq!(
         catalog()["work-copy-cleanup-failed"],
-        "Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }."
+        "Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again."
     );
 }
