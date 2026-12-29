@@ -5,7 +5,7 @@
 - **Date:** 2026-12-27
 - **Owner:** Owner
 - **Amends:** SEC-05 item 3, FOUND-11, FOUND-04 item 1 and PLAN-19 (and with them 002:FR-021, 002:FR-024 and 002:FR-052)
-- **State:** a rule for SHELL S2 slices 7 and 8. Of it, the exchange route is built (slice 7), with the token and its end after 60 seconds, and so are the check and the launch file's page (slice 8), but the program does not use them yet, and no browser has run the page against Meep itself. What slice 8 chose where this decision leaves something open is marked Proposed in `specs/002-foundation/contracts/local-access.md`. The stop without an exchange, the wait of a second start and the closing message are built too (slice 10), and the program does not use them yet either.
+- **State:** a rule for SHELL S2 slices 7 and 8. Of it, the exchange route is built (slice 7), with the token and its end after 60 seconds, and so are the check and the launch file's page (slice 8), but the program does not use them yet, and no browser has run the page against Meep itself. What slice 8 chose where this decision leaves something open is in `specs/002-foundation/contracts/local-access.md`, Confirmed (owner, 2026-12-28). The stop without an exchange, the wait of a second start and the closing message are built too (slice 10), and the program does not use them yet either.
 
 ## Context
 
