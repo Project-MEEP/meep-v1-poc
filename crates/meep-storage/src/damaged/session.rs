@@ -54,16 +54,7 @@ fn open(
     validate: impl Fn(&Record) -> Vec<&'static str>,
 ) -> Result<View, Refusal> {
     let (dir, lock) = folder.into_parts();
-    use crate::restore::{
-        fs::StdFs,
-        record::{self, RecordRead},
-    };
-    match record::read_highest(&StdFs, &dir).map_err(Refusal::Failed)? {
-        RecordRead::None => {}
-        RecordRead::Valid(_) => return Err(Refusal::Failed(Error::RestoreInconsistent)),
-        RecordRead::Unreadable => return Err(Refusal::Failed(Error::RestoreRecordUnreadable)),
-        RecordRead::TooNew => return Err(Refusal::Failed(Error::RestoreTooNew)),
-    }
+    inspect_restore(&dir, &unlock).map_err(Refusal::Failed)?;
     match dir.join(crate::startup::CREATING_FILE).symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         _ => return Err(Refusal::Failed(Error::StoreFirstRunUnproven)),
@@ -246,5 +237,37 @@ impl Session {
             index: None,
             error: Error::StoreReadOnly,
         })
+    }
+}
+
+// Use the same pure routing table as start. Inspection never executes
+// rollback, roll-forward or even the housekeeping after a completed restore.
+fn inspect_restore(dir: &std::path::Path, unlock: &Unlock<'_>) -> Result<(), Error> {
+    use crate::restore::{
+        fs::StdFs,
+        observe::observe,
+        record::{self, RecordRead},
+        route::{Action, ComputerIdRead, KeychainState, route},
+    };
+    let record = record::read_highest(&StdFs, dir)?;
+    let observed = observe(&StdFs, dir, &record)?;
+    let (computer, chain) = match (&record, unlock) {
+        (RecordRead::Valid(_), Unlock::Keychain(keys)) => match keys.computer_id() {
+            Ok(Some(id)) => (ComputerIdRead::Found(id), KeychainState::Available),
+            Ok(None) => (ComputerIdRead::Missing, KeychainState::Available),
+            Err(_) => (ComputerIdRead::Missing, KeychainState::Unavailable),
+        },
+        _ => (ComputerIdRead::Missing, KeychainState::Unavailable),
+    };
+    match route(&record, &observed, computer, chain) {
+        Action::OpenNormally | Action::LeaveStrayFolder { .. } | Action::FinishDone => Ok(()),
+        Action::RefuseOldStranded { folder } => Err(Error::RestoreOldStranded { folder }),
+        Action::RefuseRecordUnreadable => Err(Error::RestoreRecordUnreadable),
+        Action::RefuseTooNew => Err(Error::RestoreTooNew),
+        Action::RefuseOtherComputer => Err(Error::RestoreOtherComputer),
+        Action::RefuseInconsistent
+        | Action::RollBack
+        | Action::RollForward
+        | Action::AskRecoveryKey(_) => Err(Error::RestoreInconsistent),
     }
 }

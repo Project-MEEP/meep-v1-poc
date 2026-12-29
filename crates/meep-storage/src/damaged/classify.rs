@@ -289,9 +289,7 @@ pub(super) fn inspect_with_key(
     for (id, row) in ordered {
         let indexed = copy_open(records::read_in(&wrap, header.account_id, conn, id))?;
         let via_row = indexed.is_none();
-        let record = if via_row
-            && let Some(&key) = keys.get(&id)
-        {
+        let record = if via_row && let Some(&key) = keys.get(&id) {
             report.failed_check = true;
             if by_row.is_none() {
                 by_row = fresh()?;

@@ -315,3 +315,17 @@ fn unavailable_copy_does_not_condemn_records() {
     assert!(open.read(f.ids[1]).unwrap().content == b"synthetic middle");
     assert_eq!(open.list(None).unwrap().len(), 3);
 }
+
+#[path = "support/restore_kit.rs"]
+mod restore_kit;
+
+#[test]
+fn completed_restore_allows_viewing_without_running_housekeeping() {
+    use meep_storage::restore::record::{self, Phase};
+    let f = Fixture::new(Case::History);
+    let path = f.kit.dir.join(record::file_name(5));
+    let done = record::encode(&restore_kit::record(5, Phase::Done, restore_kit::THIS)).unwrap();
+    fs::write(&path, &done).unwrap();
+    session(&f).close().unwrap();
+    assert_eq!(fs::read(path).unwrap(), done);
+}
