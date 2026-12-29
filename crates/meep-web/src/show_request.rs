@@ -47,19 +47,21 @@ fn requests(folder: &Path) -> impl Iterator<Item = Request> + use<> {
 }
 
 impl Request {
+    fn busy(error: &io::Error) -> bool {
+        const SHARING_VIOLATION: i32 = 32;
+        error.kind() == io::ErrorKind::WouldBlock
+            || (cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION))
+    }
+
     fn claim(&self) -> io::Result<()> {
         // A pending deletion may temporarily deny even a metadata lookup.
         // Never treat contention as proof of a completed answer.
-        const SHARING_VIOLATION: i32 = 32;
         let until = Instant::now() + Duration::from_millis(10);
         loop {
             let result = self.claim_once();
-            let transient = result.as_ref().is_err_and(|e| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
-                ) || (cfg!(windows) && e.raw_os_error() == Some(SHARING_VIOLATION))
-            });
+            let transient = result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied || Self::busy(e));
             if !transient || Instant::now() >= until {
                 return result;
             }
@@ -115,6 +117,11 @@ impl Running {
         running.clear();
         running
     }
+    #[cfg(all(test, feature = "testing", any(windows, target_os = "linux")))]
+    pub(super) fn with_pending_launch(mut self) -> Self {
+        self.pending = true;
+        self
+    }
     fn clear(&mut self) {
         for request in requests(&self.folder) {
             if let Err(error) = request.claim()
@@ -151,10 +158,15 @@ impl Running {
     }
 
     pub(super) fn answer(&mut self, lock: &StoreLock) -> Option<KeptLaunchFile> {
-        let now = Instant::now();
+        self.answer_at(lock, Instant::now())
+    }
+    fn answer_at(&mut self, lock: &StoreLock, now: Instant) -> Option<KeptLaunchFile> {
+        // Prefer a fresh request to one still held by another program.
+        let request = requests(&self.folder)
+            .filter(|r| self.retry.get(&r.path).is_none_or(|until| *until <= now))
+            .min_by_key(|r| self.retry.get(&r.path).copied());
         self.retry.retain(|_, until| now < *until);
-        let request = requests(&self.folder).find(|r| !self.retry.contains_key(&r.path))?;
-        self.answer_one(lock, request)
+        self.answer_one(lock, request?)
     }
     fn answer_one(&mut self, lock: &StoreLock, request: Request) -> Option<KeptLaunchFile> {
         let pass = self.current.renew().ok()??;
@@ -165,23 +177,35 @@ impl Running {
             self.defer(request.path);
             return None;
         };
+        self.publish(request, written.file)
+    }
+    fn publish(
+        &mut self,
+        request: Request,
+        file: crate::launch_file::LaunchFile<'_>,
+    ) -> Option<KeptLaunchFile> {
         if let Err(error) = request.claim() {
             self.retire();
-            let _ = written.file.remove();
-            // A withdrawal is a normal race. Only an unremovable request
-            // needs a delay before another attempt.
-            if error.kind() != io::ErrorKind::NotFound {
+            // A sharing conflict can clear by the next poll. A withdrawal
+            // leaves no request. Only persistent failures need the long delay.
+            if Request::busy(&error) {
+                self.retry.insert(request.path, Instant::now());
+            } else if error.kind() != io::ErrorKind::NotFound {
                 self.defer(request.path);
             }
-            return None;
+            // No token is pending. The caller retries cleanup on the next
+            // poll (finished is true), or at close if that happens first.
+            return file.remove().err().map(|_| file.keep());
         }
         self.pending = true;
-        Some(written.file.keep())
+        Some(file.keep())
     }
 }
 
 impl Request {
-    pub(super) fn ask(dir: &Path) -> Result<Self, crate::start_failure::StartFailure> {
+    // Failure to create the optional request leaves the ordinary lock wait
+    // in force. The folder, randomness and file mode must still be judged.
+    pub(super) fn ask(dir: &Path) -> Result<Option<Self>, crate::start_failure::StartFailure> {
         use crate::start_failure::StartFailure;
         let failed = || StartFailure::FolderRefused(dir.to_owned());
         let answer = crate::launch_file::launch_file_name(&crate::random::Secret::generate()?);
@@ -192,13 +216,15 @@ impl Request {
         if dir.join(&answer).try_exists().map_err(|_| failed())? {
             return Err(failed());
         }
-        let file = meep_durable::create_owner_only(&path).map_err(|_| failed())?;
+        let Ok(file) = meep_durable::create_owner_only(&path) else {
+            return Ok(None);
+        };
         if !crate::launch_file::file_is_owner_only(&file).unwrap_or(false) {
             drop(file);
             let _ = fs::remove_file(&path);
             return Err(failed());
         }
-        Ok(Self { path, answer })
+        Ok(Some(Self { path, answer }))
     }
     pub(super) fn answered(&self) -> bool {
         matches!(plain(&self.path),Err(e) if e.kind()==io::ErrorKind::NotFound)
@@ -226,6 +252,11 @@ impl Request {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "macos"))]
+    fn ask(dir: &Path) -> Request {
+        Request::ask(dir).unwrap().expect("request created")
+    }
+
     fn folder() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         #[cfg(not(target_os = "macos"))]
@@ -239,8 +270,8 @@ mod tests {
     fn only_own_complete_answer_or_silent_clear() {
         let root = folder();
         let dir = root.path().join("launch");
-        let first = Request::ask(&dir).unwrap();
-        let other = Request::ask(&dir).unwrap();
+        let first = ask(&dir);
+        let other = ask(&dir);
         assert!(first.path != other.path && first.answer != other.answer);
         assert_eq!(fs::metadata(&first.path).unwrap().len(), 0);
         fs::write(dir.join(&first.answer), b"complete").unwrap();
@@ -260,7 +291,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     fn timeout_withdraws_even_if_a_file_is_being_written() {
         let root = folder();
-        let ask = Request::ask(&root.path().join("launch")).unwrap();
+        let ask = ask(&root.path().join("launch"));
         fs::write(ask.path.with_file_name(&ask.answer), b"partial").unwrap();
         assert!(ask.finish().is_err());
         assert!(!ask.path.exists());
@@ -291,13 +322,13 @@ mod tests {
         let root = folder();
         let lock = locked(root.path());
         let mut meep = running(root.path());
-        let request = Request::ask(&meep.folder).unwrap();
+        let request = ask(&meep.folder);
         let file = meep.folder.join(&request.answer);
         request.withdraw();
         assert!(meep.answer_one(&lock, request).is_none());
         assert_eq!(meep.current.get().end_if_due(), TokenEnd::NoExchange);
         assert!(!file.exists());
-        let _next = Request::ask(&meep.folder).unwrap();
+        let _next = ask(&meep.folder);
         let answer = meep.answer(&lock).unwrap();
         meep.retire();
         answer.remove(&lock).unwrap();
@@ -308,7 +339,7 @@ mod tests {
         let root = folder();
         let lock = locked(root.path());
         let mut meep = running(root.path());
-        let request = Request::ask(&meep.folder).unwrap();
+        let request = ask(&meep.folder);
         fs::create_dir(meep.folder.join(&request.answer)).unwrap();
         assert!(meep.answer(&lock).is_none());
         assert_eq!(meep.current.get().end_if_due(), TokenEnd::NoExchange);
@@ -334,7 +365,7 @@ mod tests {
         .unwrap();
         meep.current = Current::first(exchange.into());
         meep.pending = true;
-        let request = Request::ask(&meep.folder).unwrap();
+        let request = ask(&meep.folder);
         clock.store(59, Ordering::SeqCst);
         assert!(!meep.finished());
         clock.store(60, Ordering::SeqCst);
@@ -351,7 +382,7 @@ mod tests {
     fn a_directory_named_like_a_request_is_ignored() {
         let root = folder();
         let dir = root.path().join("launch");
-        let request = Request::ask(&dir).unwrap();
+        let request = ask(&dir);
         request.withdraw();
         fs::create_dir(&request.path).unwrap();
         assert!(requests(&dir).next().is_none());
@@ -362,7 +393,7 @@ mod tests {
     fn a_link_named_like_a_request_is_ignored() {
         let root = folder();
         let dir = root.path().join("launch");
-        let request = Request::ask(&dir).unwrap();
+        let request = ask(&dir);
         request.withdraw();
         let target = dir.join("other");
         fs::write(&target, []).unwrap();
@@ -450,12 +481,105 @@ mod tests {
         let root = folder();
         let lock = locked(root.path());
         let mut meep = running(root.path());
-        let broken = Request::ask(&meep.folder).unwrap();
+        let broken = ask(&meep.folder);
         fs::create_dir(meep.folder.join(&broken.answer)).unwrap();
         assert!(meep.answer(&lock).is_none());
-        let next = Request::ask(&meep.folder).unwrap();
+        let next = ask(&meep.folder);
         let file = meep.answer(&lock).expect("independent request");
         assert!(next.answered() && !broken.answered());
+        meep.retire();
+        file.remove(&lock).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_short_hold_allows_the_very_next_look() {
+        let root = folder();
+        let lock = locked(root.path());
+        let mut meep = running(root.path());
+        let request = ask(&meep.folder);
+        let hold = claim_handle(&request.path).unwrap();
+        assert!(meep.answer(&lock).is_none());
+        assert!(!request.answered());
+        drop(hold);
+        let file = meep.answer(&lock).expect("next look");
+        assert!(request.answered());
+        meep.retire();
+        file.remove(&lock).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_withdrawn_answer_keeps_its_cleanup_handle_on_failure() {
+        let root = folder();
+        let lock = locked(root.path());
+        let mut meep = running(root.path());
+        let request = ask(&meep.folder);
+        let pass = meep.current.renew().unwrap().unwrap();
+        let page = page_for(pass, meep.address);
+        let written =
+            write_answer(&lock, &meep.folder, request.answer.clone(), page.as_bytes()).unwrap();
+        request.withdraw();
+        let path = written.file.path().to_owned();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        meep_durable::probe::fail_next_sync(&meep.folder);
+        let retry = meep
+            .publish(request, written.file)
+            .expect("keep failed removal for retry");
+        assert!(meep.finished());
+        assert_eq!(meep.current.get().end_if_due(), TokenEnd::NoExchange);
+        #[cfg(windows)]
+        {
+            assert!(path.exists());
+            drop(held);
+        }
+        retry.remove(&lock).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_deferred_request_is_tried_again_after_one_minute() {
+        let root = folder();
+        let lock = locked(root.path());
+        let mut meep = running(root.path());
+        let request = ask(&meep.folder);
+        let before = Instant::now();
+        meep.defer(request.path.clone());
+        let after = Instant::now();
+        assert!(
+            meep.answer_at(&lock, before + Duration::from_secs(59))
+                .is_none()
+        );
+        let file = meep
+            .answer_at(&lock, after + Duration::from_secs(60))
+            .expect("one minute");
+        assert!(request.answered());
+        meep.retire();
+        file.remove(&lock).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_busy_request_cannot_monopolize_every_poll() {
+        let root = folder();
+        let lock = locked(root.path());
+        let mut meep = running(root.path());
+        let _first = ask(&meep.folder);
+        let _second = ask(&meep.folder);
+        let busy = requests(&meep.folder).next().unwrap();
+        let _held = claim_handle(&busy.path).unwrap();
+        assert!(meep.answer_one(&lock, busy).is_none());
+        let file = meep.answer(&lock).expect("other request");
         meep.retire();
         file.remove(&lock).unwrap();
     }

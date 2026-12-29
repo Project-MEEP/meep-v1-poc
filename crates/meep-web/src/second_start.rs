@@ -96,15 +96,23 @@ pub(crate) fn start_or_show(
     say_waiting: impl FnMut(),
     open: impl FnOnce(&Path) -> Result<(), crate::opener::OpenerError>,
 ) -> Result<Option<LockedFolder>, crate::start_failure::StartFailure> {
-    use crate::{show_request::Request, start_failure::StartFailure};
     let mut computer = ThisComputer {
         store,
         launch_folder,
         say_waiting,
     };
+    wait_and_show(&mut computer, launch_folder, open)
+}
+
+fn wait_and_show(
+    computer: &mut impl World,
+    launch_folder: &Path,
+    open: impl FnOnce(&Path) -> Result<(), crate::opener::OpenerError>,
+) -> Result<Option<LockedFolder>, crate::start_failure::StartFailure> {
+    use crate::{show_request::Request, start_failure::StartFailure};
     let mut request = None;
     let mut guards = None;
-    let outcome = wait_with(&mut computer, || {
+    let outcome = wait_with(computer, || {
         let ask = request.get_or_insert_with(|| {
             guards = Some(
                 crate::launch_folders::guard(launch_folder)
@@ -112,12 +120,14 @@ pub(crate) fn start_or_show(
             );
             Request::ask(launch_folder)
         });
-        ask.as_ref().is_err() || ask.as_ref().is_ok_and(Request::answered)
+        match ask {
+            Err(_) => true,
+            Ok(request) => request.as_ref().is_some_and(Request::answered),
+        }
     });
-    let Some(ask) = request else {
+    let Some(ask) = request.transpose()?.flatten() else {
         return outcome?.map(Some).ok_or(Refusal::AlreadyOpen.into());
     };
-    let ask = ask?;
     match outcome {
         Ok(Some(folder)) => {
             ask.withdraw();
@@ -277,6 +287,31 @@ mod tests {
                 Err(other) => panic!("another refusal: {other:?}"),
             };
             (opened, self.at())
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn an_unwritable_request_preserves_the_original_wait() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = root.path().join("launch");
+        for (available, end) in [(seconds(60), seconds(60)), (NEVER, seconds(70))] {
+            let mut world = other(&[there(0, NEVER)], available);
+            meep_durable::probe::fail_creations_in(&launch);
+            let result = wait_and_show(&mut world, &launch, |_| panic!("no answer"));
+            assert_eq!(std::fs::read_dir(&launch).unwrap().count(), 0);
+            assert_eq!(world.at(), end);
+            assert_eq!(world.said, [3000]);
+            if available == NEVER {
+                assert!(matches!(
+                    result,
+                    Err(crate::start_failure::StartFailure::Refused(
+                        Refusal::AlreadyOpen
+                    ))
+                ));
+            } else {
+                assert!(matches!(result, Ok(Some(_))));
+            }
         }
     }
 

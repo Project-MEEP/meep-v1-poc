@@ -401,3 +401,65 @@ pub mod testing {
         super::launch_on(bound, store, pages, computer).await
     }
 }
+
+// SEC-08 point 7. A later unused launch expires without ending Meep.
+#[cfg(all(test, feature = "testing", any(windows, target_os = "linux")))]
+#[tokio::test]
+async fn run_removes_the_later_file_on_expiry() {
+    use crate::launch::{Current, testing::begin_with_clock};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+    struct Store(StoreLock);
+    impl HeldStore for Store {
+        fn lock(&self) -> Option<&StoreLock> {
+            Some(&self.0)
+        }
+        fn close(self) -> Option<StoreLock> {
+            Some(self.0)
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("launch");
+    let _guards = crate::launch_folders::guard(&folder).unwrap();
+    let meep_storage::lock::LockOutcome::Acquired(lock) = meep_storage::lock::acquire(root.path())
+    else {
+        panic!()
+    };
+    let seconds = Arc::new(AtomicU64::new(0));
+    let clock = seconds.clone();
+    let zero = Instant::now();
+    let (exchange, pass) =
+        begin_with_clock(move || zero + Duration::from_secs(clock.load(Ordering::SeqCst))).unwrap();
+    let address = "127.0.0.1:12345".parse().unwrap();
+    let page = crate::launch_page::page_for(pass, address);
+    let file = crate::launch_file::write_launch_file(&lock, &folder, page.as_bytes())
+        .unwrap()
+        .file
+        .keep();
+    let path = file.path().to_owned();
+    let current = Current::first(exchange.into());
+    let running = Running::signed_in(folder, address, current.clone()).with_pending_launch();
+    let mut open = OpenMeep {
+        store: Store(lock),
+        begun: Begun {
+            running: Some(running),
+            file: Some(Box::new(file)),
+            ..Begun::default()
+        },
+    };
+    seconds.store(59, Ordering::SeqCst);
+    let observe = async {
+        sleep(CHECK_REQUESTS * 2).await;
+        assert!(path.exists());
+        seconds.store(60, Ordering::SeqCst);
+        while path.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(current.get().end_if_due(), TokenEnd::NoExchange);
+    };
+    tokio::select! {
+        _ = open.run() => panic!("session ended"),
+        done = tokio::time::timeout(Duration::from_secs(5), observe) => done.unwrap(),
+    }
+    assert_eq!(open.close().await, StoreEnd::Released);
+}

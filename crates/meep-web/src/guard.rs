@@ -354,4 +354,56 @@ mod tests {
         assert!(!is_origin_form("127.0.0.1:80"), "authority-form");
         assert!(!is_origin_form("http://127.0.0.1:80/a"), "absolute-form");
     }
+
+    // SEC-08 point 7. Hold the exchange as admitted() does before the body
+    // arrives. A replacement during that read cannot answer the old path.
+    #[cfg(feature = "testing")]
+    #[tokio::test]
+    async fn a_form_stays_with_the_exchange_its_head_met() {
+        use crate::launch::testing::carried;
+        let (old, pass) = Exchange::begin().unwrap();
+        let launch = Launch::new(
+            "127.0.0.1:12345".parse().unwrap(),
+            Session::generate().unwrap(),
+            old.into(),
+        );
+        let head = |path: &str| {
+            axum::http::Request::post(path)
+                .header(header::HOST, &launch.host)
+                .header(header::ORIGIN, "null")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let request = head(&carried(&pass).path);
+        let snapshot = launch.exchange.get();
+        assert!(snapshot.is_at(&request.uri));
+        snapshot.retire();
+        let fresh = carried(&launch.exchange.renew().unwrap().unwrap());
+        let form = || Body::from(format!("token={}", fresh.token));
+        let proof = || Body::from("number=00000000000000000000000000000000");
+        assert!(
+            launch
+                .launch_form(&request, proof(), &snapshot)
+                .await
+                .is_none()
+        );
+        assert!(
+            launch
+                .launch_form(&request, form(), &snapshot)
+                .await
+                .is_none()
+        );
+        let valid = head(&fresh.path);
+        assert!(matches!(
+            launch.admitted(&valid, proof()).await,
+            Some(Admitted::Proof(_))
+        ));
+        assert!(matches!(
+            launch.admitted(&valid, form()).await,
+            Some(Admitted::Session)
+        ));
+    }
 }
