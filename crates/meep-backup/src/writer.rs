@@ -301,6 +301,7 @@ fn classify(e: &Error) -> Class {
         | Error::DetailRefused { .. }
         | Error::ChainBroken { .. }
         | Error::StoreKeyRejected
+        | Error::WorkCopyCleanupFailed { .. }
         | Error::StoreMissing
         | Error::StoreExists
         | Error::StoreFirstRunUnproven
@@ -431,6 +432,7 @@ mod tests {
             },
             Error::ChainBroken { first_seq: 1 },
             Error::StoreKeyRejected,
+            Error::WorkCopyCleanupFailed { cause: Cause::None },
             Error::StoreMissing,
             Error::StoreExists,
             Error::StoreFirstRunUnproven,

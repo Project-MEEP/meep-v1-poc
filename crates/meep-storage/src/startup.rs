@@ -15,7 +15,7 @@
 //! starts again (owner decision D26). Nothing here logs, prints or formats text; owner messages
 //! are message IDs (PLAN-26).
 //!
-//! Before the first-run marker or the store files are looked at, every start routes what an
+//! After clearing any stale private copy under the lock, every start routes what an
 //! interrupted restore may have left (`restore::at_start`; WDP-7c Revision 5 section 3): a record
 //! or restore folder it cannot account for refuses the start and changes nothing, and while any
 //! restore artefact is in the folder no new store is made (N2).
@@ -339,6 +339,12 @@ pub fn start(
         LockOutcome::Acquired(lock) => lock,
         LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
     };
+    // T103. Refuse before a restore could move the owner's data (D199).
+    crate::damaged::at_start(dir, &lock).map_err(|e| {
+        Refusal::Failed(Error::WorkCopyCleanupFailed {
+            cause: Cause::Io(e.kind()),
+        })
+    })?;
     // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
     // and the store files are looked at; a refusal there has changed nothing.
     // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as
@@ -349,7 +355,6 @@ pub fn start(
             other => Refusal::Failed(other),
         },
     )?;
-    crate::damaged::at_start(dir, &lock).map_err(|e| Refusal::Failed(io_failed(&e)))?;
     if exists(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)? {
         clean_up_first_run(dir, key_store).map_err(Refusal::Failed)?;
     }

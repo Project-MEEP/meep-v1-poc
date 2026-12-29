@@ -30,6 +30,7 @@ messages! {
     StoreWrongKey => "store-wrong-key",
     StoreDamagedReadonly => "store-damaged-readonly",
     StoreDamagedReadonlyInterim => "store-damaged-readonly-interim",
+    WorkCopyCleanupFailed => "work-copy-cleanup-failed",
     StoreUnreadable => "store-unreadable",
     StoreFirstRunUnproven => "store-first-run-unproven",
     StoreVersionTooNew => "store-version-too-new",

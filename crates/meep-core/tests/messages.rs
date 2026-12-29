@@ -495,7 +495,8 @@ fn no_text_shown_after_a_restore_moved_files_says_nothing_was_changed() {
 }
 
 /// The words with which a text tells the owner that their data was not changed.
-const CLAIMS: [&str; 5] = [
+const CLAIMS: [&str; 6] = [
+    "your data has not been changed",
     "nothing was changed",
     "nothing has been changed",
     "not changed",
@@ -508,6 +509,11 @@ const CLAIMS: [&str; 5] = [
 /// path: no code shows the text yet. Add a row only after reading the code for every way to the text: a
 /// restore moves files, so "this step changed nothing" is not enough once one may have begun.
 const PROVEN: &[(&str, &str, &str)] = &[
+    (
+        "work-copy-cleanup-failed",
+        "../meep-storage/src/damaged.rs",
+        "verified(dir, |_| sweep(&work, private, lock))",
+    ),
     (
         "store-first-run-unproven",
         "../meep-storage/src/startup.rs",

@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 
 /// File names (data-model.md).
 pub(crate) const STORE_FILE: &str = "store.db";
-const STORE_WAL_FILE: &str = "store.db-wal";
-const STORE_SHM_FILE: &str = "store.db-shm";
+pub(crate) const STORE_WAL_FILE: &str = "store.db-wal";
+pub(crate) const STORE_SHM_FILE: &str = "store.db-shm";
 
 /// D9: the layout version a new store starts at, and the newest one this Meep opens (T051). Its one
 /// source is meep-core, which the test fake reads too (WDP-7c N2).

@@ -4,16 +4,14 @@
 use crate::lock::{self, LockOutcome, StoreLock};
 use crate::restore::fs::{RestoreFs, StdFs};
 use crate::slots::SLOTS_FILE;
-use crate::store::STORE_FILE as DB;
+use crate::store::{STORE_FILE as DB, STORE_SHM_FILE as SHM, STORE_WAL_FILE as WAL};
+use meep_core::errors::WORK_COPY_FOLDER as WORK;
 use std::{
     fs,
     io::{self, ErrorKind},
     path::Path,
 };
 
-const WORK: &str = ".meep-damaged";
-const WAL: &str = "store.db-wal";
-const SHM: &str = "store.db-shm";
 type Hash = [u8; 32];
 type CheckFolder = fn(&Path) -> io::Result<()>;
 
@@ -155,7 +153,7 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
     StdFs.sha256(path).map(Some)
 }
 
-/// Called after restore routing and before opening a store, even on an ordinary start.
+/// Called before restore routing and before opening a store, even on an ordinary start.
 pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> io::Result<()> {
     let work = dir.join(WORK);
     match work.symlink_metadata() {
@@ -167,6 +165,20 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> io::Result<()> {
     verified(dir, |_| sweep(&work, private, lock))
 }
 
+// Only the exact empty probes made by older meep-durable builds. Both
+// numbers used Display, with no sign or leading zero. The counter starts at 0.
+fn legacy_probe(name: &str) -> bool {
+    let Some((pid, count)) = name
+        .strip_prefix(".meep-owner-probe-")
+        .and_then(|tail| tail.split_once('-'))
+    else {
+        return false;
+    };
+    pid.parse::<u32>()
+        .is_ok_and(|n| n != 0 && n.to_string() == pid)
+        && count.parse::<u64>().is_ok_and(|n| n.to_string() == count)
+}
+
 // Validate every entry before deleting any. Never recursively remove an unknown tree.
 fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock) -> io::Result<()> {
     match work.symlink_metadata() {
@@ -175,18 +187,23 @@ fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock) -> io::Result<()> {
         Ok(_) => return Err(ErrorKind::InvalidData.into()),
         Err(e) => return Err(e),
     }
+    let mut files = Vec::new();
     for entry in fs::read_dir(work)? {
         let entry = entry?;
-        if !matches!(
-            entry.file_name().to_str(),
-            Some(DB | WAL | SHM | "store.db-journal")
-        ) || !entry.file_type()?.is_file()
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(ErrorKind::InvalidData)?;
+        if !entry.file_type()?.is_file() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if !(matches!(name, DB | WAL | SHM | "store.db-journal")
+            || legacy_probe(name) && entry.metadata()?.len() == 0)
         {
             return Err(ErrorKind::InvalidData.into());
         }
+        files.push(entry.path());
     }
-    for name in [DB, WAL, SHM, "store.db-journal"] {
-        meep_durable::remove_if_present(&work.join(name))?;
+    for file in files {
+        meep_durable::remove_if_present(&file)?;
     }
     meep_durable::remove_empty_dir_durably(work.parent().ok_or(ErrorKind::InvalidInput)?, work)
 }
