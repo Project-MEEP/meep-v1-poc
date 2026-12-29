@@ -8,6 +8,7 @@ pub enum Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextError {
     Empty,
+    ControlCharacter,
     TooManyCharacters,
     TooManyBytes,
 }
@@ -18,8 +19,14 @@ pub trait Unicode {
     fn grapheme_count(&self, normalized: &str) -> usize;
 }
 
+/// FR-001c rejects Cc controls, including tabs and control line breaks.
+/// FR-004 trims and collapses ordinary spaces (U+0020). No-break spaces
+/// (U+00A0) stay as entered pending clarification of the spacing rule.
 pub fn normalize(raw: &str, limits: Limits, unicode: &impl Unicode) -> Result<String, TextError> {
     let nfc = unicode.nfc(raw);
+    if nfc.chars().any(char::is_control) {
+        return Err(TextError::ControlCharacter);
+    }
     let text = nfc
         .split(' ')
         .filter(|part| !part.is_empty())

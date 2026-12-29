@@ -213,3 +213,40 @@ fn log01_detail_keys_refuse_text_and_untyped_identifiers() {
         assert!(!key.accepts(&meep_core::ids::RecordId::new().to_string()));
     }
 }
+
+#[test]
+fn log01_debug_of_edit_fingerprint_and_refusal_omits_fixture_words() {
+    let s = store();
+    register_kinds(&s).unwrap();
+    let fixtures = names();
+    let prior = fixtures[0]["text"].as_str().unwrap().as_bytes();
+    let record = s
+        .save(ADDRESS, prior.to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let fingerprint = meep_core::events::PriorFingerprint::for_edit(&s, record.id, prior).unwrap();
+    let fingerprint_debug = format!("{fingerprint:?}");
+    assert_eq!(fingerprint_debug, "PriorFingerprint");
+    let mut event = Event::from(NameEdited {
+        date: date!(2026 - 11 - 22),
+        changed_parts: vec![(PartRole::Family, 2)],
+        fingerprint,
+    });
+    let event_debug = format!("{event:?}");
+    event.details.push(DetailValue::RecordCount(1));
+    let refused = s
+        .save(ADDRESS, prior.to_vec(), Provenance::Entered, vec![event])
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        Error::DetailRefused {
+            key: DetailKey::RecordCount
+        }
+    );
+    for debug in [event_debug, fingerprint_debug, format!("{refused:?}")] {
+        for n in &fixtures {
+            for word in n["text"].as_str().unwrap().split_whitespace() {
+                assert!(!debug.contains(word));
+            }
+        }
+    }
+}

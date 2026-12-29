@@ -84,7 +84,7 @@ fn names03_inclusive_caps_and_empty_after_trimming() {
             graphemes: 0,
         };
         assert_eq!(normalize("   ", limits, &blank), Err(TextError::Empty));
-        for length in [count, count + 1] {
+        for length in [count - 1, count, count + 1] {
             let text = "J".repeat(length);
             let spy = Vector {
                 raw: &text,
@@ -92,26 +92,29 @@ fn names03_inclusive_caps_and_empty_after_trimming() {
                 collapsed: &text,
                 graphemes: length,
             };
-            let want = if length == count {
+            let want = if length <= count {
                 Ok(text.clone())
             } else {
                 Err(TextError::TooManyCharacters)
             };
             assert_eq!(normalize(&text, limits, &spy), want);
         }
-        for length in [bytes, bytes + 1] {
+        for length in [bytes - 1, bytes, bytes + 1] {
+            // One or two starters, then two-byte combining marks to reach the exact length.
+            let starters = 2 - length % 2;
             let text = format!(
-                "JJ{}{}",
-                "\u{301}".repeat(bytes / 2 - 1),
-                "J".repeat(length - bytes)
+                "{}{}",
+                "J".repeat(starters),
+                "\u{301}".repeat((length - starters) / 2)
             );
+            assert_eq!(text.len(), length);
             let spy = Vector {
                 raw: &text,
                 nfc: &text,
                 collapsed: &text,
-                graphemes: 2 + length - bytes,
+                graphemes: starters,
             };
-            let want = if length == bytes {
+            let want = if length <= bytes {
                 Ok(text.clone())
             } else {
                 Err(TextError::TooManyBytes)
@@ -119,4 +122,41 @@ fn names03_inclusive_caps_and_empty_after_trimming() {
             assert_eq!(normalize(&text, limits, &spy), want);
         }
     }
+}
+
+#[test]
+fn fr001c_tabs_and_control_line_breaks_are_refused() {
+    for raw in [
+        "\t",
+        "Jordan\tRivera",
+        "Jordan\nRivera",
+        "Jordan\rRivera",
+        "Jordan\r\nRivera",
+        "Jordan\u{85}Rivera",
+    ] {
+        let spy = Vector {
+            raw,
+            nfc: raw,
+            collapsed: raw,
+            graphemes: raw.chars().count(),
+        };
+        for limits in [Limits::Part, Limits::FullName] {
+            assert_eq!(
+                normalize(raw, limits, &spy),
+                Err(TextError::ControlCharacter)
+            );
+        }
+    }
+}
+
+#[test]
+fn fr004_preserves_no_break_spaces_pending_clarification() {
+    let raw = "\u{a0}Jordan\u{a0}\u{a0}Rivera\u{a0}";
+    let spy = Vector {
+        raw,
+        nfc: raw,
+        collapsed: raw,
+        graphemes: 16,
+    };
+    assert_eq!(normalize(raw, Limits::Part, &spy).unwrap(), raw);
 }
