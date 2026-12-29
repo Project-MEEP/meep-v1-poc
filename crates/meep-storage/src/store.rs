@@ -302,6 +302,23 @@ impl Store {
     /// made: the store file and an existing log stay as they were, and nothing is folded in when
     /// the store closes. A side file this connection makes is removed when the store closes.
     pub fn open_read_only(dir: &Path, key: &DbKey) -> Result<Store, Error> {
+        Self::read_only_with(dir, key, read_only_connection)
+    }
+
+    /// A damaged copy needs a distinct content error for an absent or
+    /// undecodable format row. Ordinary opens retain their error contract.
+    pub(crate) fn inspect_copy(dir: &Path, key: &DbKey) -> Result<Store, Error> {
+        Self::read_only_with(dir, key, |path, key| {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            checked_header(connect(path, flags)?, key, true)
+        })
+    }
+
+    fn read_only_with(
+        dir: &Path,
+        key: &DbKey,
+        open: impl FnOnce(&Path, Option<&DbKey>) -> Result<Connection, Error>,
+    ) -> Result<Store, Error> {
         crate::test_features::check(&crate::test_features::BuildProfile::current())?;
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
@@ -315,7 +332,7 @@ impl Store {
             }
         }
         let made = SideFiles(made);
-        let conn = read_only_connection(&path, Some(key))?;
+        let conn = open(&path, Some(key))?;
         #[cfg(test)]
         open_hook::during_open();
         Ok(Store { conn, _made: made })
@@ -409,12 +426,45 @@ fn read_only_connection(path: &Path, key: Option<&DbKey>) -> Result<Connection, 
 
 /// `conn`, a read-only connection, with the key proven, the header present and the format readable.
 fn read_only_checked(conn: Connection, key: Option<&DbKey>) -> Result<Connection, Error> {
+    checked_header(conn, key, false)
+}
+
+fn checked_header(
+    conn: Connection,
+    key: Option<&DbKey>,
+    inspection: bool,
+) -> Result<Connection, Error> {
     prove(&conn, key).map_err(|e| match e {
         Start::NotADatabase(_) => Error::StoreKeyRejected,
         Start::Failed(c) => Error::StoreOpenFailed { cause: c },
     })?;
     if !has_store_header(&conn).map_err(|e| open_failed(&e))? {
         return Err(Error::StoreKeyRejected);
+    }
+    if inspection {
+        let count: i64 = sql::query_row(
+            &conn,
+            "SELECT count(*) FROM store_header NOT INDEXED",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| store_failed(&e))?;
+        if count != 1
+            || !has_columns(
+                &conn,
+                "store_header",
+                &[
+                    "id",
+                    "store_id",
+                    "account_id",
+                    "created_at",
+                    "format_version",
+                    "last_successful_backup_at",
+                ],
+            )?
+        {
+            return Err(Error::StoreFailed { cause: Cause::None });
+        }
     }
     // D24: a store made by a newer Meep is refused here, on the read-only connection, so a pending
     // log is neither applied nor removed (T051).
@@ -424,7 +474,13 @@ fn read_only_checked(conn: Connection, key: Option<&DbKey>) -> Result<Connection
         [],
         |r| r.get(0),
     )
-    .map_err(|e| open_failed(&e))?;
+    .map_err(|e| {
+        if inspection {
+            store_failed(&e)
+        } else {
+            open_failed(&e)
+        }
+    })?;
     if version > i64::from(FORMAT_VERSION) {
         return Err(Error::StoreTooNew);
     }
@@ -1069,4 +1125,22 @@ pub(crate) mod open_hook {
             }
         });
     }
+}
+
+/// Inspect column names before preparing a query that requires them.
+pub(crate) fn has_columns(
+    conn: &Connection,
+    table: &str,
+    required: &[&str],
+) -> Result<bool, Error> {
+    let names = sql::query_rows(
+        conn,
+        "SELECT name FROM pragma_table_info(?1)",
+        [table],
+        |r| r.get::<_, String>(0),
+    )
+    .map_err(|e| store_failed(&e))?;
+    Ok(required
+        .iter()
+        .all(|name| names.iter().any(|found| found == name)))
 }

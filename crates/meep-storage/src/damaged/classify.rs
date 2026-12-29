@@ -181,6 +181,46 @@ fn checked<T>(result: rusqlite::Result<T>) -> Result<Option<T>, Refusal> {
     copy_open(result.map_err(|e| log_store::store_failed(&e)))
 }
 
+fn columns(conn: &rusqlite::Connection, table: &str, required: &[&str]) -> Result<bool, Refusal> {
+    Ok(copy_open(crate::store::has_columns(conn, table, required))? == Some(true))
+}
+
+fn check_history(conn: &rusqlite::Connection) -> Result<Option<u64>, Refusal> {
+    // Without the tables and a unique head no history prefix is verified.
+    if !columns(
+        conn,
+        "change_log",
+        &[
+            "seq",
+            "ts",
+            "record_alias",
+            "actor",
+            "outcome",
+            "kind",
+            "details",
+            "prev_hash",
+            "hash",
+        ],
+    )? || !columns(conn, "change_log_head", &["id", "seq", "hash"])?
+        || checked(sql::query_row(
+            conn,
+            "SELECT count(*) FROM change_log_head NOT INDEXED",
+            [],
+            |r| r.get::<_, i64>(0),
+        ))? != Some(1)
+    {
+        return Ok(Some(0));
+    }
+    match log_store::verify_store(conn) {
+        Ok(_) => Ok(None),
+        Err(Error::ChainBroken { first_seq }) => Ok(Some(first_seq)),
+        Err(error) => {
+            copy_open::<()>(Err(error))?;
+            Ok(Some(0))
+        }
+    }
+}
+
 fn inspect(
     dir: &Path,
     copy: &Path,
@@ -214,7 +254,7 @@ pub(super) fn inspect_with_key(
         ..Inspection::default()
     };
     // A proven slot with an unreadable database is not a wrong recovery key.
-    let fresh = || copy_open(Store::open_read_only(copy, &db_key));
+    let fresh = || copy_open(Store::inspect_copy(copy, &db_key));
     let Some(store) = fresh()? else {
         return Ok(unreadable());
     };
@@ -246,24 +286,29 @@ pub(super) fn inspect_with_key(
     // A page I/O failure can affect subsequent queries on the same
     // connection. Give independent checks a fresh read-only view of the copy.
     let history = fresh()?;
-    match log_store::verify_store(history.as_ref().map(Store::conn).unwrap_or(conn)) {
-        Ok(_) => {}
-        Err(Error::ChainBroken { first_seq }) => report.first_broken = Some(first_seq),
-        Err(error) => {
-            copy_open::<()>(Err(error))?;
-            report.failed_check = true;
-        }
-    }
+    report.first_broken = check_history(history.as_ref().map(Store::conn).unwrap_or(conn))?;
     let wrap = key.record_wrap_subkey().map_err(Refusal::Failed)?;
-    // A missing table is direct evidence. Do not infer it from a generic SQL error.
     let schema = fresh()?;
-    let count = checked(sql::query_row(
-        schema.as_ref().map(Store::conn).unwrap_or(conn),
-        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('records','record_keys')",
-        [],
-        |r| r.get::<_, i64>(0),
-    ))?;
-    if count != Some(2) {
+    let conn_schema = schema.as_ref().map(Store::conn).unwrap_or(conn);
+    if !columns(
+        conn_schema,
+        "records",
+        &[
+            "id",
+            "alias",
+            "address",
+            "provenance",
+            "authority",
+            "created_at",
+            "updated_at",
+            "content_ct",
+            "content_nonce",
+        ],
+    )? || !columns(
+        conn_schema,
+        "record_keys",
+        &["record_id", "wrapped_key", "wrap_nonce"],
+    )? {
         report.failed_check = true;
         return Ok(report);
     }
