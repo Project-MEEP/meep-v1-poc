@@ -176,3 +176,51 @@ fn store_ids_lists_this_services_store_entries_only() {
     assert!(!listed.contains(&other.0), "another service's entry");
     assert_eq!(listed.len(), 2, "{listed:?}");
 }
+
+/// Removes the computer id's entry under `SERVICE` when it is made and when it is dropped, so a stale
+/// entry of an earlier run cannot decide a result and a failed assertion leaves nothing behind.
+struct ComputerIdEntry;
+
+impl ComputerIdEntry {
+    fn remove() {
+        if keychain_opened()
+            && let Ok(entry) =
+                keyring_core::Entry::new(SERVICE, meep_storage::keychain::COMPUTER_ID_ENTRY)
+        {
+            let _ = entry.delete_credential();
+        }
+    }
+
+    fn new() -> ComputerIdEntry {
+        // Opens the keychain, so the removal below can reach it.
+        let _ = os().computer_id();
+        ComputerIdEntry::remove();
+        ComputerIdEntry
+    }
+}
+
+impl Drop for ComputerIdEntry {
+    fn drop(&mut self) {
+        ComputerIdEntry::remove();
+    }
+}
+
+// WDP-7c N16, D157 b (known issue KEY-01): a computer id that is set is read back equal. The Linux
+// twin is `linux_secret_service.rs`, `every_rule`.
+#[test]
+#[ignore = "touches the operating system's keychain; run in the Windows and macOS CI jobs"]
+fn a_computer_id_that_is_set_is_read_back_equal() {
+    use meep_storage::keychain::ComputerId;
+    let _entry = ComputerIdEntry::new();
+    let id = ComputerId::generate();
+    os().set_computer_id(&id).expect("store the computer id");
+    assert_eq!(os().computer_id().expect("read the computer id"), Some(id));
+}
+
+// WDP-7c N16 (KEY-01): a computer id that was never set reads as absent, not as an error.
+#[test]
+#[ignore = "touches the operating system's keychain; run in the Windows and macOS CI jobs"]
+fn a_computer_id_never_set_reads_as_none() {
+    let _entry = ComputerIdEntry::new();
+    assert_eq!(os().computer_id().expect("read the computer id"), None);
+}

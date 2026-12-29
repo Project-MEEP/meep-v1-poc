@@ -403,7 +403,7 @@ impl Error {
             Error::Stale => (MessageId::RecordChanged, Vec::new()),
             Error::NotFound => (MessageId::RecordNotFound, Vec::new()),
             Error::Unreadable { .. } => (MessageId::RecordUnreadable, Vec::new()),
-            Error::RecordKeyDestroyed => (MessageId::RecordDeleted, Vec::new()),
+            Error::RecordKeyDestroyed => (MessageId::RecordUnreadable, Vec::new()),
             Error::StoreKeyRejected => (MessageId::StoreWrongKey, Vec::new()),
             Error::WorkCopyCleanupFailed { .. } => (
                 MessageId::WorkCopyCleanupFailed,

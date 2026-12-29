@@ -12,6 +12,7 @@ use meep_backup::restore_check::{
     ArchiveSource, Checked, History, LiveStore, PROBLEM_LIMIT, Preview, ProblemReport,
     UNKNOWN_FRAGMENT, check_backup, restore_preview, store_is_empty,
 };
+use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_bytes;
 use meep_core::change_log::ChainHash;
 use meep_core::errors::{Cause, Error};
@@ -19,8 +20,8 @@ use meep_core::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Resto
 use meep_core::ids::AccountId;
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
-use meep_core::restore::LiveHead;
-use meep_core::testing::{FakeStore, SampleFragment};
+use meep_core::restore::{LiveHead, RestoreImport};
+use meep_core::testing::{FakeRestoreSink, FakeStore, SampleFragment};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -1331,4 +1332,105 @@ fn the_store_data_rules_carry_the_confirmed_texts() {
         .collect();
     assert_eq!(rows, expected);
     assert!(!contract.contains("`STORE-0"), "an old STORE-nn id is left");
+}
+
+/// The notes fragment under another id, to give a reader an id the writer would refuse (FRAG-01).
+struct Renamed {
+    inner: SampleFragment,
+    id: &'static str,
+}
+
+impl BackupFragment for Renamed {
+    fn fragment_id(&self) -> &str {
+        self.id
+    }
+    fn fragment_version(&self) -> FormatVersion {
+        self.inner.fragment_version()
+    }
+    fn record_count(&self, data: &Value) -> Option<u64> {
+        self.inner.record_count(data)
+    }
+    fn record_ids(&self, data: &Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        self.inner.record_ids(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        self.inner.export(snapshot)
+    }
+    fn schema(&self) -> Value {
+        self.inner.schema()
+    }
+    fn readme_section(&self) -> String {
+        self.inner.readme_section()
+    }
+    fn validate(&self, data: &Value) -> Vec<Problem> {
+        self.inner.validate(data)
+    }
+    fn unknown_members(&self, data: &Value) -> Vec<Problem> {
+        self.inner.unknown_members(data)
+    }
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
+        self.inner.apply(data, sink)
+    }
+}
+
+/// What the preview's check and the import make of a good backup read with a fragment called `id`:
+/// the check's result, the import's result, and how many records the import wrote.
+fn read_with_id(id: &'static str) -> (Result<Checked, Error>, Result<(), Error>, usize) {
+    let bytes = sample();
+    let (_, tasks) = support::fragments();
+    let named = Renamed {
+        inner: SampleFragment::notes(),
+        id,
+    };
+    let checked = check_backup(&mut source(&bytes), &[&named, &tasks]);
+    let sink = FakeRestoreSink::new();
+    let mut src = source(&bytes);
+    let fragments: [&dyn BackupFragment; 2] = [&named, &tasks];
+    let imported = StreamingImport::new(&mut src, &fragments)
+        .import(&sink)
+        .map(|_| ());
+    (checked, imported, sink.records().len())
+}
+
+/// FRAG-01 (break: the reader does not apply the writer's id rule): a reserved id is refused when
+/// read, in the preview's check and in the import, with the writer's error, and nothing is written.
+#[test]
+fn a_reserved_fragment_id_is_refused_when_read() {
+    for id in ["store", "manifest"] {
+        let (checked, imported, written) = read_with_id(id);
+        assert_eq!(checked, Err(Error::BackupBuildRefused), "check of {id}");
+        assert_eq!(imported, Err(Error::BackupBuildRefused), "import of {id}");
+        assert_eq!(written, 0, "records written for {id}");
+    }
+}
+
+/// FRAG-01: the preview refuses it too, and the same ids as the writer's rule: capitals and Unicode
+/// look-alikes are malformed ids, which the writer refuses.
+#[test]
+fn the_preview_refuses_what_the_writer_refuses() {
+    for id in ["store", "manifest", "Store", "MANIFEST", "st\u{43e}re"] {
+        let named = Renamed {
+            inner: SampleFragment::notes(),
+            id,
+        };
+        let (store, _) = support::store(2);
+        let result = restore_preview(&store.snapshot(), &mut source(&sample()), &[&named]);
+        assert_eq!(
+            result.err(),
+            Some(Error::BackupBuildRefused),
+            "preview of {id}"
+        );
+    }
+}
+
+/// FRAG-01: a similar, allowed id is not refused by this rule: `stores` reads as any other
+/// fragment (here, one the backup does not hold), and `Store` is refused as the writer refuses it.
+#[test]
+fn a_similar_allowed_fragment_id_is_not_refused() {
+    let (checked, imported, _) = read_with_id("stores");
+    assert_ne!(checked, Err(Error::BackupBuildRefused));
+    assert_ne!(imported, Err(Error::BackupBuildRefused));
+    let (checked, imported, _) = read_with_id("Store");
+    assert_eq!(checked, Err(Error::BackupBuildRefused));
+    assert_eq!(imported, Err(Error::BackupBuildRefused));
 }
