@@ -935,6 +935,38 @@ fn first_start_paths(root: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 #[cfg(windows)]
+fn grant_inherited_read(folder: &std::path::Path) {
+    let program =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/icacls.exe");
+    assert!(
+        std::process::Command::new(program)
+            .arg(folder)
+            .args(["/grant", "*S-1-1-0:(OI)(IO)R"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn unsafe_store_is_named_before_lock_and_new_launch_folder_stays_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, store, launch) = first_start_paths(temp.path());
+    std::fs::create_dir_all(&store).unwrap();
+    grant_inherited_read(&store);
+    assert!(!launch.exists());
+    let refusal = take_store_lock(System::Windows, &store, &launch, || panic!("no wait"));
+    assert_eq!(
+        refusal.err(),
+        Some(StartFailure::FolderRefused(store.clone()))
+    );
+    assert!(!store.join("store.lock").exists());
+    assert!(std::fs::read_dir(launch).unwrap().next().is_none());
+}
+
+#[cfg(windows)]
 #[test]
 fn unsafe_parent_or_launch_folder_refuses_before_lock_or_cleanup() {
     use std::fs;
@@ -943,17 +975,7 @@ fn unsafe_parent_or_launch_folder_refuses_before_lock_or_cleanup() {
         let (meep, store, launch) = first_start_paths(temp.path());
         fs::create_dir_all(&launch).unwrap();
         let folder = if parent { &meep } else { &launch };
-        let program =
-            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/icacls.exe");
-        assert!(
-            std::process::Command::new(program)
-                .arg(folder)
-                .args(["/grant", "*S-1-1-0:(OI)(IO)R"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        grant_inherited_read(folder);
         let old = launch.join("existing");
         fs::write(&old, b"keep").unwrap();
         let refusal = take_store_lock(System::Windows, &store, &launch, || panic!("no wait"));

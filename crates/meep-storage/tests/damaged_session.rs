@@ -329,3 +329,24 @@ fn completed_restore_allows_viewing_without_running_housekeeping() {
     session(&f).close().unwrap();
     assert_eq!(fs::read(path).unwrap(), done);
 }
+
+#[test]
+fn listed_restore_record_that_cannot_be_read_names_restore_recovery() {
+    let f = Fixture::new(Case::Healthy);
+    let path = f.kit.dir.join(meep_storage::restore::record::file_name(1));
+    fs::create_dir(&path).unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
+        panic!("lock")
+    };
+    let result = view_fixture(folder, Unlock::Keychain(&f.kit.keys), |_| {
+        panic!("must not inspect")
+    });
+    assert!(matches!(
+        result,
+        Err(startup::Refusal::Failed(
+            Error::RestoreRecoveryFailed { .. }
+        ))
+    ));
+    assert!(path.is_dir());
+    assert!(!f.kit.dir.join(".meep-damaged").exists());
+}

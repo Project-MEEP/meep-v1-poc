@@ -312,12 +312,16 @@ pub(super) fn inspect_with_key(
         report.failed_check = true;
         return Ok(report);
     }
+    let row_index = has_index(conn_schema, "records", "sqlite_autoindex_records_1")?;
+    let key_index = has_index(conn_schema, "record_keys", "sqlite_autoindex_record_keys_1")?;
     let rows = locations(
         conn,
         &fresh,
         "SELECT rowid,id FROM records NOT INDEXED ORDER BY rowid",
         "SELECT rowid,id FROM records NOT INDEXED ORDER BY rowid DESC",
-        "SELECT rowid,id FROM records INDEXED BY sqlite_autoindex_records_1 ORDER BY id",
+        row_index.then_some(
+            "SELECT rowid,id FROM records INDEXED BY sqlite_autoindex_records_1 ORDER BY id",
+        ),
         &mut report,
     )?;
     let keys = locations(
@@ -325,14 +329,18 @@ pub(super) fn inspect_with_key(
         &fresh,
         "SELECT rowid,record_id FROM record_keys NOT INDEXED ORDER BY rowid",
         "SELECT rowid,record_id FROM record_keys NOT INDEXED ORDER BY rowid DESC",
-        "SELECT rowid,record_id FROM record_keys INDEXED BY sqlite_autoindex_record_keys_1 ORDER BY record_id",
+        key_index.then_some("SELECT rowid,record_id FROM record_keys INDEXED BY sqlite_autoindex_record_keys_1 ORDER BY record_id"),
         &mut report,
     )?;
     let mut ordered: Vec<_> = rows.into_iter().collect();
     ordered.sort_by_key(|(_, row)| *row);
     let mut by_row = None;
     for (id, row) in ordered {
-        let indexed = copy_open(records::read_in(&wrap, header.account_id, conn, id))?;
+        let indexed = if row_index && key_index {
+            copy_open(records::read_in(&wrap, header.account_id, conn, id))?
+        } else {
+            None
+        };
         let via_row = indexed.is_none();
         let record = if via_row && let Some(&key) = keys.get(&id) {
             report.failed_check = true;
@@ -404,6 +412,17 @@ fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Result<Scan
     Ok(scan)
 }
 
+// A rebuilt table may still contain valid rows. Check the schema before
+// preparing INDEXED BY so we never mistake a generic SQL error for damage.
+fn has_index(conn: &rusqlite::Connection, table: &str, index: &str) -> Result<bool, Refusal> {
+    Ok(checked(sql::query_row(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name=?1 AND name=?2)",
+        [table, index],
+        |r| r.get::<_, bool>(0),
+    ))? == Some(true))
+}
+
 /// Walk the table from both ends and merge with the index. Prefer a
 /// location taken from the table itself if a damaged index disagrees.
 fn locations(
@@ -411,11 +430,12 @@ fn locations(
     fresh: &impl Fn() -> Result<Option<Store>, Refusal>,
     table: &'static str,
     reverse: &'static str,
-    index: &'static str,
+    index: Option<&'static str>,
     report: &mut Inspection,
 ) -> Result<std::collections::BTreeMap<RecordId, i64>, Refusal> {
     let mut locations = std::collections::BTreeMap::new();
-    for statement in [table, reverse, index] {
+    report.failed_check |= index.is_none();
+    for statement in [table, reverse].into_iter().chain(index) {
         let separate = fresh()?;
         let scan = scan_ids(
             separate.as_ref().map(Store::conn).unwrap_or(conn),
@@ -515,7 +535,7 @@ mod tests {
         let found = locations(&db,&|| Ok(None),
             "SELECT CASE rowid WHEN 2 THEN 'bad row' ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid",
             "SELECT CASE rowid WHEN 2 THEN 'bad row' ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid DESC",
-            "SELECT NULL,id FROM sample", &mut report).unwrap();
+            Some("SELECT NULL,id FROM sample"), &mut report).unwrap();
         assert!(report.failed_check);
         assert_eq!(found.len(), 2);
         assert_eq!(found[&ids[0]], 1);

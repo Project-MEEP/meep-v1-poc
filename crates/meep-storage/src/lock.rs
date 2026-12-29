@@ -14,11 +14,16 @@ pub const LOCK_FILE: &str = "store.lock";
 
 /// The held lock. Keep it for the life of the process; dropping it, or the process ending,
 /// releases the store.
-#[derive(Debug)]
 pub struct StoreLock {
     _file: File,
     #[cfg(windows)]
     pub(crate) _guards: Option<[meep_durable::JudgedFolder; 3]>,
+}
+
+impl std::fmt::Debug for StoreLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoreLock(..)")
+    }
 }
 
 /// What one attempt to take the store found (PLAN-19).

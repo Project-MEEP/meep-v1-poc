@@ -308,3 +308,48 @@ fn schema_damage_is_not_a_machine_failure() {
         }
     }
 }
+
+#[test]
+fn newer_version_precedes_current_header_shape() {
+    let data = rand::random();
+    let kit = kit::Kit::with_data_key(data);
+    support::keyed(&kit.dir, &data)
+        .execute_batch(
+            "DROP TABLE store_header; CREATE TABLE store_header(format_version INTEGER);
+        INSERT INTO store_header VALUES(2147483647);",
+        )
+        .unwrap();
+    let result = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]);
+    assert!(matches!(
+        result,
+        Err(Refusal::Failed(meep_core::errors::Error::StoreTooNew))
+    ));
+}
+
+#[test]
+fn missing_automatic_indexes_preserve_readable_records_and_signal_damage() {
+    use meep_core::ports::Provenance;
+    for missing in [
+        &["records"][..],
+        &["record_keys"],
+        &["records", "record_keys"],
+    ] {
+        let data = rand::random();
+        let kit = kit::Kit::with_data_key(data);
+        let records = kit.records();
+        let ids = ["first", "second"]
+            .map(|value| kit::save(&records, kit::NOTES, value, Provenance::Entered));
+        drop(records);
+        {
+            let db = support::keyed(&kit.dir, &data);
+            for name in missing {
+                db.execute_batch(&format!("PRAGMA foreign_keys=OFF; CREATE TABLE rebuilt AS SELECT * FROM {name}; DROP TABLE {name}; ALTER TABLE rebuilt RENAME TO {name}")).unwrap();
+            }
+        }
+        let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]).unwrap();
+        assert_eq!(report.state(), State::ReadOnly);
+        assert_eq!(report.readable, ids);
+        assert!(report.unreadable.is_empty());
+        assert!(report.first_broken.is_none());
+    }
+}

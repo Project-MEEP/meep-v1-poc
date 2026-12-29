@@ -43,7 +43,7 @@ fn refused(reason: Refusal) -> Error {
         Refusal::IsALink => Error::IsALink,
         Refusal::NotAFolder => Error::NotAFolder,
         Refusal::OtherOwner | Refusal::NoOwner => Error::OtherOwner,
-        Refusal::OpenToOthers | Refusal::NoList => Error::OpenToOthers,
+        Refusal::UnknownEntry | Refusal::OpenToOthers | Refusal::NoList => Error::OpenToOthers,
         Refusal::NotMade(kind) | Refusal::Unreadable(kind) => Error::Io(kind.into()),
         _ => Error::NotJudged,
     }
@@ -66,7 +66,18 @@ fn make_or_open(
     if path.try_exists().map_err(Error::Io)? {
         return open(path);
     }
-    PrivateFolder::make(path).map_err(refused)?;
+    create_then_open(path, open)
+}
+
+fn create_then_open(
+    path: &Path,
+    open: impl FnOnce(&Path) -> Result<JudgedFolder, Error>,
+) -> Result<JudgedFolder, Error> {
+    match PrivateFolder::make(path) {
+        Ok(()) => {}
+        Err(Refusal::NotMade(io::ErrorKind::AlreadyExists)) => return open(path),
+        Err(reason) => return Err(refused(reason)),
+    }
     open(path).inspect_err(|_| {
         // Only our creation, never recursive. Leave a changed route alone.
         if walk(path).is_ok() {
@@ -102,5 +113,36 @@ fn refusal_removes_only_a_new_empty_folder() {
     );
     fs::remove_file(path.join("keep")).unwrap();
     assert!(make_or_open(&path, refuse).is_err());
+    assert!(path.is_dir());
+}
+
+#[cfg(test)]
+#[test]
+fn an_unknown_entry_refuses_the_folder() {
+    assert!(matches!(
+        refused(Refusal::UnknownEntry),
+        Error::OpenToOthers
+    ));
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_racing_creation_is_judged_and_never_removed_by_the_loser() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("race");
+    let winner = PrivateFolder::create(&path).unwrap();
+    // The caller already saw a missing name before the other process won.
+    let second = create_then_open(&path, |p| {
+        PrivateFolder::open(p)
+            .map(|held| JudgedFolder { _guard: held })
+            .map_err(refused)
+    })
+    .unwrap();
+    drop((winner, second));
+    assert!(matches!(
+        create_then_open(&path, |_| Err(Error::OpenToOthers)),
+        Err(Error::OpenToOthers)
+    ));
     assert!(path.is_dir());
 }

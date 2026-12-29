@@ -111,3 +111,11 @@ When startup would roll a restore forward or back, inspection cannot
 perform that work. It stops with the existing file mismatch message even
 when the files match the interrupted phase. Normal startup handles the
 restore. A request for a recovery key uses the ordinary startup message.
+
+### Windows cleanup after a new folder fails its check
+
+If Meep creates a folder and the check fails, it tries to remove the
+empty folder by name. Another program with permission to replace it
+could put a different empty folder under that same name before removal.
+Meep checks the path again but cannot prove it is the folder it made.
+This cleanup cannot remove a folder containing files.

@@ -95,7 +95,15 @@ fn committed_restore_adopts_account_and_does_not_reissue_fresh_keys_on_restart()
     let restored = restore_commit(prepared, confirmed).expect("commit replacement");
     assert!(restored.cleanup_pending.is_none());
     assert!(restored.message().id == MessageId::RestoreReplaced);
-    let open = restored.open.expect("restored store opens");
+    // Exhaustive by design. Adding any field, including a recovery key,
+    // must fail compilation until the result has been checked again.
+    let meep_storage::restore::Restored {
+        open,
+        safety_folder,
+        verified: _,
+        cleanup_pending: _,
+    } = restored;
+    let open = open.expect("restored store opens");
     let header = open.store().header().unwrap();
     assert!(header.account_id == pin.account_id);
     assert!(header.store_id != origin.store_id && header.store_id != previous.store_id);
@@ -106,7 +114,7 @@ fn committed_restore_adopts_account_and_does_not_reissue_fresh_keys_on_restart()
     let new_wrap = keys.get(&header.store_id).unwrap().unwrap();
     assert!(!new_wrap.ct_eq(&old_wrap));
     assert!(!new_wrap.ct_eq(&source_keys.get(&origin.store_id).unwrap().unwrap()));
-    assert!(database_key(&dir.join(restored.safety_folder), &old_key).ct_eq(&old_db));
+    assert!(database_key(&dir.join(safety_folder), &old_key).ct_eq(&old_db));
 
     // A normal restart must not give out the key a second time.
     let restarted = startup::start(&dir, &keys, Recovery::NotGiven, clock.as_ref()).unwrap();

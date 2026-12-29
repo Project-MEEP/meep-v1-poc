@@ -449,20 +449,7 @@ fn checked_header(
             |r| r.get(0),
         )
         .map_err(|e| store_failed(&e))?;
-        if count != 1
-            || !has_columns(
-                &conn,
-                "store_header",
-                &[
-                    "id",
-                    "store_id",
-                    "account_id",
-                    "created_at",
-                    "format_version",
-                    "last_successful_backup_at",
-                ],
-            )?
-        {
+        if count != 1 || !has_columns(&conn, "store_header", &["format_version"])? {
             return Err(Error::StoreFailed { cause: Cause::None });
         }
     }
@@ -470,7 +457,12 @@ fn checked_header(
     // log is neither applied nor removed (T051).
     let version: i64 = sql::query_row(
         &conn,
-        "SELECT format_version FROM store_header WHERE id = 1",
+        if inspection {
+            // A later format need not have our id or other header fields.
+            "SELECT format_version FROM store_header NOT INDEXED"
+        } else {
+            "SELECT format_version FROM store_header WHERE id = 1"
+        },
         [],
         |r| r.get(0),
     )
@@ -483,6 +475,22 @@ fn checked_header(
     })?;
     if version > i64::from(FORMAT_VERSION) {
         return Err(Error::StoreTooNew);
+    }
+    if inspection
+        && !has_columns(
+            &conn,
+            "store_header",
+            &[
+                "id",
+                "store_id",
+                "account_id",
+                "created_at",
+                "format_version",
+                "last_successful_backup_at",
+            ],
+        )?
+    {
+        return Err(Error::StoreFailed { cause: Cause::None });
     }
     Ok(conn)
 }

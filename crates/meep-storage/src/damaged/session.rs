@@ -246,10 +246,10 @@ fn inspect_restore(dir: &std::path::Path, unlock: &Unlock<'_>) -> Result<(), Err
     use crate::restore::{
         fs::StdFs,
         observe::observe,
-        record::{self, RecordRead},
+        record::RecordRead,
         route::{Action, ComputerIdRead, KeychainState, route},
     };
-    let record = record::read_highest(&StdFs, dir)?;
+    let record = crate::restore::at_start::read_at_start(&StdFs, dir)?;
     let observed = observe(&StdFs, dir, &record)?;
     let (computer, chain) = match (&record, unlock) {
         (RecordRead::Valid(_), Unlock::Keychain(keys)) => match keys.computer_id() {
