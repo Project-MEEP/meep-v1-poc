@@ -349,6 +349,7 @@ pub fn start(
             other => Refusal::Failed(other),
         },
     )?;
+    crate::damaged::at_start(dir, &lock).map_err(|e| Refusal::Failed(io_failed(&e)))?;
     if exists(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)? {
         clean_up_first_run(dir, key_store).map_err(Refusal::Failed)?;
     }

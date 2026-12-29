@@ -76,3 +76,28 @@ fn changed_original_overrides_even_a_refusal() {
         assert!(!dir.join(".meep-damaged").exists());
     }
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn normal_start_clears_a_stale_copy_even_when_refused() {
+    let fixture = Fixture::new(Case::Unreadable);
+    let kit = &fixture.kit;
+    let before = hashes(&kit.dir);
+    let work = kit.dir.join(".meep-damaged");
+    let _judged = meep_durable::private_folder(&work).unwrap();
+    fs::copy(kit.dir.join(DB), work.join(DB)).unwrap();
+    assert!(support::start(&kit.dir, &kit.keys, kit.clock.as_ref()).is_err());
+    assert!(!work.exists());
+    assert!(hashes(&kit.dir) == before);
+}
+
+#[test]
+fn shared_index_can_change_only_at_unchanged_length() {
+    let fixture = Fixture::new(Case::PendingLog);
+    let dir = &fixture.kit.dir;
+    let index = dir.join("store.db-shm");
+    fs::write(&index, b"old").unwrap();
+    with_fixture_copy(dir, |_| fs::write(&index, b"new")).unwrap();
+    let changed = with_fixture_copy(dir, |_| fs::write(&index, b"shorter?"));
+    assert_eq!(changed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
