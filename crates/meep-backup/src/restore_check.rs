@@ -8,6 +8,7 @@
 //! as the check hands it over and then dropped, so the preview holds one fragment's parsed data at a time
 //! (accepted risk AR-01, revision 2). Build criterion R8 is retired with it (owner decisions D164, D166).
 
+use crate::fragment::refuse_unwritable_ids;
 use crate::layout::{self, STORE_DATA};
 use crate::manifest::Manifest;
 pub use crate::source::ArchiveSource;
@@ -136,6 +137,7 @@ fn check_once(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Found, Error> {
+    refuse_unwritable_ids(fragments)?;
     let mut validated = Validate::default();
     let checked = check_archive(source, fragments, &mut validated).map_err(restore_error)?;
     let mut warnings = checked.warnings;
