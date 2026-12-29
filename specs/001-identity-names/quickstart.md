@@ -18,7 +18,7 @@ cargo test --workspace --test acceptance      # Given/When/Then, star-gated test
 cargo run -p meep-web                         # serves on the loopback address only
 ```
 
-CI runs the same checks on every push and pull request; `main` merges only when `all-green` passes (ENG-02, ENG-03).
+CI runs the same checks on every pull request and on every push to `main`; `main` merges only when `all-green` passes (ENG-02, ENG-03).
 
 ## End-to-end validation scenarios
 

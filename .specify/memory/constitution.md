@@ -59,7 +59,7 @@ not a binding rule, until the owner confirms it.
 
 - **Language (LANG-01):** Rust.
 - **Clean code and patterns (ENG-01):** Robert C. Martin's clean code and Gang of Four patterns, adapted to Rust traits and enums rather than class inheritance.
-- **Tests (ENG-02):** every feature ships unit tests and acceptance tests (Given/When/Then, from the AT list). CI runs them on every push and pull request, and `main` merges only when green.
+- **Tests (ENG-02):** every feature ships unit tests and acceptance tests (Given/When/Then, from the AT list). CI runs them on every pull request, and again when it merges into `main`, and `main` merges only when green.
 - **License (LICENSE-01):** MIT. The MEEP name and logo are protected separately by `TRADEMARKS.md`, not by editing the MIT text (NAME-POL).
 - **Egress (EGRESS-01):** AI extraction runs locally by default; cloud use is opt-in per item.
 - **No personal data in this repository, ever.** Use only synthetic fixtures. Real data lives in a git-ignored `data/` folder. The one public identity is the owner's chosen publishing identity (PUB-ID).
@@ -80,4 +80,4 @@ why, and bump the version below. All reviews verify compliance with it, and any
 deviation must be justified in the pull request and approved by the owner. Day-to-day
 rules for AI assistants are in `CLAUDE.md`.
 
-**Version**: 1.1.0 | **Ratified**: 2026-11-19 | **Last Amended**: 2026-11-19
+**Version**: 1.1.1 | **Ratified**: 2026-11-19 | **Last Amended**: 2026-12-29
