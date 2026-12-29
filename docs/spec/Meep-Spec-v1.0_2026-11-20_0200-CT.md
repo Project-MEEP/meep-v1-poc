@@ -454,6 +454,8 @@ Every feature ships with unit and acceptance tests, follows clean-code practice,
 
 **CI workflow (`.github/workflows/ci.yml`, drafted).** Runs on every push to any branch and every pull request to main.
 
+Update 2026-12-29 (owner): "once per change". `ci.yml` runs on every pull request to main and on pushes to main only, so a commit of a pull request is not tested twice; every change is still tested on all three platforms, the Mac included, before it merges. A push to any other branch runs only the cheap checks of `push-guard.yml` (secret, data and personal-info guard, unsound-offset, SEC-05 and logging). ENG-02's "every push and pull request" and the sentence above stand as originally confirmed.
+
 | Job | Checks |
 | --- | --- |
 | guard | Secret scan; blocks `data/` and any image or PDF outside synthetic test fixtures |
@@ -569,6 +571,7 @@ v1.0 (names) is clear to start: all Readiness decisions were confirmed by the ow
 
 | Date | Change | By |
 | --- | --- | --- |
+| 2026-12-29 | ENG-02, CI workflow: once per change (pull request and main), cheap guard on other branch pushes | Owner |
 | 2026-11-19 | Release gates for the first stable long-term release added (VZ-01, Proposed): vulns at zero; items 1, 2 and 4 and automated dependency updates started | Owner, Claude |
 | 2026-11-20 | AI review chosen and confirmed (VZ-02): Claude Code Action enforcing, Codex adversarial, CodeQL baseline, grouped weekly Dependabot | Owner, Claude |
 | 2026-11-20 | Logging and input safety confirmed (LOG-01, SEC-05) and ports events (FOUND-08); foundation and names specs amended | Owner, Claude |

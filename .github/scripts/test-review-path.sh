@@ -101,5 +101,6 @@ grep -qE '^            --setting-sources user$' "$wf" || { echo "FAIL: the AI re
 grep -qE '^    needs: \[.*review-path.*\]$' "$wf" || { echo "FAIL: all-green does not need review-path"; fail=1; }
 grep -qE 'types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]' "$wf" || { echo "FAIL: CI does not re-run when a label changes"; fail=1; }
 
+grep -qE '^  push:$' "$wf" && grep -qE '^    branches: \[main\]$' "$wf" || { echo "FAIL: CI push trigger is not limited to main"; fail=1; }
 [ "$fail" = 0 ] && echo "review path: $passed pass, $failed fail as expected through git diff and the label reads; environment, pull-request-only review, setting sources, needs and triggers in place"
 exit "$fail"
