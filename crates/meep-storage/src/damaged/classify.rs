@@ -108,7 +108,7 @@ fn classify_with(
         .map_err(super::Failure::refusal)?
 }
 
-fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
+pub(super) fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
     match unlock {
         Unlock::Keychain(keys) => {
             let id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
@@ -151,6 +151,25 @@ fn inspect(
     validate: impl Fn(&Record) -> Vec<&'static str>,
 ) -> Result<Inspection, Refusal> {
     let key = data_key(dir, unlock)?;
+    inspect_with_key(dir, copy, &key, validate, &mut Places::default())
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub row: i64,
+    pub key_row: Option<i64>,
+    pub via_row: bool,
+}
+
+pub(super) type Places = std::collections::BTreeMap<RecordId, Place>;
+
+pub(super) fn inspect_with_key(
+    dir: &Path,
+    copy: &Path,
+    key: &DataKey,
+    validate: impl Fn(&Record) -> Vec<&'static str>,
+    places: &mut Places,
+) -> Result<Inspection, Refusal> {
     let store_id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
     let db_key = key.db_key().map_err(Refusal::Failed)?;
     let unreadable = || Inspection {
@@ -212,9 +231,8 @@ fn inspect(
     let mut by_row = None;
     for (id, row) in ordered {
         let indexed = records::read_in(&wrap, header.account_id, conn, id);
-        let record = if indexed.is_err()
-            && let Some(&key) = keys.get(&id)
-        {
+        let via_row = indexed.is_err();
+        let record = if via_row && let Some(&key) = keys.get(&id) {
             report.failed_check = true;
             if by_row.is_none() {
                 by_row = fresh()?;
@@ -236,6 +254,14 @@ fn inspect(
         };
         match record {
             Ok(record) => {
+                places.insert(
+                    id,
+                    Place {
+                        row,
+                        key_row: keys.get(&id).copied(),
+                        via_row,
+                    },
+                );
                 report.readable.push(id);
                 report
                     .warnings

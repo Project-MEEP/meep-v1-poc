@@ -325,11 +325,17 @@ pub fn recovery_prompt(dir: &Path, lead: Vec<OwnerMessage>) -> Result<Vec<OwnerM
 }
 
 /// A store folder that this program has checked and locked for a start, as one value: only `try_lock`
-/// makes it and only `start_holding` takes it, so a start cannot go on in one folder under the lock of
-/// another, nor past the test-feature guard. Dropping it releases the store.
+/// makes it. Startup and damaged-store inspection consume the folder together with its lock
+/// after the test-feature guard has passed. Dropping it releases the store.
 pub struct LockedFolder {
     dir: PathBuf,
     lock: StoreLock,
+}
+
+impl LockedFolder {
+    pub(crate) fn into_parts(self) -> (PathBuf, StoreLock) {
+        (self.dir, self.lock)
+    }
 }
 
 impl fmt::Debug for LockedFolder {

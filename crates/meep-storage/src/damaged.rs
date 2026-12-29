@@ -1,10 +1,17 @@
 //! T103, PLAN-20. The copy boundary owns the lock through cleanup and verification.
 //! Classification opens only the verified copy and returns no writable handle.
+//! The explicit T104 viewing entry consumes a LockedFolder. Automatic startup still
+//! uses its original check until private working folders are available on Windows.
+//! macOS remains unjudged. No writable store or ordinary backup source escapes.
 
 mod classify;
+mod session;
 #[cfg(feature = "failpoints")]
 pub use classify::classify_fixture;
 pub use classify::{Inspection, State, Unlock, classify};
+#[cfg(feature = "failpoints")]
+pub use session::view_fixture;
+pub use session::{Session, View, view};
 
 use crate::lock::{self, LockOutcome, StoreLock};
 use crate::restore::fs::{RestoreFs, StdFs};
@@ -118,42 +125,99 @@ fn run<T>(
             io: ErrorKind::WouldBlock.into(),
         });
     };
-    let work = dir.join(WORK);
-    let before = Originals::read(dir).map_err(|io| Failure {
-        step: Step::Source,
+    let mut copy = WorkingCopy::begin(dir.to_owned(), lock, check)?;
+    let result = inspect(&copy.path).map_err(|io| Failure {
+        step: Step::Copy,
         io,
-    })?;
-    let result = (|| {
-        sweep(&work, check, &lock).map_err(|io| Failure {
+    });
+    copy.finish()?;
+    result
+}
+
+/// The lock outlives cleanup. Explicit close reports errors. A dropped session
+/// still attempts cleanup, and the next start sweeps interrupted work.
+struct WorkingCopy {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+    before: Originals,
+    check: CheckFolder,
+    lock: StoreLock,
+    active: bool,
+}
+
+impl WorkingCopy {
+    fn begin(
+        dir: std::path::PathBuf,
+        lock: StoreLock,
+        check: CheckFolder,
+    ) -> Result<Self, Failure> {
+        let path = dir.join(WORK);
+        let before = Originals::read(&dir).map_err(|io| Failure {
+            step: Step::Source,
+            io,
+        })?;
+        let mut copy = Self {
+            dir,
+            path,
+            before,
+            check,
+            lock,
+            active: false,
+        };
+        if let Err(failure) = copy.prepare() {
+            copy.finish()?;
+            return Err(failure);
+        }
+        Ok(copy)
+    }
+
+    fn prepare(&mut self) -> Result<(), Failure> {
+        sweep(&self.path, self.check, &self.lock).map_err(|io| Failure {
             step: Step::Leftover,
             io,
         })?;
-        if before.db.is_none() || before.slots.is_none() {
+        if self.before.db.is_none() || self.before.slots.is_none() {
             return Err(Failure {
                 step: Step::Source,
                 io: ErrorKind::NotFound.into(),
             });
         }
-        check(&work).map_err(|io| Failure {
+        (self.check)(&self.path).map_err(|io| Failure {
             step: Step::Folder,
             io,
         })?;
-        let inspected = before.copy(dir, &work).and_then(|()| inspect(&work));
-        sweep(&work, check, &lock).map_err(|io| Failure {
-            step: Step::Remove,
+        self.active = true;
+        self.before
+            .copy(&self.dir, &self.path)
+            .map_err(|io| Failure {
+                step: Step::Copy,
+                io,
+            })
+    }
+
+    fn finish(&mut self) -> Result<(), Failure> {
+        let removed = if std::mem::take(&mut self.active) {
+            sweep(&self.path, self.check, &self.lock).map_err(|io| Failure {
+                step: Step::Remove,
+                io,
+            })
+        } else {
+            Ok(())
+        };
+        self.before.verify(&self.dir).map_err(|io| Failure {
+            step: Step::Verify,
             io,
         })?;
-        inspected.map_err(|io| Failure {
-            step: Step::Copy,
-            io,
-        })
-    })();
-    // Verification overrides every outcome including refusal or failed cleanup.
-    before.verify(dir).map_err(|io| Failure {
-        step: Step::Verify,
-        io,
-    })?;
-    result
+        removed
+    }
+}
+
+impl Drop for WorkingCopy {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.finish();
+        }
+    }
 }
 
 #[derive(PartialEq)]
