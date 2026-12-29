@@ -14,13 +14,16 @@ mod support;
 
 use meep_backup::build_archive;
 use meep_backup::restore_check::{Checked, restore_preview};
+use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_file;
+use meep_core::clock::FixedClock;
 use meep_core::fragment::BackupFragment;
+use meep_core::restore::RestoreImport;
 use meep_core::testing::FakeStore;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -237,5 +240,45 @@ fn the_writer_verifies_from_the_file_without_reading_it_whole() {
     assert!(
         peak < one + 2 * MIB,
         "peak {peak}, one parsed fragment {one}, file {file_len}"
+    );
+}
+
+/// What one record's print may cost in the comparison's two new views (stored and re-exported): MEM-02
+/// puts a print at about 100 bytes; 256 leaves room for the map's own overhead and the address text.
+const PRINT: usize = 256;
+
+/// R7 Q5, MEM-02, AR-01 (break: the comparison keeps each fragment's re-exported data, not dropping it
+/// after it is compared): a restore's import and comparison, with the fake store as the staged store.
+/// The import reads one fragment at a time and keeps one print per record (view A); the comparison adds
+/// two more print sets (views C and B) and one fragment's re-exported data at a time. So beyond what the
+/// import left live (the staged records, the staged snapshot and view A), the peak may grow by one parsed
+/// fragment, two prints per record and the fixed terms: it may not grow with a second fragment.
+#[test]
+fn the_restore_comparison_holds_one_fragment_beyond_the_import() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let source = store_of(RECORDS, RECORDS);
+    let account = source.account_id();
+    let (path, data) = backup_file(&source, dir.path());
+    let one = parsed_alone(&data);
+    let (notes, tasks) = support::fragments();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let clock = Arc::new(FixedClock::new(support::taken_at()));
+    let staged = FakeStore::with_account(clock, account);
+    let mut file = std::fs::File::open(&path).unwrap();
+    let profiler = dhat::Profiler::builder().testing().build();
+    let mut import = StreamingImport::new(&mut file, &fragments);
+    let imported = import.import(&staged).unwrap();
+    let snapshot = staged.snapshot();
+    let live = dhat::HeapStats::get().curr_bytes;
+    import.compare(&snapshot).unwrap();
+    let peak = dhat::HeapStats::get().max_bytes;
+    drop(profiler);
+    drop(imported);
+    let prints = 2 * 2 * RECORDS * PRINT;
+    eprintln!("R7 Q5: peak {peak}, live after the import {live}, one parsed fragment {one}");
+    assert!(
+        peak < live + one + prints + FIXED,
+        "peak {peak}, live after the import {live}, one parsed fragment {one}"
     );
 }
