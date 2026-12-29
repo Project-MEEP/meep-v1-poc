@@ -71,7 +71,7 @@ address-invalid-segments = That address must have exactly five parts separated b
 address-invalid-segment = Each part of the address must start with a letter and use only letters, numbers and hyphens.
 save-failed = Your change could not be saved, and nothing was changed. Try again.
 store-read-only = Your data is open in read-only mode, so changes cannot be saved.
-request-refused = Meep refused a request that did not come from this computer's own Meep page.
+request-refused = Meep could not accept this page's request. Close this page and open Meep again. If this keeps happening, clear your browser's cookies.
 record-changed = This item was changed in another window after you opened it, so your change wasn't saved. Copy anything you typed that you want to keep, then reload to see the latest version and try again.
 record-not-found = That item no longer exists. It may have been deleted.
 record-unreadable = This item could not be read. The rest of your data is not affected. You can make a rescue backup of what can be read.
@@ -86,3 +86,11 @@ recovery-key-not-valid = That doesn't look like a recovery key. A recovery key i
 # The launch file: Confirmed (SEC-08)
 launch-check-failed = This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer.
 launch-needs-javascript = Meep needs JavaScript to open. Turn it on in your browser, then open Meep again.
+# A start that fails or ends without a sign-in: Confirmed (owner, 2026-12-27)
+start-no-address = Meep could not start because this computer did not give it a connection to your browser. Restart your computer, then open Meep again. If this keeps happening, report this code: { $code }
+start-no-browser = Meep could not open your browser. Check that a web browser is installed and opens, then open Meep again. If this keeps happening, report this code: { $code }
+start-folder-refused = Meep could not use its own folder on this computer, so it did not start. Ask someone who looks after this computer to check the folder { $folder }, and report this code: { $code }
+start-no-sign-in = Meep did not hear from your browser within a minute, so it closed. Open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy).
+start-not-on-macs = Meep does not run on Macs yet.
+# A start that waits for the last one to finish: Confirmed (owner, 2026-12-28)
+start-waiting = Meep is waiting for the last start to finish. This can take up to a minute.

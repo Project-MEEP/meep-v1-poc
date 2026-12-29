@@ -16,7 +16,7 @@
 //! the token's state wins. So a Meep that stops because nobody signed in cannot have given a session
 //! away, and one that gave a session away is not stopped (SEC-08). The key of the proof is part of
 //! that state: whatever ends the token ends the key with the same assignment. `Exchange::retire` ends
-//! a waiting exchange early, under that same lock. Stopping is a later slice; nothing calls this yet.
+//! a waiting exchange early, under that same lock. `start.rs` stops Meep; the program does not call it yet.
 
 use crate::launch_proof::{ProofKey, number_in};
 use crate::random::RandomError;

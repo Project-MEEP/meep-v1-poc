@@ -6,9 +6,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use meep_storage::lock::{self, LockOutcome, StoreLock};
-use meep_web::launch_file::{LaunchFileError, write_launch_file};
+use meep_web::launch_file::{
+    LaunchFileError, SIGN_AGE_LIMIT, has_waiting_launch, write_launch_file,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const CONTENT: &[u8] = b"<html>made-up launch page</html>";
 
@@ -316,6 +319,40 @@ mod judged {
         assert_eq!(written.old_files[0].stage, OldFileStage::Remove);
         assert!(written.file.path().exists());
     }
+}
+
+/// SEC-08, "How a second start waits": which files say that a Meep still waits for its sign-in. The
+/// time is the test's own, counted from the file's date.
+#[test]
+fn launch_file_does_not_count_when_its_kind_name_or_date_is_wrong() {
+    let p = place();
+    let now = SystemTime::now();
+    assert!(!has_waiting_launch(&p.folder, now), "no folder");
+    fs::create_dir(&p.folder).unwrap();
+    assert!(!has_waiting_launch(&p.folder, now), "an empty folder");
+    fs::create_dir(p.folder.join(launch_name(1))).unwrap();
+    fs::write(p.folder.join("meep-message.html"), b"text").unwrap();
+    #[cfg(unix)]
+    {
+        let elsewhere = p.store.join(launch_name(2));
+        fs::write(&elsewhere, b"x").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, p.folder.join(launch_name(2))).unwrap();
+    }
+    assert!(
+        !has_waiting_launch(&p.folder, SystemTime::now()),
+        "a folder, a link and another name"
+    );
+
+    let file = p.folder.join(launch_name(3));
+    fs::write(&file, b"x").unwrap();
+    let date = fs::metadata(&file).unwrap().modified().unwrap();
+    let after = |seconds| has_waiting_launch(&p.folder, date + Duration::from_secs(seconds));
+    assert!(after(0));
+    assert!(after(70));
+    assert!(!after(71), "too old");
+    let tick = Duration::from_millis(1);
+    assert!(!has_waiting_launch(&p.folder, date + SIGN_AGE_LIMIT + tick));
+    assert!(!has_waiting_launch(&p.folder, date - tick), "in the future");
 }
 
 /// Where permissions are not judged, the answer is an error of its own, and nothing is written or deleted.

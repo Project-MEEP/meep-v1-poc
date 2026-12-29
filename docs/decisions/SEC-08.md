@@ -5,7 +5,7 @@
 - **Date:** 2026-12-27
 - **Owner:** Owner
 - **Amends:** SEC-05 item 3, FOUND-11, FOUND-04 item 1 and PLAN-19 (and with them 002:FR-021, 002:FR-024 and 002:FR-052)
-- **State:** a rule for SHELL S2 slices 7 and 8. Of it, the exchange route is built (slice 7), with the token and its end after 60 seconds, and so are the check and the launch file's page (slice 8), but the program does not use them yet, and no browser has run the page against Meep itself. What slice 8 chose where this decision leaves something open is marked Proposed in `specs/002-foundation/contracts/local-access.md`. The stop without an exchange and the wait of a second start are not built either: today a start tries once for the store.
+- **State:** a rule for SHELL S2 slices 7 and 8. Of it, the exchange route is built (slice 7), with the token and its end after 60 seconds, and so are the check and the launch file's page (slice 8), but the program does not use them yet, and no browser has run the page against Meep itself. What slice 8 chose where this decision leaves something open is in `specs/002-foundation/contracts/local-access.md`, Confirmed (owner, 2026-12-28). The stop without an exchange, the wait of a second start and the closing message are built too (slice 10), and the program does not use them yet either.
 
 ## Context
 
@@ -110,7 +110,7 @@ The short try can itself be in the way of a third start. That start keeps trying
 
 ## What it does not protect against
 
-- **A program on the same computer that passes everything on to the real Meep.** It gets a valid proof, then the token, and with it the owner's session. The check does not stop this. Meep refuses requests that show signs of a proxy, but such a program can leave those signs out.
+- **A program on the same computer that passes everything on to the real Meep.** It gets a valid proof, then the token, and with it the owner's session. The check does not stop this. Meep refuses requests that show signs of a proxy, but such a program can leave those signs out. The owner accepted this, for a program of the same account, as a known limit on 2026-12-28 (RELAY-01 in `docs/known-issues.md`).
 - **Anything after the check.** Each request is separate. A valid proof says nothing about where the browser sends the next one, for example when a proxy is set after the start or when an add-on picks a way per request.
 - **An old tab.** The launch file, and so the check, plays no part when a page is reloaded or restored. After Meep has closed, another program at the old address could show a false page there. This remaining risk came with the sign-in design (D203) and stays.
 - **Someone who can read the launch file while it is live.** It holds the key and the token. The file's permissions are the barrier (FOUND-11); the same operating-system account and an administrator are out of scope (FR-022).
@@ -141,7 +141,7 @@ The short try can itself be in the way of a third start. That start keeps trying
 - Forms without JavaScript (D207, 010:FR-040): pages stay readable without JavaScript only in a Meep that is already open.
 - The access documentation (T116, T140) states what the check does not protect against.
 - `crates/meep-storage/src/lock.rs` tries once, without waiting. That stays true of one try; the start repeats it (T145).
-- The order at the end needs something the code does not give yet. `OpenStore` and `Records` hold the lock inside them, so closing the store releases it. Before the launch is wired in, the store must be able to close and leave the lock held, so that the launch file can go in between, still under the lock.
+- The order at the end needs a store that can close and leave the lock held, so that the launch file can go in between, still under the lock. `Records::close` gives the lock back (slice 10).
 - The launch file has no expiry of its own: nothing removes it when the 60 seconds end. Without an exchange the caller removes it after the store has closed.
 
 ## Look at it again

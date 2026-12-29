@@ -10,7 +10,7 @@
 //! JavaScript off nothing leaves it, and the text for that case stands in it from the start.
 //!
 //! The script is the same in every launch file. What differs stands in the attributes of the script's
-//! element, escaped like every value here. Nothing calls this yet.
+//! element, escaped like every value here. `start.rs` calls this; the program does not yet.
 
 use crate::i18n::render;
 use crate::launch::LaunchPass;
@@ -95,7 +95,7 @@ fn put(page: &str, place: &str, value: &str) -> String {
 }
 
 /// `text` as it may stand in an element or in an attribute between double quotes.
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -54,7 +54,7 @@ Run each against a fresh store directory unless stated.
 | 16 | Crash during save, delete, append, restore, backup | Store unchanged, or a verified backup, or no backup-named file; changes saved during a backup survive | SC-005, SC-015 |
 | 17 | Backup while a record is saved | Save not delayed; backup as of its start; "Changes you made after <time> aren't in this backup" | SC-016, FR-041, FR-042 |
 | 18 | Backup with a newer major version | Refused with a plain message; nothing guessed | FR-039 |
-| 19 | Start a second Meep program, once while the first is in use and once before the first has had its launch exchange | In use: refused with "Meep may already be open..."; the store untouched. Before the exchange (SEC-08, not built yet): the second waits, and opens when the first has stopped | FR-024, SC-013 |
+| 19 | Start a second Meep program, once while the first is in use and once before the first has had its launch exchange | In use: refused with "Meep may already be open..."; the store untouched. Before the exchange (SEC-08; built, not used by the program yet): the second waits, and opens when the first has stopped | FR-024, SC-013 |
 | 20 | Hard-kill Meep, start again | Opens normally after the integrity and chain check; no marker to clear | FR-034, SC-013 |
 | 21 | Damaged copy of a fixture store | Opens read-only with a warning; file byte-identical before and after | FR-028, FR-029, SC-012 |
 | 22 | Rescue backup from that store, restore it | Restores cleanly; restored store verifies; old log only in the unverified archive; new chain starts with `restored_from_rescue_backup` | SC-010, FR-030, FR-031 |
