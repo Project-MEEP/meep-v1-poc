@@ -62,11 +62,13 @@ const SELECT_LAST: &str = "SELECT seq, hash FROM change_log ORDER BY seq DESC LI
 const SELECT_RANGE: &str = "SELECT seq, ts, record_alias, actor, outcome, kind, details
     FROM change_log WHERE seq >= ?1 AND seq < ?2 ORDER BY seq";
 
+// T103. Both INTEGER PRIMARY KEY columns alias rowid. There is no
+// separate sequence index to recover from. Walk the table in sequence.
 const SELECT_CHAIN: &str =
     "SELECT seq, ts, record_alias, actor, outcome, kind, details, prev_hash, hash
-    FROM change_log ORDER BY seq";
+    FROM change_log NOT INDEXED ORDER BY seq";
 
-const SELECT_HEAD: &str = "SELECT seq, hash FROM change_log_head WHERE id = 1";
+const SELECT_HEAD: &str = "SELECT seq, hash FROM change_log_head NOT INDEXED WHERE id = 1";
 
 const SET_HEAD: &str = "INSERT INTO change_log_head (id, seq, hash) VALUES (1, ?1, ?2)
     ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, hash = excluded.hash";

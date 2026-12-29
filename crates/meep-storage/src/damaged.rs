@@ -1,0 +1,335 @@
+//! T103, PLAN-20. The copy boundary owns the lock through cleanup and verification.
+//! Classification opens only the verified copy and returns no writable handle.
+
+mod classify;
+#[cfg(feature = "failpoints")]
+pub use classify::classify_fixture;
+pub use classify::{Inspection, State, Unlock, classify};
+
+use crate::lock::{self, LockOutcome, StoreLock};
+use crate::restore::fs::{RestoreFs, StdFs};
+use crate::slots::SLOTS_FILE;
+use crate::startup::Refusal;
+use crate::store::{STORE_FILE as DB, STORE_SHM_FILE as SHM, STORE_WAL_FILE as WAL};
+use meep_core::errors::{Cause, Error, WORK_COPY_FOLDER as WORK};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+    path::Path,
+};
+
+type Hash = [u8; 32];
+type CheckFolder = fn(&Path) -> io::Result<()>;
+
+/// Exercise the real folder judgement with a synthetic store. Only tests
+/// receive the copy path. Product callers receive a classification.
+#[cfg(feature = "failpoints")]
+pub fn with_working_copy(
+    dir: &Path,
+    inspect: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    run(dir, private, inspect).map_err(|failure| failure.io)
+}
+
+/// Windows awaits meep-windows-access. A mode alone cannot establish ACL privacy.
+fn private(path: &Path) -> io::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let _ = path;
+        Err(ErrorKind::PermissionDenied.into())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    meep_durable::private_folder(path)
+        .map(|_| ())
+        .map_err(|error| match error {
+            meep_durable::PrivateFolderError::Io(e) => e,
+            _ => ErrorKind::PermissionDenied.into(),
+        })
+}
+
+/// Synthetic fixtures only. Stand in for the missing platform ACL judgement.
+#[cfg(feature = "failpoints")]
+pub fn with_fixture_copy(
+    dir: &Path,
+    inspect: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    run(dir, fixture_folder, inspect).map_err(|failure| failure.io)
+}
+
+#[cfg(feature = "failpoints")]
+fn fixture_folder(path: &Path) -> io::Result<()> {
+    if !path.try_exists()? {
+        fs::create_dir(path)?;
+    }
+    Ok(())
+}
+
+enum Step {
+    Build,
+    Lock,
+    Source,
+    Leftover,
+    Folder,
+    Copy,
+    Remove,
+    Verify,
+}
+
+struct Failure {
+    step: Step,
+    io: io::Error,
+}
+
+impl Failure {
+    fn refusal(self) -> Refusal {
+        let cause = Cause::Io(self.io.kind());
+        let error = match self.step {
+            Step::Build => Error::TestBuildRefused,
+            Step::Lock => return Refusal::AlreadyOpen,
+            Step::Source if self.io.kind() == ErrorKind::NotFound => Error::StoreMissing,
+            Step::Source => Error::StoreOpenFailed { cause },
+            Step::Leftover => Error::WorkCopyCleanupFailed { cause },
+            Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
+                Error::WorkCopyNoSpace { cause }
+            }
+            Step::Folder => Error::WorkCopyFolderRefused { cause },
+            Step::Copy => Error::WorkCopyFailed { cause },
+            Step::Remove => Error::WorkCopyRemoveFailed { cause },
+            Step::Verify => Error::StoreOriginalChanged { cause },
+        };
+        Refusal::Failed(error)
+    }
+}
+
+fn run<T>(
+    dir: &Path,
+    check: CheckFolder,
+    inspect: impl FnOnce(&Path) -> io::Result<T>,
+) -> Result<T, Failure> {
+    crate::test_features::check(&crate::test_features::BuildProfile::current()).map_err(|_| {
+        Failure {
+            step: Step::Build,
+            io: ErrorKind::PermissionDenied.into(),
+        }
+    })?;
+    let LockOutcome::Acquired(lock) = lock::acquire(dir) else {
+        return Err(Failure {
+            step: Step::Lock,
+            io: ErrorKind::WouldBlock.into(),
+        });
+    };
+    let work = dir.join(WORK);
+    let before = Originals::read(dir).map_err(|io| Failure {
+        step: Step::Source,
+        io,
+    })?;
+    let result = (|| {
+        sweep(&work, check, &lock).map_err(|io| Failure {
+            step: Step::Leftover,
+            io,
+        })?;
+        if before.db.is_none() || before.slots.is_none() {
+            return Err(Failure {
+                step: Step::Source,
+                io: ErrorKind::NotFound.into(),
+            });
+        }
+        check(&work).map_err(|io| Failure {
+            step: Step::Folder,
+            io,
+        })?;
+        let inspected = before.copy(dir, &work).and_then(|()| inspect(&work));
+        sweep(&work, check, &lock).map_err(|io| Failure {
+            step: Step::Remove,
+            io,
+        })?;
+        inspected.map_err(|io| Failure {
+            step: Step::Copy,
+            io,
+        })
+    })();
+    // Verification overrides every outcome including refusal or failed cleanup.
+    before.verify(dir).map_err(|io| Failure {
+        step: Step::Verify,
+        io,
+    })?;
+    result
+}
+
+#[derive(PartialEq)]
+struct Originals {
+    db: Option<Hash>,
+    wal: Option<Hash>,
+    slots: Option<Hash>,
+    staged: Option<Hash>,
+    index_len: Option<u64>,
+}
+
+impl Originals {
+    fn read(dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            db: hash(&dir.join(DB))?,
+            wal: hash(&dir.join(WAL))?,
+            slots: hash(&dir.join(SLOTS_FILE))?,
+            staged: hash(&dir.join("store.keys.new"))?,
+            index_len: regular(&dir.join(SHM))?.map(|meta| meta.len()),
+        })
+    }
+
+    fn verify(&self, dir: &Path) -> io::Result<()> {
+        if self != &Self::read(dir)? {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    fn copy(&self, dir: &Path, work: &Path) -> io::Result<()> {
+        for (name, expected) in [(DB, self.db), (WAL, self.wal)] {
+            if expected.is_some() {
+                let mut source = fs::File::open(dir.join(name))?;
+                let mut target = meep_durable::create_owner_only(&work.join(name))?;
+                io::copy(&mut source, &mut target)?;
+            }
+            if hash(&work.join(name))? != expected {
+                return Err(ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn regular(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err(ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn hash(path: &Path) -> io::Result<Option<Hash>> {
+    if regular(path)?.is_none() {
+        return Ok(None);
+    }
+    StdFs.sha256(path).map(Some)
+}
+
+/// Called before restore routing and before opening a store, even on an ordinary start.
+pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
+    let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
+        cause: Cause::Io(e.kind()),
+    };
+    let original = |e: io::Error| Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    };
+    let work = dir.join(WORK);
+    match work.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        other => {
+            other.map_err(cleanup)?;
+        }
+    }
+    let before = Originals::read(dir).map_err(original)?;
+    let result = sweep(&work, private, lock).map_err(cleanup);
+    before
+        .verify(dir)
+        .map_err(|e| Error::StoreOriginalChanged {
+            cause: Cause::Io(e.kind()),
+        })?;
+    result
+}
+
+// Only the exact empty probes made by older meep-durable builds. Both
+// numbers used Display, with no sign or leading zero. The counter starts at 0.
+fn legacy_probe(name: &str) -> bool {
+    let Some((pid, count)) = name
+        .strip_prefix(".meep-owner-probe-")
+        .and_then(|tail| tail.split_once('-'))
+    else {
+        return false;
+    };
+    pid.parse::<u32>()
+        .is_ok_and(|n| n != 0 && n.to_string() == pid)
+        && count.parse::<u64>().is_ok_and(|n| n.to_string() == count)
+}
+
+// Validate every entry before deleting any. Never recursively remove an unknown tree.
+fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock) -> io::Result<()> {
+    match work.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() => check(work)?,
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(e) => return Err(e),
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(work)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(ErrorKind::InvalidData)?;
+        if !entry.file_type()?.is_file() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if !(matches!(name, DB | WAL | SHM | "store.db-journal")
+            || legacy_probe(name) && entry.metadata()?.len() == 0)
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        files.push(entry.path());
+    }
+    for file in files {
+        meep_durable::remove_if_present(&file)?;
+    }
+    meep_durable::remove_empty_dir_durably(work.parent().ok_or(ErrorKind::InvalidInput)?, work)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatch_is_rejected_before_inspection() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for name in [DB, SLOTS_FILE] {
+            fs::write(dir.join(name), b"synthetic").unwrap();
+        }
+        let result = run::<()>(
+            dir,
+            |work| {
+                if !work.exists() {
+                    fs::create_dir(work)?;
+                    fs::write(work.parent().unwrap().join(DB), b"external edit")?;
+                }
+                Ok(())
+            },
+            |_| panic!("must not inspect a mismatched copy"),
+        );
+        assert_eq!(result.unwrap_err().io.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn failed_second_copy_removes_partial_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for name in [DB, WAL, SLOTS_FILE] {
+            fs::write(dir.join(name), b"synthetic").unwrap();
+        }
+        let result = run::<()>(
+            dir,
+            |work| {
+                if !work.exists() {
+                    fs::create_dir(work)?;
+                    // Simulate a collision when create_new reaches the second file.
+                    fs::write(work.join(WAL), b"collision")?;
+                }
+                Ok(())
+            },
+            |_| panic!("inspection after a copy failure"),
+        );
+        assert_eq!(result.unwrap_err().io.kind(), ErrorKind::AlreadyExists);
+        assert!(!dir.join(WORK).exists());
+        for name in [DB, WAL, SLOTS_FILE] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"synthetic");
+        }
+    }
+}

@@ -15,7 +15,7 @@
 //! starts again (owner decision D26). Nothing here logs, prints or formats text; owner messages
 //! are message IDs (PLAN-26).
 //!
-//! Before the first-run marker or the store files are looked at, every start routes what an
+//! After clearing any stale private copy under the lock, every start routes what an
 //! interrupted restore may have left (`restore::at_start`; WDP-7c Revision 5 section 3): a record
 //! or restore folder it cannot account for refuses the start and changes nothing, and while any
 //! restore artefact is in the folder no new store is made (N2).
@@ -408,6 +408,8 @@ pub fn start_holding(
 ) -> Result<Started, Refusal> {
     let LockedFolder { dir, lock } = folder;
     let dir = dir.as_path();
+    // First of all: a private copy that an earlier check of a damaged store left behind.
+    crate::damaged::at_start(dir, &lock).map_err(Refusal::Failed)?;
     // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
     // and the store files are looked at; a refusal there has changed nothing.
     // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as
@@ -640,19 +642,7 @@ fn open(
     lock: StoreLock,
 ) -> Result<Started, Refusal> {
     let store_id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-    // D27-A: a keychain that cannot be reached counts as a missing key, so the recovery key still
-    // opens the store (FR-004). Its failure has the same shape as an unreadable slot file, so the
-    // keychain is asked here, apart from the slot file.
-    let from_keychain = if key_store.get(&store_id).is_err() {
-        None
-    } else {
-        match slots::unwrap_with_keychain(dir, key_store) {
-            Ok(found) => found,
-            // A key on this computer that does not open the slot counts as lost (FR-004).
-            Err(Error::StoreKeyRejected) => None,
-            Err(e) => return Err(Refusal::Failed(e)),
-        }
-    };
+    let from_keychain = keychain_data_key(dir, key_store, &store_id)?;
     if let Some(data_key) = from_keychain {
         let open = checked_open(dir, &data_key, &store_id, lock)?;
         return Ok(Started::Opened(open));
@@ -822,4 +812,25 @@ fn io_failed(e: &std::io::Error) -> Error {
     Error::StoreOpenFailed {
         cause: Cause::Io(e.kind()),
     }
+}
+
+pub(crate) fn keychain_data_key(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    store_id: &StoreId,
+) -> Result<Option<DataKey>, Refusal> {
+    // D27-A: a keychain that cannot be reached counts as a missing key, so the recovery key still
+    // opens the store (FR-004). Its failure has the same shape as an unreadable slot file, so the
+    // keychain is asked here, apart from the slot file.
+    let from_keychain = if key_store.get(store_id).is_err() {
+        None
+    } else {
+        match slots::unwrap_with_keychain(dir, key_store) {
+            Ok(found) => found,
+            // A key on this computer that does not open the slot counts as lost (FR-004).
+            Err(Error::StoreKeyRejected) => None,
+            Err(e) => return Err(Refusal::Failed(e)),
+        }
+    };
+    Ok(from_keychain)
 }

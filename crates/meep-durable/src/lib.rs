@@ -217,6 +217,10 @@ pub fn links_unsupported(e: &io::Error) -> bool {
 /// there the file takes the protection of its folder (FR-003). One owner for the store, its key slots and
 /// the backup writer (review F7).
 pub fn create_owner_only(path: &Path) -> io::Result<fs::File> {
+    #[cfg(feature = "probe")]
+    if probe::creations_fail(path) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -298,7 +302,9 @@ pub struct ModeOwnerAncestorsJudged {
 /// for with mode 0700, from which the umask can only take rights away; then it is read back with
 /// `symlink_metadata`: a link, a non-folder, any group or other permission, a right its own user lacks, or
 /// another owner is refused. The owner test needs no new crate: the user ID
-/// of the folder is compared with that of a file Meep has just created in it.
+/// of an existing folder on Linux is compared with the filesystem UID from
+/// /proc/thread-self/status. This needs no probe or free space in the folder.
+/// Other Unix platforms use the ID of a file Meep has just created in it.
 ///
 /// **Not judged: `NotJudged`.** Where permissions are not judged (Windows, and macOS, where an inherited
 /// access control list can grant access although the mode reads 0700) it returns `NotJudged` after the link,
@@ -351,6 +357,9 @@ fn judge_unix(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderErro
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             // The parent is judged first, so a refusal leaves no new folder.
+            #[cfg(target_os = "linux")]
+            let user = new_folder_owner(filesystem_uid(), || probe_owner(parent(path)))?;
+            #[cfg(not(target_os = "linux"))]
             let user = probe_owner(parent(path))?;
             check_ancestors(path, user)?;
             create_private_folder(path)?;
@@ -358,7 +367,56 @@ fn judge_unix(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderErro
         }
         Err(e) => return Err(PrivateFolderError::Io(e)),
     }
+    #[cfg(target_os = "linux")]
+    {
+        check_private_folder(path, filesystem_uid)
+    }
+    #[cfg(not(target_os = "linux"))]
     check_private_folder(path, || probe_owner(path))
+}
+
+/// Linux exposes real, effective, saved and filesystem UIDs, in that order.
+/// Use this thread's filesystem UID, even when a full volume cannot hold a
+/// probe. Missing or unreadable procfs leaves ownership unverified.
+#[cfg(target_os = "linux")]
+fn filesystem_uid() -> Result<u32, PrivateFolderError> {
+    let status = fs::read("/proc/thread-self/status").map_err(PrivateFolderError::Io)?;
+    let overflow =
+        fs::read_to_string("/proc/sys/kernel/overflowuid").map_err(PrivateFolderError::Io)?;
+    unique_owner(parse_filesystem_uid(&status)?, &overflow)
+}
+
+// Unmapped owners can appear under one shared ID in a user namespace.
+#[cfg(any(target_os = "linux", test))]
+fn unique_owner(uid: u32, overflow: &str) -> Result<u32, PrivateFolderError> {
+    match overflow.trim().parse::<u32>() {
+        Ok(shared) if shared != uid => Ok(uid),
+        _ => Err(PrivateFolderError::NotJudged),
+    }
+}
+
+// The UID used at cleanup must agree with the one seen on this mount.
+#[cfg(any(target_os = "linux", test))]
+fn new_folder_owner(
+    user: Result<u32, PrivateFolderError>,
+    probe: impl FnOnce() -> Result<u32, PrivateFolderError>,
+) -> Result<u32, PrivateFolderError> {
+    let uid = user?;
+    if probe()? != uid {
+        return Err(PrivateFolderError::OtherOwner);
+    }
+    Ok(uid)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_filesystem_uid(status: &[u8]) -> Result<u32, PrivateFolderError> {
+    status
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Uid:"))
+        .and_then(|fields| std::str::from_utf8(fields).ok())
+        .and_then(|fields| fields.split_ascii_whitespace().nth(3))
+        .and_then(|uid| uid.parse().ok())
+        .ok_or(PrivateFolderError::NotJudged)
 }
 
 fn create_private_folder(path: &Path) -> Result<(), PrivateFolderError> {
@@ -389,6 +447,17 @@ fn check_folder_kind(path: &Path) -> Result<fs::Metadata, PrivateFolderError> {
     Ok(meta)
 }
 
+#[cfg(any(unix, test))]
+fn check_owner_mode(mode: u32) -> Result<(), PrivateFolderError> {
+    if mode & 0o077 != 0 {
+        return Err(PrivateFolderError::TooWide(mode & 0o777));
+    }
+    if mode & 0o700 != 0o700 {
+        return Err(PrivateFolderError::OwnerShutOut(mode & 0o777));
+    }
+    Ok(())
+}
+
 /// The Unix judgement. `user` gives this user's ID, asked for only once the mode is private: the same path
 /// `private_folder` takes, with the ID passed in so a test can give a foreign one.
 #[cfg(unix)]
@@ -399,12 +468,7 @@ fn check_private_folder(
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = check_folder_kind(path)?;
     let mode = meta.permissions().mode();
-    if mode & 0o077 != 0 {
-        return Err(PrivateFolderError::TooWide(mode & 0o777));
-    }
-    if mode & 0o700 != 0o700 {
-        return Err(PrivateFolderError::OwnerShutOut(mode & 0o777));
-    }
+    check_owner_mode(mode)?;
     let user = user()?;
     if meta.uid() != user {
         return Err(PrivateFolderError::OtherOwner);
@@ -672,8 +736,22 @@ pub mod probe {
 
     thread_local! {
         static FLUSHES: RefCell<Vec<Flush>> = const { RefCell::new(Vec::new()) };
+        static FULL: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
         static FAIL_SYNC: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
         static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Simulate ENOSPC in this directory on the calling test thread.
+    pub fn fail_creations_in(dir: &Path) {
+        FULL.with(|f| *f.borrow_mut() = Some(dir.to_owned()));
+    }
+
+    pub(crate) fn creations_fail(path: &Path) -> bool {
+        FULL.with(|f| {
+            f.borrow()
+                .as_deref()
+                .is_some_and(|dir| path.starts_with(dir))
+        })
     }
 
     /// Make the next flush of `dir` on this thread fail, once.
@@ -734,4 +812,45 @@ pub mod probe {
             .map(|f| f.names)
             .collect()
     }
+}
+
+#[test]
+fn an_existing_folder_cannot_gain_group_or_other_permissions() {
+    assert!(check_owner_mode(0o700).is_ok());
+    for mode in [0o740, 0o701, 0o777] {
+        assert!(
+            matches!(check_owner_mode(mode), Err(PrivateFolderError::TooWide(found)) if found == mode)
+        );
+    }
+}
+
+#[test]
+fn filesystem_ownership_requires_the_fourth_uid() {
+    assert_eq!(
+        parse_filesystem_uid(b"Name:\tapp\nUid:\t1 2 3 4\n").unwrap(),
+        4
+    );
+    for bad in [b"Uid:\t1 2 3".as_slice(), b"Uid: 1 2 3 x", b"Gid: 1 2 3 4"] {
+        assert!(parse_filesystem_uid(bad).is_err());
+    }
+}
+
+#[test]
+fn no_creation_or_probe_without_a_known_filesystem_owner() {
+    let missing = Err(PrivateFolderError::NotJudged);
+    let user = new_folder_owner(missing, || panic!("no probe before owner is known"));
+    assert!(matches!(user, Err(PrivateFolderError::NotJudged)));
+    assert!(matches!(
+        new_folder_owner(Ok(10), || Ok(11)),
+        Err(PrivateFolderError::OtherOwner)
+    ));
+    assert_eq!(new_folder_owner(Ok(10), || Ok(10)).unwrap(), 10);
+}
+
+#[test]
+fn the_shared_unmapped_uid_never_proves_ownership() {
+    assert!(unique_owner(65534, "65534\n").is_err());
+    assert!(unique_owner(55, "55").is_err());
+    assert!(unique_owner(7, "").is_err());
+    assert_eq!(unique_owner(7, "55").unwrap(), 7);
 }
