@@ -21,7 +21,7 @@ Levelled (`error`, `warn`, `info`, `debug`), size-capped with rotation (oldest e
 | `field` | `FieldRef`, a closed enum of schema paths such as `name.part[i].family`, each feature adding its own variants |
 | `record_alias` | alias type |
 | `rule` | `RuleId`, a stable ID such as `NAMEVAL-03`, shared by the spec, the Fluent message, the log and the tests |
-| `shape` | Grapheme count, byte count, script class and NFC-changed flag |
+| `shape` | Grapheme count, byte count, script class and NFC-changed flag, and nothing else about a value (FR-047) |
 
 Both counts refer to the value after NFC normalization. For names, trim and collapse spaces after NFC and before counting (spec 001 FR-004). The flag reports only whether NFC changed the text. The closed set of script classes is `Latin`, `Arabic`, `Cyrillic`, `Han`, `Common`, `Mixed` and `Other`.
 
