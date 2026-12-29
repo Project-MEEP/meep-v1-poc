@@ -27,7 +27,7 @@
 
 use crate::address::{BindError, bind_fresh};
 use crate::launch::{Exchange, LaunchPass, TokenEnd};
-use crate::launch_file::{Cleanup, KeptLaunchFile, LaunchFileError};
+use crate::launch_file::KeptLaunchFile;
 use crate::launch_page::write_launch_page;
 use crate::opener::{OpenerError, System, open_file};
 use crate::random::RandomError;
@@ -183,22 +183,10 @@ fn write_kept_file(
         Ok(written) => Ok(Box::new(written.file.keep())),
         Err(error) => Err(NotWritten {
             failure: StartFailure::of_file(&error, folder),
-            leftover: leftover(error),
+            leftover: error
+                .leftover()
+                .map(|file| Box::new(file) as Box<dyn WrittenFile>),
         }),
-    }
-}
-
-fn leftover(error: LaunchFileError<'_>) -> Option<Box<dyn WrittenFile>> {
-    match error {
-        LaunchFileError::Write {
-            cleanup: Cleanup::Remains { file, .. },
-            ..
-        }
-        | LaunchFileError::NotOwnerOnly {
-            cleanup: Cleanup::Remains { file, .. },
-            ..
-        } => Some(Box::new(file.keep())),
-        _ => None,
     }
 }
 

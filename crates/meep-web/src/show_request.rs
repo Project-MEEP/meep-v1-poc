@@ -1,7 +1,7 @@
 //! Single-instance activation. The request has no contents. Removing it
 //! publishes a completed launch file or withdraws the request, exactly once.
 use crate::launch::{Current, TokenEnd};
-use crate::launch_file::{KeptLaunchFile, is_launch_file_name, write_answer};
+use crate::launch_file::{KeptLaunchFile, LaunchFileError, is_launch_file_name, write_answer};
 use crate::launch_page::page_for;
 use meep_storage::lock::StoreLock;
 use std::{
@@ -171,13 +171,21 @@ impl Running {
     fn answer_one(&mut self, lock: &StoreLock, request: Request) -> Option<KeptLaunchFile> {
         let pass = self.current.renew().ok()??;
         let page = page_for(pass, self.address);
-        let written = write_answer(lock, &self.folder, request.answer.clone(), page.as_bytes());
-        let Ok(written) = written else {
-            self.retire();
-            self.defer(request.path);
-            return None;
-        };
-        self.publish(request, written.file)
+        match write_answer(lock, &self.folder, request.answer.clone(), page.as_bytes()) {
+            Ok(written) => self.publish(request, written.file),
+            Err(error) => self.not_written(request, error),
+        }
+    }
+    /// The request is tried again later. A file that is still there goes to the caller, which removes
+    /// it on a later poll: its name is the request's, so the next try would find it in its way.
+    fn not_written(
+        &mut self,
+        request: Request,
+        error: LaunchFileError<'_>,
+    ) -> Option<KeptLaunchFile> {
+        self.retire();
+        self.defer(request.path);
+        error.leftover()
     }
     fn publish(
         &mut self,
@@ -344,6 +352,31 @@ mod tests {
         assert!(meep.answer(&lock).is_none());
         assert_eq!(meep.current.get().end_if_due(), TokenEnd::NoExchange);
         assert!(request.path.exists());
+    }
+    /// The write failed and so did the removal: the file goes to the caller, and once it is removed the
+    /// same request is answered.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn a_file_left_by_a_failed_write_is_handed_over_and_does_not_block_the_retry() {
+        let root = folder();
+        let lock = locked(root.path());
+        let mut meep = running(root.path());
+        let request = ask(&meep.folder);
+        let left = meep.folder.join(&request.answer);
+        fs::write(&left, b"partial").unwrap();
+        let error = crate::launch_file::LaunchFile::failed_and_left(&meep.folder, &request.answer);
+
+        let kept = meep
+            .not_written(request, error)
+            .expect("the file is handed over");
+        assert!(meep.finished());
+        kept.remove(&lock).unwrap();
+        assert!(!left.exists());
+
+        let later = Instant::now() + Duration::from_secs(61);
+        let answer = meep.answer_at(&lock, later).expect("the retry is answered");
+        meep.retire();
+        answer.remove(&lock).unwrap();
     }
     #[cfg(feature = "testing")]
     #[test]

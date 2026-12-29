@@ -161,6 +161,24 @@ pub enum LaunchFileError<'l> {
     },
 }
 
+impl LaunchFileError<'_> {
+    /// The file that was made and could not be removed again, for the caller to remove later. Dropping
+    /// the error alone would leave it, and its name, in the folder.
+    pub(crate) fn leftover(self) -> Option<KeptLaunchFile> {
+        match self {
+            Self::Write {
+                cleanup: Cleanup::Remains { file, .. },
+                ..
+            }
+            | Self::NotOwnerOnly {
+                cleanup: Cleanup::Remains { file, .. },
+                ..
+            } => Some(file.keep()),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Debug for OldFileProblem {
     /// The stage and the kind of error only: an operating-system error can carry a file name.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -434,6 +452,26 @@ impl<'l> LaunchFile<'l> {
             folder: self.folder,
             #[cfg(windows)]
             _guards: self.guards,
+        }
+    }
+
+    /// A failed write of `name` whose file could not be removed at once.
+    #[cfg(all(test, not(target_os = "macos")))]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn failed_and_left(folder: &Path, name: &str) -> LaunchFileError<'l> {
+        LaunchFileError::Write {
+            source: io::ErrorKind::StorageFull.into(),
+            cleanup: Cleanup::Remains {
+                file: Box::new(LaunchFile {
+                    path: folder.join(name),
+                    folder: folder.to_owned(),
+                    #[cfg(windows)]
+                    guards: crate::launch_folders::guard(folder).unwrap(),
+                    _lock: PhantomData,
+                }),
+                error: io::ErrorKind::PermissionDenied.into(),
+            },
+            old_files: Vec::new(),
         }
     }
 
