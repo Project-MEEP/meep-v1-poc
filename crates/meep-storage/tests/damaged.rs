@@ -64,18 +64,13 @@ fn check_records(case: Case) {
         }
         let content = read.unwrap().content;
         let text = std::str::from_utf8(&content).unwrap();
-        // T098 checks the fixture and its own warning double only. T100/T103
-        // must replace this with the product classification check.
-        let warning = damaged::sample_warning(text);
         if case == Case::Warning && index == 1 {
             assert_eq!(text, "synthetic\0middle");
-            assert_eq!(warning, Some("SAMPLE-CONTROL"));
         } else {
             assert_eq!(
                 text,
                 ["synthetic first", "synthetic middle", "synthetic last"][index]
             );
-            assert_eq!(warning, None);
         }
     }
     if matches!(case, Case::History | Case::Both) {

@@ -19,6 +19,9 @@ pub enum Case {
     History,
     Both,
     Unreadable,
+    AllRecords,
+    AllAndHistory,
+    MissingTable,
     Warning,
     /// Single use. Closing kit.records() checkpoints the WAL. Copy the files before opening to reuse.
     PendingLog,
@@ -41,7 +44,17 @@ impl Fixture {
         if matches!(case, Case::Record | Case::Both) {
             corrupt_record(&kit, &data_key, ids[1]);
         }
-        if matches!(case, Case::History | Case::Both) {
+        if matches!(case, Case::AllRecords | Case::AllAndHistory) {
+            for &id in &ids {
+                corrupt_record(&kit, &data_key, id);
+            }
+        }
+        if case == Case::MissingTable {
+            support::keyed(&kit.dir, &data_key)
+                .execute_batch("DROP TABLE record_keys; DROP TABLE records;")
+                .expect("remove record tables");
+        }
+        if matches!(case, Case::History | Case::Both | Case::AllAndHistory) {
             damage_kit::break_history(&kit.dir, &data_key);
         }
         if case == Case::Unreadable {

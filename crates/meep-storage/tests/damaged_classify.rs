@@ -1,0 +1,142 @@
+//! T100, T103. Check each classification against fixture save receipts, never another scan.
+#![cfg(feature = "failpoints")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/damage_kit.rs"]
+mod damage_kit;
+#[path = "support/damaged.rs"]
+mod damaged;
+#[path = "support/prepare_kit.rs"]
+mod kit;
+mod support;
+
+use damaged::{Case, Fixture};
+use meep_core::messages::MessageId::*;
+use meep_storage::damaged::{Inspection, State, Unlock, classify_fixture};
+use meep_storage::startup::Refusal;
+
+fn inspect(case: Case) -> (Fixture, Inspection) {
+    let fixture = Fixture::new(case);
+    let kit = &fixture.kit;
+    let before = damage_kit::store_bytes(&kit.dir);
+    kit.keys.take_calls();
+    let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |record| {
+        let text = std::str::from_utf8(&record.content).unwrap();
+        damaged::sample_warning(text).into_iter().collect()
+    })
+    .unwrap();
+    assert!(kit.keys.take_calls().iter().all(|s| s.starts_with("get")));
+    assert!(damage_kit::store_bytes(&kit.dir) == before);
+    assert!(!kit.dir.join(".meep-damaged").exists());
+    (fixture, report)
+}
+
+#[test]
+fn empty_is_healthy() {
+    let (_, report) = inspect(Case::Empty);
+    assert_eq!(report.state(), State::Healthy);
+    assert!(report.readable.is_empty());
+    assert!(report.messages().is_empty());
+}
+
+#[test]
+fn healthy_includes_the_last_wal_commit() {
+    for case in [Case::Healthy, Case::PendingLog] {
+        let (fixture, report) = inspect(case);
+        assert_eq!(report.state(), State::Healthy);
+        assert_eq!(report.readable, fixture.ids);
+        assert!(report.messages().is_empty());
+    }
+}
+
+#[test]
+fn wrong_key_is_not_an_unreadable_store() {
+    let f = Fixture::new(Case::BadKey);
+    let dir = &f.kit.dir;
+    let before = damage_kit::store_bytes(dir);
+    let refusal = classify_fixture(
+        dir,
+        Unlock::Recovery(f.wrong_key.as_ref().unwrap()),
+        |_| vec![],
+    )
+    .err()
+    .unwrap();
+    assert_eq!(refusal, Refusal::WrongKey);
+    assert_eq!(refusal.message().id, StoreWrongKey);
+    assert!(before == damage_kit::store_bytes(dir));
+    assert!(!dir.join(".meep-damaged").exists());
+}
+
+#[test]
+fn unreadable_file_points_to_latest_backup() {
+    let (_, report) = inspect(Case::Unreadable);
+    assert_eq!(report.state(), State::Unreadable);
+    assert_eq!(report.messages()[0].id, StoreUnreadable);
+    assert!(
+        include_str!("../../meep-web/locales/en/foundation.ftl")
+            .lines()
+            .any(|line| line.starts_with("store-unreadable = ")
+                && line.contains("latest owner backup"))
+    );
+}
+
+#[test]
+fn failed_scan_is_not_an_empty_store() {
+    let (_, report) = inspect(Case::MissingTable);
+    assert_eq!(report.state(), State::Unreadable);
+    assert_eq!(report.messages()[0].id, StoreUnreadable);
+}
+
+#[test]
+fn every_existing_record_unreadable_refuses_even_with_intact_history() {
+    let (fixture, report) = inspect(Case::AllRecords);
+    assert_eq!(report.state(), State::Unreadable);
+    assert_eq!(report.unreadable, fixture.ids);
+    assert_eq!(report.messages()[0].id, StoreUnreadable);
+}
+
+#[test]
+fn keeps_reading_after_the_middle_failure() {
+    let (fixture, report) = inspect(Case::Record);
+    assert_eq!(report.state(), State::ReadOnly);
+    assert_eq!(report.readable, [fixture.ids[0], fixture.ids[2]]);
+    assert_eq!(report.unreadable, [fixture.ids[1]]);
+    assert_eq!(report.messages().len(), 1);
+    assert_eq!(report.messages()[0].id, StoreDamagedReadonlyInterim);
+}
+
+#[test]
+fn history_alone_is_read_only_with_first_failure() {
+    let (fixture, report) = inspect(Case::History);
+    assert_eq!(report.state(), State::ReadOnly);
+    assert_eq!(report.readable, fixture.ids);
+    let messages = report.messages();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].id, HistoryDoesNotVerify);
+    assert_eq!(messages[0].args, [("seq", "2".to_owned())]);
+    assert_eq!(messages[1].id, StoreReadOnly);
+}
+
+#[test]
+fn both_failures_are_reported_even_on_refusal() {
+    for (case, state, data) in [
+        (Case::Both, State::ReadOnly, StoreDamagedReadonlyInterim),
+        (Case::AllAndHistory, State::Unreadable, StoreUnreadable),
+    ] {
+        let (_, report) = inspect(case);
+        assert_eq!(report.state(), state);
+        let messages = report.messages();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].id, data);
+        assert_eq!(messages[1].id, HistoryDoesNotVerify);
+        assert_eq!(messages[1].args, [("seq", "2".to_owned())]);
+    }
+}
+
+#[test]
+fn validation_warnings_keep_the_original_readable() {
+    let (fixture, report) = inspect(Case::Warning);
+    assert_eq!(report.state(), State::Healthy);
+    assert_eq!(report.readable, fixture.ids);
+    assert_eq!(report.warnings, [(fixture.ids[1], "SAMPLE-CONTROL")]);
+}
