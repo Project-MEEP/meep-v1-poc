@@ -36,11 +36,12 @@ mod codes {
 
 /// Whether this program has let go of its store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[must_use = "a store that is still held is not closed, and only the end of the program releases it"]
+#[must_use = "a store that is still held is not closed, and its last holder in this program releases it"]
 pub enum StoreEnd {
     /// The store is closed and its lock released, or this start never had it.
     Released,
-    /// Something in this program still used the store, so it is not closed and the lock is still held.
+    /// Something in this program still used the store, so the launch did not close it. It closes and
+    /// its lock comes free when the last holder lets it go, at the latest when the program ends.
     StillHeld,
 }
 

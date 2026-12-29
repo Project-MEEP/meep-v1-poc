@@ -7,7 +7,7 @@
 //!    in to.
 //! 2. The caller opens the store in that locked folder (`startup::start_holding`) and makes the pages.
 //! 3. `launch`: an address, the token, the server, the launch file, the browser, and the wait for the
-//!    sign-in. It ends with an open Meep, or with the store closed and the reason.
+//!    sign-in. It ends with an open Meep, or with the reason and whether the store is closed.
 //! 4. `start_failure::tell` for a reason, which also gives the exit code.
 //!
 //! **How a launch ends without a sign-in** (`wind_down`; SEC-08, "The order at the end"):
@@ -20,7 +20,8 @@
 //!    next start removes it as an old one.
 //!
 //! If something still uses the store at step 3, it cannot close. Then steps 4 and 5 do not happen, the
-//! launch says so (`StoreEnd::StillHeld`), and the store comes free when the program ends.
+//! launch says so (`StoreEnd::StillHeld`), and the store closes and comes free when its last holder lets it
+//! go, at the latest when the program ends.
 //!
 //! **Why it ended.** `TokenEnd::NoExchange` comes after the 60 seconds and after `Exchange::retire`. Only
 //! the first is `StartFailure::NoSignIn`; whoever retires here returns the failure it retired for.
@@ -82,7 +83,8 @@ pub trait HeldStore {
     fn lock(&self) -> Option<&StoreLock>;
 
     /// Closes the store and gives the lock back. `None` when something still uses the store: then it is
-    /// not closed, and the lock comes free only when the program ends.
+    /// not closed yet. It closes and its lock comes free when the last holder lets it go, at the latest
+    /// when the program ends.
     fn close(self) -> Option<StoreLock>;
 }
 
@@ -328,7 +330,7 @@ async fn wind_down<S: HeldStore>(store: S, begun: Begun) -> StoreEnd {
     if let Some(server) = begun.server {
         server.end().await;
     }
-    // Without the lock the file stays: it goes with the next start, once this program has ended.
+    // Without the lock the file stays: it goes with the next start, once the store is free.
     let Some(lock) = store.close() else {
         return StoreEnd::StillHeld;
     };
