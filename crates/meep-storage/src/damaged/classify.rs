@@ -10,7 +10,7 @@ use meep_core::{
     messages::{MessageId, OwnerMessage},
     ports::Record,
 };
-use std::{io, path::Path};
+use std::path::Path;
 
 pub enum Unlock<'a> {
     Keychain(&'a dyn KeyStore),
@@ -104,23 +104,16 @@ fn classify_with(
     unlock: Unlock<'_>,
     validate: impl Fn(&Record) -> Vec<&'static str>,
 ) -> Result<Inspection, Refusal> {
-    run(dir, folder, |copy| Ok(inspect(dir, copy, unlock, validate))).map_err(
-        |error| match error.kind() {
-            io::ErrorKind::WouldBlock => Refusal::AlreadyOpen,
-            kind => Refusal::Failed(Error::StoreOpenFailed {
-                cause: Cause::Io(kind),
-            }),
-        },
-    )?
+    run(dir, folder, |copy| Ok(inspect(dir, copy, unlock, validate)))
+        .map_err(super::Failure::refusal)?
 }
 
 fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
     match unlock {
-        Unlock::Keychain(keys) => match slots::unwrap_with_keychain(dir, keys) {
-            Ok(Some(key)) => Ok(key),
-            Ok(None) | Err(Error::StoreKeyRejected) => Err(Refusal::NeedsRecoveryKey),
-            Err(other) => Err(Refusal::Failed(other)),
-        },
+        Unlock::Keychain(keys) => {
+            let id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
+            crate::startup::keychain_data_key(dir, keys, &id)?.ok_or(Refusal::NeedsRecoveryKey)
+        }
         Unlock::Recovery(key) => slots::unwrap_with_recovery(dir, key).map_err(|e| match e {
             Error::StoreKeyRejected => Refusal::WrongKey,
             other => Refusal::Failed(other),
@@ -167,32 +160,57 @@ fn inspect(
             || !matches!(structure, Ok(rows) if rows == ["ok"]),
         ..Inspection::default()
     };
-    match log_store::verify_store(conn) {
+    // A page I/O failure can affect subsequent queries on the same
+    // connection. Give independent checks a fresh read-only view of the copy.
+    let fresh = || Store::open_read_only(copy, &db_key).ok();
+    let history = fresh();
+    match log_store::verify_store(history.as_ref().map(Store::conn).unwrap_or(conn)) {
         Ok(_) => {}
         Err(Error::ChainBroken { first_seq }) => report.first_broken = Some(first_seq),
         Err(_) => report.failed_check = true,
     }
     let wrap = key.record_wrap_subkey().map_err(Refusal::Failed)?;
-    // Do not use list(): it omits damaged envelopes and makes a failed query
-    // look empty. Try the primary-key index if the table walk itself fails.
-    let id = |r: &rusqlite::Row<'_>| {
-        Ok(r.get_ref(0)?
-            .as_str()
-            .ok()
-            .and_then(|s| s.parse::<RecordId>().ok()))
-    };
-    let ids =
-        sql::query_rows(conn, "SELECT id FROM records ORDER BY rowid", [], id).or_else(|_| {
+    let rows = locations(
+        conn,
+        &fresh,
+        "SELECT rowid,id FROM records NOT INDEXED ORDER BY rowid",
+        "SELECT rowid,id FROM records INDEXED BY sqlite_autoindex_records_1 ORDER BY id",
+        &mut report,
+    );
+    let keys = locations(
+        conn,
+        &fresh,
+        "SELECT rowid,record_id FROM record_keys NOT INDEXED ORDER BY rowid",
+        "SELECT rowid,record_id FROM record_keys INDEXED BY sqlite_autoindex_record_keys_1 ORDER BY record_id",
+        &mut report,
+    );
+    let mut ordered: Vec<_> = rows.into_iter().collect();
+    ordered.sort_by_key(|(_, row)| *row);
+    let mut by_row = None;
+    for (id, row) in ordered {
+        let indexed = records::read_in(&wrap, header.account_id, conn, id);
+        let record = indexed.or_else(|error| {
+            let Some(&key) = keys.get(&id) else {
+                return Err(error);
+            };
             report.failed_check = true;
-            sql::query_rows(conn, "SELECT id FROM records ORDER BY id", [], id)
+            if by_row.is_none() {
+                by_row = fresh();
+            }
+            let read = records::read_by_rowid(
+                &wrap,
+                header.account_id,
+                by_row.as_ref().map(Store::conn).unwrap_or(conn),
+                id,
+                row,
+                key,
+            );
+            if read.is_err() {
+                by_row = None;
+            }
+            read
         });
-    let Ok(ids) = ids else { return Ok(report) };
-    for id in ids {
-        let Some(id) = id else {
-            report.failed_check = true;
-            continue;
-        };
-        match records::read_in(&wrap, header.account_id, conn, id) {
+        match record {
             Ok(record) => {
                 report.readable.push(id);
                 report
@@ -203,6 +221,60 @@ fn inspect(
         }
     }
     Ok(report)
+}
+
+#[derive(Default)]
+struct Scan {
+    found: Vec<(i64, RecordId)>,
+    failed: bool,
+}
+
+/// Keep each ID as SQLite delivers it. A later page failure must not erase
+/// a readable prefix. A malformed ID must not end the scan either.
+fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Scan {
+    let mut scan = Scan::default();
+    let result = sql::query_rows(conn, statement, [], |r| {
+        let id = r
+            .get_ref(1)?
+            .as_str()
+            .ok()
+            .and_then(|s| s.parse::<RecordId>().ok());
+        if let Some(id) = id {
+            scan.found.push((r.get(0)?, id));
+        } else {
+            scan.failed = true;
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        scan.failed = true;
+    }
+    scan
+}
+
+/// Read both paths even when the first appears to complete. Prefer a
+/// location taken from the table itself if a damaged index disagrees.
+fn locations(
+    conn: &rusqlite::Connection,
+    fresh: &impl Fn() -> Option<Store>,
+    table: &'static str,
+    index: &'static str,
+    report: &mut Inspection,
+) -> std::collections::BTreeMap<RecordId, i64> {
+    let mut locations = std::collections::BTreeMap::new();
+    for statement in [table, index] {
+        let separate = fresh();
+        let scan = scan_ids(
+            separate.as_ref().map(Store::conn).unwrap_or(conn),
+            statement,
+        );
+        report.failed_check |= scan.failed;
+        for (row, id) in scan.found {
+            let known = locations.entry(id).or_insert(row);
+            report.failed_check |= *known != row;
+        }
+    }
+    locations
 }
 
 #[cfg(test)]

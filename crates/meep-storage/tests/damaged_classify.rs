@@ -143,18 +143,12 @@ fn validation_warnings_keep_the_original_readable() {
 
 #[test]
 fn damaged_page_with_no_readable_records_is_not_empty() {
-    use meep_core::ports::RecordStore;
-    let f = Fixture::new(Case::Healthy);
-    let kit = &f.kit;
-    let clock: std::sync::Arc<dyn meep_core::clock::Clock> = kit.clock.clone();
-    damage_kit::damage_page(&kit.dir, &kit.keys, &clock, |records| {
-        f.ids.iter().all(|&id| records.read(id).is_err())
-    });
-    let before = damage_kit::store_bytes(&kit.dir);
-    let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]).unwrap();
+    // Indexed reads failing is not proof of missing data. Damage the actual
+    // table root in this small fixture, leaving the ID index intact.
+    let (_, report) = inspect(Case::RecordTable);
     assert_eq!(report.state(), State::Unreadable);
     assert_eq!(report.messages()[0].id, StoreUnreadable);
-    assert!(before == damage_kit::store_bytes(&kit.dir));
+    assert!(report.readable.is_empty());
 }
 
 #[test]

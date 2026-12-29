@@ -9,6 +9,7 @@ pub use classify::{Inspection, State, Unlock, classify};
 use crate::lock::{self, LockOutcome, StoreLock};
 use crate::restore::fs::{RestoreFs, StdFs};
 use crate::slots::SLOTS_FILE;
+use crate::startup::Refusal;
 use crate::store::{STORE_FILE as DB, STORE_SHM_FILE as SHM, STORE_WAL_FILE as WAL};
 use meep_core::errors::{Cause, Error, WORK_COPY_FOLDER as WORK};
 use std::{
@@ -27,7 +28,7 @@ pub fn with_working_copy(
     dir: &Path,
     inspect: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    run(dir, private, inspect)
+    run(dir, private, inspect).map_err(|failure| failure.io)
 }
 
 /// Windows awaits meep-windows-access. A mode alone cannot establish ACL privacy.
@@ -40,7 +41,10 @@ fn private(path: &Path) -> io::Result<()> {
     #[cfg(not(any(windows, target_os = "macos")))]
     meep_durable::private_folder(path)
         .map(|_| ())
-        .map_err(|_| ErrorKind::PermissionDenied.into())
+        .map_err(|error| match error {
+            meep_durable::PrivateFolderError::Io(e) => e,
+            _ => ErrorKind::PermissionDenied.into(),
+        })
 }
 
 /// Synthetic fixtures only. Stand in for the missing platform ACL judgement.
@@ -49,7 +53,7 @@ pub fn with_fixture_copy(
     dir: &Path,
     inspect: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    run(dir, fixture_folder, inspect)
+    run(dir, fixture_folder, inspect).map_err(|failure| failure.io)
 }
 
 #[cfg(feature = "failpoints")]
@@ -60,40 +64,88 @@ fn fixture_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+enum Step {
+    Build,
+    Lock,
+    Source,
+    Leftover,
+    Folder,
+    Copy,
+    Remove,
+    Verify,
+}
+
+struct Failure {
+    step: Step,
+    io: io::Error,
+}
+
+impl Failure {
+    fn refusal(self) -> Refusal {
+        let cause = Cause::Io(self.io.kind());
+        let error = match self.step {
+            Step::Build => Error::TestBuildRefused,
+            Step::Lock => return Refusal::AlreadyOpen,
+            Step::Source => Error::StoreOpenFailed { cause },
+            Step::Leftover => Error::WorkCopyCleanupFailed { cause },
+            Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
+                Error::WorkCopyNoSpace { cause }
+            }
+            Step::Folder => Error::WorkCopyFolderRefused { cause },
+            Step::Copy => Error::WorkCopyFailed { cause },
+            Step::Remove => Error::WorkCopyRemoveFailed { cause },
+            Step::Verify => Error::StoreOriginalChanged { cause },
+        };
+        Refusal::Failed(error)
+    }
+}
+
 fn run<T>(
     dir: &Path,
     check: CheckFolder,
     inspect: impl FnOnce(&Path) -> io::Result<T>,
-) -> io::Result<T> {
-    crate::test_features::check(&crate::test_features::BuildProfile::current())
-        .map_err(|_| ErrorKind::PermissionDenied)?;
+) -> Result<T, Failure> {
+    crate::test_features::check(&crate::test_features::BuildProfile::current()).map_err(|_| {
+        Failure {
+            step: Step::Build,
+            io: ErrorKind::PermissionDenied.into(),
+        }
+    })?;
     let LockOutcome::Acquired(lock) = lock::acquire(dir) else {
-        return Err(ErrorKind::WouldBlock.into());
+        return Err(Failure {
+            step: Step::Lock,
+            io: ErrorKind::WouldBlock.into(),
+        });
     };
-    under_lock(dir, &lock, check, inspect)
-}
-
-fn under_lock<T>(
-    dir: &Path,
-    lock: &StoreLock,
-    check: CheckFolder,
-    inspect: impl FnOnce(&Path) -> io::Result<T>,
-) -> io::Result<T> {
     let work = dir.join(WORK);
-    verified(dir, |before| {
-        sweep(&work, check, lock)?;
-        check(&work)?;
+    let before = Originals::read(dir).map_err(|io| Failure {
+        step: Step::Source,
+        io,
+    })?;
+    let result = (|| {
+        sweep(&work, check, &lock).map_err(|io| Failure {
+            step: Step::Leftover,
+            io,
+        })?;
+        check(&work).map_err(|io| Failure {
+            step: Step::Folder,
+            io,
+        })?;
         let inspected = before.copy(dir, &work).and_then(|()| inspect(&work));
-        sweep(&work, check, lock)?;
-        inspected
-    })
-}
-
-// Check again on every Result path, including a failed copy or cleanup.
-fn verified<T>(dir: &Path, operation: impl FnOnce(&Originals) -> io::Result<T>) -> io::Result<T> {
-    let before = Originals::read(dir)?;
-    let result = operation(&before);
-    before.verify(dir)?;
+        sweep(&work, check, &lock).map_err(|io| Failure {
+            step: Step::Remove,
+            io,
+        })?;
+        inspected.map_err(|io| Failure {
+            step: Step::Copy,
+            io,
+        })
+    })();
+    // Verification overrides every outcome including refusal or failed cleanup.
+    before.verify(dir).map_err(|io| Failure {
+        step: Step::Verify,
+        io,
+    })?;
     result
 }
 
@@ -175,7 +227,11 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
     }
     let before = Originals::read(dir).map_err(original)?;
     let result = sweep(&work, private, lock).map_err(cleanup);
-    before.verify(dir).map_err(original)?;
+    before
+        .verify(dir)
+        .map_err(|e| Error::StoreOriginalChanged {
+            cause: Cause::Io(e.kind()),
+        })?;
     result
 }
 
@@ -244,7 +300,7 @@ mod tests {
             },
             |_| panic!("must not inspect a mismatched copy"),
         );
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(result.unwrap_err().io.kind(), ErrorKind::InvalidData);
     }
 
     #[test]
@@ -266,7 +322,7 @@ mod tests {
             },
             |_| panic!("inspection after a copy failure"),
         );
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(result.unwrap_err().io.kind(), ErrorKind::AlreadyExists);
         assert!(!dir.join(WORK).exists());
         for name in [DB, WAL, SLOTS_FILE] {
             assert_eq!(fs::read(dir.join(name)).unwrap(), b"synthetic");

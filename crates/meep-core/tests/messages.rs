@@ -62,7 +62,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08).
     // 84 with the Confirmed T103 cleanup refusal.
-    assert_eq!(MessageId::ALL.len(), 84);
+    // Five proposed T103 refusals for the current check.
+    assert_eq!(MessageId::ALL.len(), 89);
 }
 
 #[test]

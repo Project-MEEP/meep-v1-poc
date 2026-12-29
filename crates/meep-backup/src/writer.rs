@@ -301,6 +301,11 @@ fn classify(e: &Error) -> Class {
         | Error::DetailRefused { .. }
         | Error::ChainBroken { .. }
         | Error::StoreKeyRejected
+        | Error::WorkCopyFolderRefused { .. }
+        | Error::WorkCopyNoSpace { .. }
+        | Error::WorkCopyFailed { .. }
+        | Error::WorkCopyRemoveFailed { .. }
+        | Error::StoreOriginalChanged { .. }
         | Error::WorkCopyCleanupFailed { .. }
         | Error::StoreMissing
         | Error::StoreExists
@@ -432,6 +437,11 @@ mod tests {
             },
             Error::ChainBroken { first_seq: 1 },
             Error::StoreKeyRejected,
+            Error::WorkCopyFolderRefused { cause: Cause::None },
+            Error::WorkCopyNoSpace { cause: Cause::None },
+            Error::WorkCopyFailed { cause: Cause::None },
+            Error::WorkCopyRemoveFailed { cause: Cause::None },
+            Error::StoreOriginalChanged { cause: Cause::None },
             Error::WorkCopyCleanupFailed { cause: Cause::None },
             Error::StoreMissing,
             Error::StoreExists,

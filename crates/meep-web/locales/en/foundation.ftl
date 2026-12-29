@@ -8,6 +8,16 @@ store-lost-both-keys = Your data cannot be opened without a key, and there is no
 store-wrong-key = That key does not open this store. Check it and try again.
 store-damaged-readonly = Some of your data could not be read. Meep has opened what it can, and you cannot make changes. You can make a rescue backup of what can be read.
 store-damaged-readonly-interim = Some of your data could not be read. Meep has opened what it can, and you cannot make changes.
+# Proposed (T103)
+work-copy-folder-refused = Meep could not make sure the temporary folder is private. Check the folder permissions, then try again.
+# Proposed (T103)
+work-copy-no-space = There is not enough space to make a temporary copy of your data. Free up space where your data is kept, then try again.
+# Proposed (T103)
+work-copy-failed = Meep could not make a temporary copy to check your data. Close other programs that may be using your data, then try again.
+# Proposed (T103)
+work-copy-remove-failed = Meep could not remove the temporary copy it just used. Close other programs that may be using it, then start Meep again.
+# Proposed (T103)
+store-original-changed = Meep could not confirm that your original files stayed the same. Close other programs that may be using them, then start Meep again.
 # Confirmed (T103, FR-045, 2026-12-29)
 work-copy-cleanup-failed = Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again.
 store-unreadable = Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store.
