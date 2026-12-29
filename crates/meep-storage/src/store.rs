@@ -455,24 +455,24 @@ fn checked_header(
     }
     // D24: a store made by a newer Meep is refused here, on the read-only connection, so a pending
     // log is neither applied nor removed (T051).
-    let version: i64 = sql::query_row(
-        &conn,
-        if inspection {
-            // A later format need not have our id or other header fields.
-            "SELECT format_version FROM store_header NOT INDEXED"
-        } else {
-            "SELECT format_version FROM store_header WHERE id = 1"
-        },
-        [],
-        |r| r.get(0),
-    )
-    .map_err(|e| {
-        if inspection {
-            store_failed(&e)
-        } else {
-            open_failed(&e)
-        }
-    })?;
+    let version: i64 = if inspection {
+        // A later format need not have our id or other header fields.
+        sql::query_row(
+            &conn,
+            "SELECT format_version FROM store_header NOT INDEXED",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| store_failed(&e))?
+    } else {
+        sql::query_row(
+            &conn,
+            "SELECT format_version FROM store_header WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| open_failed(&e))?
+    };
     if version > i64::from(FORMAT_VERSION) {
         return Err(Error::StoreTooNew);
     }
