@@ -8,15 +8,18 @@ pub mod clock;
 pub mod detail;
 pub mod envelope;
 pub mod errors;
+pub mod events;
 pub mod failpoint;
 pub mod fragment;
 pub mod ids;
+pub mod log;
 pub mod messages;
 pub mod panic_hook;
 pub mod ports;
 pub mod restore;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text;
 
 /// Test-only markers the release check looks for (FOUND-07, ERR-01 item 9). Each is present only
 /// with its feature.

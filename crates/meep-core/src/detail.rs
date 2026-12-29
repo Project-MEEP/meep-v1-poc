@@ -11,6 +11,7 @@
 
 use crate::address::Address;
 use crate::clock::{parse_rfc3339, to_rfc3339};
+use crate::{alias::Alias, errors::Error, ids::RecordId, ports::KeyCustody};
 use std::fmt;
 use time::{Date, Month, OffsetDateTime};
 
@@ -79,6 +80,12 @@ closed_set! {
         RecordCount => "record_count",
         Date => "date",
         NoticeId => "notice_id",
+        NameUse => "name_use",
+        NameStatus => "name_status",
+        EndDate => "end_date",
+        FormerAlias => "former_alias",
+        PriorFingerprint => "prior_fingerprint",
+        PronounSetting => "pronoun_setting",
     }
 }
 
@@ -104,6 +111,62 @@ closed_set! {
     }
 }
 
+/// PLAN-05. Only the foundation computes the purpose value. Tag the stored
+/// form so a bare key-shaped string is never a valid detail.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PriorFingerprint(String);
+
+impl std::fmt::Debug for PriorFingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PriorFingerprint")
+    }
+}
+
+impl PriorFingerprint {
+    pub fn for_edit(custody: &impl KeyCustody, id: RecordId, prior: &[u8]) -> Result<Self, Error> {
+        let value = custody.purpose_value(id, "name-edit", prior)?;
+        if value.len() != 32 {
+            return Err(Error::DetailRefused {
+                key: DetailKey::PriorFingerprint,
+            });
+        }
+        let hex: String = value.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self(format!("name-edit:{hex}")))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_stored(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix("name-edit:")?;
+        (hex.len() == 64 && hex.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')))
+            .then(|| Self(text.to_owned()))
+    }
+}
+
+closed_set! {
+    NameUse ['_'] {
+        Legal => "legal",
+        Preferred => "preferred",
+        AlsoKnownAs => "also_known_as",
+        Nickname => "nickname",
+    }
+}
+closed_set! {
+    NameStatus ['_'] {
+        Active => "active",
+        NoLongerUsed => "no_longer_used",
+    }
+}
+closed_set! {
+    PronounSetting ['_'] {
+        Enabled => "enabled",
+        Choice => "choice",
+        Visibility => "visibility",
+    }
+}
+
 /// One detail value, typed so that only a number, a time or date, or a member of a closed set
 /// can be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +181,12 @@ pub enum DetailValue {
     RecordCount(u32),
     Date(Date),
     NoticeId(NoticeId),
+    NameUse(NameUse),
+    NameStatus(NameStatus),
+    EndDate(Date),
+    FormerAlias(Alias),
+    PriorFingerprint(PriorFingerprint),
+    PronounSetting(PronounSetting),
 }
 
 /// The most role and position pairs one `ChangedParts` value may carry.
@@ -134,6 +203,12 @@ impl DetailValue {
             DetailValue::RecordCount(_) => DetailKey::RecordCount,
             DetailValue::Date(_) => DetailKey::Date,
             DetailValue::NoticeId(_) => DetailKey::NoticeId,
+            DetailValue::NameUse(_) => DetailKey::NameUse,
+            DetailValue::NameStatus(_) => DetailKey::NameStatus,
+            DetailValue::EndDate(_) => DetailKey::EndDate,
+            DetailValue::FormerAlias(_) => DetailKey::FormerAlias,
+            DetailValue::PriorFingerprint(_) => DetailKey::PriorFingerprint,
+            DetailValue::PronounSetting(_) => DetailKey::PronounSetting,
         }
     }
 
@@ -151,7 +226,12 @@ impl DetailValue {
             // Formatting fails only outside the supported years; that stores empty text, which
             // `from_stored` then refuses.
             DetailValue::AsOf(t) => to_rfc3339(*t).unwrap_or_default(),
-            DetailValue::Date(d) => {
+            DetailValue::NameUse(n) => n.to_string(),
+            DetailValue::NameStatus(n) => n.to_string(),
+            DetailValue::FormerAlias(n) => n.to_string(),
+            DetailValue::PriorFingerprint(n) => n.as_str().to_owned(),
+            DetailValue::PronounSetting(n) => n.to_string(),
+            DetailValue::Date(d) | DetailValue::EndDate(d) => {
                 format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
             }
             DetailValue::NoticeId(n) => n.as_str().to_string(),
@@ -177,6 +257,18 @@ impl DetailValue {
             DetailKey::AsOf => DetailValue::AsOf(parse_rfc3339(text).map_err(|_| malformed)?),
             DetailKey::Date => DetailValue::Date(parse_date(text).ok_or(malformed)?),
             DetailKey::NoticeId => DetailValue::NoticeId(NoticeId::from_code(text)?),
+            DetailKey::NameUse => DetailValue::NameUse(NameUse::from_code(text)?),
+            DetailKey::NameStatus => DetailValue::NameStatus(NameStatus::from_code(text)?),
+            DetailKey::EndDate => DetailValue::EndDate(parse_date(text).ok_or(malformed)?),
+            DetailKey::FormerAlias => {
+                DetailValue::FormerAlias(Alias::from_stored(text).ok_or(malformed)?)
+            }
+            DetailKey::PriorFingerprint => {
+                DetailValue::PriorFingerprint(PriorFingerprint::from_stored(text).ok_or(malformed)?)
+            }
+            DetailKey::PronounSetting => {
+                DetailValue::PronounSetting(PronounSetting::from_code(text)?)
+            }
         };
         // Only the canonical spelling is accepted: no leading zeros, no offset, no stray text.
         if value.to_stored() == text {
