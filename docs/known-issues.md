@@ -104,3 +104,10 @@ Meep reports a refused folder on standard error only. It cannot put a
 message page in a folder it cannot trust. A double-click can therefore
 leave the owner with no visible message. Track the visible warning in
 slice 11.
+
+### Interrupted restore before read-only inspection
+
+When startup would roll a restore forward or back, inspection cannot
+perform that work. It stops with the existing file mismatch message even
+when the files match the interrupted phase. Normal startup handles the
+restore. A request for a recovery key uses the ordinary startup message.

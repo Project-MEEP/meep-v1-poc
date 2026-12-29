@@ -265,3 +265,46 @@ fn missing_originals_are_not_copy_failures() {
         assert!(!f.kit.dir.join(".meep-damaged").exists());
     }
 }
+
+#[test]
+fn schema_damage_is_not_a_machine_failure() {
+    use meep_core::ports::Provenance;
+    for (change, expected) in [
+        ("", State::Healthy),
+        ("DROP TABLE store_header", State::Unreadable),
+        ("DELETE FROM store_header", State::Unreadable),
+        (
+            "CREATE TABLE twin AS SELECT * FROM store_header; INSERT INTO twin SELECT * FROM store_header; DROP TABLE store_header; ALTER TABLE twin RENAME TO store_header",
+            State::Unreadable,
+        ),
+        (
+            "CREATE TABLE twin AS SELECT * FROM store_header; UPDATE twin SET format_version='invalid'; DROP TABLE store_header; ALTER TABLE twin RENAME TO store_header",
+            State::Unreadable,
+        ),
+        ("DROP TABLE change_log", State::ReadOnly),
+        ("DROP TABLE change_log_head", State::ReadOnly),
+        ("DELETE FROM change_log_head", State::ReadOnly),
+        (
+            "CREATE TABLE twin AS SELECT * FROM change_log_head; INSERT INTO twin SELECT * FROM change_log_head; DROP TABLE change_log_head; ALTER TABLE twin RENAME TO change_log_head",
+            State::ReadOnly,
+        ),
+        ("DROP TABLE record_keys", State::Unreadable),
+        (
+            "PRAGMA foreign_keys=OFF; DROP TABLE records",
+            State::Unreadable,
+        ),
+    ] {
+        let data = rand::random();
+        let kit = kit::Kit::with_data_key(data);
+        let id = kit::save(&kit.records(), kit::NOTES, "synthetic", Provenance::Entered);
+        support::keyed(&kit.dir, &data)
+            .execute_batch(change)
+            .unwrap();
+        let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]).unwrap();
+        assert_eq!(report.state(), expected, "{change}");
+        if expected == State::ReadOnly {
+            assert_eq!(report.readable, [id]);
+            assert!(report.first_broken.is_some());
+        }
+    }
+}
