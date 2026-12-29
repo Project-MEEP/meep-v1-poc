@@ -13,7 +13,7 @@ One name the owner uses. Stored as one record in the owner's encrypted database.
 | `id` | Record identifier | Assigned by the envelope; stable |
 | `account_id` | Random account ID on every record | R9; same for every record of this single owner |
 | `address` | Where the record lives | Exactly five dot-separated segments, each starting with a letter, letters, digits and hyphens only, compared case-insensitively (R16). Names use `Alpha.Meep.Personal.Identity.Names` (R6) |
-| `text` | The full name exactly as entered | Normalized to NFC, accents kept; leading and trailing spaces trimmed, runs of spaces collapsed to one, apostrophes and hyphens kept (ID-09) |
+| `text` | The full name exactly as entered | Normalize to NFC and keep accents, apostrophes and hyphens (ID-09). Reject control characters before trimming (FR-001c). **Confirmed (FR-004, 2026-12-29)** Trim Unicode whitespace from both ends. Reject an empty result. Inside the name, collapse runs of U+0020 to one space and preserve all other whitespace as typed, apart from NFC. For example, U+2000 becomes U+2002 and no-break spaces (U+00A0) stay unchanged. |
 | `use` | Kind of name | One of Legal, Preferred, Also known as, Nickname (ID-01) |
 | `status` | In use or not | Active or No longer used (ID-02) |
 | `period` | Optional dates | Optional start and optional end; end is offered when status becomes No longer used (ID-01) and is cleared when the name is marked in use again (FR-028) |

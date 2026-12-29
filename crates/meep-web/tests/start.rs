@@ -1,11 +1,9 @@
 //! A start of Meep, to the sign-in or to its end without one (spec 002 T139, T145; FR-024, FR-035,
 //! FR-052, SEC-08; SHELL work order slice 10).
 //!
-//! Every launch here runs on the test's own `Computer`: the browser is the test, the token's time is a
-//! clock the test sets, and the launch file is written into a throwaway folder, because Meep itself
-//! writes none on Windows yet. The server, its guard, the sign-in and the locks are Meep's own. The
-//! module `real_file` does the same with Meep's own launch file, on Linux only. That test has been
-//! compiled but has never run yet: the first run is the one in CI.
+//! The browser is a test double. The server, guard, sign-in and locks are real.
+//! The full real-file scenario runs on Linux. Windows exercises the real
+//! writer and cleanup under the lock in a separate test.
 //!
 //! macOS is left out, but for the one test of it, because Meep does not launch there. No assertion
 //! prints a request, an answer or a secret.
@@ -711,6 +709,57 @@ mod launched {
         drop(silent);
     }
 
+    /// FR-045, T103: a cleanup refusal goes through the same page and stderr path as other starts.
+    #[test]
+    fn leftover_copy_refusal_reaches_the_owner() {
+        let home = place();
+        let store = home.store_folder();
+        let work = store.join(".meep-damaged");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("unknown"), b"leave alone").unwrap();
+        let locked = take_store_lock(
+            System::current(),
+            &store,
+            &home.root.path().join("launch"),
+            || {},
+        )
+        .unwrap();
+        let refusal = startup::start_holding(locked, &NoKeys, Recovery::NotGiven, &SystemClock)
+            .err()
+            .expect("an unknown entry stops cleanup");
+        let Refusal::Failed(error) = &refusal else {
+            panic!("expected a cleanup failure");
+        };
+        assert_eq!(error.diagnostic_code(), "E-WORK-COPY-CLEANUP-FAILED");
+        let (line, code, page) = told(&StartFailure::from(refusal), false);
+        assert_eq!(code, ExitCode::from(REFUSED_EXIT));
+        let message = page.expect("owner page");
+        assert_eq!(message.id, MessageId::WorkCopyCleanupFailed);
+        assert_eq!(message.args, vec![("folder", ".meep-damaged".to_owned())]);
+        assert_eq!(line, render(&message).unwrap() + "\n");
+        assert!(line.contains("Close other programs that may be using it, then start Meep again."));
+        assert!(work.join("unknown").is_file());
+    }
+
+    #[test]
+    fn a_second_start_cannot_sweep_the_first_starts_copy() {
+        let home = place();
+        let store = home.store_folder();
+        let launch = home.root.path().join("launch");
+        let held = take_store_lock(System::current(), &store, &launch, || {}).unwrap();
+        let work = store.join(".meep-damaged");
+        fs::create_dir(&work).unwrap();
+        let copy = work.join("store.db");
+        fs::write(&copy, b"in use").unwrap();
+        let other = take_store_lock(System::current(), &store, &launch, || {});
+        assert!(matches!(
+            other,
+            Err(StartFailure::Refused(Refusal::AlreadyOpen))
+        ));
+        assert_eq!(fs::read(copy).unwrap(), b"in use");
+        drop(held);
+    }
+
     /// Keys of a store that is made once and never opened again.
     struct NoKeys;
 
@@ -849,16 +898,106 @@ mod launched {
         }
     }
 
-    /// Where the folder is not judged, Meep's own launch file is not written, and the start ends with
-    /// that reason.
+    /// Exercise the real writer and its cleanup without a listener or a browser.
     #[cfg(windows)]
-    #[tokio::test]
-    async fn on_windows_the_real_launch_file_is_refused_for_now() {
+    #[test]
+    fn on_windows_the_real_launch_file_is_written_and_removed_under_lock() {
         let place = place();
-        let launch_folder = place.root.path().join("launch");
-        let launched = meep_web::start::launch(place.store(), pages(), &launch_folder).await;
-        assert_eq!(stopped(launched), StartFailure::FolderNotJudged);
-        assert_eq!(fs::read_dir(&launch_folder).unwrap().count(), 0);
+        let launch = place.root.path().join("Meep").join("launch");
+        let store = place.store();
+        let computer = Computer::real(launch.clone());
+        let (_exchange, pass) = place.clock.begin();
+        let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 12345);
+        let Ok(file) = (computer.write)(&store.lock, pass, address) else {
+            panic!("the launch file could not be written");
+        };
+        assert!(file.path().is_file());
+        assert!(fs::rename(&launch, launch.with_file_name("moved")).is_err());
+        file.remove(&store.lock).unwrap();
+        assert_eq!(fs::read_dir(&launch).unwrap().count(), 0);
+        assert!(place.is_locked());
+        drop(store);
         assert!(!place.is_locked());
     }
+}
+
+#[cfg(windows)]
+fn first_start_paths(root: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
+    use meep_web::store_dir::{Platform, store_dir_for};
+    let store = store_dir_for(Platform::Windows, |name| {
+        (name == "LOCALAPPDATA").then(|| root.as_os_str().to_owned())
+    })
+    .unwrap();
+    let parent = root.join("Meep");
+    assert_eq!(store, parent.join("store"));
+    let launch = parent.join("launch");
+    (parent, store, launch)
+}
+
+#[cfg(windows)]
+fn grant_inherited_read(folder: &std::path::Path) {
+    let program =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/icacls.exe");
+    assert!(
+        std::process::Command::new(program)
+            .arg(folder)
+            .args(["/grant", "*S-1-1-0:(OI)(IO)R"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn unsafe_store_is_named_before_lock_and_new_launch_folder_stays_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, store, launch) = first_start_paths(temp.path());
+    std::fs::create_dir_all(&store).unwrap();
+    grant_inherited_read(&store);
+    assert!(!launch.exists());
+    let refusal = take_store_lock(System::Windows, &store, &launch, || panic!("no wait"));
+    assert_eq!(
+        refusal.err(),
+        Some(StartFailure::FolderRefused(store.clone()))
+    );
+    assert!(!store.join("store.lock").exists());
+    assert!(std::fs::read_dir(launch).unwrap().next().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn unsafe_parent_or_launch_folder_refuses_before_lock_or_cleanup() {
+    use std::fs;
+    for parent in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (meep, store, launch) = first_start_paths(temp.path());
+        fs::create_dir_all(&launch).unwrap();
+        let folder = if parent { &meep } else { &launch };
+        grant_inherited_read(folder);
+        let old = launch.join("existing");
+        fs::write(&old, b"keep").unwrap();
+        let refusal = take_store_lock(System::Windows, &store, &launch, || panic!("no wait"));
+        assert_eq!(
+            refusal.err(),
+            Some(StartFailure::FolderRefused(folder.clone()))
+        );
+        assert!(!store.exists());
+        assert_eq!(fs::read(old).unwrap(), b"keep");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn clean_windows_start_creates_meep_before_store_and_keeps_the_launch_guard() {
+    let temp = tempfile::tempdir().unwrap();
+    let (meep, store, launch) = first_start_paths(temp.path());
+    assert!(!meep.exists());
+    let held = take_store_lock(System::Windows, &store, &launch, || {}).unwrap();
+    assert!(store.join("store.lock").is_file());
+    let moved = meep.join("moved");
+    assert!(std::fs::rename(&launch, &moved).is_err());
+    drop(held);
+    std::fs::rename(&launch, &moved).unwrap();
 }

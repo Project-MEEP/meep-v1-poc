@@ -356,7 +356,7 @@ fn launch_file_does_not_count_when_its_kind_name_or_date_is_wrong() {
 }
 
 /// Where permissions are not judged, the answer is an error of its own, and nothing is written or deleted.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn a_folder_that_is_not_judged_is_an_error_and_nothing_is_written() {
     let p = place();
@@ -373,4 +373,45 @@ fn a_folder_that_is_not_judged_is_an_error_and_nothing_is_written() {
     let err = write_launch_file(&lock, &p.folder, CONTENT).unwrap_err();
     assert!(matches!(err, LaunchFileError::FolderNotJudged), "{err:?}");
     assert_eq!(names_in(&p.folder), vec![launch_name(8)]);
+}
+
+#[cfg(windows)]
+#[test]
+fn both_launch_folders_stay_in_place_through_removal() {
+    let p = place();
+    let lock = held(&p.store);
+    let parent = p._root.path().join("Meep");
+    let folder = parent.join("launch");
+    let written = write_launch_file(&lock, &folder, CONTENT).unwrap();
+    let held_in_place = || {
+        assert!(fs::rename(&folder, parent.join("renamed")).is_err());
+        assert!(fs::rename(&parent, p._root.path().join("moved")).is_err());
+    };
+    assert_eq!(fs::read(written.file.path()).unwrap(), CONTENT);
+    held_in_place();
+    let kept = written.file.keep();
+    held_in_place();
+    kept.remove(&lock).unwrap();
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    held_in_place();
+    drop(kept);
+    fs::rename(&folder, parent.join("renamed")).unwrap();
+    fs::rename(&parent, p._root.path().join("moved")).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_refused_launch_path_leaves_old_files_alone() {
+    let p = place();
+    let lock = held(&p.store);
+    fs::create_dir(&p.folder).unwrap();
+    let old = p.folder.join(launch_name(8));
+    fs::write(&old, b"old").unwrap();
+    let path = p.store.join("..").join("launch");
+    assert!(matches!(
+        write_launch_file(&lock, &path, CONTENT),
+        Err(LaunchFileError::Folder(_))
+    ));
+    assert_eq!(fs::read(old).unwrap(), b"old");
+    assert_eq!(names_in(&p.folder).len(), 1);
 }

@@ -114,20 +114,25 @@ pub fn at_start_with(
     key_store: &dyn KeyStore,
     recovery: Recovery<'_>,
 ) -> Result<Proceed, Error> {
-    let record = record::read_highest(fs, dir).map_err(|e| {
-        // A record the drive does not read is still a restore's: its failure is named as such too.
-        if record::is_listed(fs, dir) {
-            failed_at_start(e)
-        } else {
-            e
-        }
-    })?;
+    let record = read_at_start(fs, dir)?;
     let outcome = act_on(&record, fs, dir, key_store, recovery);
     if matches!(record, RecordRead::None) {
         outcome
     } else {
         outcome.map_err(failed_at_start)
     }
+}
+
+/// Shared by ordinary startup and inspection, which never acts on a record.
+pub(crate) fn read_at_start(fs: &dyn RestoreFs, dir: &Path) -> Result<RecordRead, Error> {
+    record::read_highest(fs, dir).map_err(|e| {
+        // A record the drive does not read is still a restore's: its failure is named as such too.
+        if record::is_listed(fs, dir) {
+            failed_at_start(e)
+        } else {
+            e
+        }
+    })
 }
 
 /// The start's part for the `record` it found: look, route (V5), act, and sweep when nothing is left.
@@ -218,7 +223,7 @@ fn valid(record: &RecordRead) -> Result<&RestoreRecord, Error> {
     }
 }
 
-fn key_for(which: Which) -> RestoreKeyFor {
+pub(crate) fn key_for(which: Which) -> RestoreKeyFor {
     match which {
         Which::Old => RestoreKeyFor::Old,
         Which::New => RestoreKeyFor::New,

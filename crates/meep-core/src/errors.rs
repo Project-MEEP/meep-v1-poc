@@ -156,6 +156,25 @@ pub enum Error {
     RecordKeyDestroyed,
     /// No key, a wrong key, or not a Meep store; SQLCipher cannot tell these apart (FR-003).
     StoreKeyRejected,
+    /// T103, FR-045. The reserved working folder could not be removed.
+    WorkCopyCleanupFailed {
+        cause: Cause,
+    },
+    WorkCopyFolderRefused {
+        cause: Cause,
+    },
+    WorkCopyNoSpace {
+        cause: Cause,
+    },
+    WorkCopyFailed {
+        cause: Cause,
+    },
+    WorkCopyRemoveFailed {
+        cause: Cause,
+    },
+    StoreOriginalChanged {
+        cause: Cause,
+    },
     /// The store file to open does not exist.
     StoreMissing,
     /// Create was asked to write where a store already exists (a programmer error).
@@ -386,6 +405,15 @@ impl Error {
             Error::Unreadable { .. } => (MessageId::RecordUnreadable, Vec::new()),
             Error::RecordKeyDestroyed => (MessageId::RecordDeleted, Vec::new()),
             Error::StoreKeyRejected => (MessageId::StoreWrongKey, Vec::new()),
+            Error::WorkCopyCleanupFailed { .. } => (
+                MessageId::WorkCopyCleanupFailed,
+                vec![("folder", WORK_COPY_FOLDER.to_owned())],
+            ),
+            Error::WorkCopyFolderRefused { .. } => (MessageId::WorkCopyFolderRefused, Vec::new()),
+            Error::WorkCopyNoSpace { .. } => (MessageId::WorkCopyNoSpace, Vec::new()),
+            Error::WorkCopyFailed { .. } => (MessageId::WorkCopyFailed, Vec::new()),
+            Error::WorkCopyRemoveFailed { .. } => (MessageId::WorkCopyRemoveFailed, Vec::new()),
+            Error::StoreOriginalChanged { .. } => (MessageId::StoreOriginalChanged, Vec::new()),
             Error::StoreMissing | Error::StoreOpenFailed { .. } => {
                 (MessageId::StoreUnreadable, Vec::new())
             }
@@ -499,6 +527,12 @@ impl Error {
             Error::ChainBroken { .. } => "E-HISTORY-UNVERIFIED",
             Error::RecordKeyDestroyed => "E-RECORD-DELETED",
             Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
+            Error::WorkCopyCleanupFailed { .. } => "E-WORK-COPY-CLEANUP-FAILED",
+            Error::WorkCopyFolderRefused { .. } => "E-WORK-COPY-FOLDER-REFUSED",
+            Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
+            Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
+            Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
+            Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
             Error::StoreMissing => "E-STORE-MISSING",
             Error::StoreExists => "E-STORE-EXISTS",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
@@ -557,6 +591,12 @@ impl Error {
             | Error::StoreMissing
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
+            | Error::WorkCopyFolderRefused { .. }
+            | Error::WorkCopyNoSpace { .. }
+            | Error::WorkCopyFailed { .. }
+            | Error::WorkCopyRemoveFailed { .. }
+            | Error::StoreOriginalChanged { .. }
+            | Error::WorkCopyCleanupFailed { .. }
             | Error::StoreOpenFailed { .. }
             | Error::TestBuildRefused
             | Error::StoreTooNew
@@ -599,6 +639,12 @@ impl Error {
     pub fn cause(&self) -> Cause {
         match self {
             Error::StoreFailed { cause }
+            | Error::WorkCopyFolderRefused { cause }
+            | Error::WorkCopyNoSpace { cause }
+            | Error::WorkCopyFailed { cause }
+            | Error::WorkCopyRemoveFailed { cause }
+            | Error::StoreOriginalChanged { cause }
+            | Error::WorkCopyCleanupFailed { cause }
             | Error::StoreOpenFailed { cause }
             | Error::BackupFailed { cause }
             | Error::RestoreLeftoverRemoveFailed { cause, .. }
@@ -650,3 +696,6 @@ impl Error {
         }
     }
 }
+
+/// Reserved for the encrypted working copy (T103, FR-045).
+pub const WORK_COPY_FOLDER: &str = ".meep-damaged";

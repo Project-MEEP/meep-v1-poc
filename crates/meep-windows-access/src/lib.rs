@@ -1,7 +1,7 @@
 //! Is a folder private on Windows? This crate makes a folder that is closed from its first moment, holds a
 //! folder open, and judges who may use it from the access list Windows keeps for it (FR-052, FOUND-11).
 //!
-//! **Nothing in Meep calls this yet.**
+//! `meep-durable` uses this for startup and the damaged-store working copy.
 //!
 //! The rule, judged through one open handle:
 //! - the owner is this user, SYSTEM or Administrators;

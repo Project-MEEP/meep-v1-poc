@@ -62,8 +62,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
     // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
-    // (owner, 2026-12-28).
-    assert_eq!(MessageId::ALL.len(), 89);
+    // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
+    // the check of a damaged store (T103; owner, 2026-12-29).
+    assert_eq!(MessageId::ALL.len(), 95);
 }
 
 #[test]
@@ -538,7 +539,8 @@ fn no_text_shown_after_a_restore_moved_files_says_nothing_was_changed() {
 }
 
 /// The words with which a text tells the owner that their data was not changed.
-const CLAIMS: [&str; 5] = [
+const CLAIMS: [&str; 6] = [
+    "your data has not been changed",
     "nothing was changed",
     "nothing has been changed",
     "not changed",
@@ -732,4 +734,20 @@ fn every_text_that_says_nothing_was_changed_names_its_proof() {
             .unwrap_or_else(|e| panic!("{id}: {path}: {e}"));
         assert!(source.contains(code), "{id}: {path} no longer has `{code}`");
     }
+}
+
+#[test]
+fn confirmed_t103_cleanup_refusal_names_the_copy_and_next_step() {
+    assert_eq!(
+        catalog()["work-copy-cleanup-failed"],
+        "Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again."
+    );
+}
+
+#[test]
+fn cleanup_after_a_failed_copy_does_not_claim_it_was_used() {
+    assert_eq!(
+        catalog()["work-copy-remove-failed"],
+        "Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again."
+    );
 }

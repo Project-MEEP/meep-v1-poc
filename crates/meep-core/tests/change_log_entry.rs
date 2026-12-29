@@ -165,3 +165,54 @@ fn a_time_that_cannot_be_written_is_refused() {
         Err(Error::StoreFailed { cause: Cause::None })
     );
 }
+
+// T131, FR-013: verify both pre-existing stored fixtures without resealing either.
+#[test]
+fn typed_logging_preserves_the_existing_two_row_chain() {
+    use meep_core::change_log::{ChainHead, ChainRow, verify_chain};
+    let row = |body: &str, hash: &str| {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        ChainRow {
+            seq: value["seq"].as_i64(),
+            ts: text("ts"),
+            record_alias: Some(text("record_alias")),
+            actor: text("actor"),
+            outcome: text("outcome"),
+            kind: text("kind"),
+            details: Some(value["details"].to_string()),
+            prev_hash: text("prev_hash"),
+            hash: Some(hash.to_owned()),
+        }
+    };
+    let rows = [
+        row(GENESIS_BODY, GENESIS_HASH),
+        row(SECOND_BODY, SECOND_HASH),
+    ];
+    let head = ChainHead {
+        seq: Some(1),
+        hash: ChainHash::from_hex(SECOND_HASH),
+    };
+    assert_eq!(verify_chain(&rows, Some(head)), Ok(2));
+}
+
+#[test]
+fn t131_history_actor_and_outcome_have_closed_stored_spellings() {
+    for (actor, who) in [(Actor::Owner, "owner"), (Actor::System, "system")] {
+        for (outcome, result) in [
+            (Outcome::Ok, "ok"),
+            (Outcome::Refused, "refused"),
+            (Outcome::Failed, "failed"),
+        ] {
+            let entry = LogEntryView {
+                actor,
+                outcome,
+                ..second_entry()
+            };
+            let bytes = canonical_body(&entry, genesis_hash()).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["actor"], who);
+            assert_eq!(body["outcome"], result);
+        }
+    }
+}
