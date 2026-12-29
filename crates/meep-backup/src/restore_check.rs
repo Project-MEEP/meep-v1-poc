@@ -19,7 +19,7 @@ use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
 /// The one rule for an "empty" store, shared with prepare (FR-017, T143).
 pub use meep_core::restore::store_is_empty;
-use meep_core::restore::{LiveHead, PreviewPin, live_head};
+use meep_core::restore::{LiveAccount, LiveHead, PreviewPin, live_account, live_head};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -204,7 +204,10 @@ pub enum History {
     Same,
     /// The live store has this many entries after the backup's head.
     Back(u64),
-    /// A different account, a different entry at the backup's head, or a backup head past the live
+    /// The live store holds the data of another account than the backup's, so "Replace everything" is
+    /// asked a second time (owner decision D167 C1 b). Told before any other reason below.
+    OtherAccount,
+    /// The same account, with a different entry at the backup's head, or a backup head past the live
     /// one. A rescue backup, which records no head, reads this way too (7c2a Q9).
     CannotCompare,
     /// The live store's data could not be read, so nothing can be said about how far back the backup
@@ -222,6 +225,7 @@ impl History {
                 MessageId::RestoreGoesBack,
                 vec![("count", count.to_string())],
             ),
+            History::OtherAccount => (MessageId::RestoreOtherAccount, Vec::new()),
             History::CannotCompare => (MessageId::RestoreCannotCompare, Vec::new()),
             History::LiveUnreadable => (MessageId::RestoreLiveUnreadable, Vec::new()),
         };
@@ -229,22 +233,31 @@ impl History {
     }
 }
 
-/// Compare `manifest`'s recorded head with the live store (WDP-7c R5, item 12): "back" and "same"
-/// need the same account and the backup's head entry in the live log. The live log's stored hash
+/// Compare the backup, of the account `backup_account` and with the head `manifest` records, with the live
+/// store (WDP-7c R5, item 12): "back" and "same" need the same account and the backup's head entry in the
+/// live log. The accounts are compared before anything of the history is read, so neither a missing head
+/// nor a damaged history hides another account (D167 C1 b). The live log's stored hash
 /// is trusted, as verified at open and checked at every write (DL35; 7c2a Q5). A read that fails is
 /// its error, never shown as "cannot compare" (D152; 7c2a Q4): the preview then says the live store
 /// could not be read (D197, which amends Q4's refused preview).
-pub fn history(snapshot: &dyn Snapshot, manifest: &Manifest) -> Result<History, Error> {
-    if store_is_empty(snapshot) {
+pub fn history(
+    snapshot: &dyn Snapshot,
+    manifest: &Manifest,
+    backup_account: AccountId,
+) -> Result<History, Error> {
+    let account = live_account(snapshot);
+    if !account.holds_data() {
         return Ok(History::Empty);
+    }
+    if account.is_other_than(backup_account) {
+        return Ok(History::OtherAccount);
     }
     let (Some(backup), Some(live)) = (&manifest.change_log_head, snapshot.log_head()) else {
         return Ok(History::CannotCompare);
     };
-    let same_account = manifest.account_id.parse::<AccountId>().ok() == Some(snapshot.account_id());
     let same_entry =
         snapshot.log_hash_at(backup.seq)?.map(|h| h.to_hex()) == Some(backup.hash.clone());
-    if !same_account || !same_entry {
+    if !same_entry {
         return Ok(History::CannotCompare);
     }
     Ok(match live.seq.saturating_sub(backup.seq) {
@@ -269,23 +282,23 @@ impl<'a, S: Snapshot> From<&'a S> for LiveStore<'a> {
 }
 
 impl LiveStore<'_> {
-    /// Whether the store may hold data, which "Replace everything" must then be typed to replace. One
-    /// that cannot be read counts as holding it (D197).
-    fn holds_data(&self) -> bool {
+    /// Whose data the store holds. When it may hold any, "Replace everything" must be typed to replace it.
+    fn account(&self) -> LiveAccount {
         match self {
-            LiveStore::Read(snapshot) => !store_is_empty(*snapshot),
-            LiveStore::Unreadable => true,
+            LiveStore::Read(snapshot) => live_account(*snapshot),
+            LiveStore::Unreadable => LiveAccount::Unreadable,
         }
     }
 
-    /// How `manifest`'s history compares with this store's, and the head prepare must find again. A
-    /// store that cannot be read, or a history read that fails on one that opened, is the same answer.
-    fn compare(&self, manifest: &Manifest) -> (History, LiveHead) {
+    /// How the backup's history, of the account `backup_account`, compares with this store's, and the head
+    /// prepare must find again. A store that cannot be read, or a history read that fails on one that
+    /// opened, is the same answer.
+    fn compare(&self, manifest: &Manifest, backup_account: AccountId) -> (History, LiveHead) {
         const UNREADABLE: (History, LiveHead) = (History::LiveUnreadable, LiveHead::Unreadable);
         let LiveStore::Read(snapshot) = self else {
             return UNREADABLE;
         };
-        match history(*snapshot, manifest) {
+        match history(*snapshot, manifest, backup_account) {
             Ok(history) => (history, live_head(*snapshot, compared_at(manifest))),
             Err(_) => UNREADABLE,
         }
@@ -303,7 +316,8 @@ fn compared_at(manifest: &Manifest) -> Option<u64> {
 pub struct Preview {
     /// The backup checked out, or the problems that refuse it.
     pub checked: Checked,
-    /// The store holds data, so the restore needs "Replace everything" (FR-017).
+    /// The store holds data, so the restore needs "Replace everything" (FR-017), typed twice when
+    /// `history` is `OtherAccount` (D167 C1 b).
     pub needs_replace_everything: bool,
     /// How the backup's history compares with the live store's (T159); `None` when the check
     /// refused the backup, which is never compared (7c2a Q2).
@@ -315,8 +329,8 @@ pub struct Preview {
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
     pub file_sha256: String,
-    /// What prepare must find again (N11): this file's SHA-256, the live store's head (or that it could
-    /// not be read), the backup's account and the known fragments' data size (D168's estimate). `None` when the check refused
+    /// What prepare must find again (N11): this file's SHA-256, the live store's head and account (or that
+    /// it could not be read), the backup's account and the known fragments' data size (D168's estimate). `None` when the check refused
     /// the backup, which can never be restored.
     pub pin: Option<PreviewPin>,
 }
@@ -332,9 +346,9 @@ pub fn restore_preview<'a>(
 ) -> Result<Preview, Error> {
     let live = live.into();
     let found = check_once(source, fragments)?;
-    let compared = match &found.checked {
-        Checked::Ready => Some(live.compare(&found.manifest)),
-        Checked::Refused(_) => None,
+    let compared = match (&found.checked, &found.store) {
+        (Checked::Ready, Some(store)) => Some(live.compare(&found.manifest, store.account_id)),
+        _ => None,
     };
     let pin = match (compared, &found.store) {
         (Some((_, head_seq)), Some(store)) => Some(PreviewPin {
@@ -342,6 +356,7 @@ pub fn restore_preview<'a>(
                 .ok_or(Error::BackupDamaged)?,
             head_seq,
             compared_at: compared_at(&found.manifest),
+            live_account: live.account(),
             account_id: store.account_id,
             known_data_bytes: known_data_bytes(&found.manifest, fragments),
         }),
@@ -349,7 +364,7 @@ pub fn restore_preview<'a>(
     };
     Ok(Preview {
         checked: found.checked,
-        needs_replace_everything: live.holds_data(),
+        needs_replace_everything: live.account().holds_data(),
         history: compared.map(|(history, _)| history),
         warnings: found.warnings,
         file_sha256: found.file_sha256,

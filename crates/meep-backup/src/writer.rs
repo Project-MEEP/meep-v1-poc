@@ -338,6 +338,7 @@ fn classify(e: &Error) -> Class {
         | Error::RestoreNoSpace { .. }
         | Error::RestoreKeyNotConfirmed
         | Error::RestoreNeedsReplaceEverything
+        | Error::RestoreOtherAccount
         | Error::RestoreNoSafetyCopy
         | Error::RestoreCannotTell { .. }
         | Error::RestoreSafetyFolderExists

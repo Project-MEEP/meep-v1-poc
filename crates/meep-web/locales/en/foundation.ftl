@@ -37,6 +37,7 @@ restore-needs-replace-everything = This store already holds data. Restoring will
 restore-goes-back = This backup is { $count } changes older than your current data. Restoring it loses those changes.
 restore-same-history = This backup holds the same history as your current data.
 restore-cannot-compare = This backup is from a different history than your current data, so Meep cannot say how much would change.
+restore-other-account = This backup belongs to a different Meep account than your current data.
 restore-refused = This backup cannot be restored, and nothing was changed. These problems were found: { $problems }
 restore-version-too-new = This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again.
 restore-backup-damaged = This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup.

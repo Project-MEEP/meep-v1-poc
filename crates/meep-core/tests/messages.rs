@@ -63,8 +63,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
     // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
     // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
-    // the check of a damaged store (T103; owner, 2026-12-29).
-    assert_eq!(MessageId::ALL.len(), 95);
+    // the check of a damaged store (T103; owner, 2026-12-29); 96 `restore-other-account` (D167 C1 b).
+    assert_eq!(MessageId::ALL.len(), 96);
 }
 
 #[test]
@@ -304,6 +304,15 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
     assert_eq!(
         c["backup-records-unreadable-interim"],
         full[..full.len() - offer.len()]
+    );
+}
+
+/// The sentence the owner decided for a backup of another account (D167 C1 b; #180). Exact; do not reword.
+#[test]
+fn the_owner_decided_other_account_text_is_exact() {
+    assert_eq!(
+        catalog()["restore-other-account"],
+        "This backup belongs to a different Meep account than your current data."
     );
 }
 

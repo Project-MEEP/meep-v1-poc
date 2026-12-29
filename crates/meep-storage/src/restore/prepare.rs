@@ -7,7 +7,9 @@
 //! - **P1, pre-flight**, touching nothing but a Done record's keychain work: the route of what is on
 //!   disk must be "open normally" or "finish Done" (a leftover restore folder refuses, naming it); every
 //!   name the restore makes must fit the platform's path limit (N17); a store that holds data needs the
-//!   typed "Replace everything" (DL18); and the free space must hold the estimate plus D168's margin.
+//!   typed "Replace everything" (DL18), typed twice when the backup is another account's (D167 C1 b),
+//!   and must be the account's the preview showed (N11); and the free space must hold the estimate plus
+//!   D168's margin.
 //! - **P2, identity and close:** this computer's id read back from its keychain (X4 c); the new store id
 //!   chosen (N5); the live store's head checked against the preview's (N11); the live store
 //!   checkpointed and closed, refusing when its write-ahead log is not empty (V6); its two files hashed.
@@ -49,7 +51,7 @@ use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::{LiveHead, PreviewPin, ReplaceConfirmation, RestoreImport};
+use meep_core::restore::{LiveAccount, LiveHead, PreviewPin, ReplaceConfirmation, RestoreImport};
 use std::cell::Cell;
 use std::fmt;
 use std::io;
@@ -88,9 +90,9 @@ const MAX_PATH_UNITS: usize = 4095;
 /// The database work prepare needs (WDP-7c V10: SQLite's staged build is one opaque, flushed operation).
 /// The product adapter is `stage::SqlitePrepare`; the model check has its own double.
 pub trait PrepareStore {
-    /// FR-017: whether the live store is empty (`meep_core::restore::store_is_empty`). One that cannot
-    /// be read is not (D197).
-    fn live_is_empty(&self) -> Result<bool, Error>;
+    /// FR-017, N11: whose data the live store holds, if any, read as the preview read it
+    /// (`meep_core::restore::live_account`).
+    fn live_account(&self) -> Result<LiveAccount, Error>;
     /// N11: the live store's change-log head, read as the preview read it (`meep_core::restore::live_head`).
     fn live_head(&self, compared_at: Option<u64>) -> Result<LiveHead, Error>;
     /// The live store's id: the restore's old store.
@@ -314,9 +316,7 @@ fn preflight(
     if !path_fits(dir, after_done) {
         return Err(Error::RestorePathTooLong);
     }
-    if !store.live_is_empty()? && !confirm.replaces_everything() {
-        return Err(Error::RestoreNeedsReplaceEverything);
-    }
+    confirmation_covers(store.live_account()?, pin, confirm)?;
     let free_before = space::free(ports.space, dir)?;
     let margin = D168_MARGIN.bytes(free_before);
     space::ensure(free_before, 0, pin.known_data_bytes, margin)?;
@@ -340,6 +340,26 @@ fn preflight(
         carried,
         free_before,
     })
+}
+
+/// P1: whether the owner's confirmation covers the data the live store holds now, `live`. Any data needs
+/// "Replace everything" (DL18). Data of another account than the preview showed is a store that changed
+/// since (N11). A backup of another account than the data's needs the words typed twice (D167 C1 b).
+fn confirmation_covers(
+    live: LiveAccount,
+    pin: &PreviewPin,
+    confirm: &ReplaceConfirmation,
+) -> Result<(), Error> {
+    if live.holds_data() && !confirm.replaces_everything() {
+        return Err(Error::RestoreNeedsReplaceEverything);
+    }
+    if live != pin.live_account {
+        return Err(Error::RestoreStoreChanged);
+    }
+    if live.is_other_than(pin.account_id) && !confirm.replaces_another_account() {
+        return Err(Error::RestoreOtherAccount);
+    }
+    Ok(())
 }
 
 /// The first restore folder beside the store, which blocks a new restore (N4, Rev 3 R7).
@@ -647,8 +667,8 @@ impl fmt::Debug for RestoreRefusal {
 
 /// Prepare a restore of the archive `import` reads into the store `records` holds (directive 7c2b
 /// section 3). `records` is consumed and its lock kept; `pin` is what the confirmed preview pinned;
-/// `confirm` is the owner's "Replace everything"; `space` reads the volume's free space (D168). On
-/// success the new store is staged and recorded, and `Prepared` holds the new recovery key to show once.
+/// `confirm` is the owner's "Replace everything", typed twice for another account's backup;
+/// `space` reads the volume's free space (D168). On success the new store is staged and recorded, and `Prepared` holds the new recovery key to show once.
 /// The refusal is large because it hands back the opened store itself (W4); it is made once per restore.
 #[allow(clippy::result_large_err)]
 pub fn restore_prepare<'a>(
