@@ -8,6 +8,7 @@ members = [
   "crates/meep-backup",
   "crates/meep-durable",
   "crates/meep-web",
+  "crates/meep-windows-access",
   "tests/acceptance",
 ]
 
@@ -18,6 +19,7 @@ license = "MIT"
 publish = false
 
 # Clippy warnings are errors in CI (cargo clippy -- -D warnings); unsafe code is forbidden (VZ-01).
+# One crate does not inherit this and may have one module with unsafe code: meep-windows-access (VZ-03).
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

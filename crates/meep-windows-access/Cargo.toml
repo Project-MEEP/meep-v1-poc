@@ -1,0 +1,32 @@
+[package]
+name = "meep-windows-access"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The one crate that does not inherit the workspace lints (VZ-03): "forbid" cannot be relaxed for one module,
+# "deny" can. The clippy lines are the workspace's, and more. The `forbid-unsafe` check pins this exception.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Only here: every call into Windows stands alone and says why it is sound, and no byte is read unchecked.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+
+# Microsoft's own bindings, in the version the Windows build already has. On other systems this crate is empty.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Security", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -65,6 +65,7 @@ Naming rules for IDs, files and statuses: [STD-01](STD-01.md) (Confirmed) and [N
 | [FOUND-04](FOUND-04.md) | One running copy: OS-held lock, check after unexpected stop, refuse when unsure | Confirmed | 2026-11-19 |
 | [FOUND-03](FOUND-03.md) | Damaged store: read-only open, rescue backup, fresh chain, new recovery key | Confirmed | 2026-11-19 |
 | [FOUND-02](FOUND-02.md) | Foundation: plain open backup with a warning; one-person computer; recovery key not replaceable in v1.0 | Confirmed | 2026-11-19 |
+| [VZ-03](VZ-03.md) | One small part with unsafe code, to read folder permissions on Windows (amends VZ-01 item 2) | Confirmed | 2026-12-28 |
 | [VZ-02](VZ-02.md) | AI review of every pull request: Claude Code Action then Codex; CodeQL; grouped Dependabot | Confirmed | 2026-11-20 |
 | [VZ-01](VZ-01.md) | Release gate "vulns at zero" for the first stable long-term release | Proposed | 2026-11-19 |
 | [PLAN-28](PLAN-28.md) | Logging design: change log fields, encrypted diagnostic file, alias alphabet, typed log API | Confirmed | 2026-11-20 |
