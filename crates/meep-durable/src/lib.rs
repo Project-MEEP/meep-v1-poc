@@ -357,6 +357,9 @@ fn judge_unix(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderErro
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             // The parent is judged first, so a refusal leaves no new folder.
+            #[cfg(target_os = "linux")]
+            let user = new_folder_owner(filesystem_uid(), || probe_owner(parent(path)))?;
+            #[cfg(not(target_os = "linux"))]
             let user = probe_owner(parent(path))?;
             check_ancestors(path, user)?;
             create_private_folder(path)?;
@@ -378,7 +381,31 @@ fn judge_unix(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderErro
 #[cfg(target_os = "linux")]
 fn filesystem_uid() -> Result<u32, PrivateFolderError> {
     let status = fs::read("/proc/thread-self/status").map_err(PrivateFolderError::Io)?;
-    parse_filesystem_uid(&status)
+    let overflow =
+        fs::read_to_string("/proc/sys/kernel/overflowuid").map_err(PrivateFolderError::Io)?;
+    unique_owner(parse_filesystem_uid(&status)?, &overflow)
+}
+
+// Unmapped owners can appear under one shared ID in a user namespace.
+#[cfg(any(target_os = "linux", test))]
+fn unique_owner(uid: u32, overflow: &str) -> Result<u32, PrivateFolderError> {
+    match overflow.trim().parse::<u32>() {
+        Ok(shared) if shared != uid => Ok(uid),
+        _ => Err(PrivateFolderError::NotJudged),
+    }
+}
+
+// The UID used at cleanup must agree with the one seen on this mount.
+#[cfg(any(target_os = "linux", test))]
+fn new_folder_owner(
+    user: Result<u32, PrivateFolderError>,
+    probe: impl FnOnce() -> Result<u32, PrivateFolderError>,
+) -> Result<u32, PrivateFolderError> {
+    let uid = user?;
+    if probe()? != uid {
+        return Err(PrivateFolderError::OtherOwner);
+    }
+    Ok(uid)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -806,4 +833,24 @@ fn filesystem_ownership_requires_the_fourth_uid() {
     for bad in [b"Uid:\t1 2 3".as_slice(), b"Uid: 1 2 3 x", b"Gid: 1 2 3 4"] {
         assert!(parse_filesystem_uid(bad).is_err());
     }
+}
+
+#[test]
+fn no_creation_or_probe_without_a_known_filesystem_owner() {
+    let missing = Err(PrivateFolderError::NotJudged);
+    let user = new_folder_owner(missing, || panic!("no probe before owner is known"));
+    assert!(matches!(user, Err(PrivateFolderError::NotJudged)));
+    assert!(matches!(
+        new_folder_owner(Ok(10), || Ok(11)),
+        Err(PrivateFolderError::OtherOwner)
+    ));
+    assert_eq!(new_folder_owner(Ok(10), || Ok(10)).unwrap(), 10);
+}
+
+#[test]
+fn the_shared_unmapped_uid_never_proves_ownership() {
+    assert!(unique_owner(65534, "65534\n").is_err());
+    assert!(unique_owner(55, "55").is_err());
+    assert!(unique_owner(7, "").is_err());
+    assert_eq!(unique_owner(7, "55").unwrap(), 7);
 }

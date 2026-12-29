@@ -510,11 +510,6 @@ const CLAIMS: [&str; 6] = [
 /// restore moves files, so "this step changed nothing" is not enough once one may have begun.
 const PROVEN: &[(&str, &str, &str)] = &[
     (
-        "work-copy-cleanup-failed",
-        "../meep-storage/src/damaged.rs",
-        "verified(dir, |_| sweep(&work, private, lock))",
-    ),
-    (
         "store-first-run-unproven",
         "../meep-storage/src/startup.rs",
         "return Err(Error::StoreFirstRunUnproven);",
@@ -701,6 +696,6 @@ fn every_text_that_says_nothing_was_changed_names_its_proof() {
 fn proposed_t103_cleanup_refusal_names_the_copy() {
     assert_eq!(
         catalog()["work-copy-cleanup-failed"],
-        "Meep could not remove a temporary copy left by an earlier start. Your data has not been changed. The copy is here: { $folder }."
+        "Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }."
     );
 }

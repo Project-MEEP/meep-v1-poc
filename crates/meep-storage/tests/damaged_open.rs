@@ -119,3 +119,15 @@ fn blocked_cleanup_before_healthy_open_names_copy_not_database() {
     assert!(hashes(&kit.dir) == before);
     assert!(work.join("unknown").is_file());
 }
+
+#[test]
+fn original_read_failure_is_not_reported_as_cleanup() {
+    let fixture = Fixture::new(Case::Healthy);
+    let kit = &fixture.kit;
+    fs::create_dir(kit.dir.join(".meep-damaged")).unwrap();
+    fs::create_dir(kit.dir.join("store.keys.new")).unwrap();
+    let refusal = support::start(&kit.dir, &kit.keys, kit.clock.as_ref())
+        .err()
+        .unwrap();
+    assert_eq!(refusal.message().id.as_str(), "store-unreadable");
+}

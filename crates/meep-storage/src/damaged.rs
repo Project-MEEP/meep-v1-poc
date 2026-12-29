@@ -5,7 +5,7 @@ use crate::lock::{self, LockOutcome, StoreLock};
 use crate::restore::fs::{RestoreFs, StdFs};
 use crate::slots::SLOTS_FILE;
 use crate::store::{STORE_FILE as DB, STORE_SHM_FILE as SHM, STORE_WAL_FILE as WAL};
-use meep_core::errors::WORK_COPY_FOLDER as WORK;
+use meep_core::errors::{Cause, Error, WORK_COPY_FOLDER as WORK};
 use std::{
     fs,
     io::{self, ErrorKind},
@@ -154,15 +154,24 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
 }
 
 /// Called before restore routing and before opening a store, even on an ordinary start.
-pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> io::Result<()> {
+pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
+    let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
+        cause: Cause::Io(e.kind()),
+    };
+    let original = |e: io::Error| Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    };
     let work = dir.join(WORK);
     match work.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         other => {
-            other?;
+            other.map_err(cleanup)?;
         }
     }
-    verified(dir, |_| sweep(&work, private, lock))
+    let before = Originals::read(dir).map_err(original)?;
+    let result = sweep(&work, private, lock).map_err(cleanup);
+    before.verify(dir).map_err(original)?;
+    result
 }
 
 // Only the exact empty probes made by older meep-durable builds. Both

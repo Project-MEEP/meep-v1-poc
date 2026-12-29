@@ -339,12 +339,7 @@ pub fn start(
         LockOutcome::Acquired(lock) => lock,
         LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
     };
-    // T103. Refuse before a restore could move the owner's data (D199).
-    crate::damaged::at_start(dir, &lock).map_err(|e| {
-        Refusal::Failed(Error::WorkCopyCleanupFailed {
-            cause: Cause::Io(e.kind()),
-        })
-    })?;
+    crate::damaged::at_start(dir, &lock).map_err(Refusal::Failed)?;
     // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
     // and the store files are looked at; a refusal there has changed nothing.
     // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as
