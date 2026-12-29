@@ -32,7 +32,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-WORK-COPY-FOLDER-REFUSED` | `WorkCopyFolderRefused` | Meep could not make sure the temporary folder is private. Proposed (T103). | `work-copy-folder-refused` |
 | `E-WORK-COPY-NO-SPACE` | `WorkCopyNoSpace` | There is not enough space to make a temporary copy of your data. Proposed (T103). | `work-copy-no-space` |
 | `E-WORK-COPY-FAILED` | `WorkCopyFailed` | Meep could not make a temporary copy to check your data. Proposed (T103). | `work-copy-failed` |
-| `E-WORK-COPY-REMOVE-FAILED` | `WorkCopyRemoveFailed` | Meep could not remove the temporary copy it just used. Proposed (T103). | `work-copy-remove-failed` |
+| `E-WORK-COPY-REMOVE-FAILED` | `WorkCopyRemoveFailed` | Meep could not remove the temporary copy it just made. Proposed (T103). | `work-copy-remove-failed` |
 | `E-STORE-ORIGINAL-CHANGED` | `StoreOriginalChanged` | Meep could not confirm that your original files stayed the same. Proposed (T103). | `store-original-changed` |
 | `E-WORK-COPY-CLEANUP-FAILED` | `WorkCopyCleanupFailed` | Cannot remove the reserved temporary copy at start (T103, FR-045). Carries a content-free `Cause`. | `work-copy-cleanup-failed` |
 | `E-STORE-OPEN-FAILED` | `StoreOpenFailed` | Creating or opening the store failed for another reason (permission, disk I/O, locked); carries a content-free `Cause` | `store-unreadable` |

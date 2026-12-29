@@ -121,6 +121,29 @@ fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
     }
 }
 
+// An I/O failure opening a temporary file is not evidence that the
+// original is unreadable. Keep the full extended SQLite code for diagnostics.
+fn copy_open<T>(result: Result<T, Error>) -> Result<Option<T>, Refusal> {
+    use rusqlite::ffi::{SQLITE_CANTOPEN, SQLITE_FULL, SQLITE_IOERR, SQLITE_READONLY};
+    let error = match result {
+        Ok(value) => return Ok(Some(value)),
+        Err(Error::StoreTooNew) => return Err(Refusal::Failed(Error::StoreTooNew)),
+        Err(error) => error,
+    };
+    let cause = error.cause();
+    let reason = match cause {
+        Cause::Io(std::io::ErrorKind::StorageFull) => Error::WorkCopyNoSpace { cause },
+        Cause::Io(_) => Error::WorkCopyFailed { cause },
+        Cause::Sqlite(code) | Cause::SqliteAt { code, .. } => match code & 0xff {
+            SQLITE_FULL => Error::WorkCopyNoSpace { cause },
+            SQLITE_IOERR | SQLITE_CANTOPEN | SQLITE_READONLY => Error::WorkCopyFailed { cause },
+            _ => return Ok(None),
+        },
+        Cause::None => return Ok(None),
+    };
+    Err(Refusal::Failed(reason))
+}
+
 fn inspect(
     dir: &Path,
     copy: &Path,
@@ -135,12 +158,11 @@ fn inspect(
         ..Inspection::default()
     };
     // A proven slot with an unreadable database is not a wrong recovery key.
-    let store = match Store::open_read_only(copy, &db_key) {
-        Ok(store) => store,
-        Err(Error::StoreTooNew) => return Err(Refusal::Failed(Error::StoreTooNew)),
-        Err(_) => return Ok(unreadable()),
+    let fresh = || copy_open(Store::open_read_only(copy, &db_key));
+    let Some(store) = fresh()? else {
+        return Ok(unreadable());
     };
-    let Ok(header) = store.header() else {
+    let Some(header) = copy_open(store.header())? else {
         return Ok(unreadable());
     };
     if header.store_id != store_id {
@@ -162,8 +184,7 @@ fn inspect(
     };
     // A page I/O failure can affect subsequent queries on the same
     // connection. Give independent checks a fresh read-only view of the copy.
-    let fresh = || Store::open_read_only(copy, &db_key).ok();
-    let history = fresh();
+    let history = fresh()?;
     match log_store::verify_store(history.as_ref().map(Store::conn).unwrap_or(conn)) {
         Ok(_) => {}
         Err(Error::ChainBroken { first_seq }) => report.first_broken = Some(first_seq),
@@ -174,28 +195,29 @@ fn inspect(
         conn,
         &fresh,
         "SELECT rowid,id FROM records NOT INDEXED ORDER BY rowid",
+        "SELECT rowid,id FROM records NOT INDEXED ORDER BY rowid DESC",
         "SELECT rowid,id FROM records INDEXED BY sqlite_autoindex_records_1 ORDER BY id",
         &mut report,
-    );
+    )?;
     let keys = locations(
         conn,
         &fresh,
         "SELECT rowid,record_id FROM record_keys NOT INDEXED ORDER BY rowid",
+        "SELECT rowid,record_id FROM record_keys NOT INDEXED ORDER BY rowid DESC",
         "SELECT rowid,record_id FROM record_keys INDEXED BY sqlite_autoindex_record_keys_1 ORDER BY record_id",
         &mut report,
-    );
+    )?;
     let mut ordered: Vec<_> = rows.into_iter().collect();
     ordered.sort_by_key(|(_, row)| *row);
     let mut by_row = None;
     for (id, row) in ordered {
         let indexed = records::read_in(&wrap, header.account_id, conn, id);
-        let record = indexed.or_else(|error| {
-            let Some(&key) = keys.get(&id) else {
-                return Err(error);
-            };
+        let record = if indexed.is_err()
+            && let Some(&key) = keys.get(&id)
+        {
             report.failed_check = true;
             if by_row.is_none() {
-                by_row = fresh();
+                by_row = fresh()?;
             }
             let read = records::read_by_rowid(
                 &wrap,
@@ -209,7 +231,9 @@ fn inspect(
                 by_row = None;
             }
             read
-        });
+        } else {
+            indexed
+        };
         match record {
             Ok(record) => {
                 report.readable.push(id);
@@ -252,18 +276,19 @@ fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Scan {
     scan
 }
 
-/// Read both paths even when the first appears to complete. Prefer a
+/// Walk the table from both ends and merge with the index. Prefer a
 /// location taken from the table itself if a damaged index disagrees.
 fn locations(
     conn: &rusqlite::Connection,
-    fresh: &impl Fn() -> Option<Store>,
+    fresh: &impl Fn() -> Result<Option<Store>, Refusal>,
     table: &'static str,
+    reverse: &'static str,
     index: &'static str,
     report: &mut Inspection,
-) -> std::collections::BTreeMap<RecordId, i64> {
+) -> Result<std::collections::BTreeMap<RecordId, i64>, Refusal> {
     let mut locations = std::collections::BTreeMap::new();
-    for statement in [table, index] {
-        let separate = fresh();
+    for statement in [table, reverse, index] {
+        let separate = fresh()?;
         let scan = scan_ids(
             separate.as_ref().map(Store::conn).unwrap_or(conn),
             statement,
@@ -274,12 +299,69 @@ fn locations(
             report.failed_check |= *known != row;
         }
     }
-    locations
+    Ok(locations)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_the_copy_keeps_disk_failures_distinct_from_damage() {
+        use meep_core::errors::OpenStep;
+        use std::io::ErrorKind;
+        for cause in [
+            Cause::Io(ErrorKind::StorageFull),
+            Cause::Sqlite(13),
+            Cause::SqliteAt {
+                step: OpenStep::Connect,
+                code: 13,
+            },
+        ] {
+            let err = copy_open::<()>(Err(Error::StoreOpenFailed { cause })).unwrap_err();
+            assert_eq!(err, Refusal::Failed(Error::WorkCopyNoSpace { cause }));
+        }
+        for cause in [
+            Cause::Io(ErrorKind::PermissionDenied),
+            Cause::Sqlite(10),
+            Cause::SqliteAt {
+                step: OpenStep::FirstRead,
+                code: 266,
+            },
+            Cause::Sqlite(14),
+        ] {
+            let err = copy_open::<()>(Err(Error::StoreOpenFailed { cause })).unwrap_err();
+            assert_eq!(err, Refusal::Failed(Error::WorkCopyFailed { cause }));
+        }
+        assert!(
+            copy_open::<()>(Err(Error::StoreOpenFailed {
+                cause: Cause::Sqlite(11)
+            }))
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn reverse_scan_recovers_the_tail_when_both_forward_paths_break() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let ids = [RecordId::new(), RecordId::new(), RecordId::new()];
+        sql::execute(&db, "CREATE TABLE sample (id TEXT)", []).unwrap();
+        for id in ids {
+            sql::execute(&db, "INSERT INTO sample VALUES (?1)", [id.to_string()]).unwrap();
+        }
+        // A statement error in the middle leaves a different end visible
+        // from each direction. The failed index yields nothing.
+        let mut report = Inspection::default();
+        let found = locations(&db,&|| Ok(None),
+            "SELECT CASE rowid WHEN 2 THEN abs(-9223372036854775808) ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid",
+            "SELECT CASE rowid WHEN 2 THEN abs(-9223372036854775808) ELSE rowid END,id FROM sample NOT INDEXED ORDER BY rowid DESC",
+            "SELECT rowid,id FROM sample INDEXED BY missing_index", &mut report).unwrap();
+        assert!(report.failed_check);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[&ids[0]], 1);
+        assert_eq!(found[&ids[2]], 3);
+    }
 
     #[test]
     fn a_failed_scan_keeps_its_prefix() {

@@ -86,6 +86,7 @@ impl Failure {
         let error = match self.step {
             Step::Build => Error::TestBuildRefused,
             Step::Lock => return Refusal::AlreadyOpen,
+            Step::Source if self.io.kind() == ErrorKind::NotFound => Error::StoreMissing,
             Step::Source => Error::StoreOpenFailed { cause },
             Step::Leftover => Error::WorkCopyCleanupFailed { cause },
             Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
@@ -127,6 +128,12 @@ fn run<T>(
             step: Step::Leftover,
             io,
         })?;
+        if before.db.is_none() || before.slots.is_none() {
+            return Err(Failure {
+                step: Step::Source,
+                io: ErrorKind::NotFound.into(),
+            });
+        }
         check(&work).map_err(|io| Failure {
             step: Step::Folder,
             io,
@@ -177,9 +184,6 @@ impl Originals {
     }
 
     fn copy(&self, dir: &Path, work: &Path) -> io::Result<()> {
-        if self.db.is_none() || self.slots.is_none() {
-            return Err(ErrorKind::NotFound.into());
-        }
         for (name, expected) in [(DB, self.db), (WAL, self.wal)] {
             if expected.is_some() {
                 let mut source = fs::File::open(dir.join(name))?;

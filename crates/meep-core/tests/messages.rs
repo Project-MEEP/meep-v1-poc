@@ -700,3 +700,11 @@ fn confirmed_t103_cleanup_refusal_names_the_copy_and_next_step() {
         "Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again."
     );
 }
+
+#[test]
+fn cleanup_after_a_failed_copy_does_not_claim_it_was_used() {
+    assert_eq!(
+        catalog()["work-copy-remove-failed"],
+        "Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again."
+    );
+}

@@ -15,7 +15,7 @@ work-copy-no-space = There is not enough space to make a temporary copy of your 
 # Proposed (T103)
 work-copy-failed = Meep could not make a temporary copy to check your data. Close other programs that may be using your data, then try again.
 # Proposed (T103)
-work-copy-remove-failed = Meep could not remove the temporary copy it just used. Close other programs that may be using it, then start Meep again.
+work-copy-remove-failed = Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again.
 # Proposed (T103)
 store-original-changed = Meep could not confirm that your original files stayed the same. Close other programs that may be using them, then start Meep again.
 # Confirmed (T103, FR-045, 2026-12-29)

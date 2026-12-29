@@ -248,3 +248,20 @@ fn current_cleanup_failure_is_not_a_database_failure() {
     .unwrap();
     assert_eq!(refusal.message().id.as_str(), "work-copy-remove-failed");
 }
+
+#[test]
+fn missing_originals_are_not_copy_failures() {
+    use meep_core::errors::Error;
+    for name in ["store.db", "store.keys"] {
+        let f = Fixture::new(Case::Healthy);
+        std::fs::remove_file(f.kit.dir.join(name)).unwrap();
+        let result = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![]);
+        assert!(matches!(
+            result,
+            Err(Refusal::Failed(
+                Error::StoreMissing | Error::StoreOpenFailed { .. }
+            ))
+        ));
+        assert!(!f.kit.dir.join(".meep-damaged").exists());
+    }
+}

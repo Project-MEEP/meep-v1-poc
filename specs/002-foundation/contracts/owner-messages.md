@@ -14,7 +14,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `work-copy-folder-refused` | Proposed (T103) | "Meep could not make sure the temporary folder is private. Check the folder permissions, then try again." |
 | `work-copy-no-space` | Proposed (T103) | "There is not enough space to make a temporary copy of your data. Free up space where your data is kept, then try again." |
 | `work-copy-failed` | Proposed (T103) | "Meep could not make a temporary copy to check your data. Close other programs that may be using your data, then try again." |
-| `work-copy-remove-failed` | Proposed (T103) | "Meep could not remove the temporary copy it just used. Close other programs that may be using it, then start Meep again." |
+| `work-copy-remove-failed` | Proposed (T103) | "Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again." |
 | `store-original-changed` | Proposed (T103) | "Meep could not confirm that your original files stayed the same. Close other programs that may be using them, then start Meep again." |
 | `work-copy-cleanup-failed` | Confirmed (2026-12-29). Cleanup of the reserved working folder failed (T103, FR-045) | "Meep could not remove a temporary copy left by an earlier start. The copy is here: {folder}. Close other programs that may be using it, then start Meep again." |
 | `store-unreadable` | Nothing can be read (FR-028) | "Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store." |
