@@ -117,7 +117,7 @@ docs/decisions/                     # PLAN-13 to PLAN-27 (Proposed)
 
 ## Logging and input safety (LOG-01, SEC-05)
 
-Confirmed by the owner 2026-11-20; the design choices below are Proposed (PLAN-28) until confirmed.
+The owner confirmed the design choices below on 2026-11-20 (PLAN-28).
 
 - **History log** is the existing change log (PLAN-17) with the LOG-01 fixed fields: the entry carries `record_alias`, `actor` and `outcome` (contracts/change-log-entry.md).
 - **Record alias** (FR-048): generated at record creation from a curated 32-symbol alphabet with no vowels and no look-alike characters, in two groups (for example `K7X-4PM`), checked for uniqueness at save; stored in `records.alias` (data-model.md).

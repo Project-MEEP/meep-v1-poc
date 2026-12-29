@@ -3,7 +3,7 @@
 - **ID:** PLAN-28
 - **Status:** Confirmed (owner, 2026-11-20, as proposed)
 - **Date:** 2026-11-20
-- **Owner:** Owner (confirmation pending); implements LOG-01 (Confirmed)
+- **Owner:** Owner; implements LOG-01 (Confirmed)
 
 ## Decision
 
