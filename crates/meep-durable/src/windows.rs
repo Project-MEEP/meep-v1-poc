@@ -43,7 +43,10 @@ fn refused(reason: Refusal) -> Error {
         Refusal::IsALink => Error::IsALink,
         Refusal::NotAFolder => Error::NotAFolder,
         Refusal::OtherOwner | Refusal::NoOwner => Error::OtherOwner,
-        Refusal::UnknownEntry | Refusal::OpenToOthers | Refusal::NoList => Error::OpenToOthers,
+        Refusal::PathLeadsElsewhere => Error::UnsafeAncestor,
+        Refusal::Malformed | Refusal::UnknownEntry | Refusal::OpenToOthers | Refusal::NoList => {
+            Error::OpenToOthers
+        }
         Refusal::NotMade(kind) | Refusal::Unreadable(kind) => Error::Io(kind.into()),
         _ => Error::NotJudged,
     }
@@ -51,12 +54,14 @@ fn refused(reason: Refusal) -> Error {
 
 pub(super) fn judge_permissions(path: &Path) -> Result<JudgedFolder, Error> {
     walk(path)?;
-    make_or_open(path, |dir| {
-        let held = PrivateFolder::open(dir).map_err(refused)?;
-        walk(dir)?;
-        local_drive(&held.final_path().map_err(refused)?)?;
-        Ok(JudgedFolder { _guard: held })
-    })
+    make_or_open(path, open_checked)
+}
+
+fn open_checked(dir: &Path) -> Result<JudgedFolder, Error> {
+    let held = PrivateFolder::open(dir).map_err(refused)?;
+    walk(dir)?;
+    local_drive(&held.final_path().map_err(refused)?)?;
+    Ok(JudgedFolder { _guard: held })
 }
 
 fn make_or_open(
@@ -119,6 +124,11 @@ fn refusal_removes_only_a_new_empty_folder() {
 #[cfg(test)]
 #[test]
 fn an_unknown_entry_refuses_the_folder() {
+    assert!(matches!(refused(Refusal::Malformed), Error::OpenToOthers));
+    assert!(matches!(
+        refused(Refusal::PathLeadsElsewhere),
+        Error::UnsafeAncestor
+    ));
     assert!(matches!(
         refused(Refusal::UnknownEntry),
         Error::OpenToOthers
@@ -133,12 +143,7 @@ fn a_racing_creation_is_judged_and_never_removed_by_the_loser() {
     let path = dir.path().join("race");
     let winner = PrivateFolder::create(&path).unwrap();
     // The caller already saw a missing name before the other process won.
-    let second = create_then_open(&path, |p| {
-        PrivateFolder::open(p)
-            .map(|held| JudgedFolder { _guard: held })
-            .map_err(refused)
-    })
-    .unwrap();
+    let second = create_then_open(&path, open_checked).unwrap();
     drop((winner, second));
     assert!(matches!(
         create_then_open(&path, |_| Err(Error::OpenToOthers)),

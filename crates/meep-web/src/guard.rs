@@ -50,7 +50,7 @@ pub struct Launch {
     /// `http://<ip>:<port>`, the only accepted `Origin`.
     origin: String,
     session: Session,
-    exchange: Arc<Exchange>,
+    exchange: crate::launch::Current,
 }
 
 /// What a request gets that passed every check.
@@ -80,7 +80,7 @@ impl Launch {
             host,
             origin,
             session,
-            exchange,
+            exchange: crate::launch::Current::first(exchange),
         }
     }
 
@@ -90,8 +90,9 @@ impl Launch {
         if !self.any_address_admits(request) {
             return None;
         }
-        if self.exchange.is_at(&request.uri) {
-            return self.launch_form(request, body).await;
+        let exchange = self.exchange.get();
+        if exchange.is_at(&request.uri) {
+            return self.launch_form(request, body, &exchange).await;
         }
         self.admitted_body(request, body).await.map(Admitted::Page)
     }
@@ -107,7 +108,12 @@ impl Launch {
     /// where a wrong address is refused at once. That confirms the address to someone who already
     /// has all of it. It is the same wait when the token has ended: a look at the token before the
     /// body would refuse sooner then, and so tell that the token was used or is too old.
-    async fn launch_form(&self, request: &Parts, body: Body) -> Option<Admitted> {
+    async fn launch_form(
+        &self,
+        request: &Parts,
+        body: Body,
+        exchange: &Exchange,
+    ) -> Option<Admitted> {
         let headers = &request.headers;
         let head_ok = request.method == Method::POST
             && self.fetch_metadata_allows(&request.method, headers, Sender::LaunchFile)
@@ -116,10 +122,10 @@ impl Launch {
             return None;
         }
         let sent = read_form(body).await?;
-        if self.exchange.takes(&sent) {
+        if exchange.takes(&sent) {
             return Some(Admitted::Session);
         }
-        let proof = self.exchange.proof_for(&sent, &self.host);
+        let proof = exchange.proof_for(&sent, &self.host);
         proof.map(Admitted::Proof)
     }
 
@@ -299,6 +305,9 @@ pub struct Guard {
 }
 
 impl Guard {
+    pub(crate) fn current(&self) -> crate::launch::Current {
+        self.launch.exchange.clone()
+    }
     pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         Self {
             launch: Arc::new(Launch::new(address, session, exchange)),

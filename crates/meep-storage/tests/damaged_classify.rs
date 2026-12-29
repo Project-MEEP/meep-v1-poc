@@ -353,3 +353,29 @@ fn missing_automatic_indexes_preserve_readable_records_and_signal_damage() {
         assert!(report.first_broken.is_none());
     }
 }
+
+#[test]
+fn automatic_index_on_another_column_is_damage() {
+    let data = rand::random();
+    let kit = kit::Kit::with_data_key(data);
+    let records = kit.records();
+    let id = kit::save(
+        &records,
+        kit::NOTES,
+        "one",
+        meep_core::ports::Provenance::Entered,
+    );
+    drop(records);
+    support::keyed(&kit.dir, &data)
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+         CREATE TABLE rebuilt (id TEXT, alias TEXT UNIQUE, address TEXT, provenance TEXT,
+             authority TEXT,created_at TEXT,updated_at TEXT,content_ct BLOB,content_nonce BLOB);
+         INSERT INTO rebuilt SELECT * FROM records;
+         DROP TABLE records; ALTER TABLE rebuilt RENAME TO records;",
+        )
+        .unwrap();
+    let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]).unwrap();
+    assert_eq!(report.state(), State::ReadOnly);
+    assert_eq!(report.readable, [id]);
+}

@@ -17,6 +17,7 @@ pub mod refusal;
 mod second_start;
 pub mod server;
 pub mod session;
+mod show_request;
 pub mod start;
 pub mod start_failure;
 pub mod store_dir;

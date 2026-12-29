@@ -1,14 +1,14 @@
 //! The launch file on disk (spec 002 FR-052, FOUND-11; SHELL work order slice 6, F1, F9, T138 and
 //! T139, file part). A file with a random name in the private launch folder, written from bytes the
-//! caller hands in, and removed by the caller: at once after an exchange, without one after the store
-//! has closed, and by the next start if the caller never did (SEC-08, "The order at the end").
+//! caller hands in, and removed by the caller: after an exchange, or on expiry of a later token. At first-launch
+//! timeout it stays until the store has closed. Startup sweeps old files (SEC-08, "The order at the end").
 //!
 //! What this file does not do: say what the file contains (`launch_page.rs`), make the token (slice 7),
 //! start the browser (slice 2), or decide where the folder is. The folder is a parameter; it is
 //! never built from the store folder (F1). `start.rs` calls this; the program does not yet.
 //!
 //! The file has no expiry of its own. The token's 60 seconds end in memory (slice 7); the file stays
-//! until the caller removes it, as the last step under the lock (SEC-08). Nothing here reads a clock;
+//! until the caller removes it under the lock (SEC-08). Nothing here reads a clock;
 //! `has_waiting_launch` compares the file's date with the time its caller gives.
 //!
 //! Order of a start (F9): the caller holds the store lock and lends it (`&StoreLock`), so no second
@@ -48,7 +48,7 @@ const NAME_SUFFIX: &str = ".html";
 
 /// The name a launch file gets for `secret`: a fixed prefix, the secret as lowercase hexadecimal,
 /// a fixed suffix. The same shape is the only one the clean-up ever deletes.
-fn launch_file_name(secret: &Secret) -> String {
+pub(crate) fn launch_file_name(secret: &Secret) -> String {
     let mut name = String::from(NAME_PREFIX);
     for byte in secret.as_bytes() {
         name.push(hex_digit(byte >> 4));
@@ -237,7 +237,36 @@ pub(crate) fn write_with<'l>(
     let secret = Secret::generate_from(source).map_err(LaunchFileError::Random)?;
     let _guards = judge(folder)?;
     let old_files = remove_old(disk, folder);
-    let path = folder.join(launch_file_name(&secret));
+    write_named(
+        _lock,
+        folder,
+        launch_file_name(&secret),
+        content,
+        _guards,
+        old_files,
+    )
+}
+
+// Only ordinary startup sweeps old files. A second launch has its own
+// name and must never replace a file already there.
+pub(super) fn write_answer<'l>(
+    lock: &'l StoreLock,
+    folder: &Path,
+    name: String,
+    content: &[u8],
+) -> Result<Written<'l>, LaunchFileError<'l>> {
+    write_named(lock, folder, name, content, judge(folder)?, Vec::new())
+}
+
+fn write_named<'l>(
+    _lock: &'l StoreLock,
+    folder: &Path,
+    name: String,
+    content: &[u8],
+    _guards: Guards,
+    old_files: Vec<OldFileProblem>,
+) -> Result<Written<'l>, LaunchFileError<'l>> {
+    let path = folder.join(name);
     let file = match create_owner_only(&path) {
         Ok(created) => created,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {

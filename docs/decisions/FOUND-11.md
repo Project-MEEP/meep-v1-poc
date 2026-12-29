@@ -35,3 +35,7 @@ Why: the exchange answers with a page without a script, and such a page has no w
 ## Amendment to FOUND-02 item 2
 
 v1.0 blocks other local operating-system accounts at the port. The same account and administrator or root access remain out of scope and the documentation says so (one person, one Meep account, one operating-system account; see the access decisions).
+
+## More than one launch in one session (2026-12-29)
+
+While Meep is open, opening it again makes another launch, with a one-time token of its own, into the same session (owner, [SEC-08](SEC-08.md) point 7). Each token is still used at most once and ends after 60 seconds, and at most one is alive at a time.

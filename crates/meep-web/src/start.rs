@@ -3,8 +3,7 @@
 //! serves nothing before the page protection of a later slice exists.
 //!
 //! The order of a start:
-//! 1. `take_store_lock`: not on a Mac; the store folder, locked, with the wait for a Meep nobody signed
-//!    in to.
+//! 1. `take_store_lock` returns the locked store or completes a second start without opening the store.
 //! 2. The caller opens the store in that locked folder (`startup::start_holding`) and makes the pages.
 //! 3. `launch`: an address, the token, the server, the launch file, the browser, and the wait for the
 //!    sign-in. It ends with an open Meep, or with the reason and whether the store is closed.
@@ -32,9 +31,10 @@ use crate::launch_file::{Cleanup, KeptLaunchFile, LaunchFileError};
 use crate::launch_page::write_launch_page;
 use crate::opener::{OpenerError, System, open_file};
 use crate::random::RandomError;
-use crate::second_start::wait_for_store;
-use crate::server::{Server, guarded};
+use crate::second_start::start_or_show;
+use crate::server::{Server, renewable};
 use crate::session::Session;
+use crate::show_request::Running;
 use crate::start_failure::{StartFailure, StoreEnd};
 use axum::Router;
 use meep_storage::lock::StoreLock;
@@ -42,7 +42,7 @@ use meep_storage::records::Records;
 use meep_storage::startup::LockedFolder;
 use std::collections::HashSet;
 use std::convert::Infallible;
-use std::future::pending;
+
 use std::io;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
@@ -55,22 +55,24 @@ use tokio::time::sleep;
 /// How often a launch looks whether the token has ended and whether the opener has returned.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
-/// How often an open Meep tries again to remove a used launch file.
-const REMOVE_AGAIN: Duration = Duration::from_secs(1);
+/// How often the open Meep checks for requests or a token ending.
+const CHECK_REQUESTS: Duration = Duration::from_millis(500);
 
 /// The first step of a start: the locked folder of the store in `store`. It blocks its thread while it
-/// waits for a Meep that nobody signed in to, at most about 70 seconds (SEC-08). On a Mac it refuses
-/// before it touches anything (D203, Q7). `say_waiting` runs once when the wait takes longer than 3 seconds; the
-/// program gives it `start_failure::tell_waiting`.
+/// waits for an answer or a free store, up to 70 seconds plus the final try and browser call. On a Mac it refuses
+/// before it touches anything (D203, Q7). Only while a sign counts, after 3 seconds,
+/// the program can show `start_failure::tell_waiting` once via `say_waiting`.
 ///
+/// `Ok(None)` is a completed second start. Exit successfully without opening the store.
 /// # Errors
-/// `NotOnMacs`, or `Refused` when the store stays held or its folder cannot be used.
+/// Refuses unsupported platforms, unavailable folders, an uncertain lock, an unanswered request,
+/// a failed random source or a known failure to open the browser.
 pub fn take_store_lock(
     system: System,
     store: &Path,
     launch_folder: &Path,
     say_waiting: impl FnMut(),
-) -> Result<LockedFolder, StartFailure> {
+) -> Result<Option<LockedFolder>, StartFailure> {
     if system == System::MacOs {
         return Err(StartFailure::NotOnMacs);
     }
@@ -85,10 +87,12 @@ pub fn take_store_lock(
             .map_err(|_| StartFailure::FolderRefused(store.to_owned()))?;
         [store_guard, parent, launch]
     };
-    let locked = wait_for_store(store, launch_folder, say_waiting)?;
+    let Some(locked) = start_or_show(store, launch_folder, say_waiting, open_file)? else {
+        return Ok(None);
+    };
     #[cfg(windows)]
     let locked = locked.holding_folders(held);
-    Ok(locked)
+    Ok(Some(locked))
 }
 
 /// An open store that holds its lock.
@@ -213,7 +217,9 @@ pub enum Launched<S: HeldStore> {
 #[derive(Default)]
 struct Begun {
     server: Option<Server>,
+    running: Option<Running>,
     file: Option<Box<dyn WrittenFile>>,
+    used: Vec<Box<dyn WrittenFile>>,
 }
 
 /// A Meep that a browser has signed in to. Dropping it ends the server, but not in the order of `close`.
@@ -223,14 +229,24 @@ pub struct OpenMeep<S: HeldStore> {
 }
 
 impl<S: HeldStore> OpenMeep<S> {
-    /// Meep goes on, and nothing here ends it. A used launch file that could not be removed is tried
-    /// again until it is gone: while it is there, a second start waits in vain.
+    /// Keep the same pages and session. A later timeout ends just that
+    /// launch. No await splits publication from saving the removal handle.
     pub async fn run(&mut self) -> Infallible {
-        while self.begun.file.is_some() {
-            sleep(REMOVE_AGAIN).await;
-            self.remove_used_file();
+        loop {
+            sleep(CHECK_REQUESTS).await;
+            self.retry_cleanup();
+            if self.begun.file.is_some() {
+                if !self.begun.running.as_mut().is_some_and(Running::finished) {
+                    continue;
+                }
+                self.remove_used_file();
+            }
+            if let (Some(running), Some(lock)) = (&mut self.begun.running, self.store.lock()) {
+                self.begun.file = running
+                    .answer(lock)
+                    .map(|file| Box::new(file) as Box<dyn WrittenFile>);
+            }
         }
-        pending().await
     }
 
     /// Ends the server, closes the store and releases it, unless something still uses the store.
@@ -238,13 +254,22 @@ impl<S: HeldStore> OpenMeep<S> {
         wind_down(self.store, self.begun).await
     }
 
+    // A dead token's file may be busy. Keep its cleanup independent
+    // of the one current exchange, including while another tab signs in.
     fn remove_used_file(&mut self) {
-        let removed = match (&self.begun.file, self.store.lock()) {
-            (Some(file), Some(lock)) => file.remove(lock).is_ok(),
-            _ => false,
-        };
-        if removed {
-            self.begun.file = None;
+        if let Some(file) = self.begun.file.take()
+            && !self
+                .store
+                .lock()
+                .is_some_and(|lock| file.remove(lock).is_ok())
+        {
+            self.begun.used.push(file);
+        }
+    }
+
+    fn retry_cleanup(&mut self) {
+        if let Some(lock) = self.store.lock() {
+            self.begun.used.retain(|file| file.remove(lock).is_err());
         }
     }
 }
@@ -292,7 +317,7 @@ async fn sign_in<S: HeldStore>(
     let session = Session::generate()?;
     // Directly before the file is written: a second start reads the file's date as the token's.
     let (exchange, pass) = (computer.begin)()?;
-    let router = guarded(pages, address, session, Arc::clone(&exchange));
+    let (router, current) = renewable(pages, address, session, Arc::clone(&exchange));
     begun.server = Some(Server::start(listener, router));
 
     let lock = store.lock().ok_or(StartFailure::NoLock)?;
@@ -306,13 +331,16 @@ async fn sign_in<S: HeldStore>(
             return Err(not_written.failure);
         }
     };
+    let folder = path.parent().ok_or(StartFailure::NoLock)?.to_owned();
     let opening = spawn_blocking(move || {
         (computer.open)(&path).map_err(|error| {
             let folder = path.parent().unwrap_or(&path);
             StartFailure::of_opener(error, folder)
         })
     });
-    wait_for_sign_in(&exchange, opening).await
+    wait_for_sign_in(&exchange, opening).await?;
+    begun.running = Some(Running::signed_in(folder, address, current));
+    Ok(())
 }
 
 /// Waits for the end of the token. The opener is watched beside it, because it may run for as long as
@@ -341,6 +369,9 @@ async fn wait_for_sign_in(
 
 /// The end of a Meep, in the order the module text explains.
 async fn wind_down<S: HeldStore>(store: S, begun: Begun) -> StoreEnd {
+    if let Some(running) = begun.running {
+        running.retire();
+    }
     if let Some(server) = begun.server {
         server.end().await;
     }
@@ -348,7 +379,7 @@ async fn wind_down<S: HeldStore>(store: S, begun: Begun) -> StoreEnd {
     let Some(lock) = store.close() else {
         return StoreEnd::StillHeld;
     };
-    if let Some(file) = begun.file {
+    for file in begun.file.into_iter().chain(begun.used) {
         let _ = file.remove(&lock);
     }
     drop(lock);

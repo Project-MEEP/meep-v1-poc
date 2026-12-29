@@ -7,6 +7,8 @@
 //! refuses too early when the release of the lock is held up, and too late when a used launch file could
 //! not be removed.
 //!
+//! With a held lock the second start asks for a fresh launch in the private folder.
+//! A completed answer or a sign-in clearing the request ends the wait.
 //! The owner sees nothing of a short wait. A longer one is said once, because the person who opened Meep
 //! would otherwise take it for a start that did not work (owner, 2026-12-28).
 
@@ -73,7 +75,8 @@ impl<F: FnMut()> World for ThisComputer<'_, F> {
 ///
 /// # Errors
 /// `AlreadyOpen` when the store stays held, or at once when Meep cannot tell whether it is held.
-pub(crate) fn wait_for_store(
+#[cfg(test)]
+fn wait_for_store(
     store: &Path,
     launch_folder: &Path,
     say_waiting: impl FnMut(),
@@ -85,31 +88,97 @@ pub(crate) fn wait_for_store(
     })
 }
 
+/// Called with the folder guards held. A request is made only on a
+/// definite Held, never on CannotTell or when this start got the lock.
+pub(crate) fn start_or_show(
+    store: &Path,
+    launch_folder: &Path,
+    say_waiting: impl FnMut(),
+    open: impl FnOnce(&Path) -> Result<(), crate::opener::OpenerError>,
+) -> Result<Option<LockedFolder>, crate::start_failure::StartFailure> {
+    use crate::{show_request::Request, start_failure::StartFailure};
+    let mut computer = ThisComputer {
+        store,
+        launch_folder,
+        say_waiting,
+    };
+    let mut request = None;
+    let mut guards = None;
+    let outcome = wait_with(&mut computer, || {
+        let ask = request.get_or_insert_with(|| {
+            guards = Some(
+                crate::launch_folders::guard(launch_folder)
+                    .map_err(|_| StartFailure::FolderRefused(launch_folder.to_owned()))?,
+            );
+            Request::ask(launch_folder)
+        });
+        ask.as_ref().is_err() || ask.as_ref().is_ok_and(Request::answered)
+    });
+    let Some(ask) = request else {
+        return outcome?.map(Some).ok_or(Refusal::AlreadyOpen.into());
+    };
+    let ask = ask?;
+    match outcome {
+        Ok(Some(folder)) => {
+            ask.withdraw();
+            Ok(Some(folder))
+        }
+        Ok(None) => {
+            if let Some(path) = ask.finish().map_err(|_| Refusal::AlreadyOpen)?
+                && let Err(error) = open(&path)
+                && let Some(reason) = StartFailure::of_opener(error, launch_folder)
+            {
+                return Err(reason);
+            }
+            Ok(None)
+        }
+        Err(error) => {
+            ask.withdraw();
+            Err(error.into())
+        }
+    }
+}
+
+#[cfg(test)]
+fn wait(world: &mut impl World) -> Result<LockedFolder, Refusal> {
+    wait_with(world, || false)?.ok_or(Refusal::AlreadyOpen)
+}
+
 /// The time is looked at before each try, and again after each look for a sign, before the sign may end
 /// the 2 seconds. So a pause that took longer than asked, as on a computer that slept, gives no try after
 /// the limit, and a look that ends at the limit or later changes nothing, whatever it saw. Exactly at the
 /// limit there is one last try.
-fn wait(world: &mut impl World) -> Result<LockedFolder, Refusal> {
+/// None means to settle the request, including one answered at the limit.
+fn wait_with(
+    world: &mut impl World,
+    mut answered: impl FnMut() -> bool,
+) -> Result<Option<LockedFolder>, Refusal> {
     let first_look = world.now();
     let mut without_sign_since = Some(first_look);
     let mut has_said = false;
     loop {
         if time_left(first_look, without_sign_since, world.now()).is_none() {
-            return Err(Refusal::AlreadyOpen);
+            return Ok(None);
         }
         match world.try_lock()? {
-            FolderOutcome::Locked(folder) => return Ok(folder),
+            FolderOutcome::Locked(folder) => return Ok(Some(folder)),
             FolderOutcome::CannotTell(_) => return Err(Refusal::AlreadyOpen),
-            FolderOutcome::Held => {}
+            FolderOutcome::Held => {
+                if answered() {
+                    return Ok(None);
+                }
+            }
         }
         let now = world.now();
         if time_left(first_look, without_sign_since, now).is_none_or(|left| left.is_zero()) {
-            return Err(Refusal::AlreadyOpen);
+            return Ok(None);
         }
         let has_sign = world.has_sign();
         let now = world.now();
         match time_left(first_look, without_sign_since, now) {
-            None => return Err(Refusal::AlreadyOpen),
+            // The sign came too late. Still settle the outstanding
+            // request exactly as after a long pause, without another try.
+            None => return Ok(None),
             Some(Duration::ZERO) => continue,
             Some(_) => {}
         }
@@ -286,7 +355,7 @@ mod tests {
 
     /// The file goes with the sign-in at 20 and the lock stays.
     #[test]
-    fn second_start_refuses_when_an_exchange_comes_during_the_wait() {
+    fn uncleared_request_times_out_when_the_sign_disappears() {
         let first = other(&[there(0, seconds(20))], NEVER);
         assert_eq!(first.meets_a_start(), (false, seconds(22)));
     }
@@ -373,6 +442,15 @@ mod tests {
             ..other(&[sign], free_from)
         };
         (first.meets_one(), first.said)
+    }
+
+    #[test]
+    fn a_slow_last_look_still_settles_the_request() {
+        let mut world = other(&[], NEVER);
+        world.slow_look = Some((1900, 2200));
+        assert!(matches!(wait_with(&mut world, || false), Ok(None)));
+        assert_eq!(world.at(), 2200);
+        assert!(world.said.is_empty());
     }
 
     /// The look begins at 1.9 seconds and ends at 2.2, and the file it sees came after the 2 seconds. In
@@ -504,5 +582,105 @@ mod tests {
         assert_eq!(std::fs::read(&others).unwrap(), b"another store's");
         drop(first);
         assert!(wait_for_store(&store, &launch_folder, || {}).is_ok());
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[allow(clippy::unwrap_used)]
+mod activation {
+    use super::*;
+    use meep_storage::lock::{self, LockOutcome};
+    use std::{fs, path::PathBuf};
+    fn request(folder: &Path) -> PathBuf {
+        let end = Instant::now() + Duration::from_secs(4);
+        loop {
+            if let Some(p) = fs::read_dir(folder)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|s| s == "request"))
+            {
+                return p;
+            }
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn held_lock_opens_exact_answer_once_or_silently_accepts_clear() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path();
+        let folder = store.join("launch");
+        let _guards = crate::launch_folders::guard(&folder).unwrap();
+        let LockOutcome::Acquired(_lock) = lock::acquire(store) else {
+            panic!()
+        };
+        for (clear, fails) in [(true, false), (false, false), (false, true)] {
+            thread::scope(|scope| {
+                let reply = scope.spawn(|| {
+                    let path = request(&folder);
+                    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+                    let name = path
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace("meep-show-", "meep-launch-")
+                        .replace(".request", ".html");
+                    let file = folder.join(name);
+                    if !clear {
+                        fs::write(&file, b"complete").unwrap();
+                    }
+                    fs::remove_file(path).unwrap();
+                    file
+                });
+                let mut seen = None;
+                let result = start_or_show(
+                    store,
+                    &folder,
+                    || panic!(),
+                    |path| {
+                        assert!(seen.replace(path.to_owned()).is_none());
+                        if fails {
+                            Err(crate::opener::OpenerError::Failed)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                if fails {
+                    assert!(matches!(
+                        result,
+                        Err(crate::start_failure::StartFailure::NoBrowser)
+                    ));
+                } else {
+                    assert!(matches!(result, Ok(None)));
+                }
+                let file = reply.join().unwrap();
+                assert!(seen == (!clear).then_some(file));
+            });
+        }
+    }
+
+    #[test]
+    fn a_lock_released_mid_wait_wins_and_the_request_goes() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path();
+        let folder = store.join("launch");
+        let _guards = crate::launch_folders::guard(&folder).unwrap();
+        let LockOutcome::Acquired(held) = lock::acquire(store) else {
+            panic!()
+        };
+        thread::scope(|scope| {
+            let folder_ref = &folder;
+            let first = scope.spawn(move || {
+                let path = request(folder_ref);
+                drop(held);
+                path
+            });
+            let lock = start_or_show(store, &folder, || panic!(), |_| panic!()).unwrap();
+            assert!(lock.is_some());
+            assert!(!first.join().unwrap().exists());
+        });
     }
 }
