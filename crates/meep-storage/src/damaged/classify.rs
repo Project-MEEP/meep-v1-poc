@@ -204,3 +204,23 @@ fn inspect(
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_scan_keeps_its_prefix() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let id = RecordId::new();
+        sql::execute(&db, "CREATE TABLE sample (id TEXT)", []).unwrap();
+        sql::execute(&db, "INSERT INTO sample VALUES (?1)", [id.to_string()]).unwrap();
+        // SQLite reports integer overflow on the next row, after the first was delivered.
+        let scan = scan_ids(
+            &db,
+            "SELECT rowid,id FROM sample UNION ALL SELECT abs(-9223372036854775808),id FROM sample",
+        );
+        assert!(scan.failed);
+        assert_eq!(scan.found, [(1, id)]);
+    }
+}

@@ -22,6 +22,13 @@ pub enum Case {
     AllRecords,
     AllAndHistory,
     MissingTable,
+    FirstHistory,
+    LastHistory,
+    CutHistory,
+    RecordIndex,
+    KeyIndex,
+    RecordTable,
+    KeyTable,
     Warning,
     /// Single use. Closing kit.records() checkpoints the WAL. Copy the files before opening to reuse.
     PendingLog,
@@ -41,6 +48,38 @@ impl Fixture {
         let data_key = rand::random();
         let kit = kit::Kit::with_data_key(data_key);
         let ids = seed(&kit, case);
+        match case {
+            Case::FirstHistory | Case::LastHistory | Case::CutHistory => {
+                let db = support::keyed(&kit.dir, &data_key);
+                if case == Case::CutHistory {
+                    db.execute_batch(
+                        "DROP TRIGGER change_log_no_delete; DELETE FROM change_log WHERE seq >= 2",
+                    )
+                    .unwrap();
+                } else {
+                    db.execute_batch("DROP TRIGGER change_log_no_update")
+                        .unwrap();
+                    let seq = if case == Case::FirstHistory { 0 } else { 3 };
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE change_log SET kind='synthetic_edit' WHERE seq=?1",
+                            [seq]
+                        )
+                        .unwrap(),
+                        1
+                    );
+                }
+            }
+            Case::RecordIndex => {
+                damage_kit::damage_root(&kit.dir, &data_key, "sqlite_autoindex_records_1")
+            }
+            Case::KeyIndex => {
+                damage_kit::damage_root(&kit.dir, &data_key, "sqlite_autoindex_record_keys_1")
+            }
+            Case::RecordTable => damage_kit::damage_root(&kit.dir, &data_key, "records"),
+            Case::KeyTable => damage_kit::damage_root(&kit.dir, &data_key, "record_keys"),
+            _ => {}
+        }
         if matches!(case, Case::Record | Case::Both) {
             corrupt_record(&kit, &data_key, ids[1]);
         }

@@ -167,3 +167,90 @@ fn busy_store_refuses_before_key_access() {
     assert!(matches!(result, Err(Refusal::AlreadyOpen)));
     assert!(kit.keys.take_calls().is_empty());
 }
+
+#[test]
+fn history_names_first_last_and_missing_tail() {
+    for (case, seq) in [
+        (Case::FirstHistory, 0),
+        (Case::LastHistory, 3),
+        (Case::CutHistory, 2),
+    ] {
+        let (_, report) = inspect(case);
+        assert_eq!(report.state(), State::ReadOnly);
+        assert_eq!(report.first_broken, Some(seq));
+    }
+}
+
+#[test]
+fn a_broken_index_does_not_hide_intact_rows() {
+    for case in [Case::RecordIndex, Case::KeyIndex] {
+        let (fixture, report) = inspect(case);
+        assert_eq!(report.readable, fixture.ids, "{case:?}");
+        assert_eq!(report.state(), State::ReadOnly);
+        assert!(report.unreadable.is_empty());
+    }
+}
+
+#[test]
+fn a_broken_table_keeps_ids_from_the_index() {
+    for case in [Case::RecordTable, Case::KeyTable] {
+        let (mut fixture, mut report) = inspect(case);
+        fixture.ids.sort();
+        report.unreadable.sort();
+        assert_eq!(report.unreadable, fixture.ids, "{case:?}");
+        assert_eq!(report.state(), State::Unreadable);
+    }
+}
+
+#[test]
+fn unreachable_keychain_asks_for_recovery() {
+    let f = Fixture::new(Case::Healthy);
+    f.kit.keys.refuse_get.set(true);
+    let result = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![]);
+    assert!(matches!(result, Err(Refusal::NeedsRecoveryKey)));
+}
+
+#[test]
+fn copy_space_failure_does_not_blame_the_data_file() {
+    let f = Fixture::new(Case::Healthy);
+    meep_durable::probe::fail_creations_in(&f.kit.dir.join(".meep-damaged"));
+    let refusal = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![])
+        .err()
+        .unwrap();
+    assert_eq!(refusal.message().id.as_str(), "work-copy-no-space");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn unverified_folder_has_its_own_refusal() {
+    let f = Fixture::new(Case::Healthy);
+    let refusal =
+        meep_storage::damaged::classify(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![])
+            .err()
+            .unwrap();
+    assert_eq!(refusal.message().id.as_str(), "work-copy-folder-refused");
+}
+
+#[test]
+fn changed_original_has_no_unchanged_claim() {
+    let f = Fixture::new(Case::Healthy);
+    let refusal = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| {
+        std::fs::write(f.kit.dir.join("store.keys.new"), b"synthetic change").unwrap();
+        vec![]
+    })
+    .err()
+    .unwrap();
+    assert_eq!(refusal.message().id.as_str(), "store-original-changed");
+}
+
+#[test]
+fn current_cleanup_failure_is_not_a_database_failure() {
+    let f = Fixture::new(Case::Healthy);
+    let refusal = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| {
+        std::fs::write(f.kit.dir.join(".meep-damaged/unknown"), b"synthetic").unwrap();
+        vec![]
+    })
+    .err()
+    .unwrap();
+    assert_eq!(refusal.message().id.as_str(), "work-copy-remove-failed");
+}
