@@ -1,7 +1,7 @@
 //! T103, PLAN-20. The copy boundary owns the lock through cleanup and verification.
 //! Classification opens only the verified copy and returns no writable handle.
 //! The explicit T104 viewing entry consumes a LockedFolder. Automatic startup still
-//! uses its original check until private working folders are available on Windows.
+//! still uses its original check until copy-first startup is enabled.
 //! macOS remains unjudged. No writable store or ordinary backup source escapes.
 
 mod classify;
@@ -26,7 +26,8 @@ use std::{
 };
 
 type Hash = [u8; 32];
-type CheckFolder = fn(&Path) -> io::Result<()>;
+type Guard = Option<meep_durable::JudgedFolder>;
+type CheckFolder = fn(&Path) -> io::Result<Guard>;
 
 /// Exercise the real folder judgement with a synthetic store. Only tests
 /// receive the copy path. Product callers receive a classification.
@@ -38,23 +39,22 @@ pub fn with_working_copy(
     run(dir, private, inspect).map_err(|failure| failure.io)
 }
 
-/// Windows awaits meep-windows-access. A mode alone cannot establish ACL privacy.
-fn private(path: &Path) -> io::Result<()> {
-    #[cfg(any(windows, target_os = "macos"))]
+fn private(path: &Path) -> io::Result<Guard> {
+    #[cfg(target_os = "macos")]
     {
         let _ = path;
         Err(ErrorKind::PermissionDenied.into())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     meep_durable::private_folder(path)
-        .map(|_| ())
+        .map(Some)
         .map_err(|error| match error {
             meep_durable::PrivateFolderError::Io(e) => e,
             _ => ErrorKind::PermissionDenied.into(),
         })
 }
 
-/// Synthetic fixtures only. Stand in for the missing platform ACL judgement.
+/// Synthetic fixtures only. Windows uses the real guard even in these tests.
 #[cfg(feature = "failpoints")]
 pub fn with_fixture_copy(
     dir: &Path,
@@ -64,11 +64,18 @@ pub fn with_fixture_copy(
 }
 
 #[cfg(feature = "failpoints")]
-fn fixture_folder(path: &Path) -> io::Result<()> {
-    if !path.try_exists()? {
-        fs::create_dir(path)?;
+fn fixture_folder(path: &Path) -> io::Result<Guard> {
+    #[cfg(windows)]
+    {
+        private(path)
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        if !path.try_exists()? {
+            fs::create_dir(path)?;
+        }
+        Ok(None)
+    }
 }
 
 enum Step {
@@ -143,6 +150,7 @@ struct WorkingCopy {
     check: CheckFolder,
     lock: StoreLock,
     active: bool,
+    guard: Guard,
 }
 
 impl WorkingCopy {
@@ -163,6 +171,7 @@ impl WorkingCopy {
             check,
             lock,
             active: false,
+            guard: None,
         };
         if let Err(failure) = copy.prepare() {
             copy.finish()?;
@@ -172,7 +181,7 @@ impl WorkingCopy {
     }
 
     fn prepare(&mut self) -> Result<(), Failure> {
-        sweep(&self.path, self.check, &self.lock).map_err(|io| Failure {
+        sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
             step: Step::Leftover,
             io,
         })?;
@@ -182,7 +191,7 @@ impl WorkingCopy {
                 io: ErrorKind::NotFound.into(),
             });
         }
-        (self.check)(&self.path).map_err(|io| Failure {
+        self.guard = (self.check)(&self.path).map_err(|io| Failure {
             step: Step::Folder,
             io,
         })?;
@@ -197,7 +206,7 @@ impl WorkingCopy {
 
     fn finish(&mut self) -> Result<(), Failure> {
         let removed = if std::mem::take(&mut self.active) {
-            sweep(&self.path, self.check, &self.lock).map_err(|io| Failure {
+            sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
                 step: Step::Remove,
                 io,
             })
@@ -294,7 +303,7 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
         }
     }
     let before = Originals::read(dir).map_err(original)?;
-    let result = sweep(&work, private, lock).map_err(cleanup);
+    let result = sweep(&work, private, lock, None).map_err(cleanup);
     before
         .verify(dir)
         .map_err(|e| Error::StoreOriginalChanged {
@@ -318,13 +327,16 @@ fn legacy_probe(name: &str) -> bool {
 }
 
 // Validate every entry before deleting any. Never recursively remove an unknown tree.
-fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock) -> io::Result<()> {
-    match work.symlink_metadata() {
+fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock, held: Guard) -> io::Result<()> {
+    let guard = match work.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Ok(meta) if meta.is_dir() => check(work)?,
+        Ok(meta) if meta.is_dir() => match held {
+            Some(g) => Some(g),
+            None => check(work)?,
+        },
         Ok(_) => return Err(ErrorKind::InvalidData.into()),
         Err(e) => return Err(e),
-    }
+    };
     let mut files = Vec::new();
     for entry in fs::read_dir(work)? {
         let entry = entry?;
@@ -343,6 +355,10 @@ fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock) -> io::Result<()> {
     for file in files {
         meep_durable::remove_if_present(&file)?;
     }
+    #[cfg(windows)]
+    drop(guard);
+    #[cfg(not(windows))]
+    let _ = guard;
     meep_durable::remove_empty_dir_durably(work.parent().ok_or(ErrorKind::InvalidInput)?, work)
 }
 
@@ -364,7 +380,7 @@ mod tests {
                     fs::create_dir(work)?;
                     fs::write(work.parent().unwrap().join(DB), b"external edit")?;
                 }
-                Ok(())
+                Ok(None)
             },
             |_| panic!("must not inspect a mismatched copy"),
         );
@@ -386,7 +402,7 @@ mod tests {
                     // Simulate a collision when create_new reaches the second file.
                     fs::write(work.join(WAL), b"collision")?;
                 }
-                Ok(())
+                Ok(None)
             },
             |_| panic!("inspection after a copy failure"),
         );

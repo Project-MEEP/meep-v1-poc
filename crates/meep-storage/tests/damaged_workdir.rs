@@ -29,10 +29,12 @@ fn owner_only_or_refuse() {
                 0o600
             );
         }
+        #[cfg(windows)]
+        assert!(fs::rename(copy, dir.join("moved")).is_err());
         assert_eq!(fs::read_dir(copy)?.count(), 1);
         Ok(())
     });
-    if cfg!(any(windows, target_os = "macos")) {
+    if cfg!(target_os = "macos") {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     } else {
         result.unwrap();
