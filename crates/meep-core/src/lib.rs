@@ -11,6 +11,7 @@ pub mod errors;
 pub mod failpoint;
 pub mod fragment;
 pub mod ids;
+pub mod log;
 pub mod messages;
 pub mod panic_hook;
 pub mod ports;
