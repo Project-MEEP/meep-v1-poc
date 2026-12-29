@@ -106,6 +106,12 @@ messages! {
     RecoveryKeyNotValid => "recovery-key-not-valid",
     LaunchCheckFailed => "launch-check-failed",
     LaunchNeedsJavascript => "launch-needs-javascript",
+    StartNoAddress => "start-no-address",
+    StartNoBrowser => "start-no-browser",
+    StartFolderRefused => "start-folder-refused",
+    StartNoSignIn => "start-no-sign-in",
+    StartNotOnMacs => "start-not-on-macs",
+    StartWaiting => "start-waiting",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

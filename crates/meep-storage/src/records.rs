@@ -519,6 +519,20 @@ impl Records {
             .map(|source| source.dir.as_path())
     }
 
+    /// The one-running-copy lock this record store holds, lent to a step that must happen under it, such
+    /// as writing the launch file. `None` for a record store that start-up did not give out.
+    pub fn store_lock(&self) -> Option<&StoreLock> {
+        self._lock.as_ref()
+    }
+
+    /// Close the store and keep its lock, so that a last step can still happen under it (SEC-08, "The
+    /// order at the end"). The caller releases the store by dropping the lock.
+    pub fn close(mut self) -> Option<StoreLock> {
+        let lock = self.take_lock();
+        drop(self);
+        lock
+    }
+
     /// The one-running-copy lock, taken out for a restore, which keeps it past this record store.
     pub(crate) fn take_lock(&mut self) -> Option<StoreLock> {
         self._lock.take()

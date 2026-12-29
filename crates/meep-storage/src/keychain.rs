@@ -255,13 +255,13 @@ impl KeyStore for OsKeyStore {
             .map_err(|_| keychain_failed())
     }
 
-    /// keyring-core 1.1.0's store `search` (`CredentialStoreApi::search`, optional: a store without it
+    /// keyring-core 1.1.1's store `search` (`CredentialStoreApi::search`, optional: a store without it
     /// answers `NotSupportedByStore`, read here as "cannot tell"). Each platform's store, checked in its
     /// source for the versions in `Cargo.lock`, implements it:
     /// - Windows, windows-native-keyring-store 1.1.0 (`store.rs` line 135, behind its default `search`
     ///   feature): every generic credential, filtered by an optional `pattern`; the specifiers are read
     ///   back from the target name. The spec is empty and the service is matched here.
-    /// - macOS, apple-native-keyring-store 1.0.2 (`keychain.rs` line 254): `service` and `user` match
+    /// - macOS, apple-native-keyring-store 1.0.3 (`keychain.rs` line 257): `service` and `user` match
     ///   the item's service and account.
     /// - Linux, zbus-secret-service-keyring-store 2.0.0 (`store.rs` line 123): the spec is the Secret
     ///   Service attributes, `service` among them; locked items are unlocked first, which may prompt.

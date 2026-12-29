@@ -84,13 +84,13 @@ pub(crate) enum Refusal {
 /// Open `source`, `len` bytes long, as a ZIP, once its end record shows the central directory within D168's
 /// limit and in the shape Meep writes; otherwise say why not.
 ///
-/// D168 requires the count checked before the central directory is allocated. zip 9.9.0 sizes it from the end
-/// record it chooses (`zip_archive.rs` lines 346 to 363, `IndexMap::with_capacity`), and has no option to bound
+/// D168 requires the count checked before the central directory is allocated. zip 9.10.1 sizes it from the end
+/// record it chooses (`zip_archive.rs` lines 347 to 364, `IndexMap::with_capacity`), and has no option to bound
 /// it (`read/config.rs` lines 6 to 9: only `archive_offset`). It chooses the last end record in the file whose
 /// comment fits, falls back to an earlier one when that record's disks or counts disagree or no central
 /// directory is found where it points (`format/find_central_directory.rs` lines 245 to 320), and does not fall
 /// back once the directory it points at ends where the record starts (`central_directory_abuts_end`,
-/// `format/blocks.rs` lines 664 to 681; `zip_archive.rs` lines 268 to 312). So Meep reads the last 22 bytes
+/// `format/blocks.rs` lines 664 to 681; `zip_archive.rs` lines 269 to 313). So Meep reads the last 22 bytes
 /// itself and requires the shape Meep's writer makes, which pins the ZIP reader to that record: no comment, one
 /// disk, the count within the limit, the directory ending where the record starts and beginning with a
 /// directory header. A ZIP64 record cannot arise: its markers need sizes or offsets of 4 GiB, past D168's
@@ -273,7 +273,7 @@ impl<R: Read> Read for EntryReader<R> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     //! The entry reader on its own, over plain bytes, apart from the ZIP reader (whose own size limit stops
-    //! an entry longer than its ZIP header first: zip 9.9.0 `types.rs` line 127, `crc32.rs` lines 43 to 51).
+    //! an entry longer than its ZIP header first: zip 9.10.1 `types.rs` line 129, `crc32.rs` lines 43 to 51).
     use super::EntryReader;
     use crate::layout::sha256_hex;
     use std::io::{Cursor, Read};

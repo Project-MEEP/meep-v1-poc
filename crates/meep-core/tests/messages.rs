@@ -60,8 +60,10 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-store-changed` (N11; the desk's text for TXT-03, under D186); 68 `restore-not-undone`
     // (the desk's condition on #159's fix round). 7c2b3 (D199): 69 to 78,
     // `restore-replaced` to `restore-safety-folder-exists`; for damaged live data (D197): 79 `restore-replaced-unverified`, 80 `restore-finished-at-start-unverified`, 81
-    // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08).
-    assert_eq!(MessageId::ALL.len(), 83);
+    // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
+    // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
+    // (owner, 2026-12-28).
+    assert_eq!(MessageId::ALL.len(), 89);
 }
 
 #[test]
@@ -88,6 +90,48 @@ fn the_owner_chosen_launch_file_texts_are_exact() {
     assert_eq!(
         c["launch-needs-javascript"],
         "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
+    );
+}
+
+/// The texts of a start that fails or ends without a sign-in, and of a refused request, as the owner
+/// chose them (2026-12-27). Exact; do not reword.
+#[test]
+fn the_owner_chosen_start_texts_are_exact() {
+    let c = catalog();
+    let exact = [
+        (
+            "start-no-address",
+            "Meep could not start because this computer did not give it a connection to your browser. Restart your computer, then open Meep again. If this keeps happening, report this code: { $code }",
+        ),
+        (
+            "start-no-browser",
+            "Meep could not open your browser. Check that a web browser is installed and opens, then open Meep again. If this keeps happening, report this code: { $code }",
+        ),
+        (
+            "start-folder-refused",
+            "Meep could not use its own folder on this computer, so it did not start. Ask someone who looks after this computer to check the folder { $folder }, and report this code: { $code }",
+        ),
+        (
+            "start-no-sign-in",
+            "Meep did not hear from your browser within a minute, so it closed. Open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy).",
+        ),
+        ("start-not-on-macs", "Meep does not run on Macs yet."),
+        (
+            "request-refused",
+            "Meep could not accept this page's request. Close this page and open Meep again. If this keeps happening, clear your browser's cookies.",
+        ),
+    ];
+    for (id, text) in exact {
+        assert_eq!(c[id], text, "{id}");
+    }
+}
+
+/// The text of a start that waits, as the owner confirmed it (2026-12-28). Exact; do not reword.
+#[test]
+fn the_owner_confirmed_waiting_text_is_exact() {
+    assert_eq!(
+        catalog()["start-waiting"],
+        "Meep is waiting for the last start to finish. This can take up to a minute."
     );
 }
 
