@@ -334,7 +334,7 @@ fn an_empty_folder_removal_is_flushed() {
     );
 }
 
-// F1, FR-052, FOUND-11, N8: the private folder check. On Windows and macOS permissions are not judged and
+// F1, FR-052, FOUND-11, N8: the private folder check. On macOS permissions are not judged and
 // the answer is `NotJudged` after the other checks, so a good folder is never called private there.
 
 /// A `..` is refused before anything is looked at or created, on every system.
@@ -351,7 +351,7 @@ fn a_parent_dir_in_the_path_is_refused_and_creates_nothing() {
 
 #[cfg(unix)]
 mod private_folder_check {
-    use meep_durable::{ModeOwnerAncestorsJudged, PrivateFolderError, private_folder};
+    use meep_durable::{JudgedFolder, PrivateFolderError, private_folder};
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
@@ -366,7 +366,7 @@ mod private_folder_check {
     }
 
     /// A good folder: judged on Linux; on macOS the answer is `NotJudged` (an inherited ACL is not seen).
-    fn accepted(result: Result<ModeOwnerAncestorsJudged, PrivateFolderError>) {
+    fn accepted(result: Result<JudgedFolder, PrivateFolderError>) {
         if cfg!(target_os = "macos") {
             assert!(
                 matches!(result, Err(PrivateFolderError::NotJudged)),
@@ -614,20 +614,35 @@ mod private_folder_check {
     }
 }
 
-// Where permissions are not judged (Windows today) the function fails closed after the link and
-// folder checks. The break row for this is caught only on Windows.
 #[cfg(windows)]
-mod private_folder_check_not_judged {
+mod windows_folders {
     use meep_durable::{PrivateFolderError, private_folder};
     use std::fs;
 
     #[test]
-    fn a_new_folder_is_made_but_not_called_private() {
+    fn guard_holds_a_new_folder_then_an_existing_one() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("private");
-        let err = private_folder(&folder).unwrap_err();
-        assert!(matches!(err, PrivateFolderError::NotJudged), "{err:?}");
-        assert!(folder.is_dir());
+        for _ in 0..2 {
+            let held = private_folder(&folder).unwrap();
+            assert!(fs::rename(&folder, dir.path().join("moved")).is_err());
+            drop(held);
+        }
+        fs::rename(&folder, dir.path().join("moved")).unwrap();
+    }
+
+    #[test]
+    fn paths_are_refused_before_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            private_folder(&dir.path().join("missing/../other")),
+            Err(PrivateFolderError::ParentDir)
+        ));
+        assert!(matches!(
+            private_folder(std::path::Path::new(r"\\example.invalid\share\test")),
+            Err(PrivateFolderError::NotOnThisComputer)
+        ));
+        assert!(!dir.path().join("other").exists());
     }
 
     #[test]
@@ -661,6 +676,8 @@ mod private_folder_check_not_judged {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(private_folder(&link.join("child")).is_err());
+        assert!(!real.join("child").exists());
         let err = private_folder(&link).unwrap_err();
         assert!(matches!(err, PrivateFolderError::IsALink), "{err:?}");
     }

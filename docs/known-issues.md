@@ -18,6 +18,7 @@ Seeded 2026-12-08 from the independent data-loss review (XDL), the WDP-7c data-l
 | DL28 | Decoding `store.keys` accepts duplicate-method slots, and a rewrap would drop both. | Medium (latent) | Closed in #143: a slot file with two slots of one method does not open | #143 |
 | DL35 | A store's log with no entries and no head verifies as sound, so a history erased outside Meep goes unnoticed (a real store always has `store_created`). | High | Closed in #143: an empty or erased log fails verification | #143 |
 | FOUND-WAL | If `store.db-wal` (the pending log) is damaged while it holds saves not yet folded into `store.db`, SQLite can replay only up to the damage. The store can then open with an earlier, consistent state that lacks the newest saves; the change log is shorter but still verifies (its head is in the same database), and Meep reports nothing. The test (`cross_version_store.rs`) leaves the whole pending log out; it does not cover every kind or place of damage. Same with SQLCipher 4.20 (the recovery code is identical in both sources); it is SQLite's normal recovery. An interrupted, unfinished save looks similar and is harmless, so a check can only say "may be missing". FOUND-10 and FR-013 cover replacing the whole store with an older copy, not this case. | Critical (loss with no warning; severity to confirm) | Open. Proposed: check the log read-only before the read-write open, keep a copy of both files and tell the owner that recent changes may be missing. Issue #262. | #247 (rusqlite 0.44.0, found while proving the 4.20 to 4.21 open); FOUND-10, FR-013 |
+| FOUND-WAL-COPY | When part of the pending saves is damaged, SQLite can stop reading there without a warning. Even a checked copy may look healthy while the most recent saves are missing. | Critical (same risk as FOUND-WAL) | Open. Checking a copy alone cannot detect the missing saves. | FOUND-WAL, T103, #262 |
 | DL36 | A record row removed outside Meep (it needs the store's key) or by a Meep bug, while the log still lists it, is not detected: health checks pages and the hash chain only. | Medium | Open, decision needed (a start-up consistency check, one pass over the log) Issue #173. | — |
 | DL31 | Restoring the wrong, an older or a damaged backup destroys the current data for good (the design shredded the old store, and T143 said "leaves nothing recoverable"). | Critical (design) | Closed in the 7c2b3 pull request: commit sets the old store's files aside, proves each byte-identical by hash before Committed and names them in the record (M13 as amended by D197), moves them into `safety/<UTC>/`, and no path deletes them (M14). Whether the copy also opens with its own keys and passes its checks (opened `immutable=1`, Q3) is recorded and marked, not required: a damaged store is kept as it is. The model check M1 to M15 and the kill rows prove it (breaks M13, M14, M15, SC2, SC3, MC9, MC14, MC15) Issue #174. | 7c2b3; D197 |
 | DL32 | The archive could be checked on one read and imported from another (a sync service or a swapped drive between the two). | High (design) | Closed in the 7c2b2 pull request: prepare applies the records in the same one pass that takes the whole file's SHA-256, and keeps them only when it is the confirmed preview's (`E-RESTORE-BACKUP-CHANGED`); `prepare_imports_in_the_same_pass_that_hashes` (break S13) | 7c2a, 7c2b2 |
@@ -96,3 +97,25 @@ From the clean-code and maintainability review of main at d5c71d6 plus proto/dur
 | URI-01 | The safety copy's verify opens `store.db` through a `file:` URI with `immutable=1`; a store folder on a UNC path (`\\server\share`) is untested there. A failure refuses the restore (`E-RESTORE-NO-SAFETY-COPY`) and changes nothing. | Low | Open (7c2b3). Issue #214. |
 | SLOTS-01 | Another program on the same computer can keep Meep busy, so that your browser cannot get in. It reads nothing and changes nothing. If nobody has signed in, Meep closes after a minute; once somebody has, it stays open. | Low | Accepted as a known limit (owner, 2026-12-28); a test holds every connection and shows the stop (`crates/meep-web/tests/start.rs`) Issue #260. |
 | RELAY-01 | A program of the same account on this computer can sit between your browser and Meep and pass everything on. The check before the sign-in does not notice it, and the program gets the session. Meep refuses requests that show signs of a proxy, but such a program can leave those signs out. | Medium | Accepted as a known limit (owner, 2026-12-28) | SEC-08, "What it does not protect against" |
+
+### Windows startup when the folder is refused
+
+Meep reports a refused folder on standard error only. It cannot put a
+message page in a folder it cannot trust. A double-click can therefore
+leave the owner with no visible message. Track the visible warning in
+slice 11.
+
+### Interrupted restore before read-only inspection
+
+When startup would roll a restore forward or back, inspection cannot
+perform that work. It stops with the existing file mismatch message even
+when the files match the interrupted phase. Normal startup handles the
+restore. A request for a recovery key uses the ordinary startup message.
+
+### Windows cleanup after a new folder fails its check
+
+If Meep creates a folder and the check fails, it tries to remove the
+empty folder by name. Another program with permission to replace it
+could put a different empty folder under that same name before removal.
+Meep checks the path again but cannot prove it is the folder it made.
+This cleanup cannot remove a folder containing files.

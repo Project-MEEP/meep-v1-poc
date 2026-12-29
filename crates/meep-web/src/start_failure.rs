@@ -60,7 +60,7 @@ pub enum StartFailure {
     NoRandom,
     /// The launch file could not be written into this folder, or the folder is not private.
     FolderRefused(PathBuf),
-    /// Nothing on this system says yet whether the launch folder is private (Windows, macOS).
+    /// The launch folder could not be judged private. macOS lacks a folder check.
     FolderNotJudged,
     /// The caller's store has no lock to write the launch file under: a fault in Meep.
     NoLock,

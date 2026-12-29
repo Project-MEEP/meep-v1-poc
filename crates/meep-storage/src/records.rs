@@ -1245,19 +1245,30 @@ fn envelope_of(account_id: AccountId, id: RecordId, row: &EnvelopeRow) -> Option
 /// Record `id`'s row as stored: `NotFound` when there is none, `Unreadable { id }` when it is
 /// not what the store writes. Shared by the record store and the snapshot (T092).
 fn stored_in(account_id: AccountId, conn: &Connection, id: RecordId) -> Result<Stored, Error> {
-    let row = sql::query_row(conn, SELECT_RECORD, [id.to_string()], |r| {
-        Ok(StoredRow {
-            alias: r.get(0)?,
-            envelope: EnvelopeRow::read(r)?,
-            content_ct: r.get(6)?,
-            content_nonce: r.get(7)?,
-            wrapped_key: r.get(8)?,
-            wrap_nonce: r.get(9)?,
-        })
+    let row = sql::query_row(conn, SELECT_RECORD, [id.to_string()], read_stored_row);
+    validate_stored(account_id, id, row)
+}
+
+fn read_stored_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRow> {
+    Ok(StoredRow {
+        alias: r.get(0)?,
+        envelope: EnvelopeRow::read(r)?,
+        content_ct: r.get(6)?,
+        content_nonce: r.get(7)?,
+        wrapped_key: r.get(8)?,
+        wrap_nonce: r.get(9)?,
     })
-    .optional()
-    .map_err(|e| store_failed(&e))?
-    .ok_or(Error::NotFound)?;
+}
+
+fn validate_stored(
+    account_id: AccountId,
+    id: RecordId,
+    row: rusqlite::Result<StoredRow>,
+) -> Result<Stored, Error> {
+    let row = row
+        .optional()
+        .map_err(|e| store_failed(&e))?
+        .ok_or(Error::NotFound)?;
     let unreadable = || Error::Unreadable { id };
     let envelope = envelope_of(account_id, id, &row.envelope).ok_or_else(unreadable)?;
     let alias = Alias::from_stored(&row.alias).ok_or_else(unreadable)?;
@@ -1285,7 +1296,34 @@ pub(crate) fn read_in(
     conn: &Connection,
     id: RecordId,
 ) -> Result<Record, Error> {
-    let stored = stored_in(account_id, conn, id)?;
+    open_stored(wrap_subkey, id, stored_in(account_id, conn, id)?)
+}
+
+/// T103. Row locations are hints only. Recheck both IDs, then apply exactly
+/// the same envelope, key and content checks as the indexed read.
+pub(crate) fn read_by_rowid(
+    wrap_subkey: &Subkey,
+    account_id: AccountId,
+    conn: &Connection,
+    id: RecordId,
+    record: i64,
+    key: i64,
+) -> Result<Record, Error> {
+    const BY_ROW: &str = "SELECT r.alias, r.address, r.provenance, r.authority, r.created_at,
+        r.updated_at, r.content_ct, r.content_nonce, k.wrapped_key, k.wrap_nonce
+        FROM records AS r NOT INDEXED CROSS JOIN record_keys AS k NOT INDEXED
+        WHERE r.rowid=?1 AND k.rowid=?2 AND r.id=?3 AND k.record_id=?3";
+    let found = sql::query_row(
+        conn,
+        BY_ROW,
+        rusqlite::params![record, key, id.to_string()],
+        read_stored_row,
+    );
+    let stored = validate_stored(account_id, id, found)?;
+    open_stored(wrap_subkey, id, stored)
+}
+
+fn open_stored(wrap_subkey: &Subkey, id: RecordId, stored: Stored) -> Result<Record, Error> {
     let key = unwrap_key(wrap_subkey, &id, &stored.wrapped)?;
     let content = open_content(&key, &id, &stored.envelope.address, &stored.sealed)?;
     Ok(Record {

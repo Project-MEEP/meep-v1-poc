@@ -6,7 +6,7 @@ Phase 0 output. Every technology choice below is **Proposed** until the owner co
 
 | Item | Source checked | Result |
 |---|---|---|
-| Crate names, current versions, licenses, last update | crates.io API | All found; see table in plan.md. Versions: rusqlite 0.43.0, keyring 4.2.0, unicode-segmentation 1.13.3, unicode-normalization 0.1.26, chacha20poly1305 0.11.0, hmac 0.13.0, sha2 0.11.1, hkdf 0.13.0, zeroize 1.9.2, rand 0.10.4, uuid 1.29.3, serde 1.0.229, serde_json 1.0.154, thiserror 2.0.21, axum 0.8.9, tokio 1.54.1, askama 0.16.1, fluent-templates 0.15.1, cucumber 0.23.0, proptest 1.12.0 |
+| Crate names, current versions, licenses, last update | crates.io API | All found; see table in plan.md. Versions: rusqlite 0.43.0, keyring 4.2.0, unicode-segmentation 1.14.0 (PLAN-06 update, 2026-12-29), unicode-normalization 0.1.26, chacha20poly1305 0.11.0, hmac 0.13.0, sha2 0.11.1, hkdf 0.13.0, zeroize 1.9.2, rand 0.10.4, uuid 1.29.3, serde 1.0.229, serde_json 1.0.154, thiserror 2.0.21, axum 0.8.9, tokio 1.54.1, askama 0.16.1, fluent-templates 0.15.1, cucumber 0.23.0, proptest 1.12.0 |
 | `rusqlite` SQLCipher support | crates.io feature list for 0.43.0 | Features `bundled-sqlcipher`, `bundled-sqlcipher-vendored-openssl` and `sqlcipher` exist |
 | `keyring` platform support | crates.io feature list for 4.2.0 | Present; the exact per-platform backend features (Windows, macOS, Linux secret service) were **not** confirmed from metadata: confirm in the first scaffold task |
 | FHIR HumanName `use` codes (R4) | hl7.org R4 `codesystem-name-use` | Codes `usual`, `official`, `temp`, `nickname`, `anonymous`, `old` confirmed. `old` = "no longer in use (or was never correct, but retained for records)" |
@@ -54,7 +54,7 @@ Phase 0 output. Every technology choice below is **Proposed** until the owner co
 
 ### D6. Counting and normalizing text: `unicode-segmentation` and `unicode-normalization` (PLAN-06, implements ID-04, ID-09, NAMES-03)
 
-- **Decision**: normalize entered text to NFC with `unicode-normalization` 0.1.26, then count user-perceived characters as extended grapheme clusters with `unicode-segmentation` 1.13.3. Limits: 128 per box, 384 in the full-name box (NAMES-03). Separately store an accent-folded matching key (ID-04) that never changes stored text.
+- **Decision**: normalize entered text to NFC with `unicode-normalization` 0.1.26, then count user-perceived characters as extended grapheme clusters with `unicode-segmentation` 1.14.0. The owner confirmed both packages on 2026-12-29. Both use Unicode 18.0.0. Limits: 128 per box, 384 in the full-name box (NAMES-03). Separately store an accent-folded matching key (ID-04) that never changes stored text.
 - **Rationale**: both crates are very widely used and current. Counting graphemes after NFC means "María" counts as 5 whether the accent is precomposed or combining (spec edge case), and Cherokee syllabary and other scripts are not counted early or unfairly.
 - **Alternatives**: `chars().count()` or byte length (miscounts combined characters); `icu_segmenter` 2.4.0 (more complete locale-aware segmentation, much larger dependency; revisit if a later language needs it).
 - **Open for the scaffold task**: the exact accent-folding algorithm for the matching key (decomposition plus mark removal is the likely approach; list the test cases).

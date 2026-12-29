@@ -164,3 +164,14 @@ fn a_second_attempt_in_the_same_program_is_refused_and_the_lock_file_stays_empty
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn lock_debug_does_not_include_the_filename_or_parent() {
+    let parent = tempfile::tempdir().unwrap();
+    let store = parent.path().join("synthetic-private-folder");
+    std::fs::create_dir(&store).unwrap();
+    let LockOutcome::Acquired(held) = lock::acquire(&store) else {
+        panic!("test lock")
+    };
+    assert_eq!(format!("{held:?}"), "StoreLock(..)");
+}

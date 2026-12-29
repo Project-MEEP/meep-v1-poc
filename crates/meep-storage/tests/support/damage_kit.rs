@@ -117,3 +117,22 @@ pub fn break_history(dir: &Path, data_key: &[u8; 32]) {
     )
     .expect("edit the history");
 }
+
+/// T100. Let SQLite identify the page belonging to a synthetic table or
+/// index. As in damage_page, edit one byte only after the fixture is closed.
+pub fn damage_root(dir: &Path, data_key: &[u8; 32], name: &str) {
+    let db = super::support::keyed(dir, data_key);
+    let page: u32 = db
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name=?1",
+            [name],
+            |r| r.get(0),
+        )
+        .expect("synthetic root page");
+    assert!(page > 1);
+    drop(db);
+    let path = dir.join(DB);
+    let mut bytes = std::fs::read(&path).expect("closed synthetic store");
+    bytes[(page as usize - 1) * PAGE + 200] ^= 0xff;
+    std::fs::write(path, bytes).expect("damage one synthetic page");
+}
