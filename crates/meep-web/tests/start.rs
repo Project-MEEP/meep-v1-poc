@@ -711,6 +711,57 @@ mod launched {
         drop(silent);
     }
 
+    /// FR-045, T103: a cleanup refusal goes through the same page and stderr path as other starts.
+    #[test]
+    fn leftover_copy_refusal_reaches_the_owner() {
+        let home = place();
+        let store = home.store_folder();
+        let work = store.join(".meep-damaged");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("unknown"), b"leave alone").unwrap();
+        let locked = take_store_lock(
+            System::current(),
+            &store,
+            &home.root.path().join("launch"),
+            || {},
+        )
+        .unwrap();
+        let refusal = startup::start_holding(locked, &NoKeys, Recovery::NotGiven, &SystemClock)
+            .err()
+            .expect("an unknown entry stops cleanup");
+        let Refusal::Failed(error) = &refusal else {
+            panic!("expected a cleanup failure");
+        };
+        assert_eq!(error.diagnostic_code(), "E-WORK-COPY-CLEANUP-FAILED");
+        let (line, code, page) = told(&StartFailure::from(refusal), false);
+        assert_eq!(code, ExitCode::from(REFUSED_EXIT));
+        let message = page.expect("owner page");
+        assert_eq!(message.id, MessageId::WorkCopyCleanupFailed);
+        assert_eq!(message.args, vec![("folder", ".meep-damaged".to_owned())]);
+        assert_eq!(line, render(&message).unwrap() + "\n");
+        assert!(line.contains("Close other programs that may be using it, then start Meep again."));
+        assert!(work.join("unknown").is_file());
+    }
+
+    #[test]
+    fn a_second_start_cannot_sweep_the_first_starts_copy() {
+        let home = place();
+        let store = home.store_folder();
+        let launch = home.root.path().join("launch");
+        let held = take_store_lock(System::current(), &store, &launch, || {}).unwrap();
+        let work = store.join(".meep-damaged");
+        fs::create_dir(&work).unwrap();
+        let copy = work.join("store.db");
+        fs::write(&copy, b"in use").unwrap();
+        let other = take_store_lock(System::current(), &store, &launch, || {});
+        assert!(matches!(
+            other,
+            Err(StartFailure::Refused(Refusal::AlreadyOpen))
+        ));
+        assert_eq!(fs::read(copy).unwrap(), b"in use");
+        drop(held);
+    }
+
     /// Keys of a store that is made once and never opened again.
     struct NoKeys;
 
