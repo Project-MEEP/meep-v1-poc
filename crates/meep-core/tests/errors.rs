@@ -535,9 +535,27 @@ fn record_failures_map_to_their_own_messages() {
         }),
         Some(MessageId::RecordUnreadable)
     );
+    // #172, D167 D1: a lost key is told as unreadable, never as deleted.
     assert_eq!(
         id_of(&Error::RecordKeyDestroyed),
+        Some(MessageId::RecordUnreadable)
+    );
+    assert_ne!(
+        id_of(&Error::RecordKeyDestroyed),
         Some(MessageId::RecordDeleted)
+    );
+}
+
+/// #172: the lost-key message is the confirmed `record-unreadable` text, and the code stays
+/// `E-RECORD-DELETED` for the diagnostic log.
+#[test]
+fn a_lost_key_uses_the_unreadable_text_and_keeps_its_code() {
+    let m = Error::RecordKeyDestroyed.message().expect("message");
+    assert_eq!(m.id.as_str(), "record-unreadable");
+    assert!(m.args.is_empty());
+    assert_eq!(
+        Error::RecordKeyDestroyed.diagnostic_code(),
+        "E-RECORD-DELETED"
     );
 }
 
