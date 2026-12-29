@@ -382,6 +382,12 @@ pub fn replace() -> ReplaceConfirmation {
     ReplaceConfirmation::Typed(meep_core::restore::REPLACE_EVERYTHING.to_string())
 }
 
+/// "Replace everything" typed twice, as a backup of another account needs (D167 C1 b).
+pub fn replace_twice() -> ReplaceConfirmation {
+    let words = meep_core::restore::REPLACE_EVERYTHING;
+    ReplaceConfirmation::typed_twice(words, words).expect("the exact words, twice")
+}
+
 /// Every record a store holds, read, in id order.
 pub fn all(records: &Records) -> Vec<Record> {
     let mut out: Vec<Record> = records

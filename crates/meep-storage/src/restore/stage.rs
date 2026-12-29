@@ -14,7 +14,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
-use meep_core::restore::{LiveHead, RestoreImport, live_head, store_is_empty};
+use meep_core::restore::{LiveAccount, LiveHead, RestoreImport, live_account, live_head};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,12 +68,12 @@ impl SqlitePrepare {
 }
 
 impl PrepareStore for SqlitePrepare {
-    /// A snapshot that cannot be taken counts as holding data (D197).
-    fn live_is_empty(&self) -> Result<bool, Error> {
+    /// Read as the preview read it: through a snapshot, by the rule both share (`live_account`).
+    fn live_account(&self) -> Result<LiveAccount, Error> {
         Ok(self
             .live()?
             .snapshot()
-            .is_ok_and(|snapshot| store_is_empty(&snapshot)))
+            .map_or(LiveAccount::Unreadable, |s| live_account(&s)))
     }
 
     /// Read as the preview read it: through a snapshot, by the rule both share (`live_head`).

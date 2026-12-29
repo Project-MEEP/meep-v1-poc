@@ -77,6 +77,8 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreCannotTell { .. } => 46,
         Error::RestoreSafetyFolderExists => 47,
         Error::RestoreRecoveryFailed { .. } => 48,
+        // #180: appended after the damaged-store check's 49 to 54.
+        Error::RestoreOtherAccount => 55,
     }
 }
 
@@ -162,6 +164,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
         Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
         Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
+        Error::RestoreOtherAccount => "E-RESTORE-OTHER-ACCOUNT",
         Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
         Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
         Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",
@@ -254,6 +257,7 @@ fn every_error() -> Vec<Error> {
         },
         Error::RestoreKeyNotConfirmed,
         Error::RestoreNeedsReplaceEverything,
+        Error::RestoreOtherAccount,
         Error::RestoreNoSafetyCopy,
         // One sample per variant (codes are unique per variant); its prompts are checked by name in
         // `restore_commit_and_recovery_errors_map_to_their_messages`.
@@ -457,7 +461,8 @@ fn restore_start_refusals_map_to_their_messages() {
 /// mismatch keeps its count for the diagnostic log only (R7); no space names the shortfall in plain
 /// units (D170 B4). A store changed after its preview shows the "store busy" text (N11), a
 /// confirmation for another prepare is a programmer error (Q6), and a missing "Replace everything"
-/// shows its confirmed prompt (FR-017).
+/// shows its confirmed prompt (FR-017). Another account's backup confirmed only once says whose it is
+/// (D167 C1 b).
 #[test]
 fn restore_prepare_refusals_map_to_their_messages() {
     for (e, id) in [
@@ -471,6 +476,7 @@ fn restore_prepare_refusals_map_to_their_messages() {
             Error::RestoreNeedsReplaceEverything,
             MessageId::RestoreNeedsReplaceEverything,
         ),
+        (Error::RestoreOtherAccount, MessageId::RestoreOtherAccount),
     ] {
         let m = e.message().unwrap();
         assert_eq!(m.id, id, "{e}");

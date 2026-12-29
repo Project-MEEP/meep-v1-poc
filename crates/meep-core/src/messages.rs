@@ -54,6 +54,7 @@ messages! {
     RestoreGoesBack => "restore-goes-back",
     RestoreSameHistory => "restore-same-history",
     RestoreCannotCompare => "restore-cannot-compare",
+    RestoreOtherAccount => "restore-other-account",
     RestoreRefused => "restore-refused",
     RestoreVersionTooNew => "restore-version-too-new",
     RestoreBackupDamaged => "restore-backup-damaged",
