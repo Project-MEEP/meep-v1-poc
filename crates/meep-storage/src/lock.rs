@@ -17,6 +17,8 @@ pub const LOCK_FILE: &str = "store.lock";
 #[derive(Debug)]
 pub struct StoreLock {
     _file: File,
+    #[cfg(windows)]
+    pub(crate) _guards: Option<[meep_durable::JudgedFolder; 3]>,
 }
 
 /// What one attempt to take the store found (PLAN-19).
@@ -56,7 +58,11 @@ pub fn acquire(dir: &Path) -> LockOutcome {
         Err(e) => return LockOutcome::CannotTell(Cause::Io(e.kind())),
     };
     match file.try_lock() {
-        Ok(()) => LockOutcome::Acquired(StoreLock { _file: file }),
+        Ok(()) => LockOutcome::Acquired(StoreLock {
+            _file: file,
+            #[cfg(windows)]
+            _guards: None,
+        }),
         Err(TryLockError::WouldBlock) => LockOutcome::Held,
         Err(TryLockError::Error(e)) => LockOutcome::CannotTell(Cause::Io(e.kind())),
     }

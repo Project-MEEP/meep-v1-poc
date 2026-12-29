@@ -214,7 +214,7 @@ fn copy_space_failure_does_not_blame_the_data_file() {
     assert_eq!(refusal.message().id.as_str(), "work-copy-no-space");
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn unverified_folder_has_its_own_refusal() {
     let f = Fixture::new(Case::Healthy);

@@ -7,6 +7,7 @@ pub mod headers;
 pub mod i18n;
 pub mod launch;
 pub mod launch_file;
+mod launch_folders;
 pub mod launch_page;
 mod launch_proof;
 pub mod message_page;

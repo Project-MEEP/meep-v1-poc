@@ -40,12 +40,19 @@ impl PrivateFolder {
     /// then stays, and what to do with it is the caller's matter. It is not removed here: that would go by its
     /// name, which could lead to another folder by then.
     pub fn create(path: &Path) -> Result<Self, Refusal> {
+        Self::make(path)?;
+        Self::open(path)
+    }
+
+    /// Create only. Success identifies the caller responsible for cleaning
+    /// up a new empty folder if the subsequent open or judgement fails.
+    /// Do not use the folder before PrivateFolder::open has succeeded.
+    pub fn make(path: &Path) -> Result<(), Refusal> {
         let me = system::this_user()?;
         let descriptor = Account::exactly(&me)
             .and_then(closed_descriptor)
             .ok_or(Refusal::Malformed)?;
-        system::make_folder(path, &descriptor)?;
-        Self::open(path)
+        system::make_folder(path, &descriptor)
     }
 
     /// Open the folder `path` and judge it. Nothing is changed. A missing one is `Unreadable(NotFound)`.

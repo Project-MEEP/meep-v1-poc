@@ -12,10 +12,11 @@
 
 use crate::i18n::render;
 use crate::launch_file::file_is_owner_only;
+use crate::launch_folders;
 use crate::launch_page::escaped;
 use crate::opener::{OpenerError, open_file};
 use meep_core::messages::OwnerMessage;
-use meep_durable::{PrivateFolderError, create_owner_only, private_folder, remove_if_present};
+use meep_durable::{PrivateFolderError, create_owner_only, remove_if_present};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -29,8 +30,7 @@ pub enum NotShown {
     /// The folder was refused, or nothing on this system says that it is private (`NotJudged`).
     Folder(PrivateFolderError),
     File(io::Error),
-    /// The new file did not come out as 0600, for example under a umask that takes the owner's right to
-    /// read. It is removed again.
+    /// The file failed the permission check. Meep tries to remove it again.
     NotOwnerOnly,
     Browser(OpenerError),
 }
@@ -40,16 +40,20 @@ pub enum NotShown {
 /// # Errors
 /// The page could not be written or opened. Nothing tries again.
 pub(crate) fn show(folder: &Path, message: &OwnerMessage) -> Result<(), NotShown> {
-    let path = write(folder, message)?;
-    open_file(&path).map_err(NotShown::Browser)
+    show_with(folder, message, open_file)
 }
 
-fn write(folder: &Path, message: &OwnerMessage) -> Result<PathBuf, NotShown> {
-    let _judged = private_folder(folder).map_err(NotShown::Folder)?;
-    write_into(folder, message, file_is_owner_only)
+fn show_with(
+    folder: &Path,
+    message: &OwnerMessage,
+    open: impl FnOnce(&Path) -> Result<(), OpenerError>,
+) -> Result<(), NotShown> {
+    let _guards = launch_folders::guard(folder).map_err(NotShown::Folder)?;
+    let path = write_into(folder, message, file_is_owner_only)?;
+    open(&path).map_err(NotShown::Browser)
 }
 
-/// Into a folder that has passed the check. `is_owner_only` reads the mode from the open file.
+/// Into a folder that has passed the check. `is_owner_only` checks permissions on the open file.
 fn write_into(
     folder: &Path,
     message: &OwnerMessage,
@@ -85,6 +89,12 @@ mod tests {
     use super::*;
     use crate::launch_file::is_launch_file_name;
     use meep_core::messages::MessageId;
+
+    #[cfg(unix)]
+    fn write(folder: &Path, message: &OwnerMessage) -> Result<PathBuf, NotShown> {
+        show_with(folder, message, |_| Ok(()))?;
+        Ok(folder.join(FILE_NAME))
+    }
 
     fn refused(folder: &str) -> OwnerMessage {
         OwnerMessage {
@@ -171,7 +181,7 @@ mod tests {
         for umask in ["0777", "0200"] {
             let root = tempfile::tempdir().unwrap();
             let folder = root.path().join("launch");
-            let _judged = private_folder(&folder).unwrap();
+            let _judged = meep_durable::private_folder(&folder).unwrap();
             let child = std::process::Command::new("sh")
                 .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\"")])
                 .arg(std::env::current_exe().unwrap())
@@ -185,8 +195,46 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn both_folders_stay_in_place_until_the_message_is_opened() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("Meep");
+        let folder = parent.join("launch");
+        let moved = root.path().join("moved");
+        for text in ["first", "second"] {
+            let message = refused(text);
+            show_with(&folder, &message, |path| {
+                assert_eq!(fs::read_to_string(path).unwrap(), page_for(&message));
+                assert!(fs::rename(&folder, parent.join("renamed")).is_err());
+                assert!(fs::rename(&parent, &moved).is_err());
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::rename(&folder, parent.join("renamed")).unwrap();
+        fs::rename(&parent, moved).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_folder_leaves_the_previous_message_and_never_opens_it() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("launch");
+        fs::create_dir(&folder).unwrap();
+        let previous = folder.join(FILE_NAME);
+        fs::write(&previous, b"old").unwrap();
+        let path = folder.join("..").join("launch");
+        let result = show_with(&path, &refused("x"), |_| panic!("opened a refused page"));
+        assert!(matches!(result, Err(NotShown::Folder(_))));
+        assert_eq!(fs::read(previous).unwrap(), b"old");
+    }
+
     /// Where the folder is not judged, no page is written: the text is on standard error only.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn no_page_is_written_into_a_folder_that_is_not_judged() {
         let root = tempfile::tempdir().unwrap();

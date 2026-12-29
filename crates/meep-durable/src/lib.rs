@@ -265,7 +265,9 @@ pub enum PrivateFolderError {
     TooManyLinks,
     /// The path has a `..`; it is refused before anything is looked at or created.
     ParentDir,
-    /// This system's permissions are not judged (Windows and macOS today): the name is a real folder, but
+    OpenToOthers,
+    NotOnThisComputer,
+    /// This system's permissions are not judged (macOS today): the name is a real folder, but
     /// nothing says only its owner can use it. This is not a good answer and must not be treated as one.
     NotJudged,
     /// The folder could not be created or read. This includes "permission denied" on the file created
@@ -275,14 +277,17 @@ pub enum PrivateFolderError {
     Io(io::Error),
 }
 
-/// The good answer of `private_folder`, and what it stands for: on Unix, the folder is a real folder (not a
+/// On Windows this owns the access guard. The good answer of `private_folder`, and what it stands for: on Unix, the folder is a real folder (not a
 /// link), its mode gives its user every right and group and others nothing, it belongs to this user, and every
 /// folder above it, and every link on the way, is owned by this user or root and cannot be changed by others
 /// (the folder it lives in by no one else at all). It says nothing about access control lists, mounts or what
 /// the user's own programs do, and nothing about a later moment.
 #[must_use = "this says only what was judged; read the doc of `private_folder`"]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModeOwnerAncestorsJudged {
+#[derive(Debug)]
+pub struct JudgedFolder {
+    #[cfg(windows)]
+    _guard: meep_windows_access::PrivateFolder,
+    #[cfg(not(windows))]
     _sealed: (),
 }
 
@@ -306,21 +311,22 @@ pub struct ModeOwnerAncestorsJudged {
 /// /proc/thread-self/status. This needs no probe or free space in the folder.
 /// Other Unix platforms use the ID of a file Meep has just created in it.
 ///
-/// **Not judged: `NotJudged`.** Where permissions are not judged (Windows, and macOS, where an inherited
-/// access control list can grant access although the mode reads 0700) it returns `NotJudged` after the link,
-/// folder and Unix checks, and fails closed until a platform judgement of its own exists. A caller must not
-/// treat `NotJudged` as good: it needs that platform check before it relies on the folder. Nothing calls this
-/// function yet.
+/// On Windows a local drive and a path without reparse points are required.
+/// The owner and access list are judged through the held folder handle.
+/// Keep the result alive through the last use. On macOS permission checks
+/// return NotJudged because the mode alone cannot establish privacy.
 ///
 /// **What remains between check and use.** The user's own programs and root can do anything. Any folder
 /// judged here may be replaced by its owner or root between this call and the use; the checks narrow who can
 /// do that, they do not freeze the path. A refusal for a race after creation leaves the folder just made.
 /// So does a refusal as `OwnerShutOut` for a new folder, when the umask took rights from the 0700 asked for: the
 /// empty folder stays until its user puts it right, and each later call is refused the same way.
-pub fn private_folder(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+pub fn private_folder(path: &Path) -> Result<JudgedFolder, PrivateFolderError> {
     if path.components().any(|c| c == Component::ParentDir) {
         return Err(PrivateFolderError::ParentDir);
     }
+    #[cfg(windows)]
+    windows::local_drive(path)?;
     // A trailing slash is dropped: the system would follow a link through it.
     let clean: PathBuf = path.components().collect();
     let path = std::path::absolute(&clean).map_err(PrivateFolderError::Io)?;
@@ -328,31 +334,27 @@ pub fn private_folder(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFo
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn judge_permissions(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+fn judge_permissions(path: &Path) -> Result<JudgedFolder, PrivateFolderError> {
     judge_unix(path)
 }
 
 /// An inherited access control list can grant access although the mode reads 0700, and mode bits do not
 /// show it: judged by nothing yet.
 #[cfg(target_os = "macos")]
-fn judge_permissions(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+fn judge_permissions(path: &Path) -> Result<JudgedFolder, PrivateFolderError> {
     let _mode_owner_and_ancestors = judge_unix(path)?;
     Err(PrivateFolderError::NotJudged)
 }
 
-#[cfg(not(unix))]
-fn judge_permissions(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => create_private_folder(path)?,
-        Err(e) => return Err(PrivateFolderError::Io(e)),
-    }
-    check_folder_kind(path)?;
-    Err(PrivateFolderError::NotJudged)
-}
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::judge_new_file;
+#[cfg(windows)]
+use windows::judge_permissions;
 
 #[cfg(unix)]
-fn judge_unix(path: &Path) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+fn judge_unix(path: &Path) -> Result<JudgedFolder, PrivateFolderError> {
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -419,6 +421,7 @@ fn parse_filesystem_uid(status: &[u8]) -> Result<u32, PrivateFolderError> {
         .ok_or(PrivateFolderError::NotJudged)
 }
 
+#[cfg(unix)]
 fn create_private_folder(path: &Path) -> Result<(), PrivateFolderError> {
     #[allow(unused_mut)]
     let mut builder = fs::DirBuilder::new();
@@ -436,6 +439,7 @@ fn create_private_folder(path: &Path) -> Result<(), PrivateFolderError> {
 }
 
 /// The name is a real folder, not a link and not something else; its metadata, read without following.
+#[cfg(unix)]
 fn check_folder_kind(path: &Path) -> Result<fs::Metadata, PrivateFolderError> {
     let meta = fs::symlink_metadata(path).map_err(PrivateFolderError::Io)?;
     if meta.file_type().is_symlink() {
@@ -464,7 +468,7 @@ fn check_owner_mode(mode: u32) -> Result<(), PrivateFolderError> {
 fn check_private_folder(
     path: &Path,
     user: impl FnOnce() -> Result<u32, PrivateFolderError>,
-) -> Result<ModeOwnerAncestorsJudged, PrivateFolderError> {
+) -> Result<JudgedFolder, PrivateFolderError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = check_folder_kind(path)?;
     let mode = meta.permissions().mode();
@@ -474,7 +478,7 @@ fn check_private_folder(
         return Err(PrivateFolderError::OtherOwner);
     }
     check_ancestors(path, user)?;
-    Ok(ModeOwnerAncestorsJudged { _sealed: () })
+    Ok(JudgedFolder { _sealed: () })
 }
 
 /// Every folder above `path` up to the root.

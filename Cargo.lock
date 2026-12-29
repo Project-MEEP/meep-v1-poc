@@ -1600,6 +1600,7 @@ name = "meep-durable"
 version = "0.0.0"
 dependencies = [
  "meep-durable",
+ "meep-windows-access",
  "tempfile",
 ]
 

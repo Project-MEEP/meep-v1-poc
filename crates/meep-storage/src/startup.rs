@@ -333,6 +333,14 @@ pub struct LockedFolder {
 }
 
 impl LockedFolder {
+    /// Keep the store, launch parent and launch folder fixed while the
+    /// store lock travels through startup, the session and shutdown.
+    #[cfg(windows)]
+    pub fn holding_folders(mut self, guards: [meep_durable::JudgedFolder; 3]) -> Self {
+        self.lock._guards = Some(guards);
+        self
+    }
+
     pub(crate) fn into_parts(self) -> (PathBuf, StoreLock) {
         (self.dir, self.lock)
     }
