@@ -164,14 +164,14 @@ impl WorkingCopy {
             lock,
             active: false,
         };
-        if let Err(failure) = copy.prepare() {
+        if let Err(failure) = copy.fill() {
             copy.finish()?;
             return Err(failure);
         }
         Ok(copy)
     }
 
-    fn prepare(&mut self) -> Result<(), Failure> {
+    fn fill(&mut self) -> Result<(), Failure> {
         sweep(&self.path, self.check, &self.lock).map_err(|io| Failure {
             step: Step::Leftover,
             io,
