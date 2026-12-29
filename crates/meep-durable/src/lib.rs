@@ -735,3 +735,13 @@ pub mod probe {
             .collect()
     }
 }
+
+#[test]
+fn an_existing_folder_cannot_gain_group_or_other_permissions() {
+    assert!(check_owner_mode(0o700).is_ok());
+    for mode in [0o740, 0o701, 0o777] {
+        assert!(
+            matches!(check_owner_mode(mode), Err(PrivateFolderError::TooWide(found)) if found == mode)
+        );
+    }
+}

@@ -90,3 +90,78 @@ fn unrelated_contents_are_never_swept() {
     assert!(with_fixture_copy(dir, |_| Ok(())).is_err());
     assert_eq!(fs::read_dir(work).unwrap().count(), 2);
 }
+
+#[test]
+fn interrupted_empty_owner_probe_is_swept() {
+    let temp = fixture();
+    let dir = temp.path();
+    let work = dir.join(WORK);
+    fs::create_dir(&work).unwrap();
+    let probe = work.join(".meep-owner-probe-123-0");
+    fs::File::create(&probe).unwrap();
+    with_fixture_copy(dir, |_| {
+        assert!(!probe.exists());
+        Ok(())
+    })
+    .unwrap();
+    assert!(!work.exists());
+}
+
+#[test]
+fn probe_lookalikes_are_preserved() {
+    for (name, contents) in [
+        (".meep-owner-probe-1-2", "unrelated"),
+        (".meep-owner-probe-1-2-more", ""),
+        (".meep-owner-probe-0-2", ""),
+        (".meep-owner-probe-11-00", ""),
+    ] {
+        let temp = fixture();
+        let dir = temp.path();
+        let work = dir.join(WORK);
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join(name), contents).unwrap();
+        assert!(with_fixture_copy(dir, |_| Ok(())).is_err());
+        assert!(work.join(name).exists());
+    }
+}
+
+#[test]
+fn full_disk_after_copy_does_not_prevent_cleanup() {
+    let temp = fixture();
+    let dir = temp.path();
+    let copy = if cfg!(target_os = "linux") {
+        with_working_copy
+    } else {
+        with_fixture_copy
+    };
+    copy(dir, |work: &Path| {
+        meep_durable::probe::fail_creations_in(work);
+        let result = meep_durable::create_owner_only(&work.join("test"));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!dir.join(WORK).exists());
+}
+
+#[test]
+fn linked_folder_never_touches_the_target() {
+    let temp = fixture();
+    let target = fixture();
+    let work = temp.path().join(WORK);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target.path(), &work).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // A junction needs no elevated token on Windows.
+        assert!(Command::new("powershell.exe").creation_flags(0x08000000)
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:WORK_LINK -Target $env:WORK_TARGET -ErrorAction Stop | Out-Null"])
+            .env("WORK_LINK", &work).env("WORK_TARGET", target.path()).status().unwrap().success());
+    }
+    fs::remove_file(target.path().join("store.keys")).unwrap();
+    assert!(with_fixture_copy(temp.path(), |_| Ok(())).is_err());
+    assert!(target.path().join("store.db").is_file());
+    assert!(work.symlink_metadata().is_ok());
+}

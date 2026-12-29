@@ -196,6 +196,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mismatch_is_rejected_before_inspection() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for name in [DB, SLOTS_FILE] {
+            fs::write(dir.join(name), b"synthetic").unwrap();
+        }
+        let result = run(
+            dir,
+            |work| {
+                if !work.exists() {
+                    fs::create_dir(work)?;
+                    fs::write(work.parent().unwrap().join(DB), b"external edit")?;
+                }
+                Ok(())
+            },
+            |_| panic!("must not inspect a mismatched copy"),
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn failed_second_copy_removes_partial_database() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();

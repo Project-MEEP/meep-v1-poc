@@ -101,3 +101,21 @@ fn shared_index_can_change_only_at_unchanged_length() {
     let changed = with_fixture_copy(dir, |_| fs::write(&index, b"shorter?"));
     assert_eq!(changed.unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn blocked_cleanup_before_healthy_open_names_copy_not_database() {
+    let fixture = Fixture::new(Case::Healthy);
+    let kit = &fixture.kit;
+    let before = hashes(&kit.dir);
+    let work = kit.dir.join(".meep-damaged");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("unknown"), b"keep").unwrap();
+    let refusal = support::start(&kit.dir, &kit.keys, kit.clock.as_ref())
+        .err()
+        .unwrap();
+    let message = refusal.message();
+    assert_eq!(message.id.as_str(), "work-copy-cleanup-failed");
+    assert_eq!(message.args, vec![("folder", ".meep-damaged".to_owned())]);
+    assert!(hashes(&kit.dir) == before);
+    assert!(work.join("unknown").is_file());
+}
