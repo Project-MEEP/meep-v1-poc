@@ -85,9 +85,10 @@ pub(crate) fn wait_for_store(
     })
 }
 
-/// The time is looked at before each try and before a sign may end the 2 seconds. So a pause that took
-/// longer than asked, as on a computer that slept, gives no try after the limit, and a file that shows up
-/// too late changes nothing. Exactly at the limit there is one last try.
+/// The time is looked at before each try, and again after each look for a sign, before the sign may end
+/// the 2 seconds. So a pause that took longer than asked, as on a computer that slept, gives no try after
+/// the limit, and a look that ends at the limit or later changes nothing, whatever it saw. Exactly at the
+/// limit there is one last try.
 fn wait(world: &mut impl World) -> Result<LockedFolder, Refusal> {
     let first_look = world.now();
     let mut without_sign_since = Some(first_look);
@@ -106,6 +107,12 @@ fn wait(world: &mut impl World) -> Result<LockedFolder, Refusal> {
             return Err(Refusal::AlreadyOpen);
         }
         let has_sign = world.has_sign();
+        let now = world.now();
+        match time_left(first_look, without_sign_since, now) {
+            None => return Err(Refusal::AlreadyOpen),
+            Some(Duration::ZERO) => continue,
+            Some(_) => {}
+        }
         without_sign_since = if has_sign {
             None
         } else {
@@ -138,7 +145,8 @@ mod tests {
     use meep_core::errors::{Cause, Error};
     use std::ops::Range;
 
-    /// What a start meets, in milliseconds after its first look. Time passes only in its pauses.
+    /// What a start meets, in milliseconds after its first look. Time passes only in its
+    /// pauses and in a slow look.
     struct Other {
         /// When a launch file that counts as a sign is there.
         sign: Vec<Range<u64>>,
@@ -151,6 +159,9 @@ mod tests {
         folder: tempfile::TempDir,
         /// A pause that ends after the first time does not end before the second: the clock jumps.
         jump: Option<(u64, u64)>,
+        /// The first look for a sign that begins at the first time or later ends at the second. It sees
+        /// what is there at its end.
+        slow_look: Option<(u64, u64)>,
         /// When the start said that it waits.
         said: Vec<u64>,
     }
@@ -175,6 +186,7 @@ mod tests {
             passed: Duration::ZERO,
             folder: tempfile::tempdir().unwrap(),
             jump: None,
+            slow_look: None,
             said: Vec::new(),
         }
     }
@@ -211,6 +223,10 @@ mod tests {
         }
 
         fn has_sign(&mut self) -> bool {
+            let begins = self.at();
+            if let Some((_, to)) = self.slow_look.take_if(|(from, _)| *from <= begins) {
+                self.passed = Duration::from_millis(to);
+            }
             let at = self.at();
             self.sign.iter().any(|there| there.contains(&at))
         }
@@ -344,6 +360,55 @@ mod tests {
         // A file that shows up during the jump does not end the 2 seconds after the fact.
         let late_sign = [there(2_000, NEVER)];
         assert_eq!(jumps(&late_sign, 5_000, 1_000, 2_500), (false, 2_500));
+    }
+
+    /// How a start ends, and when it said that it waits, when one look for a sign takes `from` to `to`.
+    fn with_a_slow_look(
+        sign: Range<u64>,
+        free_from: u64,
+        (from, to): (u64, u64),
+    ) -> ((bool, u64), Vec<u64>) {
+        let mut first = Other {
+            slow_look: Some((from, to)),
+            ..other(&[sign], free_from)
+        };
+        (first.meets_one(), first.said)
+    }
+
+    /// The look begins at 1.9 seconds and ends at 2.2, and the file it sees came after the 2 seconds. In
+    /// time, the same look counts.
+    #[test]
+    fn a_sign_seen_by_a_look_that_ends_after_the_2_seconds_is_too_late() {
+        let late = with_a_slow_look(there(2_100, NEVER), 5_000, (1_900, 2_200));
+        assert_eq!(late, ((false, 2_200), vec![]));
+        let in_time = with_a_slow_look(there(1_950, NEVER), 2_900, (1_900, 1_999));
+        assert_eq!(in_time, ((true, 2_999), vec![]));
+    }
+
+    /// The look begins when the wait would be said, and ends after the 70 seconds.
+    #[test]
+    fn nothing_is_said_after_a_look_that_ends_after_the_70_seconds() {
+        let late = with_a_slow_look(there(0, NEVER), NEVER, (3_000, 70_200));
+        assert_eq!(late, ((false, 70_200), vec![]));
+        let in_time = with_a_slow_look(there(0, NEVER), NEVER, (3_000, 69_000));
+        assert_eq!(in_time, ((false, 70_000), vec![69_000]));
+    }
+
+    /// Its sign is too late, as for a file that shows up at the limit, and the one last try is still made.
+    #[test]
+    fn a_look_that_ends_exactly_at_a_limit_leaves_only_the_last_try() {
+        let at_2_seconds = |free_from| {
+            let look = (1_900, 2_000);
+            with_a_slow_look(there(1_950, NEVER), free_from, look)
+        };
+        assert_eq!(at_2_seconds(2_001), ((false, 2_000), vec![]));
+        assert_eq!(at_2_seconds(2_000), ((true, 2_000), vec![]));
+        let at_70_seconds = |free_from| {
+            let look = (3_000, 70_000);
+            with_a_slow_look(there(0, NEVER), free_from, look)
+        };
+        assert_eq!(at_70_seconds(70_001), ((false, 70_000), vec![]));
+        assert_eq!(at_70_seconds(70_000), ((true, 70_000), vec![]));
     }
 
     /// Once, and only in a wait that goes on: not in the 2 seconds of a Meep in use.
