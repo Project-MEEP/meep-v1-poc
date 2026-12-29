@@ -322,7 +322,7 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
 fn the_owner_decided_other_account_text_is_exact() {
     assert_eq!(
         catalog()["restore-other-account"],
-        "This backup belongs to a different Meep account than your current data."
+        "This backup belongs to a different Meep account than your current data. To replace your current data with it, type \"Replace everything\" again. Meep keeps your current data as a safety copy."
     );
 }
 
@@ -489,11 +489,11 @@ fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-ask-old-key",
-            "A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. That data is still saved. Type the recovery key you had before the restore to undo it.",
+            "A restore was interrupted and must be undone, but Meep cannot get the key for your earlier data from this computer's keychain. That data is still saved. Type the recovery key you had before the restore to undo it.",
         ),
         (
             "restore-ask-new-key",
-            "A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Your data is still saved. Type the new recovery key the restore showed you to finish it.",
+            "A restore was interrupted after your backup was put in place, but Meep cannot get its key from this computer's keychain. Your data is still saved. Type the new recovery key the restore showed you to finish it.",
         ),
         (
             "restore-undone-at-start",

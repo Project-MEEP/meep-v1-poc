@@ -207,7 +207,14 @@ mod launched {
     fn place() -> Place {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("store")).unwrap();
-        fs::create_dir(root.path().join("launch")).unwrap();
+        let launch = root.path().join("launch");
+        fs::create_dir(&launch).unwrap();
+        // Private, as Meep makes it: a second start refuses a launch folder that others can read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launch, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Place {
             root,
             events: Events::default(),
