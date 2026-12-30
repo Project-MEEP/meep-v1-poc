@@ -223,6 +223,45 @@ fn a_damaged_log_is_replaced() {
     }
 }
 
+/// A log cut to nothing after it was closed, and one that was removed while its write-ahead log
+/// stayed, are damaged logs and not new ones: the gap is said, also after a restart.
+#[test]
+fn a_log_that_lost_everything_is_no_new_log() {
+    let (file, wal) = (DIAGNOSTIC_FILE, "diagnostic.db-wal");
+    for (left, others_too) in [(file, false), (wal, false), (wal, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        write(&log, &Error::Stale);
+        drop(log);
+        std::fs::remove_file(dir.path().join(file)).unwrap();
+        std::fs::write(dir.path().join(left), b"").unwrap();
+        if others_too {
+            std::fs::write(dir.path().join("diagnostic.db-shm"), b"").unwrap();
+        }
+
+        assert_eq!(codes(&open(dir.path())), ["E-LOG-ENTRIES-LOST"], "{left}");
+        let log = open(dir.path());
+        write(&log, &Error::NotFound);
+        assert_eq!(
+            codes(&log),
+            ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"],
+            "{left}"
+        );
+        assert_eq!(log.lost(), 0);
+    }
+}
+
+/// A log that is new has lost nothing.
+#[test]
+fn a_new_log_claims_no_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open(dir.path());
+    assert!(codes(&log).is_empty());
+    write(&log, &Error::Stale);
+    drop(log);
+    assert_eq!(codes(&open(dir.path())), ["E-RECORD-STALE"]);
+}
+
 /// Bytes the log takes on disk, side files included.
 fn size(dir: &Path) -> u64 {
     u64::try_from(raw(dir).len()).unwrap()
@@ -329,7 +368,7 @@ fn raw_connection(dir: &Path) -> rusqlite::Connection {
 /// A record store that start-up did not give out has no log, and that is counted.
 #[test]
 fn a_log_that_is_not_kept_counts_what_it_drops() {
-    let log = DiagnosticLog::not_kept(Arc::new(support::clock()));
+    let log = DiagnosticLog::not_kept();
     write(&log, &Error::Stale);
     write(&log, &Error::Stale);
     assert_eq!(log.lost(), 2);
