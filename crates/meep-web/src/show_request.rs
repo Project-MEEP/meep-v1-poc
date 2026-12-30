@@ -165,7 +165,12 @@ impl Running {
         let request = requests(&self.folder)
             .filter(|r| self.retry.get(&r.path).is_none_or(|until| *until <= now))
             .min_by_key(|r| self.retry.get(&r.path).copied());
-        self.retry.retain(|_, until| now < *until);
+        // An eligible retry is still older than a fresh request. Two busy
+        // files must not take turns looking fresh and starve a third.
+        self.retry.retain(|path, _| match plain(path) {
+            Ok(valid) => valid,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        });
         self.answer_one(lock, request?)
     }
     fn answer_one(&mut self, lock: &StoreLock, request: Request) -> Option<KeptLaunchFile> {
@@ -597,6 +602,34 @@ mod tests {
         assert!(request.answered());
         meep.retire();
         file.remove(&lock).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn two_busy_requests_keep_their_turn_marks_until_they_leave() {
+        let root = folder();
+        let lock = locked(root.path());
+        let mut meep = running(root.path());
+        let first = ask(&meep.folder);
+        let one = claim_handle(&first.path).unwrap();
+        assert!(meep.answer(&lock).is_none());
+        let second = ask(&meep.folder);
+        let two = claim_handle(&second.path).unwrap();
+        assert!(meep.answer(&lock).is_none());
+        assert!(meep.retry.contains_key(&first.path));
+        assert!(meep.retry.contains_key(&second.path));
+
+        let third = ask(&meep.folder);
+        let file = meep.answer(&lock).expect("fresh request goes first");
+        assert!(third.answered());
+        meep.retire();
+        file.remove(&lock).unwrap();
+        drop((one, two));
+        first.claim().unwrap();
+        second.claim().unwrap();
+        assert!(meep.finished());
+        assert!(meep.answer(&lock).is_none());
+        assert!(meep.retry.is_empty());
     }
 
     #[cfg(any(windows, target_os = "linux"))]
