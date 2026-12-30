@@ -20,6 +20,15 @@ Meep from changing the same file at once may fail there. Don’t put it in a
 folder that another program syncs or restores either: old files that come
 back can damage your records.
 
+When Meep 1.0 is finished, it will warn you when its folder is inside OneDrive, Dropbox or iCloud
+Drive, and on a Mac inside the system's cloud folder. Today Meep does not show that warning yet,
+so check this yourself. **Even then, it cannot see every case, and no warning does not mean the
+folder is safe.** It will not see Google Drive on Windows, an iCloud Drive moved to another
+place, a second work account, or SharePoint libraries. It will not see a folder you added to a
+service by hand, services other than those named, backup programs, or a service you set up
+while Meep is open (until the next start). On Linux it will see Dropbox only. Keep Meep's folder
+out of anything that copies files to another place.
+
 ## When you first open Meep
 
 <!-- Spec 002 FR-002 to FR-004 and FR-017. FOUND-02 item 3. -->

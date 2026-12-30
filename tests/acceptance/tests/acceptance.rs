@@ -214,7 +214,11 @@ fn take_apart(
         Ok(started) => {
             let message = started.message();
             match started {
-                Started::Created { open, recovery_key } => {
+                Started::Created { mut setup } => {
+                    // Simulate the owner's type-back for fixtures. Browser coverage belongs to T161.
+                    let typed = setup.show_once().expect("first display").printed();
+                    let recovery_key = RecoveryKey::parse(&typed).expect("printed form");
+                    let open = setup.confirm_first_run(&typed).expect("matching key");
                     (Outcome::Created, message, Some(open), Some(recovery_key))
                 }
                 Started::Opened(open) => (Outcome::Opened, message, Some(open), None),

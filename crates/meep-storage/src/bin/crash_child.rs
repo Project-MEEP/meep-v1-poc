@@ -75,6 +75,7 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::from(EXIT_STORE_ERROR),
             };
         }
+        "first-run" | "first-undo" => return first_run(dir, op == "first-undo"),
         "save" => return exit(save(dir, fill)),
         "restore" | "restore-commit" => {
             let (Some(archive), Some(keychain)) = (args.get(4), args.get(5)) else {
@@ -381,4 +382,46 @@ fn hold() {
         let mut sink = Vec::new();
         let _ = std::io::stdin().read_to_end(&mut sink);
     }
+}
+
+/// FR-002. Never use the platform keychain. The undo case deliberately adds
+/// a staged file that real slot creation does not need, then fails the set.
+fn first_run(dir: &Path, undo: bool) -> ExitCode {
+    use meep_core::ids::StoreId;
+    use meep_storage::keychain::{KeyStore, KeychainKey};
+    use meep_storage::startup::{self, Recovery, Started};
+
+    struct SetupKeys<'a>(Option<&'a Path>);
+    impl KeyStore for SetupKeys<'_> {
+        fn get(&self, _: &StoreId) -> Result<Option<KeychainKey>, Error> {
+            Ok(None)
+        }
+        fn set(&self, _: &StoreId, _: &KeychainKey) -> Result<(), Error> {
+            if let Some(dir) = self.0 {
+                std::fs::write(dir.join("store.keys.new"), b"synthetic")
+                    .map_err(|_| Error::StoreMissing)?;
+                return Err(Error::StoreReadOnly);
+            }
+            Ok(())
+        }
+        fn delete(&self, _: &StoreId) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    let keys = SetupKeys(undo.then_some(dir));
+    let Ok(Started::Created { mut setup }) =
+        startup::start(dir, &keys, Recovery::NotGiven, &SystemClock)
+    else {
+        return ExitCode::from(EXIT_REFUSED);
+    };
+    let Some(key) = setup.show_once() else {
+        return ExitCode::from(EXIT_REFUSED);
+    };
+    let typed = key.printed();
+    if meep_core::failpoint!("first.shown").is_err() || setup.confirm_first_run(&typed).is_err() {
+        return ExitCode::from(EXIT_REFUSED);
+    }
+    let _ = meep_core::failpoint!("first.released");
+    ExitCode::SUCCESS
 }

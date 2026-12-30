@@ -131,3 +131,14 @@ fn original_read_failure_is_not_reported_as_cleanup() {
         .unwrap();
     assert_eq!(refusal.message().id.as_str(), "store-unreadable");
 }
+
+#[test]
+fn no_work_sweep_without_the_live_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join(".meep-damaged");
+    std::fs::create_dir(&work).unwrap();
+    let only = work.join("store.db");
+    fs::write(&only, b"only").unwrap();
+    assert!(with_fixture_copy(dir.path(), |_| Ok(())).is_err());
+    assert!(only.is_file());
+}

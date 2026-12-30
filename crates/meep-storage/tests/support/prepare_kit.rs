@@ -217,7 +217,11 @@ impl Kit {
             Recovery::NotGiven,
             self.clock.as_ref(),
         ) {
-            Ok(Started::Created { open, .. }) | Ok(Started::Opened(open)) => open,
+            Ok(Started::Created { mut setup }) => {
+                let printed = setup.show_once().expect("first display").printed();
+                setup.confirm_first_run(&printed).expect("confirmed")
+            }
+            Ok(Started::Opened(open)) => open,
             Ok(Started::Recovered { .. }) => panic!("the keychain opens a kit's store"),
             Err(refusal) => panic!("start refused: {refusal:?}"),
         };

@@ -120,3 +120,69 @@ fn a_lock_released_just_after_a_launch_is_free() {
     });
     assert_eq!(held.load(Ordering::SeqCst), 0, "locks still held");
 }
+
+/// FR-002, #175: first creation never stages a slot rewrite. Terminate at each
+/// setup boundary, including both sides of the durable confirmation.
+#[test]
+fn first_setup_never_leaves_staged_slots() {
+    for point in [
+        "marker",
+        "database",
+        "checkpoint",
+        "slots",
+        "keychain",
+        "shown",
+        "matched",
+        "version",
+        "confirmed",
+        "released",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let code = run_child(
+            "first-run",
+            dir.path(),
+            0,
+            &format!("first.{point}=terminate"),
+        );
+        assert_eq!(code, child_exit::TERMINATED, "{point}");
+        assert!(!dir.path().join("store.keys.new").exists(), "{point}");
+        assert_eq!(
+            dir.path().join("store.creating").exists(),
+            point != "released",
+            "{point}"
+        );
+    }
+}
+
+/// The refusing test keychain leaves synthetic staged slots just before
+/// undo starts. Every interruption must have a marker or no files left.
+#[test]
+fn first_setup_undo_removes_the_marker_last() {
+    for point in [
+        "entry", "file@1", "file@2", "file@3", "file@4", "file@5", "flushed", "released",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (step, hit) = point.split_once('@').unwrap_or((point, "1"));
+        let spec = format!("first.undo.{step}=terminate@{hit}");
+        assert_eq!(
+            run_child("first-undo", dir.path(), 0, &spec),
+            child_exit::TERMINATED,
+            "{point}"
+        );
+        assert_eq!(
+            dir.path().join("store.creating").exists(),
+            point != "released",
+            "{point}"
+        );
+        assert_eq!(
+            dir.path().join("store.keys.new").exists(),
+            point == "entry",
+            "{point}"
+        );
+        if matches!(point, "flushed" | "released") {
+            for name in ["store.db", "store.db-wal", "store.db-shm", "store.keys"] {
+                assert!(!dir.path().join(name).exists(), "{point} {name}");
+            }
+        }
+    }
+}

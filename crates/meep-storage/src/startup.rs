@@ -3,19 +3,18 @@
 //! every later run. A first run makes a random data key, a random keychain wrapping key and a
 //! recovery key; the store is encrypted with the database key derived from the data key, the
 //! data key is wrapped once per unlock method in `store.keys`, the keychain wrapping key goes to
-//! the `KeyStore`, and the recovery key is returned once, to be shown and dropped (FR-002). A
+//! the `KeyStore`, and the recovery key is shown once and checked (FR-002). A
 //! later run opens silently through the keychain slot (FR-003). When the keychain has no key, or
 //! its key does not open the slot, the recovery key opens the store and a fresh keychain key is
 //! put back (FR-004). With neither key the store stays closed; there is no other way in (FR-004).
 //! A store or slot file made by a newer Meep is refused and left unchanged (D24).
 //!
-//! A first run writes `store.creating` before it makes anything and removes it, durably, before it
-//! returns the recovery key. A start that finds the file knows a first run stopped before the
-//! owner saw the recovery key, so it removes what that run made, keychain entry included, and
-//! starts again (owner decision D26). Nothing here logs, prints or formats text; owner messages
-//! are message IDs (PLAN-26).
+//! A first run keeps `store.creating` until the owner types the displayed key back (#175).
+//! The checkpointed confirmation survives a crash before marker removal.
+//! Until then the caller gets no usable store. A restart replaces only a proven unfinished,
+//! empty store and warns the owner that the previous key is obsolete.
 //!
-//! After clearing any stale private copy under the lock, every start routes what an
+//! Under the lock, unless a first-run marker conflicts, restore routing handles what an
 //! interrupted restore may have left (`restore::at_start`; WDP-7c Revision 5 section 3): a record
 //! or restore folder it cannot account for refuses the start and changes nothing, and while any
 //! restore artefact is in the folder no new store is made (N2).
@@ -55,8 +54,10 @@ pub const CREATING_FILE: &str = "store.creating";
 /// The store's database file (data-model.md file names).
 const STORE_FILE: &str = "store.db";
 
-/// What a first run makes, removed again when that run did not finish.
-const MADE_BY_A_FIRST_RUN: [&str; 4] = [
+/// Remove staging first while the marker still protects the live files.
+/// Ordinary first creation never needs staging. Never adopt an orphan.
+const FIRST_RUN_FILES: [&str; 5] = [
+    slots::STAGED_SLOTS,
     STORE_FILE,
     "store.db-wal",
     "store.db-shm",
@@ -230,14 +231,72 @@ impl OpenStore {
     }
 }
 
+/// The only way from a new store to a writable handle (FR-002, D165, #175).
+/// Dropping setup releases the lock but leaves the durable marker for the next start.
+/// Neither the key nor the typed text is included in a diagnostic.
+pub struct FirstRun {
+    pending: Option<(OpenStore, RecoveryKey)>,
+    shown: bool,
+    restarted: bool,
+}
+
+/// A mismatch can be retried on this setup. A failed commit needs another start.
+#[derive(Debug)]
+pub enum ConfirmationError {
+    NotPending,
+    Mismatch(restore::confirm::KeyMismatch),
+    Failed(Error),
+}
+
+impl FirstRun {
+    /// Show this before the new key if the previous setup did not finish.
+    pub fn warning(&self) -> Option<MessageId> {
+        self.restarted.then_some(MessageId::FirstRunRestarted)
+    }
+
+    pub fn prompt(&self) -> MessageId {
+        MessageId::FirstRunConfirm
+    }
+
+    /// Only the first render may borrow the key (including its separate key ID).
+    pub fn show_once(&mut self) -> Option<&RecoveryKey> {
+        let (_, key) = self.pending.as_ref()?;
+        if self.shown {
+            return None;
+        }
+        self.shown = true;
+        Some(key)
+    }
+
+    /// Compare against this setup's own key, with the same paste and group rules as restore.
+    /// A mismatch changes nothing. Only a durable removal releases the store to the caller.
+    pub fn confirm_first_run(&mut self, typed: &str) -> Result<OpenStore, ConfirmationError> {
+        let (_, key) = self
+            .pending
+            .as_ref()
+            .filter(|_| self.shown)
+            .ok_or(ConfirmationError::NotPending)?;
+        restore::confirm::compare(key, typed).map_err(ConfirmationError::Mismatch)?;
+        let (open, _) = self.pending.take().ok_or(ConfirmationError::NotPending)?;
+        // The marker can survive the removal. Commit the owner's match in
+        // the encrypted database first, independently of its format version.
+        let conn = open.store.conn();
+        crate::shred::failpoint("first.matched").map_err(ConfirmationError::Failed)?;
+        sql::execute_batch(conn, "PRAGMA user_version = 1")
+            .map_err(|e| ConfirmationError::Failed(log_store::store_failed(&e)))?;
+        crate::shred::failpoint("first.version").map_err(ConfirmationError::Failed)?;
+        crate::shred::checkpoint(conn).map_err(ConfirmationError::Failed)?;
+        crate::shred::failpoint("first.confirmed").map_err(ConfirmationError::Failed)?;
+        remove_durably(&open.dir, &open.dir.join(CREATING_FILE))
+            .map_err(ConfirmationError::Failed)?;
+        Ok(open)
+    }
+}
+
 /// How the store was opened.
 pub enum Started {
-    /// First run: a new store. The recovery key is returned this one time, to be shown to the
-    /// owner and dropped; Meep keeps it nowhere (FR-002).
-    Created {
-        open: OpenStore,
-        recovery_key: RecoveryKey,
-    },
+    /// First run: the store remains locked and inaccessible until confirmation (#175).
+    Created { setup: FirstRun },
     /// Opened with the key kept on this computer, with no typing (FR-003).
     Opened(OpenStore),
     /// Opened with the recovery key. `keychain_key_stored` says whether a fresh key was put back
@@ -425,10 +484,9 @@ pub fn start_holding(
 ) -> Result<Started, Refusal> {
     let LockedFolder { dir, lock } = folder;
     let dir = dir.as_path();
-    // First of all: a private copy that an earlier check of a damaged store left behind.
-    crate::damaged::at_start(dir, &lock).map_err(Refusal::Failed)?;
-    // WDP-7c Revision 5 section 3: what a restore left is routed first, before the first-run marker
-    // and the store files are looked at; a refusal there has changed nothing.
+    // Check for competing evidence before either recovery path can sweep it.
+    let restarted = first_run_candidate(dir).map_err(Refusal::Failed)?;
+    // A missing live database may be in restore.old. Route the restore before any sweep.
     // The key path (Y2 to Y4) takes the recovery key the owner typed, if any; a wrong one is refused as
     // any wrong recovery key is, and changes nothing (M10).
     let proceed = restore::at_start::at_start_with(&StdFs, dir, key_store, recovery).map_err(
@@ -437,8 +495,29 @@ pub fn start_holding(
             other => Refusal::Failed(other),
         },
     )?;
-    if exists(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)? {
-        clean_up_first_run(dir, key_store).map_err(Refusal::Failed)?;
+    if !restarted {
+        crate::damaged::at_start(dir, &lock).map_err(Refusal::Failed)?;
+    }
+    if restarted {
+        // A restore and a first run cannot both own this store. Refuse before
+        // cleanup, even if the restore folder happens to be empty (#175, N2).
+        match proceed {
+            Proceed::Normally => {}
+            Proceed::BesideStrayFolder(folder) => {
+                return Err(Refusal::Failed(Error::RestoreLeftoverFolder { folder }));
+            }
+            _ => return Err(Refusal::Failed(Error::RestoreInconsistent)),
+        }
+        match marked_setup(dir, key_store).ok_or(Refusal::Failed(Error::StoreFirstRunUnproven))? {
+            MarkedSetup::Confirmed(id, key) => {
+                remove_durably(dir, &dir.join(CREATING_FILE)).map_err(Refusal::Failed)?;
+                return checked_open(dir, &key, &id, lock).map(Started::Opened);
+            }
+            // Keep the marker across cleanup and re-creation, even if the attempt fails.
+            MarkedSetup::Unfinished => {
+                remove_first_run_files(dir, key_store).map_err(Refusal::Failed)?
+            }
+        }
     }
     let has_store = exists(&dir.join(STORE_FILE)).map_err(Refusal::Failed)?;
     let has_slots = exists(&dir.join(slots::SLOTS_FILE)).map_err(Refusal::Failed)?;
@@ -456,7 +535,7 @@ pub fn start_holding(
         (false, false) if has_side_file(dir).map_err(Refusal::Failed)? => {
             Err(Refusal::Failed(Error::StoreExists))
         }
-        (false, false) => create(dir, key_store, clock, lock),
+        (false, false) => create(dir, key_store, clock, lock, restarted),
         (true, true) => open(dir, key_store, recovery, clock, lock).map(|started| match started {
             Started::Opened(open) => Started::Opened(open.with_restore(proceed)),
             Started::Recovered {
@@ -501,9 +580,12 @@ fn create(
     key_store: &dyn KeyStore,
     clock: &dyn Clock,
     lock: StoreLock,
+    restarted: bool,
 ) -> Result<Started, Refusal> {
-    let marker = dir.join(CREATING_FILE);
-    write_marker(&marker).map_err(Refusal::Failed)?;
+    if !restarted {
+        write_marker(&dir.join(CREATING_FILE)).map_err(Refusal::Failed)?;
+        crate::shred::failpoint("first.marker").map_err(Refusal::Failed)?;
+    }
     let data_key = DataKey::from_bytes(rand::random());
     let keychain_key = KeychainKey::from_bytes(rand::random());
     let recovery_key = RecoveryKey::generate();
@@ -516,19 +598,21 @@ fn create(
         &recovery_key,
         clock,
         &mut entry,
-    )
-    .and_then(|store| {
-        // The marker goes, durably, before the recovery key is returned; until then a later start
-        // treats this run as unfinished (D26).
-        remove_durably(dir, &marker).map(|()| store)
-    });
-    match made.and_then(|store| OpenStore::new(store, dir, &data_key, lock)) {
-        Ok(open) => Ok(Started::Created { open, recovery_key }),
-        Err(e) => {
-            undo(dir, key_store, entry.as_ref());
-            Err(Refusal::Failed(e))
-        }
-    }
+    );
+    // Undo while we still own the lock. Once the lock passes to OpenStore,
+    // leave the marker for the next start on any construction failure.
+    let store = made.map_err(|e| {
+        undo(dir, key_store, entry.as_ref(), restarted);
+        Refusal::Failed(e)
+    })?;
+    let open = OpenStore::new(store, dir, &data_key, lock).map_err(Refusal::Failed)?;
+    Ok(Started::Created {
+        setup: FirstRun {
+            pending: Some((open, recovery_key)),
+            shown: false,
+            restarted,
+        },
+    })
 }
 
 /// The steps of a first run, in order. `entry` is set before the keychain is written, so a
@@ -543,67 +627,184 @@ fn make(
     entry: &mut Option<StoreId>,
 ) -> Result<Store, Error> {
     let store = Store::create(dir, &data_key.db_key()?, clock)?;
+    crate::shred::failpoint("first.database")?;
+    // Only an empty WAL can be discarded on a restart. SQLite can silently
+    // ignore a damaged WAL, so commit genesis to the database before display.
+    crate::shred::checkpoint(store.conn())?;
+    crate::shred::failpoint("first.checkpoint")?;
     let store_id = store.header()?.store_id;
     slots::create(dir, &store_id, data_key, keychain_key, recovery_key, clock)?;
+    crate::shred::failpoint("first.slots")?;
     *entry = Some(store_id);
     key_store.set(&store_id, keychain_key)?;
+    crate::shred::failpoint("first.keychain")?;
     Ok(store)
 }
 
 /// Remove what a failed first run made. The marker stays when anything could not be removed, so
 /// the next start tries again.
-fn undo(dir: &Path, key_store: &dyn KeyStore, entry: Option<&StoreId>) {
+fn undo(dir: &Path, key_store: &dyn KeyStore, entry: Option<&StoreId>, restarted: bool) {
     let mut removed = true;
     if let Some(store_id) = entry {
         removed &= key_store.delete(store_id).is_ok();
     }
-    for name in MADE_BY_A_FIRST_RUN {
+    removed &= crate::shred::failpoint("first.undo.entry").is_ok();
+    for name in FIRST_RUN_FILES {
         removed &= remove_if_present(&dir.join(name)).is_ok();
+        removed &= crate::shred::failpoint("first.undo.file").is_ok();
     }
-    if removed {
-        let _ = remove_if_present(&dir.join(CREATING_FILE));
+    if removed && !restarted && meep_durable::sync_dir(dir).is_ok() {
+        let _ = meep_core::failpoint!("first.undo.flushed");
+        let _ = remove_durably(dir, &dir.join(CREATING_FILE));
+        let _ = meep_core::failpoint!("first.undo.released");
     }
 }
 
-/// A first run stopped before the owner saw the recovery key: remove what it made (D26), but only
-/// a store PROVEN to be that unfinished first run (`proven_first_run`). Anything less, for example
-/// a marker copied or synced back beside a live store, is `StoreFirstRunUnproven`, and nothing is
-/// opened or deleted (no-data-loss review XDL8). The owner may then discard it explicitly
-/// (`discard_unfinished_first_run`).
-fn clean_up_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
-    if !proven_first_run(dir, key_store) {
+/// Only NotFound proves absence. A dangling link is still an entry.
+fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
+    match path.symlink_metadata() {
+        Ok(info) => Ok(Some(info)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_failed(&e)),
+    }
+}
+
+/// Startup under the folder lock (#175, FR-002, N2). Read top to bottom.
+///
+/// | Evidence | Who answers | Cleanup allowed |
+/// | --- | --- | --- |
+/// | Invalid marker, or marker plus restore evidence or nonempty copy | Refuse competing evidence | None |
+/// | Marker and staged slots (store.keys.new), setup not confirmed | StoreFirstRunUnproven | None |
+/// | Marker and no competing evidence | Verify setup after normal routing | Confirmed marker only, or proven empty unfinished files |
+/// | No marker, restore record or old/staging folder | Restore router first, even with safety copies | Its own recovery, no sweep without a live database |
+/// | Only temporary restore records, no live files | RestoreInconsistent before writing a marker | None |
+/// | No restore or database, nonempty copy folder (even with slots) | Name the folder | None |
+/// | No database or live slots, store.keys.new | StoreMissing | None |
+/// | Absent database with leftover slots, WAL or SHM | Refuse incomplete store | None |
+/// | No evidence, including empty copy folders alone | First creation | None |
+/// | Live database | Open with slots or refuse | Work copy (see COPY-01 in the known issues), eligible restore keys under M6b |
+fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
+    use meep_core::errors::{CopyFolder, RestoreFolder};
+    let marker = entry(&dir.join(CREATING_FILE))?;
+    let marked = marker.is_some();
+    if marker.is_some_and(|m| !m.is_file() || m.len() != 0) {
         return Err(Error::StoreFirstRunUnproven);
     }
-    remove_first_run(dir, key_store)
+    if !marked && exists(&dir.join(STORE_FILE))? {
+        return Ok(false);
+    }
+    for folder in [RestoreFolder::Old, RestoreFolder::Staging] {
+        if entry(&dir.join(folder.name()))?.is_some() {
+            return if marked {
+                Err(Error::RestoreLeftoverFolder { folder })
+            } else {
+                Ok(false)
+            };
+        }
+    }
+    if !marked
+        && !matches!(
+            restore::at_start::read_at_start(&StdFs, dir)?,
+            restore::record::RecordRead::None
+        )
+    {
+        return Ok(false);
+    }
+    let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
+    // A temporary record would conflict with the marker if setup were interrupted.
+    if candidate {
+        for item in std::fs::read_dir(dir).map_err(|e| io_failed(&e))? {
+            let name = item.map_err(|e| io_failed(&e))?.file_name();
+            if name
+                .to_string_lossy()
+                .starts_with(restore::record::RECORD_PREFIX)
+            {
+                return Err(Error::RestoreInconsistent);
+            }
+        }
+    }
+    for folder in [CopyFolder::Safety, CopyFolder::Work] {
+        let path = dir.join(folder.name());
+        let Some(info) = entry(&path)? else { continue };
+        if info.is_dir()
+            && std::fs::read_dir(path)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|e| io_failed(&e))?
+                .is_none()
+        {
+            continue;
+        }
+        if marked {
+            return Err(Error::StoreFirstRunUnproven);
+        }
+        if info.is_dir() {
+            return Err(Error::StoreMissingWithCopy { folder });
+        }
+        return Err(Error::StoreMissing);
+    }
+    if !marked && entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
+        return Err(Error::StoreMissing);
+    }
+    if candidate {
+        for name in FIRST_RUN_FILES {
+            let path = dir.join(name);
+            if let Some(m) = entry(&path)?
+                && (!m.is_file()
+                    || (marked
+                        && name == store::STORE_WAL_FILE
+                        && (m.len() != 0 || std::fs::File::open(path).is_err())))
+            {
+                return Err(if marked {
+                    Error::StoreFirstRunUnproven
+                } else {
+                    Error::StoreMissing
+                });
+            }
+        }
+    }
+    Ok(marked)
 }
 
-/// Whether the store beside a first-run marker is provably an unfinished first run, with nothing an
-/// owner could have saved: either nothing was made yet (no store file, no slot file and no side
-/// files), or this computer's keychain key opens it, read-only, and it holds no records and no log
-/// entry past its first. Any doubt (no key here, a slot file or store that does not read, records,
-/// history) is "not proven", because deleting is the one thing that cannot be undone.
-fn proven_first_run(dir: &Path, key_store: &dyn KeyStore) -> bool {
-    let present = |name: &str| dir.join(name).try_exists().unwrap_or(true);
-    if MADE_BY_A_FIRST_RUN.iter().all(|name| !present(name)) {
-        return true;
+enum MarkedSetup {
+    Unfinished,
+    Confirmed(StoreId, DataKey),
+}
+
+/// Called only after first_run_candidate has checked the marker, side files
+/// and competing copies. Only positive evidence permits either action.
+/// Reuse the verified key so a second keychain read cannot change the result.
+fn marked_setup(dir: &Path, key_store: &dyn KeyStore) -> Option<MarkedSetup> {
+    if FIRST_RUN_FILES
+        .iter()
+        .all(|name| matches!(entry(&dir.join(name)), Ok(None)))
+    {
+        return Some(MarkedSetup::Unfinished);
     }
-    let Ok(Some(data_key)) = slots::unwrap_with_keychain(dir, key_store) else {
-        return false;
-    };
-    let Ok(db_key) = data_key.db_key() else {
-        return false;
-    };
-    let Ok(store) = Store::open_read_only(dir, &db_key) else {
-        return false;
-    };
-    let records = sql::query_row(store.conn(), "SELECT count(*) FROM records", [], |r| {
-        r.get::<_, i64>(0)
-    });
-    let head = log_store::head(store.conn()).map(|h| h.map(|h| h.seq));
-    // Every saved record also adds a log entry, so "no records" alone is backed by "no history".
-    let no_records = matches!(records, Ok(0));
-    let at_first_entry = matches!(head, Ok(None | Some(0)));
-    no_records && at_first_entry
+    let slots = slots::read(dir).ok()?;
+    let key = key_store.get(&slots.store_id).ok()??;
+    let data_key = slots::open_keychain_slot(&slots, &key).ok()?;
+    let store = open_checked(dir, &data_key, &slots.store_id, Store::open_read_only).ok()?;
+    let conn = store.conn();
+    match sql::query_row(conn, "PRAGMA user_version", [], |row| row.get::<_, i64>(0)).ok()? {
+        1 => Some(MarkedSetup::Confirmed(slots.store_id, data_key)),
+        // Setup never stages slots, so a staged file came from elsewhere: nothing is replaced beside it.
+        0 if pristine(conn) && matches!(entry(&dir.join(slots::STAGED_SLOTS)), Ok(None)) => {
+            Some(MarkedSetup::Unfinished)
+        }
+        _ => None,
+    }
+}
+
+fn pristine(conn: &rusqlite::Connection) -> bool {
+    pages_read(conn)
+        && matches!(log_store::verify_store(conn), Ok(1))
+        && matches!(sql::query_row(conn, "SELECT kind FROM change_log WHERE seq = 0", [], |r| r.get::<_, String>(0)), Ok(kind) if kind == log_store::STORE_CREATED)
+        && matches!(
+            sql::query_row(conn, "SELECT count(*) FROM records NOT INDEXED", [], |r| {
+                r.get::<_, i64>(0)
+            }),
+            Ok(0)
+        )
 }
 
 /// The owner's explicit "start over" for a first-run marker that start-up could not prove was an
@@ -635,19 +836,21 @@ pub fn discard_unfinished_first_run_under(
     if !exists(&dir.join(CREATING_FILE))? {
         return Err(Error::NotFound);
     }
-    remove_first_run(dir, key_store)
+    remove_first_run_files(dir, key_store)?;
+    meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))?;
+    remove_durably(dir, &dir.join(CREATING_FILE))
 }
 
-/// Remove what a first run made, keychain entry included, then the marker (D26).
-fn remove_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+/// Remove only the unfinished files and keychain entry. The caller owns the marker.
+fn remove_first_run_files(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     // The keychain entry is named by the store id, which only the slot file holds in the clear.
     if let Ok(found) = slots::read(dir) {
         key_store.delete(&found.store_id)?;
     }
-    for name in MADE_BY_A_FIRST_RUN {
+    for name in FIRST_RUN_FILES {
         remove_if_present(&dir.join(name))?;
     }
-    remove_durably(dir, &dir.join(CREATING_FILE))
+    Ok(())
 }
 
 /// Every later run.

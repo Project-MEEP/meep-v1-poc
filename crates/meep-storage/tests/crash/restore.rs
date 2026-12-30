@@ -79,7 +79,10 @@ fn row() -> Row {
     let archive = tmp.path().join("backup.zip");
     let keys = FileKeyStore::at(&keychain);
     let open = match support::start(&dir, &keys, &SystemClock).unwrap() {
-        Started::Created { open, .. } => open,
+        Started::Created { mut setup } => {
+            let printed = setup.show_once().expect("first display").printed();
+            setup.confirm_first_run(&printed).expect("confirmed")
+        }
         _ => panic!("a first run creates the store"),
     };
     let records = records_of(open);
@@ -669,4 +672,58 @@ fn a_restore_the_child_commits_opens_the_new_store() {
     assert_eq!(child_op(&row, "restore-commit", ""), child_exit::OK);
     assert_eq!(phase(&row), None);
     next_start_rolls_forward(&row);
+}
+
+/// #175: an earlier restore's safety copy must not pre-empt C1 or C2 recovery.
+#[test]
+fn earlier_safety_copy_does_not_mask_an_interrupted_swap() {
+    for spec in [
+        "restore.old.moved=terminate@2",
+        "restore.old.moved=terminate@1",
+        "restore.new.moved=terminate@1",
+        "restore.new.moved=terminate@2",
+        "restore.safety.verified=terminate",
+    ] {
+        let row = row();
+        let earlier = earlier_copy(&row);
+        assert_eq!(
+            child_op(&row, "restore-commit", spec),
+            child_exit::TERMINATED,
+            "{spec}"
+        );
+        assert_eq!(phase(&row), Some(Phase::Swapping));
+        next_start_rolls_back(&row);
+        assert_eq!(std::fs::read(earlier).unwrap(), b"earlier");
+    }
+}
+
+fn earlier_copy(row: &Row) -> PathBuf {
+    let folder = row.dir.join("safety/earlier");
+    std::fs::create_dir_all(&folder).unwrap();
+    let earlier = folder.join("store.db");
+    std::fs::write(&earlier, b"earlier").unwrap();
+    earlier
+}
+
+#[test]
+fn earlier_safety_copy_does_not_mask_a_swap_with_a_pending_log() {
+    for spec in [
+        "restore.old.moved=terminate@3",
+        "restore.old.moved=terminate@2",
+        "restore.old.moved=terminate@1",
+        "restore.new.moved=terminate@1",
+        "restore.new.moved=terminate@2",
+        "restore.safety.verified=terminate",
+    ] {
+        let (row, files) = damaged_row();
+        let earlier = earlier_copy(&row);
+        assert_eq!(
+            child_op(&row, "restore-commit", spec),
+            child_exit::TERMINATED,
+            "{spec}"
+        );
+        assert_eq!(phase(&row), Some(Phase::Swapping));
+        next_start_rolls_the_damaged_store_back(&row, &files);
+        assert_eq!(std::fs::read(earlier).unwrap(), b"earlier");
+    }
 }

@@ -30,6 +30,9 @@ use zeroize::Zeroizing;
 
 /// The slot file beside `store.db` (owner decision D25).
 pub const SLOTS_FILE: &str = "store.keys";
+
+/// Only replacement stages slots. First creation writes the final name directly.
+pub(crate) const STAGED_SLOTS: &str = "store.keys.new";
 /// The slot file's own layout version.
 pub const SLOTS_FORMAT_VERSION: u64 = 1;
 /// The first 16 bytes of every slot's associated data (owner decision D25).
@@ -296,7 +299,7 @@ pub(crate) fn replace(
     slots.slots.sort_by_key(|s| s.slot_id);
     let bytes = encode(&slots)?;
     let path = dir.join(SLOTS_FILE);
-    let staged = dir.join("store.keys.new");
+    let staged = dir.join(STAGED_SLOTS);
     // A staged file left by a stopped rewrap is removed first, so the new one is made owner-only
     // from its first byte, as `create` makes `store.keys`.
     match std::fs::remove_file(&staged) {

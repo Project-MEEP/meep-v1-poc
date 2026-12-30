@@ -72,19 +72,18 @@ fn no_input_but_the_recovery_key_opens_a_store_whose_normal_key_is_lost() {
     keys.delete(&store_id).unwrap();
 
     let other_dir = tempfile::tempdir().unwrap();
-    let Started::Created {
-        recovery_key: other_key,
-        ..
-    } = start(other_dir.path(), &Keys::new(), Recovery::NotGiven).unwrap()
+    let Started::Created { mut setup } =
+        start(other_dir.path(), &Keys::new(), Recovery::NotGiven).unwrap()
     else {
         panic!("the other store is created");
     };
+    let other_key = setup.show_once().unwrap();
     let wrong = RecoveryKey::from_bytes([0x18; 32]);
     let attempts = [
         (Recovery::NotGiven, Refusal::NeedsRecoveryKey),
         (Recovery::Lost, Refusal::LostBothKeys),
         (Recovery::Key(&wrong), Refusal::WrongKey),
-        (Recovery::Key(&other_key), Refusal::WrongKey),
+        (Recovery::Key(other_key), Refusal::WrongKey),
     ];
     for (input, expected) in attempts {
         assert_eq!(start(dir.path(), &keys, input).err().unwrap(), expected);

@@ -25,6 +25,9 @@ sha2 = "0.11.1"
 # For the start-up check's proof only (SEC-08).
 hmac = "0.13.0"
 subtle = "2"
+# Dropbox's own `info.json` (sync_folder, #182): Windows paths are escaped in JSON, so reading it by hand is a fault source.
+# Already in the lock file for meep-core, meep-storage and meep-backup; no new package.
+serde_json = "1"
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
 
 # Windows only: the exclusive-port option (SO_EXCLUSIVEADDRUSE) has a safe setter here (L4, D-4).

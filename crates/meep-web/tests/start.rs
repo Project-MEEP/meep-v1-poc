@@ -762,6 +762,7 @@ mod launched {
     fn leftover_copy_refusal_reaches_the_owner() {
         let home = place();
         let store = home.store_folder();
+        fs::write(store.join("store.db"), b"present").unwrap();
         let work = store.join(".meep-damaged");
         fs::create_dir(&work).unwrap();
         fs::write(work.join("unknown"), b"leave alone").unwrap();
@@ -788,6 +789,51 @@ mod launched {
         assert_eq!(line, render(&message).unwrap() + "\n");
         assert!(line.contains("Close other programs that may be using it, then start Meep again."));
         assert!(work.join("unknown").is_file());
+    }
+
+    #[test]
+    fn missing_store_with_an_earlier_copy_names_only_the_folder_and_preserves_it() {
+        for folder in [".meep-damaged", "safety"] {
+            let home = place();
+            let store = home.store_folder();
+            let copy = store.join(folder);
+            fs::create_dir(&copy).unwrap();
+            for file in ["store.db", "store.keys"] {
+                fs::write(copy.join(file), file).unwrap();
+            }
+            let locked = take_store_lock(
+                System::current(),
+                &store,
+                &home.root.path().join("launch"),
+                || {},
+            )
+            .unwrap();
+            let refusal =
+                startup::start_holding(locked.unwrap(), &NoKeys, Recovery::NotGiven, &SystemClock)
+                    .err()
+                    .expect("no first start over a copy");
+            let Refusal::Failed(error) = &refusal else {
+                panic!("missing store")
+            };
+            assert_eq!(error.diagnostic_code(), "E-STORE-MISSING-WITH-COPY");
+            let (line, code, page) = told(&StartFailure::from(refusal), false);
+            assert_eq!(code, ExitCode::from(REFUSED_EXIT));
+            let msg = page.unwrap();
+            assert_eq!(msg.id.as_str(), "store-missing-with-copy");
+            assert_eq!(msg.args, vec![("folder", folder.to_owned())]);
+            assert_eq!(
+                line,
+                format!(
+                    "Your data file is missing, but an earlier copy is still here: \u{2068}{folder}\u{2069}. Meep did not open, change or delete anything. Keep this folder.\n"
+                )
+            );
+            assert_eq!(fs::read_dir(&copy).unwrap().count(), 2);
+            for file in ["store.db", "store.keys"] {
+                assert_eq!(fs::read(copy.join(file)).unwrap(), file.as_bytes());
+                assert!(!store.join(file).exists());
+            }
+            assert!(!store.join("store.creating").exists());
+        }
     }
 
     #[test]
@@ -830,9 +876,11 @@ mod launched {
             .unwrap();
         let clock = Arc::new(SystemClock);
         let started = startup::start_holding(locked, &NoKeys, Recovery::NotGiven, clock.as_ref());
-        let Ok(Started::Created { open, .. }) = started else {
+        let Ok(Started::Created { mut setup }) = started else {
             panic!("a new store");
         };
+        let printed = setup.show_once().unwrap().printed();
+        let open = setup.confirm_first_run(&printed).unwrap();
         Arc::new(open.into_records(clock).unwrap())
     }
 

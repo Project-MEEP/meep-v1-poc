@@ -8,6 +8,22 @@ use crate::ids::RecordId;
 use crate::messages::{MessageId, OwnerMessage};
 use std::fmt;
 
+/// The two reserved folders where a copy can survive the main store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyFolder {
+    Safety,
+    Work,
+}
+
+impl CopyFolder {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Safety => "safety",
+            Self::Work => WORK_COPY_FOLDER,
+        }
+    }
+}
+
 /// Why an address was refused (FR-008, R16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressReason {
@@ -177,6 +193,10 @@ pub enum Error {
     },
     /// The store file to open does not exist.
     StoreMissing,
+    /// No live database or restore to route. A nonempty copy folder remains untouched.
+    StoreMissingWithCopy {
+        folder: CopyFolder,
+    },
     /// Create was asked to write where a store already exists (a programmer error).
     StoreExists,
     /// A first-run marker (`store.creating`) sits beside a store that start-up cannot prove is an
@@ -417,6 +437,10 @@ impl Error {
             Error::WorkCopyFailed { .. } => (MessageId::WorkCopyFailed, Vec::new()),
             Error::WorkCopyRemoveFailed { .. } => (MessageId::WorkCopyRemoveFailed, Vec::new()),
             Error::StoreOriginalChanged { .. } => (MessageId::StoreOriginalChanged, Vec::new()),
+            Error::StoreMissingWithCopy { folder } => (
+                MessageId::StoreMissingWithCopy,
+                vec![("folder", folder.name().to_owned())],
+            ),
             Error::StoreMissing | Error::StoreOpenFailed { .. } => {
                 (MessageId::StoreUnreadable, Vec::new())
             }
@@ -537,6 +561,7 @@ impl Error {
             Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
             Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
             Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
+            Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
             Error::StoreMissing => "E-STORE-MISSING",
             Error::StoreExists => "E-STORE-EXISTS",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
@@ -594,6 +619,7 @@ impl Error {
             | Error::RecordKeyDestroyed
             | Error::StoreKeyRejected
             | Error::StoreMissing
+            | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
             | Error::WorkCopyFolderRefused { .. }
@@ -667,6 +693,7 @@ impl Error {
             | Error::RecordKeyDestroyed
             | Error::StoreKeyRejected
             | Error::StoreMissing
+            | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
             | Error::TestBuildRefused

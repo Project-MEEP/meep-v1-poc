@@ -266,7 +266,13 @@ mod with_a_store {
         // folder and the store opens again, unchanged.
         let temp = tempfile::tempdir().unwrap();
         let keys = InMemoryKeyStore::new();
-        drop(startup::start(temp.path(), &keys, Recovery::NotGiven, &clock()).unwrap());
+        let Started::Created { mut setup } =
+            startup::start(temp.path(), &keys, Recovery::NotGiven, &clock()).unwrap()
+        else {
+            panic!("new store")
+        };
+        let typed = setup.show_once().unwrap().printed();
+        drop(setup.confirm_first_run(&typed).unwrap());
         std::fs::create_dir(temp.path().join("restore.old")).unwrap();
         drop(startup::start(temp.path(), &keys, Recovery::NotGiven, &clock()).unwrap());
         assert_eq!(

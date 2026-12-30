@@ -34,6 +34,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-WORK-COPY-FAILED` | `WorkCopyFailed` | Meep could not make a temporary copy to check your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-failed` |
 | `E-WORK-COPY-REMOVE-FAILED` | `WorkCopyRemoveFailed` | Meep could not remove the temporary copy it just made. Confirmed (T103; owner, 2026-12-29). | `work-copy-remove-failed` |
 | `E-STORE-ORIGINAL-CHANGED` | `StoreOriginalChanged` | Meep could not confirm that your original files stayed the same. Confirmed (T103; owner, 2026-12-29). | `store-original-changed` |
+| `E-STORE-MISSING-WITH-COPY` | `StoreMissingWithCopy` | No data file, setup marker or restore to route. With or without slots, the nonempty folder is `safety` or `.meep-damaged` (#175). | `store-missing-with-copy` |
 | `E-WORK-COPY-CLEANUP-FAILED` | `WorkCopyCleanupFailed` | Cannot remove the reserved temporary copy at start (T103, FR-045). Carries a content-free `Cause`. | `work-copy-cleanup-failed` |
 | `E-STORE-OPEN-FAILED` | `StoreOpenFailed` | Creating or opening the store failed for another reason (permission, disk I/O, locked); carries a content-free `Cause` | `store-unreadable` |
 | `E-BUILD-TEST-FEATURES` | `TestBuildRefused` | A test-only cargo feature is compiled in (meep-storage `plaintext-test-store`, `in-memory-key-store` or `failpoints`; meep-core `testing` or `failpoints`) and the build is a release build or runs without `MEEP_ALLOW_TEST_FEATURES=1`, so no store is created or opened (FOUND-07 item 3, D13) | `internal-error` |

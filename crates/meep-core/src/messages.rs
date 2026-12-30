@@ -24,6 +24,8 @@ macro_rules! messages {
 
 messages! {
     StoreAlreadyOpen => "store-already-open",
+    FirstRunRestarted => "first-run-restarted",
+    FirstRunConfirm => "first-run-confirm",
     StoreCreatedRecoveryKey => "store-created-recovery-key",
     StoreNeedsRecoveryKey => "store-needs-recovery-key",
     StoreKeychainUnreachable => "store-keychain-unreachable",
@@ -36,6 +38,7 @@ messages! {
     WorkCopyFailed => "work-copy-failed",
     WorkCopyRemoveFailed => "work-copy-remove-failed",
     StoreOriginalChanged => "store-original-changed",
+    StoreMissingWithCopy => "store-missing-with-copy",
     WorkCopyCleanupFailed => "work-copy-cleanup-failed",
     StoreUnreadable => "store-unreadable",
     StoreFirstRunUnproven => "store-first-run-unproven",
@@ -120,6 +123,7 @@ messages! {
     StartNoSignIn => "start-no-sign-in",
     StartNotOnMacs => "start-not-on-macs",
     StartWaiting => "start-waiting",
+    StoreInSyncFolder => "store-in-sync-folder",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

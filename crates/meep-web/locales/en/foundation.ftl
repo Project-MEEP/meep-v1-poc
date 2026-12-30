@@ -3,6 +3,9 @@
 
 store-already-open = Meep may already be open. If it isn't, restart your computer and try again.
 store-created-recovery-key = Your recovery key is shown below. It is shown only once. Print it or write it down and keep it somewhere safe. If you lose both this key and the one on your computer, your data cannot be recovered.
+# First run, owner confirmed 2026-12-29 (#175)
+first-run-restarted = The first start was not finished, so Meep made a new recovery key. If you wrote down an earlier key, throw it away. It does not open anything.
+first-run-confirm = Type your recovery key to show you have saved it. Meep finishes setting up only when it matches.
 store-needs-recovery-key = Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data.
 # Confirmed (D167 C2 b)
 store-keychain-unreachable = Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key.
@@ -20,6 +23,8 @@ work-copy-failed = Meep could not make a temporary copy to check your data. Clos
 work-copy-remove-failed = Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again.
 # Confirmed (T103; owner, 2026-12-29)
 store-original-changed = Meep could not confirm that your original files stayed the same. Close other programs that may be using them, then start Meep again.
+# Confirmed (#175, owner, 2026-12-29). Only the reserved folder name.
+store-missing-with-copy = Your data file is missing, but an earlier copy is still here: { $folder }. Meep did not open, change or delete anything. Keep this folder.
 # Confirmed (T103, FR-045, 2026-12-29)
 work-copy-cleanup-failed = Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again.
 store-unreadable = Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store.
@@ -109,3 +114,5 @@ start-no-sign-in = Meep did not hear from your browser within a minute, so it cl
 start-not-on-macs = Meep does not run on Macs yet.
 # A start that waits for the last one to finish: Confirmed (owner, 2026-12-28)
 start-waiting = Meep is waiting for the last start to finish. This can take up to a minute.
+# The store folder is inside a sync service: Confirmed (owner, 2026-12-29; #182, D163, D167 B15)
+store-in-sync-folder = Your Meep data is in a folder that a sync service copies to other computers. This can damage your data if Meep is open on two computers at once. Make a backup, then ask someone who looks after this computer to keep Meep's folder out of that service.
