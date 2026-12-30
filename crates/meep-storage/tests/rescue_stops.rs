@@ -32,7 +32,7 @@ fn store() -> Fixture {
     let f = Fixture::new(Case::Healthy);
     let records = f.kit.records();
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-    for _ in 0..120 {
+    for _ in 0..360 {
         let mut text = String::new();
         while text.len() < 1024 {
             x ^= x << 13;

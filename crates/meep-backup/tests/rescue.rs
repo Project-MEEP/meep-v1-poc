@@ -485,7 +485,7 @@ fn a_second_name_of_a_published_backup_is_removed() {
         std::fs::write(dir.path().join(format!("{first}.partial")), &bytes).unwrap();
         source.taken_later(1);
         source.unread.damaged_part = changed;
-        write(&source, dir.path()).unwrap();
+        let _ = write(&source, dir.path()).unwrap();
         let left = names(dir.path());
         assert_eq!(left.len(), 1 + usize::from(changed), "{left:?}");
         assert_eq!(std::fs::read(dir.path().join(&first)).unwrap(), bytes);

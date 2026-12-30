@@ -47,6 +47,7 @@ const LIST_BYTES: usize = 4 * 1024 * 1024;
 
 /// How a rescue backup ended when nothing failed. Not a `BackupOutcome`: a rescue is hardly ever everything,
 /// so what it holds and what it does not is part of the answer, and the caller has to show it.
+#[must_use = "the owner has to be told what the backup does not hold"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RescueOutcome {
     /// A new file is in place.
