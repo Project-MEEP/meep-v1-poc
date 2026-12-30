@@ -31,7 +31,7 @@ pub use ledger::last_backup_message;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
 #[cfg(feature = "failpoints")]
 pub use rescue::write_rescue_within;
-pub use rescue::{RescueOutcome, write_rescue};
+pub use rescue::{HistoryKept, RescueOutcome, Rescued, write_rescue};
 #[cfg(feature = "failpoints")]
 pub use size::SizeLimits;
 #[cfg(feature = "failpoints")]

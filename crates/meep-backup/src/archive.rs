@@ -6,15 +6,14 @@ use crate::entry::Limits;
 use crate::fragment::{collect, json_bytes};
 use crate::layout;
 use crate::manifest::{
-    FORMAT_VERSION, Feature, FileEntry, Head, Kind, Manifest, RecordWarning, Rescue, UnreadRecord,
-    Warning,
+    FORMAT_VERSION, Feature, FileEntry, Head, Kind, LeftOut, Manifest, RecordWarnings, Rescue,
+    Warning, manifest_schema, rescue_manifest_schema, schema_of,
 };
 use crate::size::{Fullness, SizeLimits};
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Snapshot};
 use schemars::JsonSchema;
-use schemars::generate::SchemaSettings;
 use serde::Serialize;
 use std::io::{Cursor, Write};
 use time::UtcOffset;
@@ -58,8 +57,8 @@ enum Nature {
 
 /// What only a rescue backup holds (FR-030, FR-031).
 pub(crate) struct RescueParts {
-    pub(crate) unread: Vec<UnreadRecord>,
-    pub(crate) record_warnings: Vec<RecordWarning>,
+    pub(crate) left_out: Vec<LeftOut>,
+    pub(crate) record_warnings: RecordWarnings,
     pub(crate) warning: Warning,
     /// The bytes of `unverified-history/change-log.json`.
     pub(crate) history: Vec<u8>,
@@ -117,7 +116,10 @@ fn assemble(
     }
     entries.push((
         layout::MANIFEST_SCHEMA.to_string(),
-        json_bytes(&crate::manifest::manifest_schema())?,
+        json_bytes(&match &nature {
+            Nature::Owner(_) => manifest_schema(),
+            Nature::Rescue(_) => rescue_manifest_schema(),
+        })?,
     ));
     entries.push((
         layout::STORE_SCHEMA.to_string(),
@@ -133,7 +135,7 @@ fn assemble(
             entries.push((layout::HISTORY.to_string(), parts.history));
             let rescue = Rescue {
                 record_count: collected.iter().map(|f| f.record_count).sum(),
-                unread: parts.unread,
+                left_out: parts.left_out,
                 record_warnings: parts.record_warnings,
                 warning: parts.warning,
             };
@@ -183,7 +185,7 @@ fn assemble(
 }
 
 /// The largest data part and the whole, as the reader counts them (uncompressed), against `limits`; and
-/// every other entry against the reader's own limit for it, which a long list of unread records could pass.
+/// every other entry against the reader's own limit for it.
 fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Fullness, Error> {
     let size = |bytes: &Vec<u8>| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let part = entries
@@ -202,13 +204,6 @@ fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Full
         return Err(Error::BackupTooLarge);
     }
     limits.judge(part, whole).map_err(|_| Error::BackupTooLarge)
-}
-
-fn schema_of<T: JsonSchema>() -> serde_json::Value {
-    SchemaSettings::draft2020_12()
-        .into_generator()
-        .into_root_schema_for::<T>()
-        .to_value()
 }
 
 /// An entry's path, size and the SHA-256 of its content (`layout::sha256_hex`).

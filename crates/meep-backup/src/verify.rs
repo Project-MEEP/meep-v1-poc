@@ -16,7 +16,8 @@
 use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{
-    Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions, read_zip_manifest,
+    Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions,
+    read_source_manifest, read_zip_manifest,
 };
 use crate::source::{ArchiveSource, Watch, Watched, WholeFile};
 use meep_core::errors::{Cause, Error};
@@ -111,6 +112,18 @@ pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Man
         cause: Cause::Io(e.kind()),
     })?;
     verify_source(&mut file, fragments)
+}
+
+/// Whether the file at `path` was cut short while it was written: it is damage, not a failure to read it,
+/// and it does not even say what it holds. A whole archive, or one whose content alone is spoiled, is not.
+pub(crate) fn is_cut_short(path: &Path, fragments: &[&dyn BackupFragment]) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    matches!(
+        check_archive(&mut file, fragments, &mut Discard),
+        Err(Fault::Damaged)
+    ) && read_source_manifest(&mut file).is_err()
 }
 
 /// Verify an archive held in memory, as `verify_file` does a file (tests).

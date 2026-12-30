@@ -13,10 +13,11 @@ mod kit;
 mod support;
 
 use damaged::{Case, Fixture, sample_warning};
-use meep_backup::{RescueOutcome, read_archive_manifest, write_backup, write_rescue};
+use meep_backup::{HistoryKept, RescueOutcome, read_archive_manifest, write_backup, write_rescue};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
 use meep_core::ports::Provenance;
+use meep_core::rescue::Missing;
 use meep_core::testing::FakeStore;
 use meep_storage::damaged::{Session, Unlock, View, view_fixture};
 use meep_storage::startup::{self, FolderOutcome};
@@ -118,19 +119,20 @@ fn a_damaged_record_is_named_and_the_others_are_saved() {
     assert_eq!(saved, sorted(&[f.ids[0], f.ids[2]]));
     let rescue = backup.rescue();
     assert_eq!(
-        rescue["unread"],
-        json!([{"record_id": f.ids[1].to_string(), "address": kit::NOTES, "reason": "unreadable"}])
+        rescue["left_out"],
+        json!([{"reason": "unreadable", "count": 1,
+                "records": [{"record_id": f.ids[1].to_string(), "address": kit::NOTES}]}])
     );
     assert_eq!(rescue["record_count"], json!(2));
 }
 
-/// Damage in the history alone: every record saved, nothing listed, and the history kept as found, the
-/// edited entry included, with every stored member.
+/// Damage in the history alone: every record saved, no record listed, only that missing ones could not be
+/// checked for; and the history kept as found, the edited entry included, with every stored member.
 #[test]
-fn a_broken_history_alone_lists_nothing_and_is_kept_as_found() {
+fn a_broken_history_alone_lists_no_record_and_is_kept_as_found() {
     let (f, backup) = rescued(Case::History);
     assert_eq!(backup.ids().len(), 3);
-    assert_eq!(backup.rescue()["unread"], json!([]));
+    assert_eq!(backup.rescue()["left_out"], not_checked());
     let history = backup.json(HISTORY);
     assert_eq!(history["verified"], json!(false));
     assert_eq!(history["read_to_end"], json!(true));
@@ -158,12 +160,64 @@ fn a_broken_history_alone_lists_nothing_and_is_kept_as_found() {
     assert_eq!(history["entries"][2]["kind"], json!("record_updated"));
 }
 
-/// A record gone while the history verifies is counted, though nothing can name it (#173).
+fn not_checked() -> Value {
+    json!([{"reason": "missing-not-checked"}])
+}
+
+/// Records gone while the history verifies are counted, though nothing can name them (#173). (Break: any
+/// number told as one.)
 #[test]
-fn a_missing_record_is_counted() {
-    let (_, backup) = rescued(Case::MissingRow);
+fn missing_records_are_counted() {
+    let (f, backup) = rescued(Case::MissingRow);
     assert_eq!(backup.ids().len(), 2);
-    assert_eq!(backup.rescue()["unread"], json!([{"reason": "missing"}]));
+    let missing = |count: u64| json!([{"reason": "missing", "count": count}]);
+    assert_eq!(backup.rescue()["left_out"], missing(1));
+
+    damaged::remove_rows(&f.kit, &f.data_key, f.ids[2]);
+    let backup = rescued_from(&f);
+    assert_eq!(backup.ids().len(), 1);
+    assert_eq!(backup.rescue()["left_out"], missing(2));
+}
+
+/// H1: a record gone while the history is broken as well. Nothing can count it, so the backup, its read-me and
+/// the answer all say that missing records could not be checked for. (Break: told as "nothing left out".)
+#[test]
+fn a_record_missing_beside_a_broken_history_is_not_passed_over() {
+    let f = Fixture::new(Case::MissingAndHistory);
+    let out = tempfile::tempdir().unwrap();
+    let open = session(&f);
+    let RescueOutcome::Made(outcome) = rescue(&f, &open, out.path()) else {
+        panic!("made")
+    };
+    open.close().unwrap();
+    assert_eq!(
+        (outcome.record_count, outcome.missing),
+        (2, Missing::NotChecked)
+    );
+    let backup = rescued_from(&f);
+    assert_eq!(backup.rescue()["left_out"], not_checked());
+    let (_, readme) = &backup.entries[0];
+    let readme = String::from_utf8_lossy(readme);
+    assert!(readme.contains("Meep could not check whether any are missing."));
+}
+
+/// A record whose key is gone cannot be read, but its row still says where it belongs. (Break: the address
+/// taken only from rows that have their key.)
+#[test]
+fn a_record_without_its_key_keeps_its_address() {
+    let f = Fixture::new(Case::Healthy);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute(
+            "DELETE FROM record_keys WHERE record_id = ?1",
+            [f.ids[1].to_string()],
+        )
+        .unwrap();
+    let left_out = rescued_from(&f).rescue()["left_out"].clone();
+    assert_eq!(
+        left_out[0],
+        json!({"reason": "unreadable", "count": 1,
+               "records": [{"record_id": f.ids[1].to_string(), "address": kit::NOTES}]})
+    );
 }
 
 /// A damaged page: what reads is saved, and the backup says that parts were damaged, also when no record is
@@ -173,12 +227,18 @@ fn a_damaged_page_is_said_even_when_every_record_reads() {
     for case in [Case::RecordIndex, Case::KeyIndex] {
         let (_, backup) = rescued(case);
         let saved = backup.ids().len();
-        let listed = backup.rescue()["unread"].as_array().unwrap().clone();
-        assert!(
-            listed.contains(&json!({"reason": "damaged-part"})),
-            "{case:?}"
-        );
-        let named = listed.iter().filter(|u| u["record_id"].is_string()).count();
+        let listed = backup.rescue()["left_out"].as_array().unwrap().clone();
+        for reason in ["damaged-part", "missing-not-checked"] {
+            assert!(
+                listed.contains(&json!({"reason": reason})),
+                "{case:?}: {reason}"
+            );
+        }
+        let named = listed
+            .iter()
+            .filter(|item| item["reason"] == "unreadable")
+            .map(|item| item["records"].as_array().unwrap().len())
+            .sum::<usize>();
         assert_eq!(saved + named, 3, "{case:?}: every record saved or named");
     }
 }
@@ -192,6 +252,42 @@ fn a_damaged_history_page_does_not_stop_the_rescue() {
     let backup = rescued_from(&f);
     assert_eq!(backup.ids().len(), 3);
     assert_eq!(backup.json(HISTORY)["read_to_end"], json!(false));
+    let (_, readme) = &backup.entries[0];
+    assert!(String::from_utf8_lossy(readme).contains("- Part of your old history:"));
+}
+
+/// A store that has lost its history table has not a whole, empty history. (Break: no table taken for one
+/// read to its end.)
+#[test]
+fn a_lost_history_table_is_not_an_empty_history() {
+    let f = Fixture::new(Case::Healthy);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch("DROP TABLE change_log")
+        .unwrap();
+    let backup = rescued_from(&f);
+    assert_eq!(backup.ids().len(), 3);
+    let history = backup.json(HISTORY);
+    assert_eq!(history["entries"], json!([]));
+    assert_eq!(history["read_to_end"], json!(false));
+}
+
+/// M3: a history over the limit is not read to its end, and the records are saved all the same.
+#[test]
+fn a_history_over_the_limit_leaves_the_records() {
+    let f = Fixture::new(Case::History);
+    let out = tempfile::tempdir().unwrap();
+    let open = session(&f);
+    let clock = f.kit.clock.as_ref();
+    let (notes, tasks) = kit::fragments();
+    let source = open.rescue_source_within(clock, 300).unwrap();
+    let made = write_rescue(&source, &[&notes, &tasks], clock, out.path()).unwrap();
+    let RescueOutcome::Made(outcome) = made else {
+        panic!("made")
+    };
+    assert_eq!(outcome.record_count, 3);
+    assert_eq!(outcome.history, HistoryKept::TooLarge);
+    drop(source);
+    open.close().unwrap();
 }
 
 /// The numbers of the history entries that read from one end, until damage stops it.
@@ -260,40 +356,49 @@ fn history_on_both_sides_of_a_damaged_page_is_kept() {
     assert_eq!(backup.ids().len(), 63);
 }
 
-/// A record that stops reading after the source was taken is listed, and the rest is saved. (Break: the
-/// session's answer for it ends the rescue.)
+/// A record that stops reading once the session is open is listed with its address, and the rest is saved:
+/// before the source is taken, and after. (Breaks: what is unread asked before the records are read once
+/// more; the session's answer for a late one ends the rescue.)
 #[test]
-fn a_record_damaged_after_the_source_was_taken_is_listed() {
-    let f = Fixture::new(Case::History);
-    let out = tempfile::tempdir().unwrap();
-    let open = session(&f);
-    let clock = f.kit.clock.as_ref();
-    let source = open.rescue_source(clock).unwrap();
-    let copy = support::keyed(&f.kit.dir.join(".meep-damaged"), &f.data_key);
-    let lost = f.ids[1].to_string();
-    copy.execute(
-        "UPDATE records SET content_ct = zeroblob(length(content_ct)) WHERE id = ?1",
-        [&lost],
-    )
-    .unwrap();
-    drop(copy);
-    let (notes, tasks) = kit::fragments();
-    let made = write_rescue(&source, &[&notes, &tasks], clock, out.path()).unwrap();
-    let RescueOutcome::Made(outcome) = made else {
-        panic!("made")
-    };
-    assert_eq!(outcome.record_count, 2);
-    let bytes = std::fs::read(out.path().join(outcome.file_name)).unwrap();
-    let listed = read_archive_manifest(&bytes)
-        .unwrap()
-        .rescue
-        .unwrap()
-        .unread;
-    let named: Vec<_> = listed.iter().map(|u| u.record_id.clone()).collect();
-    assert_eq!(named, [Some(lost)]);
-    drop(source);
-    // The copy itself was changed here, which closing may report; the original was not.
-    let _ = open.close();
+fn a_record_damaged_while_the_session_is_open_is_listed() {
+    for after_the_source in [false, true] {
+        let f = Fixture::new(Case::History);
+        let out = tempfile::tempdir().unwrap();
+        let open = session(&f);
+        let clock = f.kit.clock.as_ref();
+        let lost = f.ids[1].to_string();
+        let damage = || {
+            let copy = support::keyed(&f.kit.dir.join(".meep-damaged"), &f.data_key);
+            copy.execute(
+                "UPDATE records SET content_ct = zeroblob(length(content_ct)) WHERE id = ?1",
+                [&lost],
+            )
+            .unwrap();
+        };
+        if !after_the_source {
+            damage();
+        }
+        let source = open.rescue_source(clock).unwrap();
+        if after_the_source {
+            damage();
+        }
+        let (notes, tasks) = kit::fragments();
+        let made = write_rescue(&source, &[&notes, &tasks], clock, out.path()).unwrap();
+        let RescueOutcome::Made(outcome) = made else {
+            panic!("made")
+        };
+        assert_eq!((outcome.record_count, outcome.unreadable), (2, 1));
+        let bytes = std::fs::read(out.path().join(outcome.file_name)).unwrap();
+        let rescue = read_archive_manifest(&bytes).unwrap().rescue.unwrap();
+        let [named] = rescue.left_out[0].records.as_slice() else {
+            panic!("{after_the_source}: {:?}", rescue.left_out)
+        };
+        assert_eq!(named.record_id, lost);
+        assert_eq!(named.address.as_deref(), Some(kit::NOTES));
+        drop(source);
+        // The copy itself was changed here, which closing may report; the original was not.
+        let _ = open.close();
+    }
 }
 
 /// FR-053: a record with only a warning is saved as it is, and its rule id is listed.
@@ -303,10 +408,11 @@ fn a_record_with_a_warning_is_saved_as_it_is() {
     damage_kit::break_history(&f.kit.dir, &f.data_key);
     let backup = rescued_from(&f);
     let rescue = backup.rescue();
-    assert_eq!(rescue["unread"], json!([]));
+    assert_eq!(rescue["left_out"], not_checked());
     assert_eq!(
         rescue["record_warnings"],
-        json!([{"record_id": f.ids[1].to_string(), "rule_id": "SAMPLE-CONTROL"}])
+        json!({"count": 1,
+               "records": [{"record_id": f.ids[1].to_string(), "rule_id": "SAMPLE-CONTROL"}]})
     );
     let data = backup.json("data/sample-notes.json").to_string();
     assert!(data.contains(r"synthetic\u0000middle"));
@@ -348,6 +454,25 @@ fn an_earlier_archive_is_carried_along_as_found() {
     assert!(own.iter().all(|e| e.get("source_as_of").is_none()));
 }
 
+/// Damage in the earlier archive alone is told as well. (Break: only the store's own history asked.)
+#[test]
+fn a_damaged_earlier_archive_is_not_told_as_whole() {
+    let f = Fixture::new(Case::Healthy);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch(
+            "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details, stored_prev_hash,
+                stored_hash, source_as_of, imported_at);
+             INSERT INTO unverified_log_archive VALUES
+                (7, 'then', NULL, 'old', NULL, 'aa', 'bb', 'source moment', 'import moment');",
+        )
+        .unwrap();
+    damage_kit::damage_root(&f.kit.dir, &f.data_key, "unverified_log_archive");
+    let history = rescued_from(&f).json(HISTORY);
+    assert!(!history["entries"].as_array().unwrap().is_empty());
+    assert_eq!(history["earlier_archive"], json!([]));
+    assert_eq!(history["read_to_end"], json!(false));
+}
+
 /// T142, CHK024: a second try, in the same session or after a new start, makes no second file; and the store
 /// stays read-only after a rescue.
 #[test]
@@ -358,10 +483,8 @@ fn a_second_rescue_of_the_same_damage_makes_no_second_file() {
     let RescueOutcome::Made(first) = rescue(&f, &open, out.path()) else {
         panic!("made")
     };
-    let there = RescueOutcome::AlreadyThere {
-        file_name: first.file_name,
-    };
-    assert_eq!(rescue(&f, &open, out.path()), there);
+    let there = |outcome: RescueOutcome| matches!(outcome, RescueOutcome::AlreadyThere(there) if there.file_name == first.file_name);
+    assert!(there(rescue(&f, &open, out.path())));
     open.close().unwrap();
     let again = session(&f);
     let told: Vec<_> = again.messages().iter().map(|m| m.id).collect();
@@ -372,7 +495,7 @@ fn a_second_rescue_of_the_same_damage_makes_no_second_file() {
             MessageId::HistoryDoesNotVerify
         ]
     );
-    assert_eq!(rescue(&f, &again, out.path()), there);
+    assert!(there(rescue(&f, &again, out.path())));
     again.close().unwrap();
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
 }

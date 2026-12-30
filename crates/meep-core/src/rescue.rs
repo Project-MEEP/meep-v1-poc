@@ -8,36 +8,30 @@ use crate::ids::RecordId;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Why something is not in a rescue backup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum UnreadReason {
-    /// The record is there but does not decrypt or fails its integrity checks.
-    Unreadable,
-    /// The history, which verified, says a record should exist whose row is gone (#173).
-    Missing,
-    /// Part of the data file failed its checks, so records may be lost that nothing names.
-    DamagedPart,
-}
-
-impl UnreadReason {
-    /// The code in the backup's manifest (contracts/backup-archive-format.md).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            UnreadReason::Unreadable => "unreadable",
-            UnreadReason::Missing => "missing",
-            UnreadReason::DamagedPart => "damaged-part",
-        }
-    }
-}
-
-/// One thing a rescue backup could not hold: which record, where it belongs, and why, as far as each is
-/// known. Never anything of its content.
+/// What a rescue backup could not hold, as far as it is known. Never anything of a record's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
-    pub record_id: Option<RecordId>,
-    /// The address its row names, which says the feature it belongs to.
+    /// The records that are there but do not decrypt or fail their integrity checks.
+    pub records: Vec<UnreadRecord>,
+    pub missing: Missing,
+    /// Part of the data file failed its checks, so records may be lost that nothing names.
+    pub damaged_part: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadRecord {
+    pub record_id: RecordId,
+    /// The address its row names, which says the feature it belongs to; `None` when the row does not say.
     pub address: Option<Address>,
-    pub reason: UnreadReason,
+}
+
+/// The records the history says should exist whose rows are gone (#173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The history verified, so this is how many; 0 is proven to be none.
+    Counted(u64),
+    /// The history or the data file is damaged, so nothing can say whether any is missing.
+    NotChecked,
 }
 
 /// One old change-log entry as found: nothing is checked, corrected or interpreted (data-model.md
@@ -65,9 +59,21 @@ pub struct OldEntry {
     pub imported_at: Option<Value>,
 }
 
+/// The most a rescue backup holds of the old history, in bytes as JSON: the reader's limit for one data part
+/// (D159). A source stops reading past it, so a very large history never fills the memory.
+pub const OLD_HISTORY_LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// The old history as a source found it.
+#[derive(Clone, PartialEq)]
+pub enum OldHistory {
+    Read(OldEntries),
+    /// Over the limit, so none of it is given: the records come first.
+    TooLarge,
+}
+
 /// The old change log, and what an earlier rescue restore had archived.
 #[derive(Clone, PartialEq, Serialize)]
-pub struct OldHistory {
+pub struct OldEntries {
     /// `false` when part of the history could not be read, so entries are missing here.
     pub read_to_end: bool,
     pub entries: Vec<OldEntry>,
@@ -78,8 +84,7 @@ pub struct OldHistory {
 /// their integrity checks, says `opened_read_only_for_damage`, so no ordinary backup is made from it, and
 /// has no `log_head`, because its history is not vouched for.
 pub trait RescueSource: Snapshot {
-    /// Everything known to be left out; empty when only the history is damaged.
-    fn unread(&self) -> &[Unread];
+    fn unread(&self) -> &Unread;
 
     /// The validation warnings of listed records, by rule id (FR-053). The records are kept as they are.
     fn warnings(&self) -> &[(RecordId, &'static str)];

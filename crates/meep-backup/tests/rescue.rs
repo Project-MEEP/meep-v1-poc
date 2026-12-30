@@ -14,16 +14,21 @@ mod support;
 use meep_backup::manifest::Kind;
 use meep_backup::restore_check::{Checked, RESCUE_UNSUPPORTED, check_backup, restore_preview};
 use meep_backup::restore_import::StreamingImport;
-use meep_backup::{RescueOutcome, read_archive_manifest, verify::verify_file, write_rescue};
+use meep_backup::{
+    HistoryKept, RescueOutcome, Rescued, build_archive, read_archive_manifest, verify::verify_file,
+    write_rescue,
+};
+use meep_core::address::Address;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
-use meep_core::rescue::{Unread, UnreadReason};
+use meep_core::rescue::{Missing, UnreadRecord};
 use meep_core::restore::RestoreImport;
 use meep_core::testing::{FakeRestoreSink, FakeSnapshot};
 use rescue_source::{Damaged, entry};
 use serde_json::{Value, json};
-use std::io::Cursor;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Write};
 use std::path::Path;
 
 const HISTORY: &str = "unverified-history/change-log.json";
@@ -54,12 +59,52 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-fn unread(reason: UnreadReason) -> Unread {
-    Unread {
-        record_id: None,
-        address: None,
-        reason,
+fn unread_record(address: Option<&str>) -> UnreadRecord {
+    UnreadRecord {
+        record_id: RecordId::new(),
+        address: address.map(|a| Address::parse(a).unwrap()),
     }
+}
+
+/// What a rescue that made no new file, or made one, says of itself.
+fn rescued(outcome: RescueOutcome) -> Rescued {
+    match outcome {
+        RescueOutcome::Made(rescued) | RescueOutcome::AlreadyThere(rescued) => rescued,
+    }
+}
+
+/// The archive `entries`, with the manifest's `files` made to match them.
+fn rezip(mut entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    let files: Vec<Value> = entries
+        .iter()
+        .filter(|(name, _)| name != "manifest.json")
+        .map(|(name, content)| {
+            let sha: String = Sha256::digest(content)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            json!({"path": name, "size": content.len(), "sha256": sha})
+        })
+        .collect();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in &mut entries {
+        if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(content).unwrap();
+            manifest["files"] = json!(files);
+            *content = serde_json::to_vec(&manifest).unwrap();
+        }
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(content).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// An ordinary backup of two synthetic notes.
+fn ordinary() -> Vec<u8> {
+    let (store, _) = support::store(2);
+    let (notes, tasks) = support::fragments();
+    build_archive(&store.snapshot(), &[&notes, &tasks], support::README).unwrap()
 }
 
 fn readme(archive: &[u8]) -> String {
@@ -84,7 +129,10 @@ fn it_is_labelled_and_holds_every_readable_record_and_the_old_history() {
     let told: Vec<_> = outcome.messages.iter().map(|m| m.id).collect();
     assert_eq!(
         told,
-        [MessageId::BackupNotEncryptedWarning, MessageId::BackupMade]
+        [
+            MessageId::BackupNotEncryptedWarning,
+            MessageId::RescueBackupMade
+        ]
     );
 
     let bytes = std::fs::read(dir.path().join(NAME)).unwrap();
@@ -100,6 +148,7 @@ fn it_is_labelled_and_holds_every_readable_record_and_the_old_history() {
     let history = support::json(&bytes, HISTORY);
     assert_eq!(history["verified"], json!(false));
     assert_eq!(history["read_to_end"], json!(true));
+    assert_eq!(history["too_large"], json!(false));
     assert_eq!(history["entries"], json!([entry(0), entry(2), entry(2)]));
     assert_eq!(history["earlier_archive"], json!([]));
     let marked: Vec<_> = entries
@@ -110,58 +159,103 @@ fn it_is_labelled_and_holds_every_readable_record_and_the_old_history() {
     assert_eq!(marked, [HISTORY], "the old log is only there");
 }
 
-/// Damage in the history alone is a valid case: nothing is listed, and the texts say that every record was
-/// read. (Break: an empty list refused, or its section left out.)
+/// Damage in the history alone is a valid case: nothing is listed. Even then no text claims that the backup is
+/// complete, only that Meep knows of nothing. (Break: an empty list refused, or its section left out.)
 #[test]
 fn damage_in_the_history_alone_lists_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (_, bytes) = made(&Damaged::with_notes(2), dir.path());
     let rescue = support::json(&bytes, "manifest.json")["rescue"].clone();
-    assert_eq!(rescue["unread"], json!([]));
+    assert_eq!(rescue["left_out"], json!([]));
     assert_eq!(
         rescue["warning"],
-        json!({"message_id": "restore-rescue-warning", "unreadable": "none (Meep could read every record it found)"})
+        json!({"message_id": "restore-rescue-warning", "unreadable": "nothing that Meep knows of"})
     );
-    assert!(readme(&bytes).contains("\n- No records: Meep could read every record it found.\n"));
+    assert!(readme(&bytes).contains("\n- Nothing that Meep knows of.\n"));
 }
 
-/// FR-030, FR-038: each thing left out is in the manifest by kind and address, and in the read-me.
+/// H1: where nothing could say whether records are missing, that is told everywhere, with no count, and
+/// nothing reads as if none were. (Break: "not checked" taken for none.)
 #[test]
-fn everything_left_out_is_listed_in_the_manifest_and_the_read_me() {
+fn records_that_could_not_be_checked_for_are_told() {
     let dir = tempfile::tempdir().unwrap();
-    let mut source = Damaged::with_notes(1);
-    let id = RecordId::new();
-    source.unread = vec![
-        unread(UnreadReason::DamagedPart),
-        unread(UnreadReason::Missing),
-        unread(UnreadReason::Missing),
-        Unread {
-            record_id: Some(id),
-            address: Some(meep_core::address::Address::parse(support::TASKS).unwrap()),
-            reason: UnreadReason::Unreadable,
-        },
-    ];
-    let (_, bytes) = made(&source, dir.path());
+    let mut source = Damaged::with_notes(2);
+    source.unread.missing = Missing::NotChecked;
+    let outcome = rescued(write(&source, dir.path()).unwrap());
+    assert_eq!(outcome.missing, Missing::NotChecked);
+    let phrase = "any other missing records, which Meep could not check";
+    assert_eq!(
+        outcome.messages[1].args[2],
+        ("unreadable", phrase.to_string())
+    );
+    let bytes = std::fs::read(dir.path().join(NAME)).unwrap();
     let rescue = support::json(&bytes, "manifest.json")["rescue"].clone();
     assert_eq!(
-        rescue["unread"],
+        rescue["left_out"],
+        json!([{"reason": "missing-not-checked"}])
+    );
+    assert_eq!(rescue["warning"]["unreadable"], json!(phrase));
+    let text = readme(&bytes);
+    assert!(
+        text.contains("\n- Perhaps more records: Meep could not check whether any are missing.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Nothing that Meep knows of"));
+}
+
+/// FR-030, FR-038: each thing left out is in the manifest by reason and address, in the read-me, and in what
+/// the caller gets, counts included. (Break: the outcome or the read-me silent about one of them.)
+#[test]
+fn everything_left_out_is_told_in_the_manifest_the_read_me_and_the_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = Damaged::with_notes(1);
+    let lost = unread_record(Some(support::TASKS));
+    let id = lost.record_id;
+    source.unread.records = vec![lost];
+    source.unread.missing = Missing::Counted(2);
+    source.unread.damaged_part = true;
+    source.old().read_to_end = false;
+    source.warnings = vec![(source.ids()[0], "SAMPLE-CONTROL")];
+    let outcome = rescued(write(&source, dir.path()).unwrap());
+    let bytes = std::fs::read(dir.path().join(NAME)).unwrap();
+
+    assert_eq!(outcome.record_count, 1);
+    assert_eq!(outcome.unreadable, 1);
+    assert_eq!(outcome.missing, Missing::Counted(2));
+    assert!(outcome.damaged_part);
+    assert_eq!(outcome.history, HistoryKept::Part);
+    assert_eq!(outcome.record_warnings, 1);
+    let phrase = "records that could not be read (1), records missing from the data file (2), any records \
+                  in the damaged parts, which Meep could not find, part of the old history";
+    let made = &outcome.messages[1];
+    assert_eq!(made.id, MessageId::RescueBackupMade);
+    let names: Vec<_> = made.args.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["count", "time", "unreadable"]);
+    assert_eq!(made.args[0].1, "1");
+    assert_eq!(made.args[2].1, phrase);
+
+    let rescue = support::json(&bytes, "manifest.json")["rescue"].clone();
+    assert_eq!(
+        rescue["left_out"],
         json!([
-            {"record_id": id.to_string(), "address": support::TASKS, "reason": "unreadable"},
-            {"reason": "missing"},
-            {"reason": "missing"},
+            {"reason": "unreadable", "count": 1,
+             "records": [{"record_id": id.to_string(), "address": support::TASKS}]},
+            {"reason": "missing", "count": 2},
             {"reason": "damaged-part"},
+            {"reason": "history-part"},
         ])
     );
     assert_eq!(
         rescue["warning"],
-        json!({"message_id": "restore-rescue-warning", "unreadable": "records that could not be read (1), records missing from the data file (2), any records Meep could not find in the damaged parts"})
+        json!({"message_id": "restore-rescue-warning", "unreadable": phrase})
     );
     let text = readme(&bytes);
     let listed = format!(
         "are not in it:\n\n- Records that could not be read: 1\n  - {}, record {id}\n\
          - Records missing from the data file: 2\n\
-         - Parts of the data file are damaged, so there may be other records that\n  \
-         Meep could not find.\n\nYour old history",
+         - Perhaps more records: parts of the data file are damaged, and Meep\n  \
+         cannot tell what was in them.\n\
+         - Part of your old history: Meep could not read all of it.\n\nYour old history",
         support::TASKS
     );
     assert!(text.contains(&listed), "{text}");
@@ -183,7 +277,7 @@ fn a_record_with_a_warning_is_kept_with_its_rule_id() {
     let manifest = support::json(&bytes, "manifest.json");
     assert_eq!(
         manifest["rescue"]["record_warnings"],
-        json!([{"record_id": id.to_string(), "rule_id": "SAMPLE-CONTROL"}])
+        json!({"count": 1, "records": [{"record_id": id.to_string(), "rule_id": "SAMPLE-CONTROL"}]})
     );
     assert_eq!(manifest["rescue"]["record_count"], json!(2));
 }
@@ -205,17 +299,14 @@ fn a_record_that_fails_late_is_listed_and_the_rest_is_saved() {
     left_out.sort();
     let expected: Vec<Value> = left_out
         .iter()
-        .map(|id| json!({"record_id": id.to_string(), "address": support::NOTES, "reason": "unreadable"}))
+        .map(|id| json!({"record_id": id.to_string(), "address": support::NOTES}))
         .collect();
-    assert_eq!(manifest["rescue"]["unread"], json!(expected));
-    assert_eq!(manifest["rescue"]["record_count"], json!(1));
     assert_eq!(
-        manifest["rescue"]["record_warnings"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        manifest["rescue"]["left_out"],
+        json!([{"reason": "unreadable", "count": 2, "records": expected}])
     );
+    assert_eq!(manifest["rescue"]["record_count"], json!(1));
+    assert_eq!(manifest["rescue"]["record_warnings"]["count"], json!(1));
     let data = support::json(&bytes, "data/sample-notes.json");
     assert_eq!(data["records"][0]["id"], json!(ids[1].to_string()));
 }
@@ -241,15 +332,33 @@ fn a_failure_of_the_machine_never_shrinks_the_backup() {
 fn the_same_content_is_not_written_again() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = Damaged::with_notes(2);
-    source.unread = vec![unread(UnreadReason::Missing)];
+    source.unread.missing = Missing::Counted(1);
     let (first, bytes) = made(&source, dir.path());
     for hours in [1, 30] {
         source.taken_later(hours);
+        let RescueOutcome::AlreadyThere(there) = write(&source, dir.path()).unwrap() else {
+            panic!("already there")
+        };
+        // The answer is about the file that is there, and as complete as for a new one (H2).
+        assert_eq!(there.file_name, first);
+        assert_eq!(there.as_of, support::taken_at());
         assert_eq!(
-            write(&source, dir.path()),
-            Ok(RescueOutcome::AlreadyThere {
-                file_name: first.clone()
-            })
+            (there.record_count, there.missing),
+            (2, Missing::Counted(1))
+        );
+        let [told] = there.messages.as_slice() else {
+            panic!("{:?}", there.messages)
+        };
+        assert_eq!(told.id, MessageId::RescueBackupAlreadyThere);
+        assert_eq!(
+            told.args,
+            [
+                ("file", first.clone()),
+                (
+                    "unreadable",
+                    "records missing from the data file (1)".to_string()
+                ),
+            ]
         );
     }
     assert_eq!(names(dir.path()), [NAME]);
@@ -264,10 +373,10 @@ fn other_content_is_written_beside_the_first() {
     let mut source = Damaged::with_notes(2);
     made(&source, dir.path());
     source.taken_later(1);
-    source.unread = vec![unread(UnreadReason::DamagedPart)];
+    source.unread.damaged_part = true;
     made(&source, dir.path());
     source.taken_later(2);
-    source.history.entries.pop();
+    source.old().entries.pop();
     made(&source, dir.path());
     source.taken_later(3);
     source.warnings = vec![(source.ids()[0], "SAMPLE-CONTROL")];
@@ -307,35 +416,119 @@ fn find(bytes: &[u8], wanted: &[u8]) -> usize {
         .unwrap()
 }
 
-/// A rescue deletes nothing it did not make and replaces nothing: a file of its own name stops it, and stale
-/// partial files of either kind stay.
+/// Nothing with a finished name is ever deleted or replaced, and nothing at all goes when no backup is made: a
+/// file of the new one's own name stops it.
 #[test]
-fn nothing_in_the_folder_is_deleted_or_replaced() {
+fn a_rescue_that_fails_deletes_and_replaces_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let mut kept = [
-        NAME.to_string(),
-        "meep-backup-20260101T000000Z.zip.partial".to_string(),
-        "meep-rescue-backup-20260101T000000Z.zip.partial".to_string(),
+    let kept = [
+        "meep-backup-20260101T000000Z.zip.partial",
+        "meep-rescue-backup-20260101T000000Z.zip.partial",
+        NAME,
     ];
-    for name in &kept {
+    for name in kept {
         std::fs::write(dir.path().join(name), b"synthetic").unwrap();
     }
-    let mut source = Damaged::with_notes(1);
     assert!(matches!(
-        write(&source, dir.path()),
+        write(&Damaged::with_notes(1), dir.path()),
         Err(Error::BackupFailed { .. })
     ));
-    kept.sort();
     assert_eq!(names(dir.path()), kept);
+    assert_eq!(std::fs::read(dir.path().join(NAME)).unwrap(), b"synthetic");
+}
+
+const LEFTOVER: &str = "meep-rescue-backup-20260101T000000Z.zip.partial";
+
+/// M1: once a good file is in place, or found there, what a stopped backup left cut short is removed, of
+/// either kind and by exactly the name Meep gives it. A near name and a folder stay. (Breaks: the sweep left
+/// out, run only after a new file, or matching more than its own names.)
+#[test]
+fn leftovers_that_were_cut_short_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = Damaged::with_notes(2);
+    let near = "meep-rescue-backup-20260101T000000Z.zip.partial.txt";
+    let folder = "meep-rescue-backup-20260102T000000Z.zip.partial";
+    std::fs::write(dir.path().join(near), b"synthetic").unwrap();
+    std::fs::create_dir(dir.path().join(folder)).unwrap();
+    let whole = {
+        let elsewhere = tempfile::tempdir().unwrap();
+        made(&source, elsewhere.path()).1
+    };
+    let leave = || {
+        std::fs::write(dir.path().join(LEFTOVER), &whole[..whole.len() / 2]).unwrap();
+        let ordinary = "meep-backup-20260101T000000Z.zip.partial";
+        std::fs::write(dir.path().join(ordinary), b"").unwrap();
+    };
+    let mut expected = vec![near, folder, NAME];
+    expected.sort();
+    leave();
+    let outcome = rescued(write(&source, dir.path()).unwrap());
+    assert_eq!(names(dir.path()), expected);
+    assert!(outcome.diagnostics.is_empty());
+    leave();
     source.taken_later(1);
-    made(&source, dir.path());
-    for name in &kept {
-        assert_eq!(
-            std::fs::read(dir.path().join(name)).unwrap(),
-            b"synthetic",
-            "{name}"
-        );
+    assert!(matches!(
+        write(&source, dir.path()),
+        Ok(RescueOutcome::AlreadyThere(_))
+    ));
+    assert_eq!(names(dir.path()), expected);
+}
+
+/// M1: a stop just after publishing leaves a second name of a whole backup. It goes, whether the next rescue
+/// holds the same or something else, and the backup it names stays.
+#[test]
+fn a_second_name_of_a_published_backup_is_removed() {
+    for changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = Damaged::with_notes(2);
+        let (first, bytes) = made(&source, dir.path());
+        std::fs::write(dir.path().join(format!("{first}.partial")), &bytes).unwrap();
+        source.taken_later(1);
+        source.unread.damaged_part = changed;
+        write(&source, dir.path()).unwrap();
+        let left = names(dir.path());
+        assert_eq!(left.len(), 1 + usize::from(changed), "{left:?}");
+        assert_eq!(std::fs::read(dir.path().join(&first)).unwrap(), bytes);
     }
+}
+
+/// A whole leftover that holds something else may be the best copy of a store that is worse now, so it stays
+/// and is reported; one that holds the same as the new file goes. (Break: every leftover deleted.)
+#[test]
+fn a_whole_leftover_is_removed_only_when_the_same_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = Damaged::with_notes(3);
+    let (_, more) = made(&source, tempfile::tempdir().unwrap().path());
+    let ordinary_leftover = "meep-backup-20260101T000000Z.zip.partial";
+    std::fs::write(dir.path().join(LEFTOVER), &more).unwrap();
+    std::fs::write(dir.path().join(ordinary_leftover), ordinary()).unwrap();
+    let lost = source.ids()[0];
+    source.inner.set_unreadable(lost);
+    let outcome = rescued(write(&source, dir.path()).unwrap());
+    assert_eq!(names(dir.path()), [ordinary_leftover, LEFTOVER, NAME]);
+    assert_eq!(
+        outcome.diagnostics,
+        [meep_backup::codes::BACKUP_STALE_PARTIAL_KEPT]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = Damaged::with_notes(3);
+    let (_, same) = made(&source, tempfile::tempdir().unwrap().path());
+    std::fs::write(dir.path().join(LEFTOVER), &same).unwrap();
+    // Another store's ids would make other content, so the same source writes both.
+    made(&source, dir.path());
+    assert_eq!(names(dir.path()), [NAME]);
+}
+
+/// The backup is not encrypted, so on a platform with modes only its owner may read it.
+#[cfg(unix)]
+#[test]
+fn only_the_owner_may_read_a_rescue_backup() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (name, _) = made(&Damaged::with_notes(1), dir.path());
+    let mode = std::fs::metadata(dir.path().join(name)).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
 }
 
 /// The old history may be as large as data: past the 1 MiB other files have, a rescue still verifies.
@@ -344,7 +537,7 @@ fn nothing_in_the_folder_is_deleted_or_replaced() {
 fn a_history_past_one_mebibyte_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = Damaged::with_notes(1);
-    source.history.entries = (0..5000).map(entry).collect();
+    source.old().entries = (0..5000).map(entry).collect();
     let (name, bytes) = made(&source, dir.path());
     let manifest = read_archive_manifest(&bytes).unwrap();
     let history = manifest.files.iter().find(|f| f.path == HISTORY).unwrap();
@@ -353,26 +546,39 @@ fn a_history_past_one_mebibyte_is_kept() {
     assert!(verify_file(&dir.path().join(name), &[&notes, &tasks]).is_ok());
 }
 
-/// A long list of unread records: the read-me names the first 100 and counts the rest, the manifest names
-/// them all. (Break: the read-me names them all and passes the reader's limit, so no rescue is possible.)
+/// M2: a very long list never stops a rescue. The lists name as many as fit, the counts are the true totals,
+/// and the read-me names the first 100 and counts the rest. (Breaks: a list with no end, which passes the
+/// reader's limit; a total counted after the cut.)
 #[test]
-fn a_long_list_is_whole_in_the_manifest_and_short_in_the_read_me() {
+fn very_long_lists_are_cut_and_counted() {
+    const MANY: usize = 150_000;
     let dir = tempfile::tempdir().unwrap();
     let mut source = Damaged::with_notes(1);
-    source.unread = (0..25_000)
-        .map(|_| Unread {
-            record_id: Some(RecordId::new()),
-            address: None,
-            reason: UnreadReason::Unreadable,
-        })
-        .collect();
-    let (_, bytes) = made(&source, dir.path());
-    let listed = support::json(&bytes, "manifest.json")["rescue"]["unread"].clone();
-    assert_eq!(listed.as_array().unwrap().len(), 25_000);
+    let id = source.ids()[0];
+    source.unread.records = (0..MANY).map(|_| unread_record(None)).collect();
+    source.unread.missing = Missing::Counted(420_000);
+    source.warnings = vec![(id, "SAMPLE-CONTROL"); MANY];
+    let outcome = rescued(write(&source, dir.path()).unwrap());
+    assert_eq!(outcome.unreadable, 150_000);
+    assert_eq!(outcome.record_warnings, 150_000);
+    let bytes = std::fs::read(dir.path().join(NAME)).unwrap();
+    let rescue = support::json(&bytes, "manifest.json")["rescue"].clone();
+    for (list, records) in [
+        ("unread", &rescue["left_out"][0]),
+        ("warnings", &rescue["record_warnings"]),
+    ] {
+        assert_eq!(records["count"], json!(150_000), "{list}");
+        let named = records["records"].as_array().unwrap().len();
+        assert!((10_000..MANY).contains(&named), "{list}: {named}");
+    }
+    assert_eq!(
+        rescue["left_out"][1],
+        json!({"reason": "missing", "count": 420_000})
+    );
     let text = readme(&bytes);
-    assert!(text.contains("- Records that could not be read: 25000\n"));
+    assert!(text.contains("- Records that could not be read: 150000\n"));
     assert_eq!(text.matches("\n  - record ").count(), 100);
-    assert!(text.contains("\n  - and 24900 more, listed in manifest.json\n"));
+    assert!(text.contains("\n  - and 149900 more; manifest.json names as many as fit\n"));
 }
 
 /// Nothing of a record's content is in what is said about the backup, whether it is made or refused.
@@ -439,11 +645,58 @@ fn todays_restore_refuses_a_rescue_backup_by_name() {
 fn the_manifest_follows_its_schema() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = Damaged::with_notes(1);
-    source.unread = vec![unread(UnreadReason::Missing)];
+    source.unread.records = vec![unread_record(Some(support::NOTES)), unread_record(None)];
+    source.unread.missing = Missing::Counted(1);
+    source.warnings = vec![(source.ids()[0], "SAMPLE-CONTROL")];
     let (_, bytes) = made(&source, dir.path());
     let schema = support::json(&bytes, "schema/manifest.schema.json");
     let validator = jsonschema::draft202012::new(&schema).unwrap();
-    assert!(validator.is_valid(&support::json(&bytes, "manifest.json")));
+    let mut manifest = support::json(&bytes, "manifest.json");
+    assert!(validator.is_valid(&manifest));
+    manifest.as_object_mut().unwrap().remove("rescue");
+    assert!(!validator.is_valid(&manifest), "the section is required");
+}
+
+/// An ordinary backup's manifest schema does not speak of a rescue: it is what it was before rescue backups.
+#[test]
+fn an_ordinary_backups_schema_does_not_mention_a_rescue() {
+    let schema = support::json(&ordinary(), "schema/manifest.schema.json");
+    assert!(schema["properties"].get("rescue").is_none());
+    assert!(schema["$defs"].get("Rescue").is_none());
+}
+
+/// FR-031: old history in an ordinary backup is named and refused as well, never passed over. (Break: it is
+/// reported only for the rescue kind.)
+#[test]
+fn old_history_in_an_ordinary_backup_is_refused_by_name() {
+    let mut entries = support::entries(&ordinary());
+    entries.push((HISTORY.to_string(), b"{}".to_vec()));
+    let (notes, tasks) = support::fragments();
+    let checked = check_backup(&mut Cursor::new(rezip(entries)), &[&notes, &tasks]).unwrap();
+    let Checked::Refused(report) = checked else {
+        panic!("refused")
+    };
+    let found: Vec<_> = report
+        .groups
+        .iter()
+        .flat_map(|(_, problems)| problems)
+        .map(|p| (p.rule_id.as_str(), p.location.as_str()))
+        .collect();
+    assert_eq!(found, [(RESCUE_UNSUPPORTED, HISTORY)]);
+}
+
+/// FR-031: a rescue backup without its history file is damaged; with it, the same archive is not. (Break: the
+/// check left out.)
+#[test]
+fn a_rescue_backup_without_its_history_file_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, bytes) = made(&Damaged::with_notes(1), dir.path());
+    let (notes, tasks) = support::fragments();
+    let check = |entries| check_backup(&mut Cursor::new(rezip(entries)), &[&notes, &tasks]);
+    let mut entries = support::entries(&bytes);
+    assert!(matches!(check(entries.clone()), Ok(Checked::Refused(_))));
+    entries.retain(|(name, _)| name != HISTORY);
+    assert_eq!(check(entries), Err(Error::BackupDamaged));
 }
 
 /// Only a store opened read-only because of damage gives a rescue backup.
@@ -456,17 +709,17 @@ fn a_sound_store_gives_no_rescue_backup() {
     assert!(names(dir.path()).is_empty());
 }
 
-/// The size is checked before anything is written; exactly at the limit is written. The history counts as a
-/// data part. (Break: only `data/` counted, so the reader would refuse what was written.)
+/// M3: a history that does not fit is left out, and told, and the records are written all the same: over the
+/// limit for one part, over the limit for the whole, and never read by the source because of its size. At the
+/// limits it is kept. (Breaks: the rescue refused; the history left out in silence.)
 #[cfg(feature = "failpoints")]
 #[test]
-fn a_rescue_over_the_limit_writes_nothing() {
+fn a_history_too_large_never_stops_the_records() {
     use meep_backup::{SizeLimits, write_rescue_within};
     let dir = tempfile::tempdir().unwrap();
     let mut source = Damaged::with_notes(1);
-    source.history.entries = (0..50).map(entry).collect();
-    let (name, bytes) = made(&source, dir.path());
-    std::fs::remove_file(dir.path().join(name)).unwrap();
+    source.old().entries = (0..50).map(entry).collect();
+    let (_, bytes) = made(&source, dir.path());
     let entries = support::entries(&bytes);
     let size = |wanted: &str| {
         let (_, content) = entries.iter().find(|(n, _)| n == wanted).unwrap();
@@ -475,35 +728,58 @@ fn a_rescue_over_the_limit_writes_nothing() {
     assert!(size(HISTORY) > size("data/sample-notes.json"));
     let whole: u64 = entries.iter().map(|(_, c)| c.len() as u64).sum();
     let (notes, tasks) = support::fragments();
-    let within = |data, total| {
+    let within = |source: &Damaged, data, total| {
+        let dir = tempfile::tempdir().unwrap();
         let limits = SizeLimits { data, total };
-        write_rescue_within(
-            &source,
-            &[&notes, &tasks],
-            &source.clock,
-            dir.path(),
-            limits,
-        )
+        let fragments: [&dyn meep_core::fragment::BackupFragment; 2] = [&notes, &tasks];
+        let outcome = write_rescue_within(source, &fragments, &source.clock, dir.path(), limits);
+        let file = std::fs::read(dir.path().join(NAME)).ok();
+        (outcome.map(rescued), file)
     };
-    assert_eq!(
-        within(size(HISTORY) - 1, u64::MAX),
-        Err(Error::BackupTooLarge)
-    );
-    assert_eq!(within(u64::MAX, whole - 1), Err(Error::BackupTooLarge));
-    assert!(names(dir.path()).is_empty());
-    assert!(matches!(
-        within(size(HISTORY), whole),
-        Ok(RescueOutcome::Made(_))
-    ));
+    let (kept, _) = within(&source, size(HISTORY), whole);
+    assert_eq!(kept.unwrap().history, HistoryKept::Whole);
+
+    let mut never_read = Damaged::with_notes(1);
+    never_read.history = meep_core::rescue::OldHistory::TooLarge;
+    for (what, (outcome, file)) in [
+        ("one part", within(&source, size(HISTORY) - 1, u64::MAX)),
+        ("the whole", within(&source, u64::MAX, whole - 1)),
+        ("the source", within(&never_read, u64::MAX, u64::MAX)),
+    ] {
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.history, HistoryKept::TooLarge, "{what}");
+        assert_eq!(outcome.record_count, 1, "{what}");
+        let bytes = file.unwrap();
+        let history = support::json(&bytes, HISTORY);
+        assert_eq!(history["too_large"], json!(true), "{what}");
+        assert_eq!(history["read_to_end"], json!(false), "{what}");
+        assert_eq!(history["entries"], json!([]), "{what}");
+        assert_eq!(
+            support::json(&bytes, "manifest.json")["rescue"]["left_out"],
+            json!([{"reason": "history-too-large"}]),
+            "{what}"
+        );
+        let line = "\n- Your old history: it is too large for a backup, so the file named\n  below \
+                    holds none of it.\n";
+        assert!(readme(&bytes).contains(line), "{what}");
+    }
 }
 
-/// A list too long for the reader's manifest limit is refused before anything is written, not after.
+/// Records over the limit themselves are refused before anything is written, as for an ordinary backup.
+#[cfg(feature = "failpoints")]
 #[test]
-fn a_manifest_over_the_readers_limit_writes_nothing() {
+fn records_over_the_limit_write_nothing() {
+    use meep_backup::{SizeLimits, write_rescue_within};
     let dir = tempfile::tempdir().unwrap();
-    let mut source = Damaged::with_notes(1);
-    source.unread = vec![unread(UnreadReason::Missing); 420_000];
-    assert_eq!(write(&source, dir.path()), Err(Error::BackupTooLarge));
+    let source = Damaged::with_notes(20);
+    let (notes, tasks) = support::fragments();
+    let limits = SizeLimits {
+        data: 1000,
+        total: u64::MAX,
+    };
+    let fragments: [&dyn meep_core::fragment::BackupFragment; 2] = [&notes, &tasks];
+    let result = write_rescue_within(&source, &fragments, &source.clock, dir.path(), limits);
+    assert_eq!(result, Err(Error::BackupTooLarge));
     assert!(names(dir.path()).is_empty());
 }
 

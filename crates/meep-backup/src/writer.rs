@@ -167,7 +167,7 @@ fn write_within(
     });
 
     let time = time_text::on_screen(as_of, offset);
-    let mut messages = made_messages(&time, built.fullness);
+    let mut messages = made_messages(message(MessageId::BackupMade, Some(&time)), built.fullness);
     if changed {
         messages.push(message(MessageId::BackupChangesAfter, Some(&time)));
         messages.push(message(MessageId::BackupMakeAnother, None));
@@ -182,13 +182,10 @@ fn write_within(
     })
 }
 
-/// What the owner is told of any backup that was made, ordinary or rescue.
-pub(crate) fn made_messages(time: &str, fullness: Fullness) -> Vec<OwnerMessage> {
-    let mut messages = vec![
-        message(MessageId::BackupNotEncryptedWarning, None),
-        message(MessageId::BackupMade, Some(time)),
-    ];
-    // Issue #177: from half of a size limit on, the backup is written and says how full it is.
+/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from half of a size limit
+/// on, how full it is (issue #177).
+pub(crate) fn made_messages(made: OwnerMessage, fullness: Fullness) -> Vec<OwnerMessage> {
+    let mut messages = vec![message(MessageId::BackupNotEncryptedWarning, None), made];
     if let Fullness::NearlyFull { percent } = fullness {
         messages.push(OwnerMessage {
             id: MessageId::BackupNearlyTooLarge,
@@ -284,11 +281,18 @@ pub(crate) fn write_verify_publish(
 
 /// Report what the publish could not do, each code once.
 pub(crate) fn note_publish(moved: &meep_durable::Moved, diagnostics: &mut Vec<&'static str>) {
-    if moved.source_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
-        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+    if moved.source_kept {
+        note_kept(diagnostics);
     }
     if !moved.flushed {
         diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
+    }
+}
+
+/// Report, once, that a partial file is still there.
+pub(crate) fn note_kept(diagnostics: &mut Vec<&'static str>) {
+    if !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
+        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
     }
 }
 
@@ -453,7 +457,7 @@ pub(crate) fn io_failed(kind: io::ErrorKind) -> Error {
 }
 
 /// A named failpoint (PLAN-18); compiled out without `failpoints`.
-fn point(name: &str) -> Result<(), Error> {
+pub(crate) fn point(name: &str) -> Result<(), Error> {
     meep_core::failpoint!(name).map_err(|e| io_failed(e.kind()))
 }
 

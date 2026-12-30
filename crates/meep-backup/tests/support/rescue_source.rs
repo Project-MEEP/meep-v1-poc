@@ -1,6 +1,6 @@
 //! A fake damaged store for the rescue backup's tests: the fake store's snapshot with what could not be read,
 //! warnings and an old history set by the test. Synthetic values only.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::panic)]
 
 use super::support;
 use meep_core::change_log::ChainHash;
@@ -9,7 +9,7 @@ use meep_core::errors::Error;
 use meep_core::fragment::{LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{Envelope, Record};
-use meep_core::rescue::{OldEntry, OldHistory, RescueSource, Unread};
+use meep_core::rescue::{Missing, OldEntries, OldEntry, OldHistory, RescueSource, Unread};
 use meep_core::testing::{FakeSnapshot, FakeStore};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
@@ -19,7 +19,7 @@ pub struct Damaged {
     pub clock: FixedClock,
     pub as_of: OffsetDateTime,
     pub damaged: bool,
-    pub unread: Vec<Unread>,
+    pub unread: Unread,
     pub warnings: Vec<(RecordId, &'static str)>,
     pub history: OldHistory,
     /// Every read fails with this.
@@ -38,19 +38,31 @@ impl Damaged {
             clock: FixedClock::new(support::taken_at()),
             as_of: support::taken_at(),
             damaged: true,
-            unread: Vec::new(),
+            unread: Unread {
+                records: Vec::new(),
+                missing: Missing::Counted(0),
+                damaged_part: false,
+            },
             warnings: Vec::new(),
-            history: OldHistory {
+            history: OldHistory::Read(OldEntries {
                 read_to_end: true,
                 entries: vec![entry(0), entry(2), entry(2)],
                 earlier_archive: Vec::new(),
-            },
+            }),
             read_fails: None,
         }
     }
 
     pub fn ids(&self) -> Vec<RecordId> {
         self.inner.list(None).iter().map(|e| e.id).collect()
+    }
+
+    /// The old history as found, for a test to change.
+    pub fn old(&mut self) -> &mut OldEntries {
+        match &mut self.history {
+            OldHistory::Read(entries) => entries,
+            OldHistory::TooLarge => panic!("this history was not read"),
+        }
     }
 
     /// The same store, looked at `hours` after `support::taken_at()`.
@@ -100,7 +112,7 @@ impl Snapshot for Damaged {
         self.inner.log_hash_at(seq)
     }
     fn left_out(&self) -> u64 {
-        self.unread.len() as u64
+        self.unread.records.len() as u64
     }
     fn opened_read_only_for_damage(&self) -> bool {
         self.damaged
@@ -111,7 +123,7 @@ impl Snapshot for Damaged {
 }
 
 impl RescueSource for Damaged {
-    fn unread(&self) -> &[Unread] {
+    fn unread(&self) -> &Unread {
         &self.unread
     }
     fn warnings(&self) -> &[(RecordId, &'static str)] {

@@ -1,81 +1,166 @@
-//! The owner's words for what a rescue backup does not hold (FR-030, FR-038): the read-me's list and what
-//! fills the warning an import repeats. **Proposed** wording inside the approved read-me block (D104-A) and the
+//! What a rescue backup does not hold, or could not check, and Meep's words for it (FR-030, FR-038): one
+//! `Reason` for each, with its code for the manifest, its line for the read-me, and its phrase for the owner
+//! messages that take `unreadable`. **Proposed** wording inside the approved read-me block (D104-A) and the
 //! approved `restore-rescue-warning`. Counts, record ids and addresses only, never content.
+//!
+//! Nothing here says that a backup is complete: where Meep could not check, that is a reason of its own.
 
-use meep_core::rescue::{Unread, UnreadReason};
+use crate::rescue::HistoryKept;
+use meep_core::rescue::{Missing, Unread, UnreadRecord};
 
-/// The most records the read-me names; the manifest lists them all. Without it a badly damaged store would
-/// make a read-me past the reader's limit, and then no rescue backup at all.
+/// The most records the read-me names. Without it a badly damaged store would make a read-me past the
+/// reader's limit.
 const NAMED: usize = 100;
 
-/// The read-me's list of what could not be read, one item a line.
-pub(crate) fn read_me_items(unread: &[Unread]) -> String {
-    if unread.is_empty() {
-        return "- No records: Meep could read every record it found.".to_string();
-    }
-    let mut lines = Vec::new();
-    let unreadable = count(unread, UnreadReason::Unreadable);
-    if unreadable > 0 {
-        lines.push(format!("- Records that could not be read: {unreadable}"));
-        lines.extend(
-            of(unread, UnreadReason::Unreadable)
-                .take(NAMED)
-                .map(|u| format!("  - {}", name(u))),
-        );
-        if unreadable > NAMED {
-            let more = unreadable - NAMED;
-            lines.push(format!("  - and {more} more, listed in manifest.json"));
+/// One reason why something is not in the backup.
+#[derive(Clone, Copy)]
+pub(crate) enum Reason<'a> {
+    /// These records do not read; never an empty list.
+    Unreadable(&'a [UnreadRecord]),
+    /// So many records are gone; never 0.
+    Missing(u64),
+    MissingNotChecked,
+    DamagedPart,
+    HistoryPart,
+    HistoryTooLarge,
+}
+
+/// Every reason that holds, in the order it is told.
+pub(crate) fn reasons(unread: &Unread, history: HistoryKept) -> Vec<Reason<'_>> {
+    let records = (!unread.records.is_empty()).then_some(Reason::Unreadable(&unread.records));
+    let missing = match unread.missing {
+        Missing::Counted(0) => None,
+        Missing::Counted(count) => Some(Reason::Missing(count)),
+        Missing::NotChecked => Some(Reason::MissingNotChecked),
+    };
+    let part = unread.damaged_part.then_some(Reason::DamagedPart);
+    let history = match history {
+        HistoryKept::Whole => None,
+        HistoryKept::Part => Some(Reason::HistoryPart),
+        HistoryKept::TooLarge => Some(Reason::HistoryTooLarge),
+    };
+    [records, missing, part, history]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+impl Reason<'_> {
+    /// The code in the manifest (contracts/backup-archive-format.md).
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Reason::Unreadable(_) => "unreadable",
+            Reason::Missing(_) => "missing",
+            Reason::MissingNotChecked => "missing-not-checked",
+            Reason::DamagedPart => "damaged-part",
+            Reason::HistoryPart => "history-part",
+            Reason::HistoryTooLarge => "history-too-large",
         }
     }
-    let missing = count(unread, UnreadReason::Missing);
-    if missing > 0 {
-        lines.push(format!("- Records missing from the data file: {missing}"));
+
+    /// How many records, where that is known.
+    pub(crate) fn count(self) -> Option<u64> {
+        match self {
+            Reason::Unreadable(records) => Some(count(records)),
+            Reason::Missing(count) => Some(count),
+            Reason::MissingNotChecked
+            | Reason::DamagedPart
+            | Reason::HistoryPart
+            | Reason::HistoryTooLarge => None,
+        }
     }
-    if count(unread, UnreadReason::DamagedPart) > 0 {
-        lines.push(
-            "- Parts of the data file are damaged, so there may be other records that\n  Meep could not find."
-                .to_string(),
-        );
+
+    fn read_me(self) -> String {
+        match self {
+            Reason::Unreadable(records) => named(records),
+            Reason::Missing(count) => format!("- Records missing from the data file: {count}"),
+            Reason::MissingNotChecked => {
+                "- Perhaps more records: Meep could not check whether any are missing.".to_string()
+            }
+            Reason::DamagedPart => {
+                "- Perhaps more records: parts of the data file are damaged, and Meep\n  \
+                 cannot tell what was in them."
+                    .to_string()
+            }
+            Reason::HistoryPart => {
+                "- Part of your old history: Meep could not read all of it.".to_string()
+            }
+            Reason::HistoryTooLarge => {
+                "- Your old history: it is too large for a backup, so the file named\n  \
+                 below holds none of it."
+                    .to_string()
+            }
+        }
+    }
+
+    fn phrase(self) -> String {
+        match self {
+            Reason::Unreadable(records) => {
+                format!("records that could not be read ({})", count(records))
+            }
+            Reason::Missing(count) => format!("records missing from the data file ({count})"),
+            Reason::MissingNotChecked => {
+                "any other missing records, which Meep could not check".to_string()
+            }
+            Reason::DamagedPart => {
+                "any records in the damaged parts, which Meep could not find".to_string()
+            }
+            Reason::HistoryPart => "part of the old history".to_string(),
+            Reason::HistoryTooLarge => {
+                "the old history, which is too large for a backup".to_string()
+            }
+        }
+    }
+}
+
+/// The read-me's list, one item a reason.
+pub(crate) fn read_me_items(reasons: &[Reason<'_>]) -> String {
+    if reasons.is_empty() {
+        return "- Nothing that Meep knows of.".to_string();
+    }
+    let lines: Vec<String> = reasons.iter().map(|r| r.read_me()).collect();
+    lines.join("\n")
+}
+
+/// The one phrase that fills `unreadable`.
+pub(crate) fn phrase(reasons: &[Reason<'_>]) -> String {
+    if reasons.is_empty() {
+        return "nothing that Meep knows of".to_string();
+    }
+    let phrases: Vec<String> = reasons.iter().map(|r| r.phrase()).collect();
+    phrases.join(", ")
+}
+
+/// The records that could not be read: how many, and the first of them by name.
+fn named(records: &[UnreadRecord]) -> String {
+    let mut lines = vec![format!(
+        "- Records that could not be read: {}",
+        count(records)
+    )];
+    lines.extend(
+        records
+            .iter()
+            .take(NAMED)
+            .map(|r| format!("  - {}", name(r))),
+    );
+    if records.len() > NAMED {
+        let more = records.len() - NAMED;
+        lines.push(format!(
+            "  - and {more} more; manifest.json names as many as fit"
+        ));
     }
     lines.join("\n")
 }
 
-/// What is not in the backup, in one phrase: `restore-rescue-warning`'s `unreadable`.
-pub(crate) fn left_out(unread: &[Unread]) -> String {
-    let mut parts = Vec::new();
-    let unreadable = count(unread, UnreadReason::Unreadable);
-    if unreadable > 0 {
-        parts.push(format!("records that could not be read ({unreadable})"));
-    }
-    let missing = count(unread, UnreadReason::Missing);
-    if missing > 0 {
-        parts.push(format!("records missing from the data file ({missing})"));
-    }
-    if count(unread, UnreadReason::DamagedPart) > 0 {
-        parts.push("any records Meep could not find in the damaged parts".to_string());
-    }
-    if parts.is_empty() {
-        return "none (Meep could read every record it found)".to_string();
-    }
-    parts.join(", ")
+fn count(records: &[UnreadRecord]) -> u64 {
+    u64::try_from(records.len()).unwrap_or(u64::MAX)
 }
 
-fn of(unread: &[Unread], reason: UnreadReason) -> impl Iterator<Item = &Unread> {
-    unread.iter().filter(move |u| u.reason == reason)
-}
-
-fn count(unread: &[Unread], reason: UnreadReason) -> usize {
-    of(unread, reason).count()
-}
-
-/// A record by where it belongs and its id, as far as each is known.
-fn name(unread: &Unread) -> String {
-    let id = unread.record_id.map(|id| id.to_string());
-    let address = unread.address.as_ref().map(|a| a.as_str().to_string());
-    match (address, id) {
-        (Some(address), Some(id)) => format!("{address}, record {id}"),
-        (Some(address), None) => address,
-        (None, Some(id)) => format!("record {id}"),
-        (None, None) => "a record Meep cannot name".to_string(),
+/// A record by where it belongs, when its row says so, and its id.
+fn name(record: &UnreadRecord) -> String {
+    let id = record.record_id;
+    match &record.address {
+        Some(address) => format!("{}, record {id}", address.as_str()),
+        None => format!("record {id}"),
     }
 }

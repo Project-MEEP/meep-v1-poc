@@ -204,8 +204,8 @@ fn rescue_manifest() -> Value {
     rescue.as_object_mut().unwrap().remove("change_log_head");
     rescue["rescue"] = json!({
         "record_count": held,
-        "unread": [{"reason": "a-reason-of-a-newer-minor"}],
-        "record_warnings": [],
+        "left_out": [{"reason": "a-reason-of-a-newer-minor"}],
+        "record_warnings": {"count": 0, "records": []},
         "warning": {"message_id": "synthetic-warning", "unreadable": "synthetic"}
     });
     rescue
@@ -218,7 +218,7 @@ fn a_rescue_backup_manifest_has_no_head() {
     let read = read_manifest(rescue_manifest().to_string().as_bytes()).unwrap();
     assert_eq!(read.change_log_head, None);
     assert_eq!(
-        read.rescue.unwrap().unread[0].reason,
+        read.rescue.unwrap().left_out[0].reason,
         "a-reason-of-a-newer-minor"
     );
 }

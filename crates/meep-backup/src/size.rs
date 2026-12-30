@@ -83,6 +83,8 @@ mod tests {
         assert_eq!(SizeLimits::REAL.total, 2048 * MIB);
         assert_eq!(SizeLimits::REAL.data, Limits::D159.data);
         assert_eq!(SizeLimits::REAL.total, Limits::D159.total);
+        // What a damaged store's old history may take is the same limit, asked where it is read.
+        assert_eq!(meep_core::rescue::OLD_HISTORY_LIMIT, Limits::D159.data);
     }
 
     #[test]

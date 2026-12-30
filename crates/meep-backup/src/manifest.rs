@@ -41,7 +41,9 @@ pub struct Manifest {
     /// Every other entry of the archive, in archive order.
     pub files: Vec<FileEntry>,
     /// Required in a rescue backup, and only there (FR-030).
+    /// Not in `manifest_schema`, which goes into owner backups; `rescue_manifest_schema` has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     pub rescue: Option<Rescue>,
 }
 
@@ -51,10 +53,10 @@ pub struct Manifest {
 pub struct Rescue {
     /// The records in the backup: the features' counts together.
     pub record_count: u64,
-    /// What is not in the backup. Empty when only the history was damaged.
-    pub unread: Vec<UnreadRecord>,
+    /// Everything that is not in the backup, or that could not be checked, one item a reason.
+    pub left_out: Vec<LeftOut>,
     /// The rules that records in the backup break; each record is kept as it was stored (FR-053).
-    pub record_warnings: Vec<RecordWarning>,
+    pub record_warnings: RecordWarnings,
     pub warning: Warning,
 }
 
@@ -66,16 +68,34 @@ pub struct Warning {
     pub unreadable: String,
 }
 
-/// One thing a rescue backup could not hold, as far as it is known.
+/// What is not in a rescue backup for one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftOut {
+    /// `unreadable`, `missing`, `missing-not-checked`, `damaged-part`, `history-part` or
+    /// `history-too-large`. A newer minor version may add a reason, so any text reads.
+    pub reason: String,
+    /// How many records, always the true total; absent when nothing can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The records, as far as they can be named and as many as fit; `count` says how many there are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<UnreadRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UnreadRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub record_id: Option<String>,
+    pub record_id: String,
     /// Where the record belongs, which says its feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
-    /// `unreadable`, `missing` or `damaged-part`. A newer minor version may add a reason, so any text reads.
-    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordWarnings {
+    /// How many warnings there are, always the true total.
+    pub count: u64,
+    /// As many as fit.
+    pub records: Vec<RecordWarning>,
 }
 
 /// A record in the backup that breaks a rule its feature checks now, by rule id.
@@ -83,6 +103,16 @@ pub struct UnreadRecord {
 pub struct RecordWarning {
     pub record_id: String,
     pub rule_id: String,
+}
+
+/// A rescue backup's manifest as its schema describes it: an owner backup's members and `rescue`.
+#[derive(JsonSchema)]
+#[schemars(rename = "Manifest")]
+#[allow(dead_code, reason = "a shape for the schema, never built")]
+struct RescueManifest {
+    #[serde(flatten)]
+    manifest: Manifest,
+    rescue: Rescue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -118,12 +148,22 @@ pub struct FileEntry {
     pub sha256: String,
 }
 
-/// The JSON Schema of `manifest.json`, draft 2020-12, set explicitly because schemars may change
-/// its default (FR-036).
+/// The JSON Schema of an owner backup's `manifest.json`, draft 2020-12, set explicitly because schemars may
+/// change its default (FR-036).
 pub fn manifest_schema() -> Value {
+    schema_of::<Manifest>()
+}
+
+/// The JSON Schema of a rescue backup's `manifest.json`.
+pub(crate) fn rescue_manifest_schema() -> Value {
+    schema_of::<RescueManifest>()
+}
+
+/// The one way Meep makes a schema.
+pub(crate) fn schema_of<T: JsonSchema>() -> Value {
     SchemaSettings::draft2020_12()
         .into_generator()
-        .into_root_schema_for::<Manifest>()
+        .into_root_schema_for::<T>()
         .to_value()
 }
 

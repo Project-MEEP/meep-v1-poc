@@ -1,12 +1,12 @@
 //! T105, FR-031. The old change log of a damaged store, and an archive an earlier rescue restore left, read
 //! as found: gaps, duplicates and unreadable details stay as they are, and nothing is checked or repaired.
 //! Damage in the history never stops the rescue of the records; what cannot be read is said by
-//! `read_to_end`.
+//! `read_to_end`, and a history too large to hold is not held at all.
 use super::classify::copy_result;
 use crate::{log_store::store_failed, sql, store};
 use data_encoding::HEXLOWER;
 use meep_core::errors::Error;
-use meep_core::rescue::{OldEntry, OldHistory};
+use meep_core::rescue::{OldEntries, OldEntry, OldHistory};
 use rusqlite::{Connection, Row, types::ValueRef};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -77,61 +77,137 @@ const ARCHIVED: Table = Table {
     },
 };
 
-/// Everything readable of both. `open` gives a fresh connection to the working copy each time, because a
-/// failed page can spoil later reads on the same one. A failure of the machine is an error, never a gap.
-pub(super) fn read(open: impl Fn() -> Result<store::Store, Error>) -> Result<OldHistory, Error> {
+/// Everything readable of both, or `TooLarge` once it passes `limit` bytes as JSON; it is not read past
+/// that. `open` gives a fresh connection to the working copy each time, because a failed page can spoil later
+/// reads on the same one. A failure of the machine is an error, never a gap.
+pub(super) fn read(
+    open: impl Fn() -> Result<store::Store, Error>,
+    limit: u64,
+) -> Result<OldHistory, Error> {
+    let mut room = Room { left: limit };
     // A store without its live log has lost it; one without the archive never had one.
-    let (entries, live) = read_table(&open, &LIVE)?.unwrap_or((Vec::new(), false));
-    let (earlier_archive, archived) = read_table(&open, &ARCHIVED)?.unwrap_or((Vec::new(), true));
-    Ok(OldHistory {
-        read_to_end: live && archived,
-        entries,
-        earlier_archive,
-    })
+    let live = match read_table(&open, &LIVE, &mut room)? {
+        Found::Rows { entries, whole } => (entries, whole),
+        Found::NoTable => (Vec::new(), false),
+        Found::TooLarge => return Ok(OldHistory::TooLarge),
+    };
+    let archived = match read_table(&open, &ARCHIVED, &mut room)? {
+        Found::Rows { entries, whole } => (entries, whole),
+        Found::NoTable => (Vec::new(), true),
+        Found::TooLarge => return Ok(OldHistory::TooLarge),
+    };
+    Ok(OldHistory::Read(OldEntries {
+        read_to_end: live.1 && archived.1,
+        entries: live.0,
+        earlier_archive: archived.0,
+    }))
 }
 
-/// The table's rows in order and whether all were read; `None` when there is no such table.
+/// What one table gave.
+enum Found {
+    Rows { entries: Vec<OldEntry>, whole: bool },
+    NoTable,
+    TooLarge,
+}
+
+impl Found {
+    /// The table is there, but nothing of it reads.
+    const LOST: Found = Found::Rows {
+        entries: Vec::new(),
+        whole: false,
+    };
+}
+
+/// How many bytes of JSON may still be read.
+struct Room {
+    left: u64,
+}
+
+impl Room {
+    /// Take the room `entry` needs; `false` when there is not enough.
+    fn take(&mut self, entry: &OldEntry) -> bool {
+        let json = serde_json::to_vec(entry).ok();
+        let size = json.and_then(|json| u64::try_from(json.len()).ok());
+        let left = size.and_then(|size| self.left.checked_sub(size));
+        self.left = left.unwrap_or(0);
+        left.is_some()
+    }
+}
+
+/// How a walk through a table ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    End,
+    /// At damage; the rows before it are kept.
+    Damage,
+    OutOfRoom,
+}
+
 fn read_table(
     open: &impl Fn() -> Result<store::Store, Error>,
     table: &Table,
-) -> Result<Option<(Vec<OldEntry>, bool)>, Error> {
-    let lost = Ok(Some((Vec::new(), false)));
+    room: &mut Room,
+) -> Result<Found, Error> {
     let Some(copy) = copy_result(open())? else {
-        return lost;
+        return Ok(Found::LOST);
     };
     let exists = sql::query_row(copy.conn(), TABLE_EXISTS, [table.name], |r| {
         r.get::<_, bool>(0)
     });
     match copy_result(exists.map_err(|e| store_failed(&e)))? {
         Some(true) => {}
-        Some(false) => return Ok(None),
-        None => return lost,
+        Some(false) => return Ok(Found::NoTable),
+        None => return Ok(Found::LOST),
     }
     // Asked first, so a changed table is damage and not an SQL error.
     if copy_result(store::has_columns(copy.conn(), table.name, table.columns))? != Some(true) {
-        return lost;
+        return Ok(Found::LOST);
     }
     let mut rows = BTreeMap::new();
-    let whole = walk(copy.conn(), table.forward, table.entry, &mut rows)?;
-    if !whole && let Some(copy) = copy_result(open())? {
-        walk(copy.conn(), table.backward, table.entry, &mut rows)?;
+    let mut walked = walk(copy.conn(), table.forward, table.entry, &mut rows, room)?;
+    let whole = walked == Walk::End;
+    if walked == Walk::Damage
+        && let Some(copy) = copy_result(open())?
+    {
+        walked = walk(copy.conn(), table.backward, table.entry, &mut rows, room)?;
     }
-    Ok(Some((rows.into_values().collect(), whole)))
+    if walked == Walk::OutOfRoom {
+        return Ok(Found::TooLarge);
+    }
+    Ok(Found::Rows {
+        entries: rows.into_values().collect(),
+        whole,
+    })
 }
 
-/// Keep each row as it comes, so a page that fails later loses none before it. `false` when it stopped at
-/// damage.
+/// Keep each row as it comes, so a page that fails later loses none before it.
 fn walk(
     conn: &Connection,
     statement: &'static str,
     entry: fn(&Row<'_>) -> rusqlite::Result<OldEntry>,
     rows: &mut BTreeMap<i64, OldEntry>,
-) -> Result<bool, Error> {
+    room: &mut Room,
+) -> Result<Walk, Error> {
+    let mut out_of_room = false;
     let walked = sql::query_rows(conn, statement, [], |row| {
-        rows.insert(row.get(0)?, entry(row)?);
+        let found = entry(row)?;
+        if !room.take(&found) {
+            out_of_room = true;
+            // Any error ends the walk; this one is never read.
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        rows.insert(row.get(0)?, found);
         Ok(())
     });
-    Ok(copy_result(walked.map_err(|e| store_failed(&e)))?.is_some())
+    if out_of_room {
+        return Ok(Walk::OutOfRoom);
+    }
+    let end = copy_result(walked.map_err(|e| store_failed(&e)))?;
+    Ok(if end.is_some() {
+        Walk::End
+    } else {
+        Walk::Damage
+    })
 }
 
 fn common(row: &Row<'_>) -> rusqlite::Result<OldEntry> {
@@ -208,12 +284,15 @@ mod tests {
             }
             common(row)
         };
-        let mut rows = BTreeMap::new();
+        let (mut rows, mut room) = (BTreeMap::new(), Room { left: 10_000 });
         let up = "SELECT rowid, v, v, v, v, v, v, v FROM sample ORDER BY rowid";
         let down = "SELECT rowid, v, v, v, v, v, v, v FROM sample ORDER BY rowid DESC";
-        assert_eq!(walk(&db, up, entry, &mut rows), Ok(false));
+        assert_eq!(walk(&db, up, entry, &mut rows, &mut room), Ok(Walk::Damage));
         assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(walk(&db, down, entry, &mut rows), Ok(false));
+        assert_eq!(
+            walk(&db, down, entry, &mut rows, &mut room),
+            Ok(Walk::Damage)
+        );
         assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [1, 2, 4]);
         // A failure of the machine is an error, not the end of the history.
         let busy = |_: &Row<'_>| {
@@ -222,6 +301,6 @@ mod tests {
                 None,
             ))
         };
-        assert!(walk(&db, up, busy, &mut rows).is_err());
+        assert!(walk(&db, up, busy, &mut rows, &mut room).is_err());
     }
 }

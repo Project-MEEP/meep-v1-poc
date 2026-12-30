@@ -15,6 +15,7 @@ use meep_core::{
     ids::{AccountId, RecordId},
     messages::OwnerMessage,
     ports::{ApplyError, Change, Envelope, Event, Provenance, Record},
+    rescue::Missing,
 };
 use std::num::NonZeroU64;
 use std::sync::{Mutex, MutexGuard};
@@ -142,9 +143,14 @@ impl Session {
         self.contents().report.warnings.clone()
     }
 
-    /// How many records the history says are gone (#173).
-    pub(super) fn missing(&self) -> u64 {
-        self.contents().report.missing.map_or(0, NonZeroU64::get)
+    /// How many records the history says are gone (#173), where it could say.
+    pub(super) fn missing(&self) -> Missing {
+        let report = &self.contents().report;
+        if report.missing_checked {
+            Missing::Counted(report.missing.map_or(0, NonZeroU64::get))
+        } else {
+            Missing::NotChecked
+        }
     }
 
     /// Whether part of the data file failed its checks, so records may be lost that nothing names.

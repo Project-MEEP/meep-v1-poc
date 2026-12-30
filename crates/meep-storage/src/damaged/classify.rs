@@ -40,6 +40,8 @@ pub struct Inspection {
     /// How many records the history says should exist whose rows are gone (#173). Asked only when
     /// the pages and the history both passed, as at a start, by the same rule.
     pub missing: Option<NonZeroU64>,
+    /// Whether that was asked and answered. Without it `missing: None` does not mean that none is.
+    pub(super) missing_checked: bool,
     /// Part of the data file failed a check, so there may be records that nothing names.
     pub(super) failed_check: bool,
 }
@@ -208,7 +210,10 @@ fn check_missing_records(
     report: &mut Inspection,
 ) -> Result<(), Refusal> {
     match missing_records::missing_records(conn) {
-        Ok(missing) => report.missing = missing,
+        Ok(missing) => {
+            report.missing = missing;
+            report.missing_checked = true;
+        }
         Err(Error::ChainBroken { first_seq }) => report.first_broken = Some(first_seq),
         Err(error) => {
             copy_open::<()>(Err(error))?;

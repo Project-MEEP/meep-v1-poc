@@ -190,6 +190,12 @@ impl BackupFileName {
         name.strip_suffix(PARTIAL_SUFFIX).and_then(Self::parse)
     }
 
+    /// Exactly `meep-rescue-backup-YYYYMMDDTHHMMSSZ.zip.partial`, or `None`.
+    pub(crate) fn parse_rescue_partial(name: &str) -> Option<BackupFileName> {
+        name.strip_suffix(PARTIAL_SUFFIX)
+            .and_then(Self::parse_rescue)
+    }
+
     /// The final name.
     pub(crate) fn file_name(&self) -> String {
         format!("{}{}{FILE_SUFFIX}", self.prefix, self.stamp)
@@ -296,6 +302,14 @@ mod tests {
         );
         assert_eq!(BackupFileName::parse(&name.file_name()), None);
         assert_eq!(BackupFileName::parse_partial(&name.partial_name()), None);
+        assert_eq!(
+            BackupFileName::parse_rescue_partial(&name.partial_name()),
+            Some(name.clone())
+        );
+        assert_eq!(
+            BackupFileName::parse_rescue_partial(&name.file_name()),
+            None
+        );
         let ordinary = BackupFileName::at(as_of).file_name();
         assert_eq!(BackupFileName::parse_rescue(&ordinary), None);
     }
