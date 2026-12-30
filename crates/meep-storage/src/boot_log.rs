@@ -92,10 +92,10 @@ impl BootLog {
             kept.push(line);
         }
         kept.reverse();
-        self.replace(&kept.concat())
+        self.write_whole(&kept.concat())
     }
 
-    fn replace(&self, content: &[u8]) -> io::Result<()> {
+    fn write_whole(&self, content: &[u8]) -> io::Result<()> {
         let staged = self.dir.join(STAGED);
         meep_durable::remove_if_present(&staged)?;
         let mut file = meep_durable::create_owner_only(&staged)?;
