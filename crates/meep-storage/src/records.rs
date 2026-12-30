@@ -21,6 +21,7 @@
 //! failure rolls everything back and is reported with its position (FOUND-09, FR-058, D61-A).
 //! Nothing here logs; the change log carries the record's alias, never its id or content (FR-048).
 
+use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
@@ -338,6 +339,8 @@ pub struct Records {
     snapshot_source: Option<SnapshotSource>,
     /// The start-up check found this store damaged, so it is open read-only (`startup::Health`).
     failed_check: bool,
+    /// Closed before the lock is released (fields drop in order).
+    diagnostics: DiagnosticLog,
     _lock: Option<StoreLock>,
 }
 
@@ -368,6 +371,7 @@ impl Records {
         lock: Option<StoreLock>,
     ) -> Result<Records, Error> {
         let account_id = store.header()?.account_id;
+        let diagnostics = DiagnosticLog::not_kept(clock.clone());
         let records = Records {
             store: Mutex::new(store),
             wrap_subkey,
@@ -383,6 +387,7 @@ impl Records {
             checkpoints_failed: AtomicU64::new(0),
             snapshot_source: None,
             failed_check: false,
+            diagnostics,
             _lock: lock,
         };
         records.settle(records.store()?.conn_mut());
@@ -507,6 +512,20 @@ impl Records {
         })
     }
 
+    /// The same record store, keeping its diagnostics in `diagnostics` (T133).
+    pub(crate) fn with_diagnostics(self, diagnostics: DiagnosticLog) -> Records {
+        Records {
+            diagnostics,
+            ..self
+        }
+    }
+
+    /// The Diagnostic log of this store, the sink for `meep_core::log::write` (T133). It keeps
+    /// nothing for a store that start-up did not give out, or that is open for viewing only.
+    pub fn diagnostics(&self) -> &DiagnosticLog {
+        &self.diagnostics
+    }
+
     /// The same record store, marked as one whose start-up check failed, when it did.
     pub(crate) fn with_failed_check(self, failed_check: bool) -> Records {
         Records {
@@ -595,7 +614,7 @@ impl Records {
     /// How many times `list` or `read_log` has left something out since this record store was
     /// made: one for each stored row it could not read as an envelope or a log entry, and one for
     /// each list or log read whose query failed (D51-C, D54-A). A count only, with nothing about
-    /// the rows. The Diagnostic log reports it once it exists (T133).
+    /// the rows. Not in the Diagnostic log yet: its entries have no count (T133's note).
     pub fn left_out(&self) -> u64 {
         self.left_out.load(Ordering::Relaxed)
     }
@@ -635,8 +654,8 @@ impl Records {
     }
 
     /// How many checkpoints after a delete or a destroyed key could not finish since this record
-    /// store was made, retries included (D56-A). A count only. The Diagnostic log reports it once
-    /// it exists (T133).
+    /// store was made, retries included (D56-A). A count only. Not in the
+    /// Diagnostic log yet: its entries have no count (T133's note).
     pub fn checkpoints_failed(&self) -> u64 {
         self.checkpoints_failed.load(Ordering::Relaxed)
     }

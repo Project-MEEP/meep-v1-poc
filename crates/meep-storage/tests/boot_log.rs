@@ -1,0 +1,358 @@
+//! The boot log (spec 002 T132; LOG-01 item 3, FR-046): before the store is unlocked only fixed
+//! codes and times are written, in plain text and size-capped; after unlock they are in the
+//! encrypted Diagnostic log and the boot log is empty. Synthetic values only.
+#![cfg(feature = "in-memory-key-store")]
+// ERR-01: helpers outside #[test] functions may unwrap, expect and panic in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use meep_core::errors::{Cause, Error};
+use meep_core::log::{self, DiagnosticCode, Level};
+use meep_core::ports::{Provenance, RecordStore};
+use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE, BootLog};
+use meep_storage::diagnostic::{DIAGNOSTIC_FILE, SizeCap};
+use meep_storage::keychain::{KeyStore, KeychainKey};
+use meep_storage::keys::DataKey;
+use meep_storage::lock::{self, LockOutcome, StoreLock};
+use meep_storage::records::Records;
+use meep_storage::recovery::RecoveryKey;
+use meep_storage::slots;
+use meep_storage::startup::Recovery;
+use meep_storage::store::Store;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use support::startup_kit::{
+    KEYCHAIN_KEY, Keys, RECOVERY_KEY, made_store, names, open_store, start,
+};
+
+/// A folder name that must never reach a log, as a user name in a real path must not.
+const CANARY: &str = "canary-user-name";
+
+/// A made store in a folder with the canary in its path.
+fn made(root: &Path, keys: &Keys) -> PathBuf {
+    let dir = root.join(CANARY);
+    std::fs::create_dir(&dir).unwrap();
+    made_store(&dir, keys);
+    dir
+}
+
+/// One line of a start that failed, as the start will write it.
+fn fail(dir: &Path, code: &str) {
+    let now = meep_core::clock::Clock::now(&support::clock());
+    BootLog::in_folder(dir)
+        .append(&lock_of(dir), now, DiagnosticCode::find(code).unwrap())
+        .unwrap();
+}
+
+fn opened(dir: &Path, keys: &Keys) -> Records {
+    open_store(start(dir, keys, Recovery::NotGiven).unwrap())
+        .into_records(Arc::new(support::clock()))
+        .unwrap()
+}
+
+fn boot_text(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join(BOOT_FILE)).unwrap_or_default()
+}
+
+/// Each logged entry as its code and whether it came from the boot log.
+fn logged(records: &Records) -> Vec<(&'static str, bool)> {
+    let reading = records.diagnostics().read().expect("the log reads");
+    reading
+        .entries
+        .iter()
+        .map(|logged| (logged.entry.event().code(), logged.from_boot_log))
+        .collect()
+}
+
+fn lock_of(dir: &Path) -> StoreLock {
+    match lock::acquire(dir) {
+        LockOutcome::Acquired(lock) => lock,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The exact bytes: nothing but the time and the code, whatever the path is. No encrypted log yet.
+#[test]
+fn a_failure_before_unlock_leaves_one_line_of_a_time_and_a_code() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    let line = format!("{} E-STORE-OPEN-FAILED\n", support::CREATED_AT);
+    assert_eq!(boot_text(&dir), line);
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    assert_eq!(boot_text(&dir), line.repeat(2));
+    assert!(!dir.join(DIAGNOSTIC_FILE).exists());
+}
+
+#[test]
+fn after_unlock_the_lines_are_in_the_encrypted_log_and_the_boot_log_is_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    let records = opened(&dir, &keys);
+    // Two failures in one second are two entries.
+    let moved = [("E-STORE-OPEN-FAILED", true); 2];
+    assert_eq!(logged(&records), moved);
+    let first = &records.diagnostics().read().unwrap().entries[0];
+    assert_eq!(first.at, support::CREATED_AT);
+    assert_eq!(first.entry.level(), Level::Error);
+    assert_eq!(first.entry.cause(), Cause::None);
+    assert!(!dir.join(BOOT_FILE).exists());
+
+    drop(records);
+    assert_eq!(logged(&opened(&dir, &keys)), moved, "moved once");
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    assert_eq!(
+        logged(&opened(&dir, &keys)).len(),
+        3,
+        "a later failure with the same time and code is one more"
+    );
+}
+
+#[test]
+fn the_oldest_lines_go_first_at_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = lock_of(dir.path());
+    // A full file, written at once: the cap is reached without a thousand flushes.
+    let old = format!("{} E-STORE-OPEN-FAILED\n", support::CREATED_AT);
+    let full = BOOT_CAP_BYTES / old.len();
+    std::fs::write(dir.path().join(BOOT_FILE), old.repeat(full)).unwrap();
+    let boot = BootLog::in_folder(dir.path());
+    let now = meep_core::clock::Clock::now(&support::clock());
+    for text in ["E-STORE-TOO-NEW", "E-WAL-COPY-FAILED"] {
+        boot.append(&lock, now, DiagnosticCode::find(text).unwrap())
+            .unwrap();
+        assert!(boot_text(dir.path()).len() <= BOOT_CAP_BYTES);
+    }
+    let text = boot_text(dir.path());
+    assert!(
+        text.len() > BOOT_CAP_BYTES - 2 * old.len(),
+        "only the oldest"
+    );
+    let newest = format!(
+        "{0} E-STORE-TOO-NEW\n{0} E-WAL-COPY-FAILED\n",
+        support::CREATED_AT
+    );
+    assert!(text.ends_with(&newest));
+    assert_eq!(names(dir.path()), [BOOT_FILE, lock::LOCK_FILE]);
+}
+
+/// Anyone can write to a plain file. Only a line in the exact form is taken over; the rest is
+/// dropped, and the log says that something is missing.
+#[test]
+fn text_that_is_no_boot_line_never_enters_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let at = support::CREATED_AT;
+    std::fs::write(
+        dir.join(BOOT_FILE),
+        format!(
+            "{at} E-STORE-TOO-NEW\n\
+             {at} E-CANARY\n\
+             {CANARY}\n\
+             {at} E-STORE-TOO-NEW {CANARY}\n\
+             2026-11-29T16:00:00.5Z E-STORE-TOO-NEW\n\
+             2026-11-29T17:00:00+01:00 E-STORE-TOO-NEW\n\
+             \u{0} E-STORE-TOO-NEW\n\
+             2026-11-29T16:0"
+        ),
+    )
+    .unwrap();
+    let records = opened(&dir, &keys);
+    assert_eq!(
+        logged(&records),
+        [("E-LOG-ENTRIES-LOST", false), ("E-STORE-TOO-NEW", true)]
+    );
+    assert_eq!(records.diagnostics().lost(), 7);
+    assert!(!format!("{:?}", records.diagnostics().read()).contains("anary"));
+    assert!(!dir.join(BOOT_FILE).exists());
+}
+
+/// The next failure rewrites the file, so text put in it does not stay there either.
+#[test]
+fn a_line_cut_short_is_gone_with_the_next_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = lock_of(dir.path());
+    let whole = format!("{} E-STORE-TOO-NEW\n", support::CREATED_AT);
+    std::fs::write(dir.path().join(BOOT_FILE), format!("{whole}2026-11")).unwrap();
+    let now = meep_core::clock::Clock::now(&support::clock());
+    BootLog::in_folder(dir.path())
+        .append(&lock, now, DiagnosticCode::find("E-STORE-TOO-NEW").unwrap())
+        .unwrap();
+    assert_eq!(boot_text(dir.path()), whole.repeat(2));
+}
+
+/// FR-028, FR-029: nothing is made beside a store that is open for viewing only. Its entries are
+/// counted, and the boot log waits.
+#[test]
+fn a_view_only_store_gets_no_log_and_keeps_its_boot_log() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    support::keyed(&dir, &support::startup_kit::DATA_KEY)
+        .execute_batch("DROP TRIGGER change_log_no_update; UPDATE change_log SET actor = 'owner';")
+        .unwrap();
+    let before = boot_text(&dir);
+    let records = opened(&dir, &keys);
+    log::write(
+        |entry| records.diagnostics().append(entry),
+        Level::Error,
+        &Error::Stale,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(records.diagnostics().lost(), 1);
+    assert_eq!(boot_text(&dir), before);
+    assert!(!dir.join(DIAGNOSTIC_FILE).exists());
+}
+
+/// The owner's work goes on whatever becomes of the log.
+#[test]
+fn a_log_that_cannot_be_opened_never_fails_a_save() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    std::fs::create_dir(dir.join(DIAGNOSTIC_FILE)).unwrap();
+    let records = opened(&dir, &keys);
+    save(&records);
+    assert_eq!(records.list(None).len(), 1);
+    assert_eq!(records.diagnostics().read(), None);
+    assert!(
+        !boot_text(&dir).is_empty(),
+        "what was not moved is still there"
+    );
+}
+
+const NOTES: &str = "Alpha.Meep.Personal.Notes.Sample";
+
+fn save(records: &Records) {
+    let address = meep_core::address::Address::parse(NOTES).unwrap();
+    records.register_address(address).unwrap();
+    records
+        .save(NOTES, b"synthetic".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+}
+
+/// Something else under the boot log's name is not Meep's to remove, and stops nothing.
+#[test]
+fn a_boot_log_that_cannot_be_read_stops_no_start() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    std::fs::create_dir(dir.join(BOOT_FILE)).unwrap();
+    let records = opened(&dir, &keys);
+    save(&records);
+    assert_eq!(records.diagnostics().lost(), 1);
+    assert!(dir.join(BOOT_FILE).is_dir());
+}
+
+/// The least that can be kept: with nothing to log there is no log.
+#[test]
+fn a_start_with_nothing_to_log_makes_no_file() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let before = names(&dir);
+    let records = opened(&dir, &keys);
+    assert!(records.diagnostics().read().unwrap().entries.is_empty());
+    assert!(!dir.join(DIAGNOSTIC_FILE).exists());
+    drop(records);
+    assert_eq!(names(&dir), before);
+}
+
+#[test]
+fn a_start_with_nothing_new_to_log_leaves_the_log_as_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    drop(opened(&dir, &keys));
+    let (before, log) = (
+        names(&dir),
+        std::fs::read(dir.join(DIAGNOSTIC_FILE)).unwrap(),
+    );
+    drop(opened(&dir, &keys));
+    assert_eq!(names(&dir), before);
+    assert!(std::fs::read(dir.join(DIAGNOSTIC_FILE)).unwrap() == log);
+}
+
+/// No change to the store's own format: a store written before the log existed (the pinned fixture)
+/// opens, keeps its records, tables and version, and gets the log as a file beside it.
+#[test]
+fn a_store_from_before_the_log_opens_unchanged_with_a_log_beside_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sqlcipher-4.20/closed");
+    std::fs::copy(
+        fixture.join(support::STORE_FILE),
+        dir.join(support::STORE_FILE),
+    )
+    .unwrap();
+    // The fixture's synthetic key (its README).
+    let data_key: [u8; 32] = core::array::from_fn(|i| 0xA0 + u8::try_from(i).unwrap());
+    let schema = |dir: &Path| -> Vec<String> {
+        let conn = support::keyed(dir, &data_key);
+        let mut all = conn
+            .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap();
+        let rows = all.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let before = schema(dir);
+    let keys = Keys::new();
+    let key = DataKey::from_bytes(data_key);
+    let store = Store::open(dir, &key.db_key().unwrap()).unwrap();
+    let header = store.header().unwrap();
+    drop(store);
+    slots::create(
+        dir,
+        &header.store_id,
+        &key,
+        &KeychainKey::from_bytes(KEYCHAIN_KEY),
+        &RecoveryKey::from_bytes(RECOVERY_KEY),
+        &support::clock(),
+    )
+    .unwrap();
+    keys.set(&header.store_id, &KeychainKey::from_bytes(KEYCHAIN_KEY))
+        .unwrap();
+    fail(dir, "E-STORE-OPEN-FAILED");
+
+    let records = opened(dir, &keys);
+    assert_eq!(logged(&records), [("E-STORE-OPEN-FAILED", true)]);
+    assert_eq!(records.list(None).len(), 3);
+    drop(records);
+    assert!(dir.join(DIAGNOSTIC_FILE).exists());
+    assert_eq!(schema(dir), before);
+    let store = Store::open(dir, &key.db_key().unwrap()).unwrap();
+    assert_eq!(store.header().unwrap(), header);
+}
+
+/// The cap is a setting the shell can give before it opens the records.
+#[test]
+fn the_cap_reaches_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let records = open_store(start(&dir, &keys, Recovery::NotGiven).unwrap())
+        .with_diagnostic_cap(SizeCap::new(0))
+        .into_records(Arc::new(support::clock()))
+        .unwrap();
+    for _ in 0..5000 {
+        log::write_code(
+            |entry| records.diagnostics().append(entry),
+            DiagnosticCode::LOG_ENTRIES_LOST,
+        );
+    }
+    let bytes = std::fs::metadata(dir.join(DIAGNOSTIC_FILE)).unwrap().len();
+    assert!(bytes <= SizeCap::MIN_BYTES, "{bytes}");
+}

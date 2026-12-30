@@ -26,6 +26,8 @@
 //! Story 5 is offered there later. Nothing is left to clear after a hard stop: the lock is the
 //! operating system's and goes with the process (FR-034).
 
+use crate::boot_log::BootLog;
+use crate::diagnostic::{DiagnosticLog, SizeCap};
 use crate::keychain::{KeyStore, KeychainKey};
 use crate::keys::{DataKey, Subkey};
 use crate::lock::{self, LockOutcome, StoreLock};
@@ -44,6 +46,7 @@ use crate::store::{self, DbKey, Store};
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
+use meep_core::log::{self, DiagnosticCode};
 use meep_core::messages::{MessageId, OwnerMessage};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -87,12 +90,16 @@ pub struct OpenStore {
     dir: PathBuf,
     db_key: DbKey,
     lock: StoreLock,
+    diagnostic_key: DbKey,
+    diagnostic_cap: SizeCap,
     health: Health,
     /// What the restore's part of this start did, if the owner is to be told (7c2b3).
     restore: Option<RestoreOutcome>,
     /// The call that opened this store tells the owner how its restore ended, so `warnings` does not.
     restore_told: bool,
     wal_copies: Vec<PathBuf>,
+    /// An earlier kept copy could not be checked; for the Diagnostic log.
+    wal_reminder_skipped: bool,
 }
 
 /// What the restore's part of a start did that the owner is told about (7c2b3; texts Confirmed, D199).
@@ -153,11 +160,22 @@ impl OpenStore {
             dir: dir.to_path_buf(),
             db_key: data_key.db_key()?,
             lock,
+            diagnostic_key: data_key.diagnostic_key()?,
+            diagnostic_cap: SizeCap::default(),
             health: Health::Sound,
             restore: None,
             restore_told: false,
             wal_copies: Vec::new(),
+            wal_reminder_skipped: false,
         })
+    }
+
+    /// The same store, with another size cap for its Diagnostic log (PLAN-28: a setting).
+    pub fn with_diagnostic_cap(self, cap: SizeCap) -> OpenStore {
+        OpenStore {
+            diagnostic_cap: cap,
+            ..self
+        }
     }
 
     /// Whether a restore past its commit point is still to be finished, so this store is read-only
@@ -238,6 +256,9 @@ impl OpenStore {
     /// The record store over this store (T062). It keeps the lock for as long as it lives. A store
     /// that did not pass the start-up check is read-only: every change is refused with
     /// `StoreReadOnly` (D72-A).
+    ///
+    /// A store that takes writes gets its Diagnostic log here, and a boot log moves into it
+    /// (T133). Beside a store open for viewing only nothing is written, so its boot log waits.
     pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
         let access = match self.health {
             // Z5: a restore with a step left opens read-only until the next start finishes it.
@@ -248,13 +269,29 @@ impl OpenStore {
             }
         };
         let damaged = self.health != Health::Sound;
-        Records::with_lock(self.store, self.record_wrap, clock, access, Some(self.lock)).map(
-            |records| {
-                records
-                    .with_snapshot_source(&self.dir, self.db_key)
-                    .with_failed_check(damaged)
-            },
-        )
+        let records = Records::with_lock(
+            self.store,
+            self.record_wrap,
+            clock.clone(),
+            access,
+            Some(self.lock),
+        )?
+        .with_failed_check(damaged);
+        let records = if access == Access::ReadWrite {
+            let diagnostics =
+                DiagnosticLog::open(&self.dir, self.diagnostic_key, self.diagnostic_cap, clock);
+            diagnostics.take_boot_log(&BootLog::in_folder(&self.dir));
+            if self.wal_reminder_skipped {
+                log::write_code(
+                    |entry| diagnostics.append(entry),
+                    DiagnosticCode::WAL_REMINDER_SKIPPED,
+                );
+            }
+            records.with_diagnostics(diagnostics)
+        } else {
+            records
+        };
+        Ok(records.with_snapshot_source(&self.dir, self.db_key))
     }
 }
 
@@ -993,6 +1030,7 @@ fn checked_open(
     let mut store = open_checked(dir, data_key, store_id, Store::open_read_only)?;
     let health = health(&mut store);
     let mut kept = Vec::new();
+    let mut skipped = false;
     if health == Health::Sound {
         drop(store);
 
@@ -1006,7 +1044,8 @@ fn checked_open(
         // An old reminder is advisory. This start's own verified copy must still be present.
         #[cfg(test)]
         lock_test::observe(lock_test::Point::Reminders);
-        kept = crate::wal::archive::pending(dir);
+        let pending = crate::wal::archive::pending(dir);
+        (kept, skipped) = (pending.paths, pending.skipped);
         if let Some(ref path) = copy
             && !kept.contains(path)
         {
@@ -1022,6 +1061,7 @@ fn checked_open(
     }
     let mut open = OpenStore::new(store, dir, data_key, lock).map_err(Refusal::Failed)?;
     open.wal_copies = kept;
+    open.wal_reminder_skipped = skipped;
     open.health = health;
     Ok(open)
 }

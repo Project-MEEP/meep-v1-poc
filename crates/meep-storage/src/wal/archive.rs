@@ -295,13 +295,20 @@ fn fingerprint(path: &Path) -> io::Result<Fingerprint> {
 // Only directories published by retain can carry a warning. Tie a reminder
 // to this database across checkpoints by its SQLCipher file salt (first 16
 // bytes). This is a correlation hint only. It never authorizes use of data.
-pub(crate) fn pending(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn pending(dir: &Path) -> Pending {
     let mut paths = Vec::new();
     let mut skipped = false;
-    if collect_pending(dir, &mut paths, &mut skipped).is_err() || skipped {
-        meep_core::log::last_resort(meep_core::log::DiagnosticCode::WAL_REMINDER_SKIPPED);
+    let looked = collect_pending(dir, &mut paths, &mut skipped);
+    Pending {
+        paths,
+        skipped: skipped || looked.is_err(),
     }
-    paths
+}
+
+pub(crate) struct Pending {
+    pub paths: Vec<PathBuf>,
+    /// A copy could not be checked. The caller logs it, once per scan.
+    pub skipped: bool,
 }
 
 fn collect_pending(dir: &Path, paths: &mut Vec<PathBuf>, skipped: &mut bool) -> io::Result<()> {

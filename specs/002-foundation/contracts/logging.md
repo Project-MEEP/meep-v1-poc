@@ -10,6 +10,17 @@ The change log of contracts/change-log-entry.md. Fixed fields: `ts`, `kind`, `re
 
 Levelled (`error`, `warn`, `info`, `debug`), size-capped with rotation (oldest entries dropped first), kept on this computer only, never sent anywhere (FR-027). It is stored at the same protection level as the record store: encrypted under a subkey of the store key (PLAN-28). Before the store is unlocked, diagnostics go to the **boot log**: a plaintext file that holds only a fixed error code and a timestamp per line (no paths, no user names, no free text; the code type is a closed enum), size-capped (oldest lines dropped first). After unlock its entries are moved into the encrypted Diagnostic log and the boot log is cleared. If the store never unlocks, the boot log stays, and it is the only place a start-up failure is recorded (LOG-01 item 3).
 
+### As built (T133)
+
+The file is made with the first entry. A writer gets no error back and waits for nothing. An entry that cannot be written is counted (`DiagnosticLog::lost`), and the next one that can be written is preceded by `E-LOG-ENTRIES-LOST` (Proposed).
+
+The documents leave these points open. The code takes the reading that keeps the least; each is **Proposed** until the owner answers:
+
+- **A store open for viewing only:** no Diagnostic log is made or written beside it, its entries count as lost, and its boot log waits.
+- **After a restore:** the restored store has a new data key, so the earlier log cannot be read any more. It is replaced, not kept, and the gap is marked.
+- **A refused start:** nothing writes the boot log yet. Item 3 of LOG-01 asks for a line, and a refused start is tested to change no file in the folder. Until the owner says which gives way, no file changes.
+- **A panic:** LOG-01 item 3 allows a code and a time only, ERR-01 item 1 adds the source location. The panic hook is not connected to the boot log until that is settled.
+
 ## What an entry may contain
 
 | Member | Type |
