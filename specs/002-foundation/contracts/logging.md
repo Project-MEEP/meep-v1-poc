@@ -10,6 +10,22 @@ The change log of contracts/change-log-entry.md. Fixed fields: `ts`, `kind`, `re
 
 Levelled (`error`, `warn`, `info`, `debug`), size-capped with rotation (oldest entries dropped first), kept on this computer only, never sent anywhere (FR-027). It is stored at the same protection level as the record store: encrypted under a subkey of the store key (PLAN-28). Before the store is unlocked, diagnostics go to the **boot log**: a plaintext file that holds only a fixed error code and a timestamp per line (no paths, no user names, no free text; the code type is a closed enum), size-capped (oldest lines dropped first). After unlock its entries are moved into the encrypted Diagnostic log and the boot log is cleared. If the store never unlocks, the boot log stays, and it is the only place a start-up failure is recorded (LOG-01 item 3).
 
+### As built (T133)
+
+The file is made with the first entry. A writer gets no error back and waits for nothing: no lock is waited for, and after a failure the log is not tried again until a pause is over (1 second, doubling to 60). An entry that cannot be written is counted (`DiagnosticLog::lost`), and `E-LOG-ENTRIES-LOST` (Proposed) stands in the log where entries are missing: before the next entry that can be written, or as the log closes. When not even that can be written, the code goes to standard error.
+
+A log that is damaged, on any page, is found at the next start (every page is read once), or earlier by a step that needs the page. Meep then deletes it and starts a new one, which holds `E-LOG-ENTRIES-LOST` from its first moment.
+
+The documents leave these points open. The code takes the smallest reading; each is **Proposed** until the owner answers:
+
+- **A store open for viewing only** keeps a Diagnostic log and takes over its boot log, as any other store does. The log is a file beside the store; no file of the store changes (FR-029).
+- **After a restore:** Meep deletes the earlier store's log at the first start of the restored store, whose data key is another one, and the new log marks the gap. The earlier log does not go into the safety copy. Deleting is all Meep does: the earlier log's key can still be derived from the earlier store's data key, which the safety copy's `store.keys` gives to whoever has that store's keychain entry or its recovery key. So a copy of the log made outside Meep, or what the disk still holds of the deleted file, can be read with them.
+- **A refused start:** nothing writes the boot log yet. Item 3 of LOG-01 asks for a line, and contracts/ports.md (start-up) says that a refusal changes no file. Until the owner says which gives way, no file changes. Proposed wording for ports.md: "a refusal changes no file and no keychain entry (M10, I32), except that it may add one line, a time and a code, to `boot.log`. It adds none while a first run or a restore is unfinished, or when that cannot be told."
+- **A panic** is to give the code and the time only (LOG-01 item 3), without the source location of ERR-01 item 1. The panic hook is not connected to the boot log yet.
+- **A number:** an entry can say how many times its event happened (`count`). LOG-01's clarification of 2026-11-22 allows numbers; FR-047 and FR-049 do not name this one. Proposed wording, for the owner to confirm:
+  - FR-047, a sentence after the list of value facts: "An entry may also say how many times its event happened."
+  - FR-049: "The logging interface MUST accept only field references, record aliases, rule IDs, value-fact types, counts of events and enumerations as data, never free text, ..." (the rest unchanged).
+
 ## What an entry may contain
 
 | Member | Type |
@@ -22,6 +38,7 @@ Levelled (`error`, `warn`, `info`, `debug`), size-capped with rotation (oldest e
 | `record_alias` | alias type |
 | `rule` | `RuleId`, a stable ID such as `NAMEVAL-03`, shared by the spec, the Fluent message, the log and the tests |
 | `shape` | Grapheme count, byte count, script class and NFC-changed flag, and nothing else about a value (FR-047) |
+| `count` | How many times the event happened, a number, absent for a single event (**Proposed**, see "As built") |
 
 Both counts refer to the value after NFC normalization. For names, trim and collapse spaces after NFC and before counting (spec 001 FR-004). The flag reports only whether NFC changed the text. The closed set of script classes is `Latin`, `Arabic`, `Cyrillic`, `Han`, `Common`, `Mixed` and `Other`.
 

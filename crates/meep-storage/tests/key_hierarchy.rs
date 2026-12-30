@@ -5,7 +5,8 @@
 
 use meep_core::ids::StoreId;
 use meep_storage::keys::{
-    DB_KEY_LABEL, DataKey, RECORD_WRAP_LABEL, RECOVERY_WRAP_LABEL, Subkey, recovery_wrap_key,
+    DB_KEY_LABEL, DIAGNOSTIC_LOG_LABEL, DataKey, RECORD_WRAP_LABEL, RECOVERY_WRAP_LABEL, Subkey,
+    recovery_wrap_key,
 };
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -32,6 +33,7 @@ fn the_labels_are_the_ones_the_data_model_fixes() {
     assert_eq!(DB_KEY_LABEL, b"meep/db-key/v1");
     assert_eq!(RECORD_WRAP_LABEL, b"meep/record-wrap/v1");
     assert_eq!(RECOVERY_WRAP_LABEL, b"meep/recovery-wrap/v1");
+    assert_eq!(DIAGNOSTIC_LOG_LABEL, b"meep/diagnostic-log/v1");
 }
 
 #[test]
@@ -39,9 +41,11 @@ fn known_answers_for_each_subkey() {
     let key = data_key();
     let db = subkey("8136b9f0b357cc731c8e1424e94db4f8f90272e96116dfbe89424b0b4f121518");
     let wrap = subkey("b1d62f55f349003b126c4b994f3acfd0dcfa37619adb17f1da82476ae82870a0");
+    let diagnostic = subkey("51119d5e9bac1f40f77a6b056c938c795dff93aac2b27b71f8e104261ee9bb64");
     let recovery = subkey("1aab62905905d8727db8982c167e1cc7a414d8d370d0a6006b5051afa7f48137");
     assert!(key.db_subkey().unwrap().ct_eq(&db));
     assert!(key.record_wrap_subkey().unwrap().ct_eq(&wrap));
+    assert!(key.diagnostic_subkey().unwrap().ct_eq(&diagnostic));
     assert!(
         recovery_wrap_key(&recovery_bits(), &store_id())
             .unwrap()
@@ -60,6 +64,13 @@ fn the_labels_give_distinct_keys() {
     assert!(!db.ct_eq(&wrap));
     assert!(!db.ct_eq(&recovery));
     assert!(!wrap.ct_eq(&recovery));
+    let diagnostic = key.diagnostic_subkey().unwrap();
+    for other in [&db, &wrap, &recovery] {
+        assert!(
+            !diagnostic.ct_eq(other),
+            "the Diagnostic log has a key of its own"
+        );
+    }
 }
 
 #[test]

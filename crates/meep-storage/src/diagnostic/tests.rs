@@ -1,0 +1,108 @@
+//! What the file's behaviour does not show from outside: the settings of the connection, the length
+//! of the pause, and damage met by a step other than the check at the start. Synthetic values only.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+use crate::keys::DataKey;
+use meep_core::clock::{FixedClock, parse_rfc3339};
+
+fn at(text: &str) -> OffsetDateTime {
+    parse_rfc3339(text).unwrap()
+}
+
+fn log_file(dir: &Path) -> LogFile {
+    LogFile {
+        dir: dir.to_path_buf(),
+        key: DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap(),
+        cap: SizeCap::default(),
+        clock: Arc::new(FixedClock::new(at("2026-11-29T16:00:00Z"))),
+        conn: None,
+        gap: false,
+        pause: None,
+    }
+}
+
+fn row() -> NewRow {
+    NewRow {
+        at: "2026-11-29T16:00:00Z".to_owned(),
+        entry: log::write_code(
+            |entry| entry.to_stored(),
+            DiagnosticCode::WAL_REMINDER_SKIPPED,
+        ),
+    }
+}
+
+fn codes(reading: &Reading) -> Vec<&'static str> {
+    let entries = reading.entries.iter();
+    entries.map(|l| l.entry.event().code()).collect()
+}
+
+/// A dropped row's bytes are overwritten, no lock is waited for, and only the boot log's lines, whose
+/// file is removed next, wait for the disk (sqlite.org/pragma.html: 1 is NORMAL, 2 is FULL).
+#[test]
+fn the_connection_has_the_settings_the_log_relies_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = log_file(dir.path());
+    let mut settings_after = |from| {
+        file.write(&[row()], from, false).ok().unwrap();
+        let conn = file.connection().ok().unwrap();
+        let number = |r: &Row<'_>| r.get::<_, i64>(0);
+        [
+            sql::query_row(conn, "PRAGMA secure_delete", [], number).unwrap(),
+            sql::query_row(conn, "PRAGMA busy_timeout", [], number).unwrap(),
+            sql::query_row(conn, "PRAGMA synchronous", [], number).unwrap(),
+        ]
+    };
+    assert_eq!(settings_after(Boot::No), [1, 0, 1]);
+    assert_eq!(settings_after(Boot::Moving), [1, 0, 2]);
+    assert_eq!(settings_after(Boot::No), [1, 0, 1]);
+}
+
+#[test]
+fn the_pause_doubles_up_to_a_minute_and_a_clock_set_back_ends_it() {
+    let start = at("2026-11-29T16:00:00Z");
+    let mut pause = Pause::after(None, start);
+    let mut lengths = vec![pause.length.whole_seconds()];
+    for _ in 0..7 {
+        pause = Pause::after(Some(pause), start);
+        lengths.push(pause.length.whole_seconds());
+    }
+    assert_eq!(lengths, [1, 2, 4, 8, 16, 32, 60, 60]);
+    assert!(!pause.is_over(start));
+    assert!(!pause.is_over(start + Duration::seconds(59)));
+    assert!(pause.is_over(start + Duration::seconds(60)));
+    assert!(pause.is_over(start - Duration::seconds(1)));
+}
+
+/// A log with a damaged page after its first two, opened by nobody yet.
+fn damaged(dir: &Path) -> LogFile {
+    let mut file = log_file(dir);
+    let rows: Vec<NewRow> = (0..400).map(|_| row()).collect();
+    file.write(&rows, Boot::No, false).ok().unwrap();
+    drop(file);
+    let path = dir.join(DIAGNOSTIC_FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[3 * 4096 + 100..3 * 4096 + 200].fill(0xEE);
+    std::fs::write(path, bytes).unwrap();
+    log_file(dir)
+}
+
+/// Damage that comes after the check at the start is met by whatever reads the page.
+#[test]
+fn a_read_that_meets_damage_replaces_the_log_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = damaged(dir.path());
+    let reading = file.repaired(LogFile::read).ok().unwrap();
+    assert_eq!(codes(&reading), ["E-LOG-ENTRIES-LOST"]);
+}
+
+#[test]
+fn the_check_meets_damage_that_an_entry_would_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = damaged(dir.path());
+    assert!(file.check() == Err(Unusable::Unreadable));
+    file.conn = None;
+    assert!(file.attempt(LogFile::check) == Ok(()));
+    let reading = file.read().ok().unwrap();
+    assert_eq!(codes(&reading), ["E-LOG-ENTRIES-LOST"]);
+}
