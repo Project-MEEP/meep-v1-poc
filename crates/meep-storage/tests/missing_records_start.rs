@@ -79,6 +79,36 @@ fn a_row_removed_outside_meep_opens_view_only_and_says_how_many() {
     assert!(damage_kit::store_bytes(&f.kit.dir) == before);
 }
 
+/// #262: a missing record takes precedence over retaining a suspect log.
+/// Only the header and the first eight frame bytes survive, with a commit
+/// mark but no page to apply. The missing row is in the checkpointed store.
+#[test]
+fn missing_record_with_a_torn_commit_stays_view_only_without_an_archive() {
+    let log = Fixture::new(Case::PendingLog);
+    let mut torn = std::fs::read(log.kit.dir.join("store.db-wal")).unwrap();
+    torn.truncate(40);
+    torn[36..40].copy_from_slice(&1_u32.to_be_bytes());
+    // On platforms with private storage, the same tail alone triggers retention.
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let control = Fixture::new(Case::Healthy);
+        std::fs::write(control.kit.dir.join("store.db-wal"), &torn).unwrap();
+        assert_eq!(start(&control).warnings()[0].id, MessageId::WalCopyKept);
+    }
+    let f = Fixture::new(Case::MissingRow);
+    let dir = &f.kit.dir;
+    std::fs::write(dir.join("store.db-wal"), &torn).unwrap();
+    let before = damage_kit::store_bytes(dir);
+    let open = start(&f);
+    assert_eq!(open.warnings(), missing(1));
+    let records = f.kit.records_of(open);
+    assert_eq!(try_save(&records), Err(Error::StoreReadOnly));
+    assert_eq!(records.list(None).len(), 2);
+    drop(records);
+    assert!(damage_kit::store_bytes(dir) == before);
+    assert!(!dir.join("wal-copies").try_exists().unwrap());
+}
+
 /// FR-028: no ordinary backup from a store opened read-only because of missing records, nor because
 /// of a history that does not verify; nothing is written. A sound store still backs up.
 #[test]

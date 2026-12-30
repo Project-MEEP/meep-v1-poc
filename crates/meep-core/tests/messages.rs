@@ -66,8 +66,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // the check of a damaged store (T103; owner, 2026-12-29); 96 with `store-keychain-unreachable` (D167 C2 b),
     // 97 with `restore-other-account` (D167 C1 b), 99 with first-run confirmation, 100 with the missing store beside a copy
     // (#175), 101 with `store-in-sync-folder` (#182, D163), 103 with `backup-too-large` and `backup-nearly-too-large`
-    // (#177), 104 with `records-missing-readonly` (#173).
-    assert_eq!(MessageId::ALL.len(), 104);
+    // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262).
+    assert_eq!(MessageId::ALL.len(), 106);
 }
 
 #[test]
@@ -155,6 +155,18 @@ fn the_owner_confirmed_sync_folder_text_is_exact() {
     assert_eq!(
         catalog()["store-in-sync-folder"],
         "Your Meep data is in a folder that a sync service copies to other computers. This can damage your data if Meep is open on two computers at once. Make a backup, then ask someone who looks after this computer to keep Meep's folder out of that service."
+    );
+}
+
+#[test]
+fn pending_log_words_confirmed_by_the_owner() {
+    assert_eq!(
+        catalog()["wal-copy-kept"],
+        "Some of your newest changes may be missing, because the file that held them could not be read to the end. Meep opened everything it could read and kept a copy of your data as it was: { $folder }. Keep this folder."
+    );
+    assert_eq!(
+        catalog()["wal-copy-failed"],
+        "Some of your newest changes may be missing, because the file that held them could not be read to the end. Meep could not keep a safe copy first, so it did not open your data. Nothing was changed. Check that your disk has free space, then start Meep again."
     );
 }
 
@@ -270,7 +282,7 @@ fn the_owner_approved_recovery_and_delete_texts_are_exact() {
     assert_eq!(c["recovery-key-id"], "Recovery key ID: { $key_id }");
     assert_eq!(
         c["record-delete-backups-note"],
-        "Backups you made before this deletion still contain this item until you delete those backups."
+        "Backups you made and copies Meep kept before this deletion still contain this item until you delete them."
     );
 }
 
@@ -585,6 +597,16 @@ const CLAIMS: [&str; 7] = [
 /// path: no code shows the text yet. Add a row only after reading the code for every way to the text: a
 /// restore moves files, so "this step changed nothing" is not enough once one may have begun.
 const PROVEN: &[(&str, &str, &str)] = &[
+    (
+        "wal-copy-kept",
+        "../meep-storage/src/wal/archive.rs",
+        "at(Step::Verified, &path)?;",
+    ),
+    (
+        "wal-copy-failed",
+        "../meep-storage/src/startup.rs",
+        "archive::keep_if_needed(dir, &lock)",
+    ),
     (
         "store-missing-with-copy",
         "../meep-storage/src/startup.rs",

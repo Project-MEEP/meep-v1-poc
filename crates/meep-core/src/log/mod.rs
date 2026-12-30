@@ -34,6 +34,14 @@ pub enum DiagnosticEvent {
     Error(DiagnosticCode),
 }
 
+/// Best-effort startup diagnostic until the durable sink is wired (T133).
+/// One fixed code per scan, with no folder name or operating system text.
+pub fn wal_reminder_skipped() {
+    use std::io::Write;
+    let event = DiagnosticEvent::Error(DiagnosticCode("W-WAL-REMINDER-SKIPPED"));
+    let _ = writeln!(std::io::stderr().lock(), "{}", event.code());
+}
+
 impl From<&Error> for DiagnosticEvent {
     fn from(error: &Error) -> Self {
         Self::Error(DiagnosticCode(error.diagnostic_code()))

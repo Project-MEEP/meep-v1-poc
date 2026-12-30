@@ -5,9 +5,8 @@
 //! plus a safe margin: at P1 with the estimate (the known fragments' data size from the preview's pass),
 //! and again at P6 with the staged store's actual size, before Staged is recorded.
 //!
-//! The free space is read through a port, `FreeSpace`, with a test double in the tests. The standard
-//! library has no free-space call, and the workspace takes no new crate or unsafe code for it here; the
-//! product adapter is the composer's (the shell's, from 7c2b3).
+//! The pending log check uses the same port and margin (#262, FOUND-16).
+//! The restore caller still supplies its own meter (SPACE-01).
 
 use meep_core::errors::{Cause, Error};
 use std::io;
@@ -17,6 +16,14 @@ use std::path::Path;
 pub trait FreeSpace {
     /// The bytes free for this user on the volume holding `dir`.
     fn free_bytes(&self, dir: &Path) -> io::Result<u64>;
+}
+
+/// Read the caller's available bytes on the volume of an existing folder.
+pub struct StoreVolume;
+impl FreeSpace for StoreVolume {
+    fn free_bytes(&self, dir: &Path) -> io::Result<u64> {
+        fs4::available_space(dir)
+    }
 }
 
 /// D168's margin, as a rule: the larger of a floor and a share of the volume's free space before the
@@ -67,4 +74,31 @@ pub(crate) fn ensure(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn real_store_folder_has_available_bytes() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        assert!(StoreVolume.free_bytes(folder.path())? > 0);
+        Ok(())
+    }
+
+    // Windows can resolve the enclosing volume even without the final component.
+    // A successful reading alone cannot establish that a store folder exists.
+    #[test]
+    fn missing_folder_depends_on_platform() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let missing = folder.path().join("missing");
+        let answer = StoreVolume.free_bytes(&missing);
+        #[cfg(windows)]
+        assert!(answer? > 0);
+        #[cfg(unix)]
+        assert!(answer.is_err());
+        assert!(!missing.exists());
+        Ok(())
+    }
 }

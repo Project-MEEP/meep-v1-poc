@@ -29,7 +29,7 @@ pub use meep_core::change_log::STORE_FORMAT_VERSION as FORMAT_VERSION;
 /// D9 item d: how long a busy database is waited for. A checkpoint never waits (T069, FR-041).
 pub(crate) const BUSY_TIMEOUT_MS: u64 = 5000;
 /// One SQLCipher page (PLAN-14): the smallest file that can be a store.
-const MIN_STORE_FILE_BYTES: u64 = 4096;
+pub(crate) const MIN_STORE_FILE_BYTES: u64 = 4096;
 
 const KEY_PREFIX: &str = "PRAGMA key = \"x'";
 /// A raw 256-bit key is 64 lowercase hex characters.
@@ -241,19 +241,7 @@ impl Store {
         crate::test_features::check(&crate::test_features::BuildProfile::current())?;
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
-        if !exists(&path)? {
-            return Err(Error::StoreMissing);
-        }
-        // One SQLCipher page. A shorter file cannot hold a store, and opening it would write a page
-        // before the key is proven, and let SQLite remove a log sitting next to it (1155 S1.3, H-61).
-        let len = std::fs::metadata(&path)
-            .map_err(|e| Error::StoreOpenFailed {
-                cause: Cause::Io(e.kind()),
-            })?
-            .len();
-        if len < MIN_STORE_FILE_BYTES {
-            return Err(Error::StoreKeyRejected);
-        }
+        require_page(&path)?;
         // Prove the key on a read-only connection first: it never changes `store.db` or an existing
         // log, so a refused open leaves both as they were (D15-A, T028).
         let wal_path = dir.join(STORE_WAL_FILE);
@@ -322,9 +310,7 @@ impl Store {
         crate::test_features::check(&crate::test_features::BuildProfile::current())?;
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
-        if !exists(&path)? {
-            return Err(Error::StoreMissing);
-        }
+        require_page(&path)?;
         let mut made = Vec::new();
         for side in [dir.join(STORE_WAL_FILE), dir.join(STORE_SHM_FILE)] {
             if !exists(&side)? {
@@ -702,6 +688,23 @@ fn during_create(e: Error) -> Error {
     }
 }
 
+// Check before even a read-only probe. SQLite can discard an existing WAL
+// beside an empty database on its first read (pagerOpenWalIfPresent, #262).
+fn require_page(path: &Path) -> Result<(), Error> {
+    if !exists(path)? {
+        return Err(Error::StoreMissing);
+    }
+    let len = std::fs::metadata(path)
+        .map_err(|e| Error::StoreOpenFailed {
+            cause: Cause::Io(e.kind()),
+        })?
+        .len();
+    if len < MIN_STORE_FILE_BYTES {
+        return Err(Error::StoreKeyRejected);
+    }
+    Ok(())
+}
+
 /// A store directory must be absolute, so a path is never read as a `file:` URI and never depends on
 /// the working directory (1155 S3.2, FR-003). Checked before anything touches the file system.
 fn require_absolute(dir: &Path) -> Result<(), Error> {
@@ -993,6 +996,18 @@ mod tests {
 
     fn take_trace() -> Vec<&'static str> {
         TRACE.with(|t| t.take())
+    }
+
+    #[test]
+    fn a_short_file_is_refused_before_the_read_only_opener_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = DbKey::from_bytes([0x11; 32]);
+        let file = std::fs::File::create(dir.path().join(super::STORE_FILE)).unwrap();
+        for size in [0, super::MIN_STORE_FILE_BYTES - 1] {
+            file.set_len(size).unwrap();
+            let result = Store::read_only_with(dir.path(), &key, |_, _| unreachable!());
+            assert!(matches!(result, Err(super::Error::StoreKeyRejected)));
+        }
     }
 
     /// D15-A: an open proves the key on a read-only connection, then runs the same list again on

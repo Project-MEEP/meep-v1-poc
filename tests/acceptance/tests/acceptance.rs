@@ -633,7 +633,7 @@ fn deletion_page_states_the_limits(_computer: &mut Computer) {
     for statement in [
         "**Backups and exports made before the deletion still contain the record and its key**",
         "**Copies outside Meep cannot be recalled.**",
-        "Backups you made before this deletion still contain this item until you delete those backups.",
+        "Backups you made and copies Meep kept before this deletion still contain this item until you delete them.",
     ] {
         assert!(
             page.contains(statement),
