@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 const CATALOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en/foundation.ftl");
 
 /// A value for every named value a foundation message uses.
-const VALUES: [(&str, &str); 11] = [
+const VALUES: [(&str, &str); 12] = [
     ("seq", "42"),
     ("time", "2026-11-30 09:15"),
     ("problems", "the file is cut short"),
@@ -25,6 +25,8 @@ const VALUES: [(&str, &str); 11] = [
     ("needed", "1.2 GB"),
     // #177: `backup-nearly-too-large`.
     ("percent", "63"),
+    // T142: `rescue-backup-already-there`.
+    ("file", "meep-rescue-backup-20261122T080000Z.zip"),
 ];
 
 /// The catalog's `id = text` lines (every foundation message is a single line).
@@ -111,6 +113,17 @@ fn rendered_text_is_exact_and_values_are_isolated() {
     assert_eq!(
         render(&missing).unwrap(),
         "Records missing from your data file: \u{2068}3\u{2069}. Your history shows no deletion for them. The most likely causes are a software fault or the store being edited outside Meep. You can view the rest, but you cannot make changes. Keep all your earlier backups: the missing records may be in them."
+    );
+    // The two rescue backup texts, confirmed word for word by the owner on 2026-12-30 (T105, T142).
+    let made = with_values(MessageId::RescueBackupMade);
+    assert_eq!(
+        render(&made).unwrap(),
+        "Rescue backup saved. Records in it: \u{2068}3\u{2069}, as of \u{2068}2026-11-30 09:15\u{2069}. It does not include: \u{2068}2 records\u{2069}. Keep your earlier backups: they may hold what is not in this one."
+    );
+    let already = with_values(MessageId::RescueBackupAlreadyThere);
+    assert_eq!(
+        render(&already).unwrap(),
+        "Meep made no new rescue backup, because this folder already has one with the same content: \u{2068}meep-rescue-backup-20261122T080000Z.zip\u{2069}. It does not include: \u{2068}2 records\u{2069}."
     );
     let c = catalog();
     for id in MessageId::ALL {
