@@ -22,6 +22,7 @@ pub struct StoredEntry {
     pub byte_count: Option<i64>,
     pub script: Option<String>,
     pub nfc_changed: Option<bool>,
+    pub count: Option<i64>,
 }
 
 impl Entry {
@@ -34,10 +35,11 @@ impl Entry {
             field: self.field.map(field_text),
             record_alias: self.record_alias.as_ref().map(|a| a.as_str().to_owned()),
             rule: self.rule.map(|rule| rule.as_str().to_owned()),
-            grapheme_count: self.shape.map(|s| count(s.grapheme_count)),
-            byte_count: self.shape.map(|s| count(s.byte_count)),
+            grapheme_count: self.shape.map(|s| number(s.grapheme_count)),
+            byte_count: self.shape.map(|s| number(s.byte_count)),
             script: self.shape.map(|s| s.script.as_str().to_owned()),
             nfc_changed: self.shape.map(|s| s.nfc_changed),
+            count: self.count.map(number),
         }
     }
 
@@ -55,6 +57,10 @@ impl Entry {
                 RuleId::ALL.iter().copied().find(|rule| rule.as_str() == t)
             })?,
             shape: shape_of(stored)?,
+            count: match stored.count {
+                None => None,
+                Some(n) => Some(u64::try_from(n).ok()?),
+            },
         };
         // Numbers have more than one spelling; only the one written here is accepted.
         (entry.to_stored() == *stored).then_some(entry)
@@ -87,8 +93,9 @@ fn shape_of(stored: &StoredEntry) -> Option<Option<Shape>> {
     }
 }
 
-fn count(n: usize) -> i64 {
-    i64::try_from(n).unwrap_or(i64::MAX)
+/// A number too large for the column is kept as the largest one that fits.
+fn number(n: impl TryInto<i64>) -> i64 {
+    n.try_into().unwrap_or(i64::MAX)
 }
 
 fn field_text(field: FieldRef) -> String {

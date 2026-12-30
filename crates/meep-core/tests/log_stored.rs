@@ -137,6 +137,23 @@ fn every_cause_survives_the_stored_form() {
     }
 }
 
+/// LOG-01, clarification of 2026-11-22: a detail may be a number. One entry can stand for several.
+#[test]
+fn a_count_survives_the_stored_form_and_changes_nothing_else() {
+    for (count, kept) in [(0, 0), (7, 7), (u64::MAX, i64::MAX.unsigned_abs())] {
+        let one = log::write_count(|e| e, DiagnosticCode::ROWS_LEFT_OUT, count);
+        assert_eq!(one.count(), Some(count));
+        assert_eq!(round_trip(&one).unwrap().count(), Some(kept));
+        let plain = log::write_code(|e| e, DiagnosticCode::ROWS_LEFT_OUT);
+        assert_eq!(plain.count(), None);
+        let without = StoredEntry {
+            count: None,
+            ..one.to_stored()
+        };
+        assert_eq!(without, plain.to_stored());
+    }
+}
+
 /// An I/O kind without a name of its own is kept as `other`: less is known, nothing is invented.
 #[test]
 fn an_unnamed_io_kind_is_kept_as_other() {
@@ -172,7 +189,7 @@ fn stored_text_in_another_form_is_not_an_entry() {
         change(&mut stored);
         Entry::from_stored(&stored)
     };
-    let changes: [fn(&mut StoredEntry); 12] = [
+    let changes: [fn(&mut StoredEntry); 13] = [
         |s| s.level = "fatal".into(),
         |s| s.code = "E-CANARY".into(),
         |s| s.cause = "canary".into(),
@@ -186,6 +203,7 @@ fn stored_text_in_another_form_is_not_an_entry() {
         |s| s.rule = Some("NAMEVAL-99".into()),
         // A shape has all four facts or none.
         |s| s.grapheme_count = Some(1),
+        |s| s.count = Some(-1),
     ];
     for (at, change) in changes.into_iter().enumerate() {
         assert_eq!(changed(change), None, "change {at}");

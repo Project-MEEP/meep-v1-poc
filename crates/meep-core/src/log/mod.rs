@@ -102,6 +102,7 @@ pub struct Entry {
     record_alias: Option<Alias>,
     rule: Option<RuleId>,
     shape: Option<Shape>,
+    count: Option<u64>,
 }
 
 impl Entry {
@@ -135,6 +136,11 @@ impl Entry {
 
     pub fn shape(&self) -> Option<Shape> {
         self.shape
+    }
+
+    /// How many times the event happened, for an entry that stands for several.
+    pub fn count(&self) -> Option<u64> {
+        self.count
     }
 }
 
@@ -195,6 +201,7 @@ pub fn write<R>(
         record_alias,
         rule,
         shape,
+        count: None,
     })
 }
 
@@ -216,5 +223,30 @@ pub fn write_code<R>(sink: impl FnOnce(Entry) -> R, code: DiagnosticCode) -> R {
         record_alias: None,
         rule: None,
         shape: None,
+        count: None,
     })
+}
+
+/// As [`write_code`], for something that happened `count` times: one entry instead of `count`. A
+/// number is all it takes (LOG-01, clarification of 2026-11-22).
+///
+/// ```
+/// use meep_core::log::{write_count, DiagnosticCode};
+/// write_count(|_| (), DiagnosticCode::ROWS_LEFT_OUT, 3);
+/// ```
+///
+/// ```compile_fail
+/// use meep_core::log::{write_count, DiagnosticCode};
+/// write_count(|_| (), DiagnosticCode::ROWS_LEFT_OUT, "3");
+/// ```
+pub fn write_count<R>(sink: impl FnOnce(Entry) -> R, code: DiagnosticCode, count: u64) -> R {
+    write_code(
+        |entry| {
+            sink(Entry {
+                count: Some(count),
+                ..entry
+            })
+        },
+        code,
+    )
 }

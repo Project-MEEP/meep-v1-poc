@@ -27,6 +27,12 @@ impl DiagnosticCode {
     /// The Diagnostic log has a gap before the entry with this code. Proposed.
     pub const LOG_ENTRIES_LOST: DiagnosticCode = DiagnosticCode("E-LOG-ENTRIES-LOST");
 
+    /// With a count: rows that lists and log reads left out because they could not be read (D51-C,
+    /// D54-A). The code of one unreadable record, because D54-A adds none.
+    pub const ROWS_LEFT_OUT: DiagnosticCode = DiagnosticCode("E-RECORD-UNREADABLE");
+    /// With a count: checkpoints after a deletion that could not finish (D56-A). Proposed.
+    pub const CHECKPOINTS_FAILED: DiagnosticCode = DiagnosticCode("W-STORE-CHECKPOINT-FAILED");
+
     /// The registered code with exactly this text.
     pub fn find(text: &str) -> Option<DiagnosticCode> {
         DiagnosticCode::registered().find(|code| code.0 == text)
@@ -129,5 +135,6 @@ const REGISTERED: &[&str] = &[
     "E-WORK-COPY-FOLDER-REFUSED",
     "E-WORK-COPY-NO-SPACE",
     "E-WORK-COPY-REMOVE-FAILED",
+    "W-STORE-CHECKPOINT-FAILED",
     "W-WAL-REMINDER-SKIPPED",
 ];

@@ -57,17 +57,18 @@ const CREATE_TABLE: &str = "CREATE TABLE diagnostic_log (
     grapheme_count INTEGER,
     byte_count INTEGER,
     script TEXT,
-    nfc_changed INTEGER
+    nfc_changed INTEGER,
+    count INTEGER
 ) STRICT;
 CREATE INDEX diagnostic_log_moving ON diagnostic_log (seq) WHERE boot = 1;
 PRAGMA user_version = 1;";
 
 const INSERT: &str = "INSERT INTO diagnostic_log (at, boot, level, code, cause, detail_key, field,
-    record_alias, rule, grapheme_count, byte_count, script, nfc_changed)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+    record_alias, rule, grapheme_count, byte_count, script, nfc_changed, count)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
 
 const SELECT: &str = "SELECT at, boot, level, code, cause, detail_key, field, record_alias, rule,
-    grapheme_count, byte_count, script, nfc_changed FROM diagnostic_log ORDER BY seq";
+    grapheme_count, byte_count, script, nfc_changed, count FROM diagnostic_log ORDER BY seq";
 
 /// A few rows at a time, so an ordinary entry at the cap costs about what it adds.
 const DROP_OLDEST: &str = "DELETE FROM diagnostic_log WHERE seq IN
@@ -486,6 +487,7 @@ fn insert(conn: &Connection, at: &str, boot: Boot, entry: &StoredEntry) -> Resul
             entry.byte_count,
             entry.script,
             entry.nfc_changed,
+            entry.count,
         ],
     )
     .map(drop)
@@ -509,6 +511,7 @@ fn stored_row(row: &Row<'_>) -> rusqlite::Result<(String, bool, StoredEntry)> {
             byte_count: row.get(10)?,
             script: row.get(11)?,
             nfc_changed: row.get(12)?,
+            count: row.get(13)?,
         },
     ))
 }
