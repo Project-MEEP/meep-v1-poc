@@ -64,8 +64,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
     // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
     // the check of a damaged store (T103; owner, 2026-12-29); 96 with `store-keychain-unreachable` (D167 C2 b),
-    // 97 with `restore-other-account` (D167 C1 b).
-    assert_eq!(MessageId::ALL.len(), 97);
+    // 97 with `restore-other-account` (D167 C1 b), 98 with `store-in-sync-folder` (#182, D163).
+    assert_eq!(MessageId::ALL.len(), 98);
 }
 
 #[test]
@@ -143,6 +143,16 @@ fn the_owner_confirmed_waiting_text_is_exact() {
     assert_eq!(
         catalog()["start-waiting"],
         "Meep is waiting for the last start to finish. This can take up to a minute."
+    );
+}
+
+/// The sync-folder warning, as the owner confirmed it word for word (2026-12-29; #182, D163, D167 B15).
+/// Exact; do not reword.
+#[test]
+fn the_owner_confirmed_sync_folder_text_is_exact() {
+    assert_eq!(
+        catalog()["store-in-sync-folder"],
+        "Your Meep data is in a folder that a sync service copies to other computers. This can damage your data if Meep is open on two computers at once. Make a backup, then ask someone who looks after this computer to keep Meep's folder out of that service."
     );
 }
 

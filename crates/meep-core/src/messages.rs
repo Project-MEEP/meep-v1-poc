@@ -120,6 +120,7 @@ messages! {
     StartNoSignIn => "start-no-sign-in",
     StartNotOnMacs => "start-not-on-macs",
     StartWaiting => "start-waiting",
+    StoreInSyncFolder => "store-in-sync-folder",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.
