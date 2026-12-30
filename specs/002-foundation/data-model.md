@@ -10,8 +10,8 @@ Phase 1 output. What the store holds, how keys relate, and the rules that keep i
 | `store.db-wal` | The database's write-ahead log, created and removed by the database engine |
 | `.meep-damaged/` | Reserved inside the store folder for the private encrypted working copy (T103, FR-045). No marker. Cleanup accepts only plain `store.db`, `store.db-wal`, `store.db-shm` and `store.db-journal` files and empty legacy `.meep-owner-probe-<pid>-<counter>` files. Any other entry stops cleanup before deletion. |
 | `store.lock` | A lock file the running Meep holds with an operating-system lock (PLAN-19); contains nothing the owner needs |
-| `diagnostic.db` | The Diagnostic log (T133): a second SQLCipher database under its own subkey, with `-wal` and `-shm` files while it is open. Made with its first entry, so a store with nothing to log has none. Not part of the store: no backup, restore or safety copy holds it, and Meep replaces it when it is damaged or belongs to an earlier store. Name **Proposed** |
-| `boot.log` | The plaintext boot log (T133): one `<UTC time in whole seconds> <code>` per line, at most 64 KiB. Emptied (removed) by the next start that opens the store for changes. No start writes it yet (T132's note). `boot.log.new` is the next one while it is being written. Names **Proposed** |
+| `diagnostic.db` | The Diagnostic log (T133): a second SQLCipher database under its own subkey, with `-wal` and `-shm` files while it is open. Made with its first entry, so a store with nothing to log has none. Not part of the store: no backup, restore or safety copy holds it, and Meep replaces it when it is damaged or belongs to an earlier store. `diagnostic.db.new` is the replacement while it is being made. Names **Proposed** |
+| `boot.log` | The plaintext boot log (T133): one `<UTC time in whole seconds> <code>` per line, at most 64 KiB. Emptied (removed) by the next start that opens the store. No start writes it yet (T132's note). `boot.log.new` is the next one while it is being written. Names **Proposed** |
 | `store.creating` | Held until recovery key confirmation (#175, FOUND-02). A restart replaces a proven empty unfinished store including its keychain entry and warns about the new key. If proof fails, it refuses and keeps the files. |
 | `backups/` | Default folder for owner backups, with `.partial` files only while one is being written (PLAN-21) |
 | `damaged-work/` | Private owner-only working folder used only while a damaged store is examined; empty otherwise, and any leftover is deleted at the next start (FR-045, PLAN-20) |
@@ -117,7 +117,7 @@ One row per entry of the typed log API (contracts/logging.md); the oldest rows g
 | `seq` | The order of the entries | Integer |
 | `at` | Time of the entry | UTC, RFC 3339, whole seconds; informational |
 | `boot` | Whether it came from the boot log | 0 no; 1 while the boot log may still hold the line; 2 after that |
-| `level`, `code`, `cause`, `detail_key`, `field`, `record_alias`, `rule`, `grapheme_count`, `byte_count`, `script`, `nfc_changed` | The entry's members | Only registered codes and closed names, as `meep_core::log::StoredEntry` writes them |
+| `level`, `code`, `cause`, `detail_key`, `field`, `record_alias`, `rule`, `grapheme_count`, `byte_count`, `script`, `nfc_changed`, `count` | The entry's members | Only registered codes and closed names, as `meep_core::log::StoredEntry` writes them |
 
 ## Key hierarchy
 
