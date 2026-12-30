@@ -1006,6 +1006,21 @@ fn an_existing_reparse_point_is_not_an_absent_database() {
 }
 
 #[test]
+fn staged_slots_block_replacing_an_unconfirmed_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    drop(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    std::fs::write(dir.path().join("store.keys.new"), b"synthetic").unwrap();
+    let before = files(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert!(files(dir.path()) == before);
+    assert_eq!(keys.sets.get(), 1);
+}
+
+#[test]
 fn a_marker_with_staged_slots_is_not_an_empty_setup() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();

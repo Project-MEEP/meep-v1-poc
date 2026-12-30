@@ -674,7 +674,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | Evidence | Who answers | Cleanup allowed |
 /// | --- | --- | --- |
 /// | Invalid marker, or marker plus restore evidence or nonempty copy | Refuse competing evidence | None |
-/// | Marker and only staged slots (store.keys.new) | StoreFirstRunUnproven | None |
+/// | Marker and staged slots (store.keys.new) | StoreFirstRunUnproven | None |
 /// | Marker and no competing evidence | Verify setup after normal routing | Confirmed marker only, or proven empty unfinished files |
 /// | No marker, restore record or old/staging folder | Restore router first, even with safety copies | Its own recovery, no sweep without a live database |
 /// | Only temporary restore records, no live files | RestoreInconsistent before writing a marker | None |
@@ -742,8 +742,12 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
         }
         return Err(Error::StoreMissing);
     }
-    if !marked && entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
-        return Err(Error::StoreMissing);
+    if entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
+        return Err(if marked {
+            Error::StoreFirstRunUnproven
+        } else {
+            Error::StoreMissing
+        });
     }
     if candidate {
         for name in FIRST_RUN_FILES {
