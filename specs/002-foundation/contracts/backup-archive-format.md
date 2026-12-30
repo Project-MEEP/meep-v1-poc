@@ -45,15 +45,26 @@ A rescue backup without this section, one that names a `change_log_head`, an own
 | Member | Meaning |
 |---|---|
 | `record_count` | How many records the backup holds |
-| `unread` | What is not in it, as a list of `{record_id?, address?, reason}`; empty when only the history was damaged. The address says the feature. Reasons: `unreadable` (the record does not decrypt or fails its integrity checks), `missing` (the history, which verified, says a record should exist whose row is gone; one item for each, with nothing to name it by), `damaged-part` (part of the data file failed its checks, so records may be lost that nothing names). A reader keeps a reason it does not know |
-| `record_warnings` | Records in the backup that break a rule their feature checks now, as a list of `{record_id, rule_id}`; the records are kept as they were stored (FR-053) |
+| `left_out` | Everything that is not in it or could not be checked, one item a reason: `{reason, count?, records?}`. Empty only when Meep knows of nothing. The reasons are below; a reader keeps one it does not know |
+| `record_warnings` | `{count, records}`: records in the backup that break a rule their feature checks now, each `{record_id, rule_id}`; the records are kept as they were stored (FR-053) |
 | `warning` | `{message_id, unreadable}`: the owner message an import must repeat, `restore-rescue-warning`, and what fills its `unreadable`. The wording itself is the catalog's alone (R10) |
 
-None of it holds anything of a record's content.
+| Reason in `left_out` | Meaning |
+|---|---|
+| `unreadable` | These records do not decrypt or fail their integrity checks: `count`, and `records` as `{record_id, address?}`. The address says the feature; it is absent when the row does not say it |
+| `missing` | The history, which verified, says records should exist whose rows are gone: `count` alone, because nothing names them |
+| `missing-not-checked` | The history or the data file is damaged, so nothing can say whether records are missing |
+| `damaged-part` | Part of the data file failed its checks, so records may be lost that nothing names |
+| `history-part` | Part of the old history could not be read (`read_to_end` is `false`) |
+| `history-too-large` | The old history is over the size limit, so the archive holds none of it (`too_large` is `true`) |
+
+A `count` is always the true total. The two lists of records name as many as fit in 4 MiB each, so the manifest stays inside the reader's limit; a list shorter than its `count` was cut. None of it holds anything of a record's content.
+
+`schema/manifest.schema.json` in a rescue backup requires this section. The one in an owner backup does not mention it.
 
 ### `unverified-history/change-log.json` (FR-031)
 
-`{verified, read_to_end, entries, earlier_archive}`. `verified` is always `false`. `read_to_end` is `false` when part of the history could not be read. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
+`{verified, too_large, read_to_end, entries, earlier_archive}`. `verified` is always `false`. The file is always there. When the history does not fit the size limits beside the records, the records come first: `too_large` is `true` and both lists are empty. `read_to_end` is `false` when part of the history could not be read. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
 
 - Every value is as found: gaps, duplicates and details that do not read are kept. A stored value that is no text, number or null is `{"hex": "..."}`.
 - `record_id` is what the source has. The change log names a record by its alias (FR-048), so in `entries` it is the alias.
@@ -64,7 +75,7 @@ Its size limit is that of a data file. A reader checks it as its own kind of ent
 
 ### When a rescue backup already exists (CHK024)
 
-No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part.
+No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only the target folder is searched (known issue RESCUE-05).
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 
