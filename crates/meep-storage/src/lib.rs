@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod damaged;
+pub mod diagnostic;
 pub mod keychain;
 pub mod keys;
 pub mod lock;
