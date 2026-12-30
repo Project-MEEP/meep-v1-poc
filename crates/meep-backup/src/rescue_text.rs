@@ -1,7 +1,7 @@
 //! What a rescue backup does not hold, or could not check, and Meep's words for it (FR-030, FR-038): one
 //! `Reason` for each, with its code for the manifest, its line for the read-me, and its phrase for the owner
-//! messages that take `unreadable`. **Proposed** wording inside the approved read-me block (D104-A) and the
-//! approved `restore-rescue-warning`. Counts, record ids and addresses only, never content.
+//! messages that take `unreadable`. The owner confirmed the phrases (2026-12-30); the read-me's lines, inside
+//! the approved block (D104-A), are **Proposed**. Counts, record ids and addresses only, never content.
 //!
 //! Nothing here says that a backup is complete: where Meep could not check, that is a reason of its own.
 

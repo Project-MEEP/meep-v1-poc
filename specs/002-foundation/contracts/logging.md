@@ -43,7 +43,7 @@ The documents leave these points open. The code takes the smallest reading; each
 | `record_alias` | alias type |
 | `rule` | `RuleId`, a stable ID such as `NAMEVAL-03`, shared by the spec, the Fluent message, the log and the tests |
 | `shape` | Grapheme count, byte count, script class and NFC-changed flag, and nothing else about a value (FR-047) |
-| `count` | How many times the event happened, a number, absent for a single event (**Proposed**, see "As built") |
+| `count` | How many times the event happened, a number, absent for a single event (owner, 2026-12-30; see "As built") |
 
 Both counts refer to the value after NFC normalization. For names, trim and collapse spaces after NFC and before counting (spec 001 FR-004). The flag reports only whether NFC changed the text. The closed set of script classes is `Latin`, `Arabic`, `Cyrillic`, `Han`, `Common`, `Mixed` and `Other`.
 
