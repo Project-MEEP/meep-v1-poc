@@ -54,7 +54,7 @@ fn prepared(kit: &Kit) -> Prepared<'_> {
     .unwrap_or_else(|refusal| panic!("{:?}", refusal.reason))
 }
 
-/// The restored store has another key: the earlier log is replaced and the next entry says that
+/// The restored store has another key: the earlier log is replaced and the new one says that
 /// something is missing. The safety copy holds the two store files and no log.
 #[test]
 fn a_restored_store_starts_a_new_log_that_admits_the_gap() {
@@ -73,7 +73,7 @@ fn a_restored_store_starts_a_new_log_that_admits_the_gap() {
         .collect();
     assert_eq!(copy, ["/", "/store.db", "/store.keys"]);
     let records = kit.records_of(restored.open.unwrap());
-    assert!(logged(&records).is_empty());
+    assert_eq!(logged(&records), ["E-LOG-ENTRIES-LOST"]);
     log_flush(&records);
     assert_eq!(logged(&records), ["E-LOG-ENTRIES-LOST", FLUSH]);
 }

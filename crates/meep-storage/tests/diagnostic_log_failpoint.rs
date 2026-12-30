@@ -6,24 +6,90 @@
 
 mod support;
 
+use meep_core::clock::Clock;
 use meep_core::errors::Error;
 use meep_core::failpoint::{Action, armed};
 use meep_core::log::{self, Level};
 use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// The tests here share the names they arm, so they run one at a time.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    // A test that failed while it held this has nothing half-done in it.
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn open_with(dir: &Path, data_key: [u8; 32]) -> DiagnosticLog {
+    let key = DataKey::from_bytes(data_key).diagnostic_key().unwrap();
+    DiagnosticLog::open(dir, key, SizeCap::default(), Arc::new(support::clock()))
+}
+
+fn stale(log: &DiagnosticLog) {
+    log::write(
+        |entry| log.append(entry),
+        Level::Error,
+        &Error::Stale,
+        None,
+        None,
+        None,
+        None,
+    );
+}
+
+fn codes(log: &DiagnosticLog) -> Vec<&'static str> {
+    let entries = log.read().unwrap().entries;
+    entries
+        .iter()
+        .map(|logged| logged.entry.event().code())
+        .collect()
+}
+
+/// A gap with no later entry behind it is not forgotten when Meep closes.
+#[test]
+fn entries_lost_at_the_end_are_admitted_to_after_a_restart() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let log = open_with(dir.path(), [0x5A; 32]);
+    stale(&log);
+    let full = armed("diagnostic.append", Action::Error(ErrorKind::StorageFull));
+    stale(&log);
+    drop(full);
+    drop(log);
+    let again = open_with(dir.path(), [0x5A; 32]);
+    assert_eq!(codes(&again), ["E-RECORD-STALE", "E-LOG-ENTRIES-LOST"]);
+}
+
+/// A stop while an unreadable log is being replaced leaves it in place, so the next start finds it
+/// again and says so.
+#[test]
+fn a_replacement_that_was_stopped_is_done_and_said_at_the_next_start() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let old = open_with(dir.path(), [0x5A; 32]);
+    stale(&old);
+    drop(old);
+    let stop = armed("diagnostic.staged", Action::Error(ErrorKind::Other));
+    let stopped = open_with(dir.path(), [0x77; 32]);
+    assert_eq!(stopped.read(), None);
+    drop(stopped);
+    drop(stop);
+    let next = open_with(dir.path(), [0x77; 32]);
+    assert_eq!(codes(&next), ["E-LOG-ENTRIES-LOST"]);
+    drop(next);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
 
 #[test]
 fn a_full_disk_loses_entries_that_the_log_then_admits_to() {
+    let _alone = alone();
+    let clock = Arc::new(support::clock());
     let dir = tempfile::tempdir().unwrap();
     let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
-    let log = DiagnosticLog::open(
-        dir.path(),
-        key,
-        SizeCap::default(),
-        Arc::new(support::clock()),
-    );
+    let log = DiagnosticLog::open(dir.path(), key, SizeCap::default(), clock.clone());
     let write = |error: &Error| {
         log::write(
             |entry| log.append(entry),
@@ -41,6 +107,7 @@ fn a_full_disk_loses_entries_that_the_log_then_admits_to() {
     write(&Error::NotFound);
     drop(full);
     assert_eq!(log.lost(), 2);
+    clock.set(clock.now() + time::Duration::seconds(1));
     write(&Error::KindExists);
     let codes: Vec<&str> = log
         .read()

@@ -8,13 +8,16 @@
 mod support;
 
 use meep_core::alias::Alias;
+use meep_core::clock::{Clock, FixedClock};
 use meep_core::detail::PartRole;
 use meep_core::errors::{Cause, Error};
 use meep_core::log::{self, DiagnosticCode, FieldRef, Level, RuleId, ScriptClass, Shape};
+use meep_storage::boot_log::{BOOT_FILE, BootLog};
 use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 const DATA_KEY: [u8; 32] = [0x5A; 32];
 
@@ -25,6 +28,16 @@ fn open_with(dir: &Path, data_key: [u8; 32], cap: SizeCap) -> DiagnosticLog {
 
 fn open(dir: &Path) -> DiagnosticLog {
     open_with(dir, DATA_KEY, SizeCap::default())
+}
+
+/// As `open`, with a clock the test can move on.
+fn open_at(dir: &Path, clock: &Arc<FixedClock>) -> DiagnosticLog {
+    let key = DataKey::from_bytes(DATA_KEY).diagnostic_key().unwrap();
+    DiagnosticLog::open(dir, key, SizeCap::default(), clock.clone())
+}
+
+fn pass(clock: &FixedClock, seconds: i64) {
+    clock.set(clock.now() + time::Duration::seconds(seconds));
 }
 
 fn write(log: &DiagnosticLog, error: &Error) {
@@ -171,7 +184,7 @@ fn a_log_under_another_key_is_replaced_and_the_gap_is_marked() {
     drop(old);
 
     let new = open_with(dir.path(), [0x77; 32], SizeCap::default());
-    assert_eq!(codes(&new), Vec::<&str>::new());
+    assert_eq!(codes(&new), ["E-LOG-ENTRIES-LOST"]);
     write(&new, &Error::NotFound);
     assert_eq!(codes(&new), ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"]);
     assert_eq!(new.lost(), 0, "no entry of this run was lost");
@@ -275,7 +288,9 @@ fn a_lowered_cap_shrinks_the_log() {
 #[test]
 fn a_newer_layout_is_left_alone_and_entries_count_as_lost() {
     let dir = tempfile::tempdir().unwrap();
-    drop(open(dir.path()));
+    let made = open(dir.path());
+    write(&made, &Error::Stale);
+    drop(made);
     let store_file = dir.path().join(support::STORE_FILE);
     let log_file = dir.path().join(DIAGNOSTIC_FILE);
     set_user_version(dir.path(), 2);
@@ -290,6 +305,13 @@ fn a_newer_layout_is_left_alone_and_entries_count_as_lost() {
 }
 
 fn set_user_version(dir: &Path, version: i64) {
+    raw_connection(dir)
+        .execute_batch(&format!("PRAGMA user_version = {version};"))
+        .unwrap();
+}
+
+/// Another program's connection to the log, with the right key.
+fn raw_connection(dir: &Path) -> rusqlite::Connection {
     use hkdf::Hkdf;
     let mut key: [u8; 32] = rand::random();
     Hkdf::<sha2::Sha256>::new(None, &DATA_KEY)
@@ -298,12 +320,13 @@ fn set_user_version(dir: &Path, version: i64) {
     let conn = rusqlite::Connection::open(dir.join(DIAGNOSTIC_FILE)).unwrap();
     let hex = data_encoding::HEXLOWER.encode(&key);
     conn.execute_batch(&format!(
-        "PRAGMA key = \"x'{hex}'\"; PRAGMA cipher_compatibility = 4; PRAGMA user_version = {version};"
+        "PRAGMA key = \"x'{hex}'\"; PRAGMA cipher_compatibility = 4;"
     ))
     .unwrap();
+    conn
 }
 
-/// A store opened for viewing only: nothing is written beside it, and that is counted.
+/// A record store that start-up did not give out has no log, and that is counted.
 #[test]
 fn a_log_that_is_not_kept_counts_what_it_drops() {
     let log = DiagnosticLog::not_kept(Arc::new(support::clock()));
@@ -318,11 +341,136 @@ fn a_log_that_is_not_kept_counts_what_it_drops() {
 fn a_log_that_cannot_be_opened_is_tried_again() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("later");
-    let log = open(&dir);
+    let clock = Arc::new(support::clock());
+    let log = open_at(&dir, &clock);
     write(&log, &Error::Stale);
     assert_eq!(log.lost(), 1);
     std::fs::create_dir(&dir).unwrap();
+    // Not for every entry: only when the pause is over.
+    write(&log, &Error::Stale);
+    assert_eq!(log.lost(), 2);
+    assert!(!dir.join(DIAGNOSTIC_FILE).exists());
+    pass(&clock, 1);
     write(&log, &Error::NotFound);
     assert_eq!(codes(&log), ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"]);
-    assert_eq!(log.lost(), 1);
+    assert_eq!(log.lost(), 2);
+}
+
+/// LOG-01, FR-046: another program that holds the log costs the entries and never the owner's time.
+/// The driver's own wait is five seconds for each try.
+#[test]
+fn a_locked_log_delays_neither_a_start_nor_an_entry() {
+    const ENTRIES: u64 = 20;
+    let dir = tempfile::tempdir().unwrap();
+    let made = open(dir.path());
+    write(&made, &Error::Stale);
+    drop(made);
+    std::fs::write(dir.path().join(BOOT_FILE), boot_line()).unwrap();
+    let other = raw_connection(dir.path());
+    other
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; CREATE TABLE held (x);")
+        .unwrap();
+
+    let clock = Arc::new(support::clock());
+    let started = Instant::now();
+    let log = open_at(dir.path(), &clock);
+    log.take_boot_log(&BootLog::in_folder(dir.path()));
+    for _ in 0..ENTRIES {
+        // Each entry is tried: the longest pause is over.
+        pass(&clock, 60);
+        write(&log, &Error::Stale);
+    }
+    let took = started.elapsed();
+    assert_eq!(log.lost(), ENTRIES, "the log was locked");
+    assert!(took.as_secs() < 3, "{took:?}");
+    assert!(dir.path().join(BOOT_FILE).exists(), "the boot log waits");
+
+    drop(other);
+    pass(&clock, 60);
+    write(&log, &Error::NotFound);
+    assert_eq!(
+        codes(&log),
+        ["E-RECORD-STALE", "E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"]
+    );
+}
+
+fn boot_line() -> String {
+    format!("{} E-STORE-TOO-NEW\n", support::CREATED_AT)
+}
+
+/// Whichever page is damaged, one start finds it, says so, and moves the boot log whole; the next
+/// start still has all of it, once.
+#[test]
+fn damage_on_any_page_is_said_and_the_boot_log_still_moves() {
+    const PAGE: usize = 4096;
+    let made = tempfile::tempdir().unwrap();
+    let log = open(made.path());
+    for _ in 0..400 {
+        write(&log, &Error::Stale);
+    }
+    drop(log);
+    let sound = std::fs::read(made.path().join(DIAGNOSTIC_FILE)).unwrap();
+    let pages = sound.len() / PAGE;
+    assert!(pages > 5, "a middle page is among them");
+    for page in 0..pages {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = sound.clone();
+        bytes[page * PAGE + 100..page * PAGE + 200].fill(0xEE);
+        std::fs::write(dir.path().join(DIAGNOSTIC_FILE), bytes).unwrap();
+        std::fs::write(dir.path().join(BOOT_FILE), boot_line().repeat(2)).unwrap();
+        for start in 1..=2 {
+            let log = open(dir.path());
+            log.take_boot_log(&BootLog::in_folder(dir.path()));
+            assert_eq!(
+                codes(&log),
+                ["E-LOG-ENTRIES-LOST", "E-STORE-TOO-NEW", "E-STORE-TOO-NEW"],
+                "page {page}, start {start}"
+            );
+            assert_eq!(log.lost(), 0, "page {page}");
+            assert!(!dir.path().join(BOOT_FILE).exists(), "page {page}");
+        }
+    }
+}
+
+/// contracts/logging.md: the mark is in the new log from its first moment, so closing Meep before
+/// another entry does not hide the loss.
+#[test]
+fn the_mark_of_a_replaced_log_is_there_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = open(dir.path());
+    write(&old, &Error::Stale);
+    drop(old);
+    drop(open_with(dir.path(), [0x77; 32], SizeCap::default()));
+    for _ in 0..2 {
+        let log = open_with(dir.path(), [0x77; 32], SizeCap::default());
+        assert_eq!(codes(&log), ["E-LOG-ENTRIES-LOST"]);
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// FR-003, as for the store: the log and its side files are the owner's only.
+#[cfg(unix)]
+#[test]
+fn the_log_files_are_owner_only_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let log = open(dir.path());
+    write(&log, &Error::Stale);
+    for side in ["", "-wal", "-shm"] {
+        let name = format!("{DIAGNOSTIC_FILE}{side}");
+        let found = std::fs::metadata(dir.path().join(&name)).unwrap();
+        assert_eq!(found.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+}
+
+/// A number is kept as a number (LOG-01, clarification of 2026-11-22).
+#[test]
+fn a_count_is_read_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open(dir.path());
+    log::write_count(|entry| log.append(entry), DiagnosticCode::ROWS_LEFT_OUT, 7);
+    drop(log);
+    let reading = open(dir.path()).read().unwrap();
+    assert_eq!(reading.entries.len(), 1);
+    assert_eq!(reading.entries[0].entry.count(), Some(7));
 }

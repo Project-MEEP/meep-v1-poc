@@ -41,8 +41,12 @@ fn fail_at(dir: &Path, second: i64, code: &str) {
 }
 
 fn unlock(dir: &Path) -> DiagnosticLog {
+    unlock_at(dir, Arc::new(support::clock()))
+}
+
+fn unlock_at(dir: &Path, clock: Arc<FixedClock>) -> DiagnosticLog {
     let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
-    let log = DiagnosticLog::open(dir, key, SizeCap::default(), Arc::new(support::clock()));
+    let log = DiagnosticLog::open(dir, key, SizeCap::default(), clock);
     log.take_boot_log(&BootLog::in_folder(dir));
     log
 }
@@ -156,8 +160,10 @@ fn a_move_that_could_not_be_written_is_no_gap() {
     let dir = tempfile::tempdir().unwrap();
     fail_at(dir.path(), 0, "E-STORE-TOO-NEW");
     let full = armed("diagnostic.append", Action::Error(ErrorKind::StorageFull));
-    let log = unlock(dir.path());
+    let clock = Arc::new(support::clock());
+    let log = unlock_at(dir.path(), clock.clone());
     drop(full);
+    clock.set(clock_after(1).now());
     let code = DiagnosticCode::find("E-BACKUP-FLUSH-UNCONFIRMED").unwrap();
     meep_core::log::write_code(|entry| log.append(entry), code);
     let codes: Vec<&str> = log

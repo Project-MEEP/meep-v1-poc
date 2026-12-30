@@ -795,11 +795,13 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
 }
 
 /// A read-write connection to `path`, an encrypted database beside the store with a key of its own
-/// (the Diagnostic log, T133), with the key proven. The settings after the first read are the
-/// caller's. `StoreKeyRejected` when the file does not decrypt with `key`.
+/// (the Diagnostic log, T133), with the key proven. It waits for no lock, not even at the first
+/// read. The settings after that read are the caller's. `StoreKeyRejected` when the file does not decrypt with `key`.
 pub(crate) fn connect_keyed(path: &Path, key: &DbKey) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = connect(path, flags)?;
+    // The driver's own default is five seconds.
+    create_step(OpenStep::BusyTimeout, || conn.busy_timeout(Duration::ZERO))?;
     prove(&conn, Some(key)).map_err(|e| match e {
         Start::NotADatabase(_) => Error::StoreKeyRejected,
         Start::Failed(cause) => Error::StoreOpenFailed { cause },

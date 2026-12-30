@@ -4,13 +4,15 @@
 //! size cap. It is kept on this computer only: no backup, restore or safety copy holds it.
 //!
 //! **It never fails the owner's action.** `append` gives nothing back and waits for nothing: no
-//! busy timeout, and no flush for an ordinary entry. A failure is still not hidden: `lost` counts
-//! it, and the next entry that can be written is preceded by `E-LOG-ENTRIES-LOST`, so the gap
-//! itself is in the log.
+//! busy timeout, no flush for an ordinary entry, and after a failure no new try until a pause is
+//! over. A failure is still not hidden: `lost` counts it, and `E-LOG-ENTRIES-LOST` stands in the log
+//! where entries are missing, before the next entry or as the log closes. When not even that can be
+//! written, the code goes to standard error.
 //!
-//! **A log this key cannot read, or a damaged one, is replaced by a new one.** The key comes from a
-//! data key that has just opened the store, so such a file belongs to an earlier store (a restore
-//! makes a new data key) or is broken; either way nobody can read it here again. A log with a newer
+//! **A log this key cannot read, or a damaged one, is replaced by a new one**, whichever step finds
+//! it. The key comes from a data key that has just opened the store, so such a file belongs to an
+//! earlier store (a restore makes a new data key) or is broken. The new log says that entries are
+//! missing before it takes the old one's name, so no stop can hide the loss. A log with a newer
 //! layout is left as it is and nothing is written to it (LOG-02 item B).
 //!
 //! **The boot log moves in after unlock** (`take_boot_log`; LOG-01 item 3): its lines are written in
@@ -30,13 +32,12 @@ use rusqlite::{Connection, Row, params};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 /// The log's file name in the store folder.
 pub const DIAGNOSTIC_FILE: &str = "diagnostic.db";
-/// The files the database engine keeps beside it while it is open.
-const SIDE_FILES: [&str; 2] = ["diagnostic.db-wal", "diagnostic.db-shm"];
+/// The log that is to replace an unreadable one, until it takes the name.
+const STAGED_FILE: &str = "diagnostic.db.new";
 
 /// The layout this Meep writes, in `user_version`. 0 is a file with no table yet.
 const LAYOUT: i64 = 1;
@@ -135,19 +136,20 @@ pub struct DiagnosticLog {
 
 impl DiagnosticLog {
     /// The log in the store folder `dir`. No file is made until there is an entry to keep. It
-    /// never fails: a log that cannot be opened now is tried again at each entry.
+    /// never fails: a log that cannot be opened now is tried again later, at an entry.
     pub fn open(dir: &Path, key: DbKey, cap: SizeCap, clock: Arc<dyn Clock>) -> DiagnosticLog {
         let mut file = LogFile {
             dir: dir.to_path_buf(),
             key,
             cap,
+            clock: clock.clone(),
             conn: None,
             gap: false,
+            pause: None,
         };
-        // For a lowered cap or a damaged log. A failure here loses nothing yet; the first entry
-        // that fails is counted.
         if file.exists() {
-            let _ = file.write(&[]);
+            // A failure here loses nothing yet; the first entry that fails is counted.
+            let _ = file.attempt(LogFile::check);
         }
         DiagnosticLog {
             file: Some(Mutex::new(file)),
@@ -156,8 +158,8 @@ impl DiagnosticLog {
         }
     }
 
-    /// A log that keeps nothing and counts every entry as lost: for a store opened for viewing
-    /// only, beside which nothing is written.
+    /// A log that keeps nothing and counts every entry as lost: for a record store that start-up
+    /// did not give out, such as the one a restore stages.
     pub fn not_kept(clock: Arc<dyn Clock>) -> DiagnosticLog {
         DiagnosticLog {
             file: None,
@@ -166,19 +168,24 @@ impl DiagnosticLog {
         }
     }
 
-    /// The sink for `meep_core::log::write` and `write_code`.
+    /// The sink for `meep_core::log::write`, `write_code` and `write_count`.
     pub fn append(&self, entry: Entry) {
+        self.keep(entry);
+    }
+
+    /// As `append`, saying whether the entry was kept.
+    pub(crate) fn keep(&self, entry: Entry) -> bool {
         let kept = stamp(self.clock.now()).is_some_and(|at| {
             let row = NewRow {
                 at,
-                boot: Boot::No,
                 entry: entry.to_stored(),
             };
-            self.with_file(|file| file.write(&[row])).is_some()
+            self.with_file(|file| file.append(&row)).is_some()
         });
         if !kept {
             self.count_lost(1);
         }
+        kept
     }
 
     /// Move what `boot` holds into this log, then empty it. When that cannot be done now, the boot
@@ -187,7 +194,12 @@ impl DiagnosticLog {
         let Ok(found) = boot.read() else {
             return self.count_lost(1);
         };
-        let taken = self.with_file(|file| file.take_boot_lines(&found, boot));
+        let taken = self.with_file(|file| {
+            if file.is_paused() {
+                return Err(Unusable::Now);
+            }
+            file.attempt(|file| file.take_boot_lines(&found, boot))
+        });
         if taken.is_some() {
             self.count_lost(found.left_out);
         }
@@ -200,7 +212,7 @@ impl DiagnosticLog {
 
     /// Every entry, oldest first; `None` when the log cannot be read now.
     pub fn read(&self) -> Option<Reading> {
-        self.with_file(LogFile::read)
+        self.with_file(|file| file.repaired(LogFile::read))
     }
 
     fn count_lost(&self, entries: u64) {
@@ -229,7 +241,6 @@ enum Boot {
 
 struct NewRow {
     at: String,
-    boot: Boot,
     entry: StoredEntry,
 }
 
@@ -242,79 +253,129 @@ enum Unusable {
     Now,
 }
 
+/// The time after a failure in which the log is not tried again, so that a log that stays away does
+/// not cost every entry a try. It doubles with each failure in a row.
+#[derive(Clone, Copy)]
+struct Pause {
+    since: OffsetDateTime,
+    length: Duration,
+}
+
+impl Pause {
+    const FIRST: Duration = Duration::seconds(1);
+    const LONGEST: Duration = Duration::seconds(60);
+
+    fn after(earlier: Option<Pause>, since: OffsetDateTime) -> Pause {
+        let length = earlier.map_or(Pause::FIRST, |pause| (pause.length * 2).min(Pause::LONGEST));
+        Pause { since, length }
+    }
+
+    /// A clock that was set back ends the pause.
+    fn is_over(self, now: OffsetDateTime) -> bool {
+        now < self.since || now - self.since >= self.length
+    }
+}
+
 /// The file and, while it can be opened, its connection.
 struct LogFile {
     dir: PathBuf,
     key: DbKey,
     cap: SizeCap,
+    clock: Arc<dyn Clock>,
     conn: Option<Connection>,
     /// Entries are missing since the last one written.
     gap: bool,
+    pause: Option<Pause>,
 }
 
 impl LogFile {
-    /// Write `rows` in one transaction, after the mark of an earlier gap; with no rows, only open the
-    /// log. An unreadable log is replaced first, once.
-    fn write(&mut self, rows: &[NewRow]) -> Result<(), Unusable> {
-        let mut done = self.try_write(rows);
-        if done == Err(Unusable::Unreadable) {
-            done = self.remove().and_then(|()| self.try_write(rows));
-        }
-        if !rows.is_empty() {
-            self.gap = done.is_err();
-        }
+    fn is_paused(&self) -> bool {
+        self.pause
+            .is_some_and(|pause| !pause.is_over(self.clock.now()))
+    }
+
+    /// `repaired`, starting a pause when it fails and ending one when it does not.
+    fn attempt<T>(
+        &mut self,
+        f: impl Fn(&mut LogFile) -> Result<T, Unusable>,
+    ) -> Result<T, Unusable> {
+        let done = self.repaired(f);
+        self.pause = match done {
+            Ok(_) => None,
+            Err(_) => Some(Pause::after(self.pause, self.clock.now())),
+        };
         done
     }
 
-    fn try_write(&mut self, rows: &[NewRow]) -> Result<(), Unusable> {
-        let (gap, pages) = (self.gap, self.cap.pages());
-        let conn = self.connection()?;
-        let Some(first) = rows.first() else {
-            return Ok(());
+    /// Run `f`; when it finds the log unreadable, put a new log in its place and run all of `f`
+    /// again, once.
+    fn repaired<T>(
+        &mut self,
+        f: impl Fn(&mut LogFile) -> Result<T, Unusable>,
+    ) -> Result<T, Unusable> {
+        match f(self) {
+            Err(Unusable::Unreadable) => {
+                self.renew()?;
+                f(self)
+            }
+            done => done,
+        }
+    }
+
+    fn append(&mut self, row: &NewRow) -> Result<(), Unusable> {
+        let done = if self.is_paused() {
+            Err(Unusable::Now)
+        } else {
+            self.attempt(|file| file.write(std::slice::from_ref(row), Boot::No, false))
         };
+        self.gap |= done.is_err();
+        done
+    }
+
+    /// Write `rows` in one transaction, after a mark when entries are missing before them: from
+    /// this log (`gap`) or from where the rows come from (`missing`).
+    fn write(&mut self, rows: &[NewRow], from: Boot, missing: bool) -> Result<(), Unusable> {
+        let marked = self.gap || missing;
+        if rows.is_empty() && !marked {
+            return Ok(());
+        }
+        let (now, pages) = (self.now()?, self.cap.pages());
+        let conn = self.connection()?;
         // The boot log is cleared next, so its lines must be on the disk, not only written.
-        match first.boot {
+        match from {
             Boot::Moving => sql::execute_batch(conn, FLUSHED),
             Boot::No => sql::execute_batch(conn, UNFLUSHED),
         }
         .map_err(|e| unusable(&e))?;
         let tx = conn.transaction().map_err(|e| unusable(&e))?;
-        if gap {
-            let mark = log::write_code(|entry| entry, DiagnosticCode::LOG_ENTRIES_LOST);
-            insert(&tx, &first.at, Boot::No, &mark.to_stored())?;
+        if marked {
+            insert_mark(&tx, &now)?;
         }
         for row in rows {
-            insert(&tx, &row.at, row.boot, &row.entry)?;
+            insert(&tx, &row.at, from, &row.entry)?;
         }
-        drop_oldest(&tx, pages)?;
+        drop_rows_over(&tx, pages).map_err(|e| unusable(&e))?;
         crate::shred::failpoint("diagnostic.append").map_err(|_| Unusable::Now)?;
-        tx.commit().map_err(|e| unusable(&e))
+        tx.commit().map_err(|e| unusable(&e))?;
+        self.gap = false;
+        Ok(())
     }
 
     fn take_boot_lines(&mut self, found: &BootLines, boot: &BootLog) -> Result<(), Unusable> {
         if !self.exists() && *found == BootLines::default() {
             return Ok(());
         }
-        let gap_before = self.gap;
-        self.gap |= found.left_out > 0;
-        if !found.lines.is_empty() {
-            let mut moving = self.moving()?;
-            let rows: Vec<NewRow> = found
-                .lines
-                .iter()
-                .filter(|line| !take_one(&mut moving, line))
-                .map(|line| NewRow {
-                    at: line.at.clone(),
-                    boot: Boot::Moving,
-                    entry: log::write_code(|entry| entry.to_stored(), line.code),
-                })
-                .collect();
-            if let Err(e) = self.write(&rows) {
-                // The lines wait in the boot log: nothing is missing here.
-                self.gap = gap_before;
-                return Err(e);
-            }
-        }
+        let mut moving = self.moving()?;
+        let rows: Vec<NewRow> = found
+            .lines
+            .iter()
+            .filter(|line| !take_one(&mut moving, line))
+            .map(|line| NewRow {
+                at: line.at.clone(),
+                entry: log::write_code(|entry| entry.to_stored(), line.code),
+            })
+            .collect();
+        self.write(&rows, Boot::Moving, found.left_out > 0)?;
         crate::shred::failpoint("boot.moved").map_err(|_| Unusable::Now)?;
         boot.clear().map_err(|_| Unusable::Now)?;
         crate::shred::failpoint("boot.cleared").map_err(|_| Unusable::Now)?;
@@ -329,6 +390,20 @@ impl LogFile {
             Ok((r.get(0)?, r.get(1)?))
         })
         .map_err(|e| unusable(&e))
+    }
+
+    /// Read every page once, so that damage no entry would meet is found at a start and not only
+    /// when someone needs the log. A lowered cap takes effect here too.
+    fn check(&mut self) -> Result<(), Unusable> {
+        let found: String = sql::query_row(self.connection()?, "PRAGMA quick_check(1)", [], |r| {
+            r.get(0)
+        })
+        .map_err(|e| unusable(&e))?;
+        if found == "ok" {
+            Ok(())
+        } else {
+            Err(Unusable::Unreadable)
+        }
     }
 
     /// Whether there is a log to open. When that cannot be told, opening it says why.
@@ -356,18 +431,23 @@ impl LogFile {
         Ok(reading)
     }
 
+    fn now(&self) -> Result<String, Unusable> {
+        stamp(self.clock.now()).ok_or(Unusable::Now)
+    }
+
     fn connection(&mut self) -> Result<&mut Connection, Unusable> {
         let conn = match self.conn.take() {
             Some(conn) => conn,
-            None => self.connect()?,
+            None => self.connect(DIAGNOSTIC_FILE)?,
         };
         Ok(self.conn.insert(conn))
     }
 
-    fn connect(&self) -> Result<Connection, Unusable> {
-        let path = self.dir.join(DIAGNOSTIC_FILE);
+    /// Open the log called `name`, made when there is none.
+    fn connect(&self, name: &str) -> Result<Connection, Unusable> {
+        let path = self.dir.join(name);
         if !path.try_exists().map_err(|_| Unusable::Now)? {
-            self.remove_files()?;
+            self.remove_side_files(name)?;
             // Owner-only from its first byte, as the store is (FR-003).
             meep_durable::create_owner_only(&path).map_err(|_| Unusable::Now)?;
         }
@@ -383,19 +463,52 @@ impl LogFile {
         Ok(conn)
     }
 
-    /// Remove a log nobody can read here again. The loss is marked in the next one.
-    fn remove(&mut self) -> Result<(), Unusable> {
+    /// Put a new log in the place of one nobody can read here again. The new one is finished first,
+    /// with the mark that entries are missing, so a stop at any point leaves either the unreadable
+    /// log, found again at the next start, or the mark.
+    fn renew(&mut self) -> Result<(), Unusable> {
         self.conn = None;
-        self.gap = true;
-        self.remove_files()
+        self.remove(STAGED_FILE)?;
+        self.remove_side_files(STAGED_FILE)?;
+        let staged = self.connect(STAGED_FILE)?;
+        sql::execute_batch(&staged, FLUSHED).map_err(|e| unusable(&e))?;
+        insert_mark(&staged, &self.now()?)?;
+        fold_in(&staged)?;
+        drop(staged);
+        crate::shred::failpoint("diagnostic.staged").map_err(|_| Unusable::Now)?;
+        std::fs::rename(self.dir.join(STAGED_FILE), self.dir.join(DIAGNOSTIC_FILE))
+            .map_err(|_| Unusable::Now)?;
+        // The old log's side files go last: left beside the new log, they make it unreadable, which
+        // is found and said again; removed first, they could take entries with them unsaid.
+        self.remove_side_files(DIAGNOSTIC_FILE)?;
+        self.remove_side_files(STAGED_FILE)?;
+        meep_durable::sync_dir(&self.dir).map_err(|_| Unusable::Now)?;
+        self.gap = false;
+        Ok(())
     }
 
-    fn remove_files(&self) -> Result<(), Unusable> {
-        // The log goes last: while it is there, its side files are never taken for another's.
-        for name in SIDE_FILES.iter().chain([&DIAGNOSTIC_FILE]) {
-            meep_durable::remove_if_present(&self.dir.join(name)).map_err(|_| Unusable::Now)?;
+    fn remove(&self, name: &str) -> Result<(), Unusable> {
+        meep_durable::remove_if_present(&self.dir.join(name)).map_err(|_| Unusable::Now)
+    }
+
+    fn remove_side_files(&self, name: &str) -> Result<(), Unusable> {
+        for side in ["-wal", "-shm"] {
+            self.remove(&[name, side].concat())?;
         }
         Ok(())
+    }
+}
+
+/// A gap that no later entry stands behind is marked as the log closes.
+impl Drop for LogFile {
+    fn drop(&mut self) {
+        if self.gap
+            && self
+                .repaired(|file| file.write(&[], Boot::No, false))
+                .is_err()
+        {
+            log::last_resort(DiagnosticCode::LOG_ENTRIES_LOST);
+        }
     }
 }
 
@@ -424,7 +537,6 @@ fn prepare(conn: &Connection, pages: i64) -> rusqlite::Result<()> {
     sql::execute_batch(conn, UNFLUSHED)?;
     sql::execute_batch(conn, "PRAGMA secure_delete = ON;")?;
     sql::execute_batch(conn, "PRAGMA wal_autocheckpoint = 32;")?;
-    conn.busy_timeout(Duration::ZERO)?;
     match layout(conn)? {
         0 => {
             // The file keeps these two. The first has no effect after the first write.
@@ -448,10 +560,6 @@ fn shrink(conn: &Connection, pages: i64) -> rusqlite::Result<()> {
     sql::query_row(conn, "PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
-fn drop_oldest(conn: &Connection, pages: i64) -> Result<(), Unusable> {
-    drop_rows_over(conn, pages).map_err(|e| unusable(&e))
-}
-
 fn drop_rows_over(conn: &Connection, pages: i64) -> rusqlite::Result<()> {
     while page_count(conn)? - free_pages(conn)? > pages {
         if sql::execute(conn, DROP_OLDEST, [])? == 0 {
@@ -467,6 +575,22 @@ fn page_count(conn: &Connection) -> rusqlite::Result<i64> {
 
 fn free_pages(conn: &Connection) -> rusqlite::Result<i64> {
     sql::query_row(conn, "PRAGMA freelist_count", [], |r| r.get(0))
+}
+
+/// Fold the write-ahead log into the file, so that the file alone is the whole log.
+fn fold_in(conn: &Connection) -> Result<(), Unusable> {
+    let busy: i64 = sql::query_row(conn, "PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+        .map_err(|e| unusable(&e))?;
+    if busy == 0 {
+        Ok(())
+    } else {
+        Err(Unusable::Now)
+    }
+}
+
+fn insert_mark(conn: &Connection, at: &str) -> Result<(), Unusable> {
+    let mark = log::write_code(|entry| entry.to_stored(), DiagnosticCode::LOG_ENTRIES_LOST);
+    insert(conn, at, Boot::No, &mark)
 }
 
 fn insert(conn: &Connection, at: &str, boot: Boot, entry: &StoredEntry) -> Result<(), Unusable> {
@@ -521,15 +645,21 @@ fn unusable(e: &rusqlite::Error) -> Unusable {
 }
 
 /// Damage is told from everything else by SQLite's primary result code (sqlite.org/rescode.html).
+/// SQLCipher gives the generic error for a page that does not decrypt, and then for everything on
+/// that connection. The statements here are fixed and the layout is known, so nothing else gives it.
 fn unusable_cause(cause: Cause) -> Unusable {
+    const SQLITE_ERROR: i32 = 1;
     const SQLITE_CORRUPT: i32 = 11;
     const SQLITE_NOTADB: i32 = 26;
     match cause {
         Cause::Sqlite(code) | Cause::SqliteAt { code, .. }
-            if [SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)) =>
+            if [SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)) =>
         {
             Unusable::Unreadable
         }
         _ => Unusable::Now,
     }
 }
+
+#[cfg(test)]
+mod tests;
