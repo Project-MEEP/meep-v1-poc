@@ -21,6 +21,7 @@ mod show_request;
 pub mod start;
 pub mod start_failure;
 pub mod store_dir;
+pub mod sync_folder;
 
 /// The test-only marker the release check looks for (FOUND-07): present only with `testing`, the
 /// same name and marker as meep-core's.
