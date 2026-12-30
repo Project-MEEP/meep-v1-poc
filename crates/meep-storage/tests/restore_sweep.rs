@@ -125,3 +125,15 @@ fn the_sweep_deletes_nothing_when_it_cannot_tell() {
 fn a_key_store_that_cannot_list_says_cannot_tell() {
     assert_eq!(IdKeys::with(Some(THIS)).store_ids(), StoreIds::CannotTell);
 }
+
+#[test]
+fn no_keychain_sweep_without_the_live_database() {
+    let live = made(b"synthetic");
+    let all = [live.id, StoreId::new()];
+    let fs = model_fs::ModelFs::new(root());
+    fs.put("store.keys", &live.keys);
+    list_restored_keys(&fs, &all);
+    let keys = ModelKeys::new(None, Some(THIS), &all);
+    assert_eq!(at_start(&fs, root(), &keys), Ok(Proceed::Normally));
+    assert_eq!(keys.entries(), set(&all));
+}

@@ -308,6 +308,7 @@ fn classify(e: &Error) -> Class {
         | Error::StoreOriginalChanged { .. }
         | Error::WorkCopyCleanupFailed { .. }
         | Error::StoreMissing
+        | Error::StoreMissingWithCopy { .. }
         | Error::StoreExists
         | Error::StoreFirstRunUnproven
         | Error::StoreOpenFailed { .. }
@@ -445,6 +446,9 @@ mod tests {
             Error::StoreOriginalChanged { cause: Cause::None },
             Error::WorkCopyCleanupFailed { cause: Cause::None },
             Error::StoreMissing,
+            Error::StoreMissingWithCopy {
+                folder: meep_core::errors::CopyFolder::Work,
+            },
             Error::StoreExists,
             Error::StoreFirstRunUnproven,
             Error::StoreOpenFailed { cause: Cause::None },

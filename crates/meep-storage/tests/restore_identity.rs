@@ -28,11 +28,14 @@ fn create(
     keys: &LogKeys,
     clock: &Arc<FixedClock>,
 ) -> (StoreHeader, Records, RecoveryKey) {
-    let Started::Created { open, recovery_key } =
+    let Started::Created { mut setup } =
         startup::start(dir, keys, Recovery::NotGiven, clock.as_ref()).unwrap()
     else {
         panic!("expected first run")
     };
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
+    let recovery_key = RecoveryKey::parse(&printed).unwrap();
     let header = open.store().header().unwrap();
     let records = open.into_records(clock.clone()).unwrap();
     kit::register(&records);

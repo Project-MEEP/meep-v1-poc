@@ -24,6 +24,8 @@ macro_rules! messages {
 
 messages! {
     StoreAlreadyOpen => "store-already-open",
+    FirstRunRestarted => "first-run-restarted",
+    FirstRunConfirm => "first-run-confirm",
     StoreCreatedRecoveryKey => "store-created-recovery-key",
     StoreNeedsRecoveryKey => "store-needs-recovery-key",
     StoreKeychainUnreachable => "store-keychain-unreachable",
@@ -36,6 +38,7 @@ messages! {
     WorkCopyFailed => "work-copy-failed",
     WorkCopyRemoveFailed => "work-copy-remove-failed",
     StoreOriginalChanged => "store-original-changed",
+    StoreMissingWithCopy => "store-missing-with-copy",
     WorkCopyCleanupFailed => "work-copy-cleanup-failed",
     StoreUnreadable => "store-unreadable",
     StoreFirstRunUnproven => "store-first-run-unproven",

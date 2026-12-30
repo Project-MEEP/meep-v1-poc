@@ -1,7 +1,7 @@
 //! First run (spec 002 T041; FR-002, FR-003, R5, R7, FOUND-02, owner decision D26). The first start
 //! creates the store and returns the recovery key once; the key is then in no file Meep keeps and
 //! not in the keychain; the next start opens with no typing. A first run that fails or stops
-//! before the owner sees the recovery key leaves nothing behind.
+//! before confirmation must not open silently.
 #![cfg(feature = "in-memory-key-store")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -25,11 +25,13 @@ fn the_first_run_creates_the_store_and_returns_the_recovery_key_once() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
 
-    let Started::Created { open, recovery_key } =
-        start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
     else {
         panic!("the first start creates the store");
     };
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
+    let recovery_key = RecoveryKey::parse(&printed).unwrap();
     let header = open.store().header().unwrap();
     assert_eq!(header.format_version, 1);
     assert_eq!(recovery_key.printed().len(), 91 + 12);
@@ -53,11 +55,13 @@ fn the_first_run_creates_the_store_and_returns_the_recovery_key_once() {
 fn the_recovery_key_is_in_no_file_and_not_in_the_keychain() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let Started::Created { open, recovery_key } =
-        start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
     else {
         panic!("the first start creates the store");
     };
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
+    let recovery_key = RecoveryKey::parse(&printed).unwrap();
     let store_id = open.store().header().unwrap().store_id;
     let printed = recovery_key.printed().to_string();
     let digits: String = printed.chars().filter(char::is_ascii_digit).collect();
@@ -108,10 +112,12 @@ fn an_interrupted_first_run_is_removed_and_made_again() {
     let old_id = made_store(dir.path(), &keys);
     std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
 
-    let Started::Created { open, .. } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
     else {
         panic!("the unfinished store is made again");
     };
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
     let new_id = open.store().header().unwrap().store_id;
     assert_ne!(new_id, old_id);
     assert!(
@@ -162,11 +168,13 @@ fn a_second_start_while_the_first_holds_the_store_is_refused() {
 fn the_returned_key_opens_this_store_and_no_other_key_does() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let Started::Created { open, recovery_key } =
-        start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
     else {
         panic!("the first start creates the store");
     };
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
+    let recovery_key = RecoveryKey::parse(&printed).unwrap();
     drop(open);
     let read_back = RecoveryKey::parse(&recovery_key.printed()).unwrap();
     assert!(slots::unwrap_with_recovery(dir.path(), &read_back).is_ok());
@@ -179,15 +187,18 @@ fn the_returned_key_opens_this_store_and_no_other_key_does() {
 
 /// D26, WDP-7c Revision 3 N1 (breaks: the marker's creation not flushed; its removal not flushed,
 /// as on Windows before): the marker is made durable before the store is made, and its removal
-/// is made durable before the recovery key is returned.
+/// is made durable when the recovery key is confirmed.
 #[test]
 fn the_first_run_flushes_the_marker_before_the_store_and_its_removal_after() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     meep_durable::probe::take();
-    let Started::Created { .. } = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    else {
         panic!("the first start creates the store");
     };
+    let printed = setup.show_once().unwrap().printed();
+    let _open = setup.confirm_first_run(&printed).unwrap();
     let flushes = meep_durable::probe::take_for(dir.path());
     let first = flushes.first().expect("a flush after the marker");
     assert!(first.iter().any(|n| n == CREATING_FILE), "{flushes:?}");
@@ -201,18 +212,28 @@ fn the_first_run_flushes_the_marker_before_the_store_and_its_removal_after() {
     assert!(last.iter().any(|n| n == SLOTS_FILE), "{flushes:?}");
 }
 
-/// A store made by a real first run, with `records` saved and then `deleted` of them deleted, and
-/// its first-run marker put back afterwards, as a copy or a sync could. Its id.
-fn live_store_with_marker(
+/// A completed store from before the confirmation flag. Its zero alone
+/// must never authorize deletion of records or history (XDL8).
+fn legacy_store_with_marker(
     dir: &std::path::Path,
     keys: &Keys,
     records: usize,
     deleted: usize,
 ) -> meep_core::ids::StoreId {
-    use meep_core::ports::{Provenance, RecordStore};
-    let Started::Created { open, .. } = start(dir, keys, Recovery::NotGiven).unwrap() else {
-        panic!("the first start creates the store");
+    made_store(dir, keys);
+    let Started::Opened(open) = start(dir, keys, Recovery::NotGiven).unwrap() else {
+        panic!("legacy store")
     };
+    save_then_mark(dir, open, records, deleted)
+}
+
+fn save_then_mark(
+    dir: &std::path::Path,
+    open: meep_storage::startup::OpenStore,
+    records: usize,
+    deleted: usize,
+) -> meep_core::ids::StoreId {
+    use meep_core::ports::{Provenance, RecordStore};
     let store_id = open.store().header().unwrap().store_id;
     let records_api = open.into_records(std::sync::Arc::new(clock())).unwrap();
     records_api
@@ -249,7 +270,7 @@ fn live_store_with_marker(
 fn a_marker_beside_a_store_with_records_deletes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let store_id = live_store_with_marker(dir.path(), &keys, 1, 0);
+    let store_id = legacy_store_with_marker(dir.path(), &keys, 1, 0);
     let before = names(dir.path());
     assert_eq!(
         start(dir.path(), &keys, Recovery::NotGiven).err(),
@@ -265,7 +286,7 @@ fn a_marker_beside_a_store_with_records_deletes_nothing() {
 fn a_marker_beside_a_store_with_history_deletes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    live_store_with_marker(dir.path(), &keys, 1, 1);
+    legacy_store_with_marker(dir.path(), &keys, 1, 1);
     let before = names(dir.path());
     assert_eq!(
         start(dir.path(), &keys, Recovery::NotGiven).err(),
@@ -297,13 +318,15 @@ fn a_marker_with_no_key_on_this_computer_deletes_nothing() {
 fn the_owner_can_discard_an_unproven_first_run() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let old_id = live_store_with_marker(dir.path(), &keys, 1, 0);
+    let old_id = legacy_store_with_marker(dir.path(), &keys, 1, 0);
     meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
     assert!(keys.get(&old_id).unwrap().is_none());
-    let Started::Created { open, .. } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
     else {
         panic!("a new store is made");
     };
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
     assert_ne!(open.store().header().unwrap().store_id, old_id);
 }
 
@@ -313,7 +336,7 @@ fn the_owner_can_discard_an_unproven_first_run() {
 fn discarding_without_a_marker_deletes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    live_store_with_marker(dir.path(), &keys, 1, 0);
+    legacy_store_with_marker(dir.path(), &keys, 1, 0);
     std::fs::remove_file(dir.path().join(CREATING_FILE)).unwrap();
     let before = names(dir.path());
     assert_eq!(
@@ -329,7 +352,7 @@ fn discarding_without_a_marker_deletes_nothing() {
 fn the_discard_refuses_a_build_with_a_test_feature() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let store_id = live_store_with_marker(dir.path(), &keys, 1, 0);
+    let store_id = legacy_store_with_marker(dir.path(), &keys, 1, 0);
     let before = names(dir.path());
     let profile = meep_storage::test_features::BuildProfile {
         release: true,
@@ -342,4 +365,659 @@ fn the_discard_refuses_a_build_with_a_test_feature() {
     );
     assert_eq!(names(dir.path()), before);
     assert!(keys.get(&store_id).unwrap().is_some());
+}
+
+// #175: dropping the start before a browser opens must not complete setup.
+#[test]
+fn an_unconfirmed_first_run_still_needs_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    drop(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    assert!(dir.path().join(CREATING_FILE).is_file());
+    assert!(matches!(
+        start(dir.path(), &keys, Recovery::NotGiven),
+        Ok(Started::Created { .. })
+    ));
+}
+
+#[test]
+fn shown_but_unconfirmed_key_is_replaced_and_only_the_new_key_finishes_setup() {
+    use meep_storage::startup::ConfirmationError;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let begin = || {
+        let Started::Created { setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+        else {
+            panic!("setup must still be required")
+        };
+        setup
+    };
+    let mut first = begin();
+    assert_eq!(first.warning(), None);
+    assert_eq!(first.prompt(), MessageId::FirstRunConfirm);
+    assert!(matches!(
+        first.confirm_first_run(""),
+        Err(ConfirmationError::NotPending)
+    ));
+    let old = first.show_once().unwrap().printed();
+    assert!(first.show_once().is_none());
+    drop(first);
+    let mut next = begin();
+    assert_eq!(next.warning(), Some(MessageId::FirstRunRestarted));
+    let current = next.show_once().unwrap().printed();
+    assert!(slots::unwrap_with_recovery(dir.path(), &RecoveryKey::parse(&old).unwrap()).is_err());
+    assert!(matches!(
+        next.confirm_first_run(&old),
+        Err(ConfirmationError::Mismatch(_))
+    ));
+    // The lock itself is exclusively held on Windows.
+    let snapshot = || {
+        [STORE_FILE, SLOTS_FILE, CREATING_FILE]
+            .map(|name| std::fs::read(dir.path().join(name)).unwrap())
+    };
+    let before = snapshot();
+    let Err(ConfirmationError::Mismatch(miss)) = next.confirm_first_run(&current[..7]) else {
+        panic!("truncated input must fail")
+    };
+    assert_eq!(miss.group, 2);
+    assert_eq!(miss.message().id, MessageId::RecoveryKeyMismatchGroup);
+    assert!(snapshot() == before);
+    assert!(dir.path().join(CREATING_FILE).is_file());
+    assert!(next.show_once().is_none());
+    let pasted = zeroize::Zeroizing::new(current.replace(' ', "-\n"));
+    let open = next.confirm_first_run(&pasted).unwrap();
+    assert!(!dir.path().join(CREATING_FILE).exists());
+    assert!(matches!(
+        next.confirm_first_run(&current),
+        Err(ConfirmationError::NotPending)
+    ));
+    drop(open);
+    assert!(matches!(
+        start(dir.path(), &keys, Recovery::NotGiven),
+        Ok(Started::Opened(_))
+    ));
+}
+
+#[test]
+fn failed_recreation_keeps_the_warning_for_the_next_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    drop(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    keys.refuse_set.set(true);
+    assert!(start(dir.path(), &keys, Recovery::NotGiven).is_err());
+    keys.refuse_set.set(false);
+    let Started::Created { setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("a fresh attempt")
+    };
+    assert_eq!(setup.warning(), Some(MessageId::FirstRunRestarted));
+}
+
+#[test]
+fn an_unreadable_unconfirmed_store_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    drop(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    let id = slots::read(dir.path()).unwrap().store_id;
+    std::fs::write(dir.path().join(STORE_FILE), b"broken").unwrap();
+    let before = files(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert!(files(dir.path()) == before);
+    assert!(keys.get(&id).unwrap().is_some());
+}
+
+#[test]
+fn a_damaged_marker_is_not_proof_of_an_unfinished_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = made_store(dir.path(), &keys);
+    std::fs::write(dir.path().join(CREATING_FILE), b"unexpected").unwrap();
+    let before = files(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert!(files(dir.path()) == before);
+    assert!(keys.get(&id).unwrap().is_some());
+}
+
+#[test]
+fn a_restore_folder_blocks_replacement_before_cleanup() {
+    use meep_core::errors::RestoreFolder;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    drop(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    let id = slots::read(dir.path()).unwrap().store_id;
+    std::fs::create_dir(dir.path().join("restore.old")).unwrap();
+    let before = files(dir.path());
+    assert!(matches!(
+        start(dir.path(), &keys, Recovery::NotGiven),
+        Err(Refusal::Failed(Error::RestoreLeftoverFolder {
+            folder: RestoreFolder::Old
+        }))
+    ));
+    assert!(files(dir.path()) == before);
+    assert!(keys.get(&id).unwrap().is_some());
+}
+
+// #175. A checkpoint must have completed before the browser can see a key.
+#[test]
+fn setup_has_no_pending_log_even_while_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let _pending = start(dir.path(), &Keys::new(), Recovery::NotGiven).unwrap();
+    assert!(
+        std::fs::metadata(dir.path().join(support::WAL_FILE)).map_or_else(
+            |e| e.kind() == std::io::ErrorKind::NotFound,
+            |m| m.len() == 0
+        )
+    );
+}
+
+fn kept_on_restart(dir: &std::path::Path, keys: &Keys) {
+    let id = slots::read(dir).unwrap().store_id;
+    let before = files(dir);
+    assert_eq!(
+        start(dir, keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert!(files(dir) == before);
+    assert!(keys.get(&id).unwrap().is_some());
+}
+
+#[test]
+fn an_ignored_log_is_never_proof_of_an_empty_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(dir.path(), &keys);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    std::fs::write(dir.path().join(support::WAL_FILE), [0; 4096]).unwrap();
+    kept_on_restart(dir.path(), &keys);
+}
+
+#[test]
+fn a_safety_copy_blocks_first_creation_and_replacement() {
+    for marked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        if marked {
+            std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+        }
+        let folder = dir.path().join("safety").join("earlier");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(SLOTS_FILE), b"synthetic").unwrap();
+        let result = start(dir.path(), &keys, Recovery::NotGiven);
+        let expected = if marked {
+            Error::StoreFirstRunUnproven
+        } else {
+            Error::StoreMissingWithCopy {
+                folder: meep_core::errors::CopyFolder::Safety,
+            }
+        };
+        assert_eq!(result.err(), Some(Refusal::Failed(expected)));
+        assert!(!dir.path().join(STORE_FILE).exists());
+        assert!(folder.join(SLOTS_FILE).is_file());
+        assert_eq!(keys.sets.get(), 0);
+    }
+}
+
+#[test]
+fn a_marked_store_and_a_work_copy_are_both_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(dir.path(), &keys);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    let copy = dir.path().join(meep_core::errors::WORK_COPY_FOLDER);
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join(STORE_FILE), b"synthetic").unwrap();
+    kept_on_restart(dir.path(), &keys);
+    assert!(copy.join(STORE_FILE).is_file());
+}
+
+#[test]
+fn a_failed_confirmation_flush_never_releases_the_store() {
+    use meep_storage::startup::ConfirmationError;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    else {
+        panic!("new store")
+    };
+    let typed = setup.show_once().unwrap().printed();
+    meep_durable::probe::fail_next_sync(dir.path());
+    assert!(matches!(
+        setup.confirm_first_run(&typed),
+        Err(ConfirmationError::Failed(_))
+    ));
+    assert!(matches!(
+        setup.confirm_first_run(&typed),
+        Err(ConfirmationError::NotPending)
+    ));
+}
+
+fn doubtful_store(change: impl FnOnce(&mut rusqlite::Connection)) {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(dir.path(), &keys);
+    let mut db = support::keyed(dir.path(), &DATA_KEY);
+    change(&mut db);
+    assert_eq!(meep_storage::log_store::verify_store(&db).unwrap(), 1);
+    drop(db);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    kept_on_restart(dir.path(), &keys);
+}
+
+#[test]
+fn records_alone_prevent_replacement_even_with_only_genesis() {
+    doubtful_store(|db| {
+        db.execute_batch(
+            "ALTER TABLE records RENAME TO original_records;
+        CREATE TABLE records(id INTEGER); INSERT INTO records VALUES(1)",
+        )
+        .unwrap()
+    });
+}
+
+#[test]
+fn a_failed_page_check_alone_prevents_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(dir.path(), &keys);
+    let db = support::keyed(dir.path(), &DATA_KEY);
+    db.execute_batch("CREATE TABLE spare(value INTEGER)")
+        .unwrap();
+    let page: u32 = db
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name='spare'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let size: u32 = db
+        .query_row("PRAGMA cipher_page_size", [], |r| r.get::<_, String>(0))
+        .unwrap()
+        .parse()
+        .unwrap();
+    drop(db);
+    let path = dir.path().join(STORE_FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[usize::try_from((page - 1) * size + 200).unwrap()] ^= 0xff;
+    std::fs::write(path, bytes).unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    kept_on_restart(dir.path(), &keys);
+}
+
+#[test]
+fn a_valid_single_non_creation_entry_prevents_replacement() {
+    use meep_core::{clock::Clock, ports::EventKind};
+    use meep_storage::log_store;
+    doubtful_store(|db| {
+        db.execute_batch("DROP TRIGGER change_log_no_delete; DELETE FROM change_log; DELETE FROM change_log_head").unwrap();
+        let tx = db.transaction().unwrap();
+        let mut entry = log_store::genesis(clock().now(), 1);
+        entry.kind = EventKind::new("restored_from_rescue_backup");
+        log_store::append(&tx, entry).unwrap();
+        tx.commit().unwrap();
+    });
+}
+
+// #175: a crash after the confirmation checkpoint can leave the empty marker behind.
+#[test]
+fn a_marker_restored_after_confirmation_preserves_the_same_empty_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let open = open_store(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    let id = open.store().header().unwrap().store_id;
+    assert!(
+        std::fs::metadata(dir.path().join(support::WAL_FILE)).map_or_else(
+            |e| e.kind() == std::io::ErrorKind::NotFound,
+            |m| m.len() == 0
+        )
+    );
+    drop(open);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    let Started::Opened(same) = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("confirmation was lost")
+    };
+    assert_eq!(same.store().header().unwrap().store_id, id);
+    assert_eq!(keys.sets.get(), 1);
+    assert!(!dir.path().join(CREATING_FILE).exists());
+}
+
+#[test]
+fn an_unknown_setup_flag_never_allows_replacement() {
+    doubtful_store(|db| db.execute_batch("PRAGMA user_version = 2").unwrap());
+}
+
+#[test]
+fn a_restore_record_beside_the_marker_blocks_cleanup_before_routing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(dir.path(), &keys);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    std::fs::write(dir.path().join("store.restore.1.tmp"), b"interrupted").unwrap();
+    let before = files(dir.path());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::RestoreInconsistent))
+    );
+    assert!(files(dir.path()) == before);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_dangling_safety_link_is_not_an_absent_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let link = dir.path().join("safety");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("missing", &link).unwrap();
+    #[cfg(windows)]
+    {
+        let missing = dir.path().join("missing");
+        std::fs::create_dir(&missing).unwrap();
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&missing)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        std::fs::remove_dir(missing).unwrap();
+    }
+    assert!(!link.exists());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreMissing))
+    );
+    assert!(link.symlink_metadata().is_ok());
+    assert_eq!(keys.sets.get(), 0);
+}
+
+#[test]
+fn a_confirmed_store_with_saved_records_keeps_them_when_the_marker_returns() {
+    use meep_core::ports::RecordStore;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let open = open_store(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    let id = save_then_mark(dir.path(), open, 1, 0);
+    let Started::Opened(open) = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("confirmation was lost")
+    };
+    assert_eq!(open.store().header().unwrap().store_id, id);
+    let records = open.into_records(std::sync::Arc::new(clock())).unwrap();
+    records
+        .register_address(
+            meep_core::address::Address::parse("Alpha.Meep.Sample.Notes.Item").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(records.list(None).len(), 1);
+}
+
+#[test]
+fn a_failed_stale_marker_flush_cannot_release_the_confirmed_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let open = open_store(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    let id = open.store().header().unwrap().store_id;
+    drop(open);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    meep_durable::probe::fail_next_sync(dir.path());
+    assert!(matches!(
+        start(dir.path(), &keys, Recovery::NotGiven),
+        Err(Refusal::Failed(_))
+    ));
+    assert_eq!(keys.sets.get(), 1);
+    let Started::Opened(open) = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("the confirmed store was not kept")
+    };
+    assert_eq!(open.store().header().unwrap().store_id, id);
+}
+
+#[test]
+fn a_mismatch_then_a_stop_never_records_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
+    else {
+        panic!("new store")
+    };
+    let _ = setup.show_once().unwrap();
+    assert!(matches!(
+        setup.confirm_first_run(""),
+        Err(meep_storage::startup::ConfirmationError::Mismatch(_))
+    ));
+    drop(setup);
+    let Started::Created { setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("a mismatch did not complete setup")
+    };
+    assert_eq!(setup.warning(), Some(MessageId::FirstRunRestarted));
+}
+
+#[test]
+fn version_one_alone_is_the_confirmation_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = made_store(dir.path(), &keys);
+    support::keyed(dir.path(), &DATA_KEY)
+        .execute_batch("PRAGMA user_version = 1")
+        .unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    let Started::Opened(same) = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("the committed value must be recognized")
+    };
+    assert_eq!(same.store().header().unwrap().store_id, id);
+}
+
+#[test]
+fn missing_database_preserves_the_work_copy_with_or_without_live_slots() {
+    use meep_core::errors::CopyFolder;
+    for slots_remain in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        made_store(dir.path(), &keys);
+        let work = dir.path().join(CopyFolder::Work.name());
+        std::fs::create_dir(&work).unwrap();
+        let db = work.join(STORE_FILE);
+        std::fs::rename(dir.path().join(STORE_FILE), &db).unwrap();
+        let slots = dir.path().join(SLOTS_FILE);
+        if !slots_remain {
+            std::fs::rename(&slots, work.join(SLOTS_FILE)).unwrap();
+        }
+        let before = std::fs::read(&db).unwrap();
+        let refusal = start(dir.path(), &keys, Recovery::NotGiven).err();
+        assert!(db.is_file(), "only database swept");
+        assert!(std::fs::read(db).unwrap() == before);
+        assert_eq!(slots.exists(), slots_remain);
+        assert_eq!(
+            refusal,
+            Some(Refusal::Failed(Error::StoreMissingWithCopy {
+                folder: CopyFolder::Work
+            }))
+        );
+    }
+}
+
+#[test]
+fn empty_copy_folders_allow_creation_and_an_interrupted_restart() {
+    for name in ["safety", ".meep-damaged"] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let keys = Keys::new();
+        for _ in 0..2 {
+            assert!(
+                matches!(
+                    start(dir.path(), &keys, Recovery::NotGiven),
+                    Ok(Started::Created { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_staged_slot_file_alone_never_starts_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("store.keys.new");
+    std::fs::write(&staged, b"synthetic").unwrap();
+    let keys = Keys::new();
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreMissing))
+    );
+    assert!(!dir.path().join(CREATING_FILE).exists());
+    assert_eq!(std::fs::read(staged).unwrap(), b"synthetic");
+    assert!(!dir.path().join(STORE_FILE).exists());
+    assert_eq!(keys.sets.get(), 0);
+}
+
+#[test]
+fn a_temporary_restore_record_alone_refuses_before_creating_a_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let temp = dir.path().join("store.restore.1.tmp");
+    std::fs::write(&temp, b"interrupted").unwrap();
+    assert_eq!(
+        start(dir.path(), &Keys::new(), Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::RestoreInconsistent))
+    );
+    assert!(!dir.path().join(CREATING_FILE).exists());
+    assert!(!dir.path().join(STORE_FILE).exists());
+    assert_eq!(std::fs::read(temp).unwrap(), b"interrupted");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_working_database_link_beside_safety_is_not_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = made_store(dir.path(), &keys);
+    let db = dir.path().join(STORE_FILE);
+    let real = dir.path().join("real.db");
+    std::fs::rename(&db, &real).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &db).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(&real, &db) {
+        if e.raw_os_error() == Some(1314) {
+            eprintln!("File symlinks unavailable on this host. Unix runs this case.");
+            return;
+        }
+        panic!("{e}");
+    }
+    std::fs::create_dir_all(dir.path().join("safety/earlier")).unwrap();
+    let Started::Opened(open) = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("expected existing store");
+    };
+    assert_eq!(open.store().header().unwrap().store_id, id);
+}
+
+#[test]
+fn discard_removes_staging_and_flushes_before_unmarking() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    std::fs::write(dir.path().join("store.keys.new"), b"synthetic").unwrap();
+    meep_durable::probe::take();
+    meep_storage::startup::discard_unfinished_first_run(dir.path(), &Keys::new()).unwrap();
+    assert_eq!(names(dir.path()), vec!["store.lock"]);
+    let flushes = meep_durable::probe::take_for(dir.path());
+    assert!(
+        flushes
+            .iter()
+            .any(|f| f.iter().any(|n| n == CREATING_FILE)
+                && !f.iter().any(|n| n == "store.keys.new"))
+    );
+}
+
+#[test]
+fn unmarked_restore_evidence_precedes_both_copies_without_a_database() {
+    use meep_core::errors::RestoreFolder;
+    for (evidence, expected) in [
+        (
+            "restore.old/store.db",
+            Error::RestoreOldStranded {
+                folder: RestoreFolder::Old,
+            },
+        ),
+        (
+            "restore.staging/store.db",
+            Error::RestoreOldStranded {
+                folder: RestoreFolder::Staging,
+            },
+        ),
+        (
+            "restore.staging/other",
+            Error::RestoreLeftoverFolder {
+                folder: RestoreFolder::Staging,
+            },
+        ),
+        ("store.restore.1", Error::RestoreRecordUnreadable),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for item in [
+            evidence,
+            ".meep-damaged/store.db",
+            "safety/earlier/store.db",
+        ] {
+            let file = dir.path().join(item);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"synthetic").unwrap();
+        }
+        let result = start(dir.path(), &Keys::new(), Recovery::NotGiven);
+        assert_eq!(result.err(), Some(Refusal::Failed(expected)), "{evidence}");
+        for item in [
+            evidence,
+            ".meep-damaged/store.db",
+            "safety/earlier/store.db",
+        ] {
+            assert_eq!(std::fs::read(dir.path().join(item)).unwrap(), b"synthetic");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_existing_reparse_point_is_not_an_absent_database() {
+    // A directory junction needs no file-symlink privilege. It cannot open as
+    // a database, but must reach the existing-store refusal, never "missing".
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir_all(dir.path().join("safety/earlier")).unwrap();
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dir.path().join(STORE_FILE))
+            .arg(&target)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(matches!(
+        start(dir.path(), &Keys::new(), Recovery::NotGiven),
+        Err(Refusal::Failed(Error::StoreOpenFailed { .. }))
+    ));
+}
+
+#[test]
+fn a_marker_with_staged_slots_is_not_an_empty_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    std::fs::write(dir.path().join("store.keys.new"), b"synthetic").unwrap();
+    assert_eq!(
+        start(dir.path(), &Keys::new(), Recovery::NotGiven).err(),
+        Some(Refusal::Failed(Error::StoreFirstRunUnproven))
+    );
+    assert!(dir.path().join(CREATING_FILE).exists());
+    assert!(!dir.path().join(STORE_FILE).exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("store.keys.new")).unwrap(),
+        b"synthetic"
+    );
 }

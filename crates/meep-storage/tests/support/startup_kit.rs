@@ -78,9 +78,11 @@ pub fn start(dir: &Path, keys: &Keys, recovery: Recovery<'_>) -> Result<Started,
 /// The open store from any successful start.
 pub fn open_store(started: Started) -> OpenStore {
     match started {
-        Started::Created { open, .. } | Started::Opened(open) | Started::Recovered { open, .. } => {
-            open
+        Started::Created { mut setup } => {
+            let printed = setup.show_once().expect("first display").printed();
+            setup.confirm_first_run(&printed).expect("confirmed")
         }
+        Started::Opened(open) | Started::Recovered { open, .. } => open,
     }
 }
 

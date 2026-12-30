@@ -253,7 +253,11 @@ mod with_a_store {
     fn every_start_makes_a_computer_id_when_none() {
         let temp = tempfile::tempdir().unwrap();
         let keys = Keys::default();
-        assert!(matches!(start(temp.path(), &keys), Started::Created { .. }));
+        let Started::Created { mut setup } = start(temp.path(), &keys) else {
+            panic!("first run")
+        };
+        let typed = setup.show_once().unwrap().printed();
+        drop(setup.confirm_first_run(&typed).unwrap());
         let made = keys
             .computer_id()
             .unwrap()
@@ -264,7 +268,11 @@ mod with_a_store {
         let temp = tempfile::tempdir().unwrap();
         let keys = Keys::default();
         keys.refuse_id.set(true);
-        assert!(matches!(start(temp.path(), &keys), Started::Created { .. }));
+        let Started::Created { mut setup } = start(temp.path(), &keys) else {
+            panic!("first run")
+        };
+        let typed = setup.show_once().unwrap().printed();
+        drop(setup.confirm_first_run(&typed).unwrap());
         assert_eq!(keys.computer_id().unwrap(), None);
         keys.refuse_id.set(false);
         assert!(matches!(start(temp.path(), &keys), Started::Opened(_)));

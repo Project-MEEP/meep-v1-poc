@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 pub use super::confirm::KeyConfirmed;
 
 /// The folder every safety copy is kept in, inside the store folder (D161 S2).
-pub const SAFETY_DIR: &str = "safety";
+pub const SAFETY_DIR: &str = meep_core::errors::CopyFolder::Safety.name();
 
 /// The empty file beside a safety copy that did not verify (D197), so the mark outlives the restore's
 /// record. 7c2c reads it.

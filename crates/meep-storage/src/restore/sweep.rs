@@ -19,7 +19,7 @@
 //! next start where listing works.
 
 use super::fs::RestoreFs;
-use super::observe::{KEYS_FILE, folder_path};
+use super::observe::{DB_FILE, KEYS_FILE, folder_path};
 use super::record::{self, RecordRead};
 use super::restored_keys;
 use crate::keychain::{KeyStore, StoreIds};
@@ -75,6 +75,7 @@ pub fn kept_stores(fs: &dyn RestoreFs, dir: &Path) -> Option<Vec<StoreId>> {
             return None;
         }
     }
+    fs.len(&dir.join(DB_FILE)).ok()?;
     let mut kept = vec![store_id_at(fs, &dir.join(KEYS_FILE))?];
     let root = dir.join(SAFETY_DIR);
     let names = match fs.list(&root) {

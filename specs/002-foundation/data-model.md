@@ -10,7 +10,7 @@ Phase 1 output. What the store holds, how keys relate, and the rules that keep i
 | `store.db-wal` | The database's write-ahead log, created and removed by the database engine |
 | `.meep-damaged/` | Reserved inside the store folder for the private encrypted working copy (T103, FR-045). No marker. Cleanup accepts only plain `store.db`, `store.db-wal`, `store.db-shm` and `store.db-journal` files and empty legacy `.meep-owner-probe-<pid>-<counter>` files. Any other entry stops cleanup before deletion. |
 | `store.lock` | A lock file the running Meep holds with an operating-system lock (PLAN-19); contains nothing the owner needs |
-| `store.creating` | Present only while a first run is being made. A start that finds it removes what that unfinished run made, keychain entry included, and makes the store again (owner decision D26, FOUND-02) |
+| `store.creating` | Held until recovery key confirmation (#175, FOUND-02). A restart replaces a proven empty unfinished store including its keychain entry and warns about the new key. If proof fails, it refuses and keeps the files. |
 | `backups/` | Default folder for owner backups, with `.partial` files only while one is being written (PLAN-21) |
 | `damaged-work/` | Private owner-only working folder used only while a damaged store is examined; empty otherwise, and any leftover is deleted at the next start (FR-045, PLAN-20) |
 

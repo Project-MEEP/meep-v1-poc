@@ -29,11 +29,14 @@ impl Store {
         let tmp = tempfile::tempdir().unwrap();
         let (dir, keychain) = (tmp.path().join("store"), tmp.path().join("keychain.json"));
         let keys = FileKeyStore::at(&keychain);
-        let Ok(Started::Created { open, recovery_key }) =
+        let Ok(Started::Created { mut setup }) =
             startup::start(&dir, &keys, Recovery::NotGiven, &support::clock())
         else {
             panic!("the first run makes the store");
         };
+        let printed = setup.show_once().unwrap().printed();
+        let open = setup.confirm_first_run(&printed).unwrap();
+        let recovery_key = RecoveryKey::parse(&printed).unwrap();
         drop(open);
         replace_entry(&keychain, &dir, bytes);
         Store {

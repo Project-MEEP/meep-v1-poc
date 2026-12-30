@@ -24,7 +24,7 @@ use std::ops::Range;
 use time::OffsetDateTime;
 
 /// The kind of the genesis entry (contracts/change-log-entry.md).
-const STORE_CREATED: &str = "store_created";
+pub(crate) const STORE_CREATED: &str = "store_created";
 
 /// The table and its triggers. The error text is fixed and content-free (LOG-01).
 const CREATE_CHANGE_LOG: &str = "CREATE TABLE change_log (

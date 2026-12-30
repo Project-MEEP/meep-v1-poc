@@ -181,16 +181,16 @@ impl WorkingCopy {
     }
 
     fn fill(&mut self) -> Result<(), Failure> {
-        sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
-            step: Step::Leftover,
-            io,
-        })?;
         if self.before.db.is_none() || self.before.slots.is_none() {
             return Err(Failure {
                 step: Step::Source,
                 io: ErrorKind::NotFound.into(),
             });
         }
+        sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
+            step: Step::Leftover,
+            io,
+        })?;
         self.guard = (self.check)(&self.path).map_err(|io| Failure {
             step: Step::Folder,
             io,
@@ -287,7 +287,7 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
     StdFs.sha256(path).map(Some)
 }
 
-/// Called before restore routing and before opening a store, even on an ordinary start.
+/// After restore routing, before opening. The working copy may be the last database.
 pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
     let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
         cause: Cause::Io(e.kind()),
@@ -303,6 +303,9 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
         }
     }
     let before = Originals::read(dir).map_err(original)?;
+    if before.db.is_none() {
+        return Ok(());
+    }
     let result = sweep(&work, private, lock, None).map_err(cleanup);
     before
         .verify(dir)

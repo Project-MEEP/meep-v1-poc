@@ -43,7 +43,10 @@ fn set_aside(tmp: &Path, keys: &InMemoryKeyStore) -> (std::path::PathBuf, StoreI
         parse_rfc3339("2026-12-09T10:11:12Z").unwrap(),
     ));
     let open = match startup::start(&dir, keys, Recovery::NotGiven, clock.as_ref()).unwrap() {
-        Started::Created { open, .. } => open,
+        Started::Created { mut setup } => {
+            let printed = setup.show_once().expect("first display").printed();
+            setup.confirm_first_run(&printed).expect("confirmed")
+        }
         _ => panic!("a first run creates the store"),
     };
     let records = open.into_records(clock).unwrap();

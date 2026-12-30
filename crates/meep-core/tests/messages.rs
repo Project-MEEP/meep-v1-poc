@@ -64,8 +64,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
     // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
     // the check of a damaged store (T103; owner, 2026-12-29); 96 with `store-keychain-unreachable` (D167 C2 b),
-    // 97 with `restore-other-account` (D167 C1 b).
-    assert_eq!(MessageId::ALL.len(), 97);
+    // 97 with `restore-other-account` (D167 C1 b), 99 with first-run confirmation, 100 with the missing store beside a copy (#175).
+    assert_eq!(MessageId::ALL.len(), 100);
 }
 
 #[test]
@@ -558,7 +558,8 @@ fn no_text_shown_after_a_restore_moved_files_says_nothing_was_changed() {
 }
 
 /// The words with which a text tells the owner that their data was not changed.
-const CLAIMS: [&str; 6] = [
+const CLAIMS: [&str; 7] = [
+    "did not open, change or delete",
     "your data has not been changed",
     "nothing was changed",
     "nothing has been changed",
@@ -572,6 +573,11 @@ const CLAIMS: [&str; 6] = [
 /// path: no code shows the text yet. Add a row only after reading the code for every way to the text: a
 /// restore moves files, so "this step changed nothing" is not enough once one may have begun.
 const PROVEN: &[(&str, &str, &str)] = &[
+    (
+        "store-missing-with-copy",
+        "../meep-storage/src/startup.rs",
+        "return Err(Error::StoreMissingWithCopy { folder });",
+    ),
     (
         "store-first-run-unproven",
         "../meep-storage/src/startup.rs",
@@ -768,5 +774,22 @@ fn cleanup_after_a_failed_copy_does_not_claim_it_was_used() {
     assert_eq!(
         catalog()["work-copy-remove-failed"],
         "Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again."
+    );
+}
+
+#[test]
+fn first_run_confirmation_uses_the_owner_words_175() {
+    let c = catalog();
+    assert_eq!(
+        c["first-run-restarted"],
+        "The first start was not finished, so Meep made a new recovery key. If you wrote down an earlier key, throw it away. It does not open anything."
+    );
+    assert_eq!(
+        c["first-run-confirm"],
+        "Type your recovery key to show you have saved it. Meep finishes setting up only when it matches."
+    );
+    assert_eq!(
+        c["recovery-key-mismatch-group"],
+        "Group { $group } does not match the key shown. Check that group and type it again. Nothing was changed."
     );
 }
