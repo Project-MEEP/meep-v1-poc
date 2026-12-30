@@ -14,6 +14,7 @@ mod fragment;
 mod layout;
 mod ledger;
 pub mod manifest;
+mod named_file;
 pub mod readme;
 pub mod rescue;
 mod rescue_text;

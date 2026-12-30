@@ -18,6 +18,7 @@ use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{
     Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions, read_zip_manifest,
 };
+use crate::named_file;
 use crate::source::{ArchiveSource, Watch, Watched, WholeFile};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
@@ -105,12 +106,18 @@ pub(crate) struct Checked {
     pub(crate) file_sha256: String,
 }
 
-/// Verify the file at `path`, read from disk as a stream, never whole (the streaming design, 4.1 step 8).
+/// Verify the file at `path`, read from disk as a stream, never whole (the streaming design, 4.1 step 8). One open
+/// handle decides, and only a regular file that still has the name afterwards passes, never a link
+/// (`named_file`).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    let mut file = std::fs::File::open(path).map_err(|e| Error::BackupFailed {
+    let mut file = named_file::open(path).map_err(|e| Error::BackupFailed {
         cause: Cause::Io(e.kind()),
     })?;
-    verify_source(&mut file, fragments)
+    let manifest = verify_source(&mut file, fragments)?;
+    if !named_file::is_still_at(&file, path) {
+        return Err(Error::BackupFailed { cause: Cause::None });
+    }
+    Ok(manifest)
 }
 
 /// Verify an archive held in memory, as `verify_file` does a file (tests).
