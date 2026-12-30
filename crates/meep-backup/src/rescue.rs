@@ -13,6 +13,7 @@
 //! first: a history too large for the archive is left out, and told, rather than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
+use crate::cut_short;
 use crate::fragment::json_bytes;
 use crate::layout::{self, BackupFileName};
 use crate::manifest::{
@@ -23,7 +24,7 @@ use crate::readme::render_rescue;
 use crate::rescue_text::{self, Reason};
 use crate::size::SizeLimits;
 use crate::time_text;
-use crate::verify::{is_cut_short, verify_file};
+use crate::verify::verify_file;
 use crate::writer::{
     Class, classify, io_failed, made_messages, note_kept, note_publish, point, write_verify_publish,
 };
@@ -38,7 +39,8 @@ use meep_core::rescue::{Missing, OldEntries, OldHistory, RescueSource, Unread, U
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, File};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use time::{OffsetDateTime, UtcOffset};
 
 /// The most room a list of records takes in the manifest, whose own limit is 16 MiB (D159). There are two
@@ -135,7 +137,7 @@ fn write_within(
     let wanted = content_hash(&rescue.built.manifest)?;
     let mut diagnostics = Vec::new();
     if let Some((file, as_of)) = same_content_in(target_dir, &wanted, fragments)? {
-        sweep(target_dir, &wanted, fragments, &mut diagnostics);
+        sweep(target_dir, &file, fragments, &mut diagnostics);
         let message = rescue.message(
             MessageId::RescueBackupAlreadyThere,
             vec![("file", file.clone())],
@@ -159,7 +161,7 @@ fn write_within(
     // From here the backup counts as made; an injected error is ignored, as in the ordinary writer.
     let _ = point("rescue.sweep");
     note_publish(&moved, &mut diagnostics);
-    sweep(target_dir, &wanted, fragments, &mut diagnostics);
+    sweep(target_dir, &file, fragments, &mut diagnostics);
     let made = rescue.message(
         MessageId::RescueBackupMade,
         vec![
@@ -381,12 +383,26 @@ fn regular_file_name(entry: &DirEntry) -> Option<String> {
     name.filter(|_| regular)
 }
 
-/// The manifest of the file at `path` when its content hash is `wanted` and it verifies. The manifest alone
-/// is read first, so a folder of large, different rescue backups costs little.
+/// The manifest of the file at `path` when it verifies and its content hash is `wanted`. The manifest alone
+/// is read first, so a folder of large, different backups costs little; it decides nothing but that.
 fn whole_with(path: &Path, wanted: &str, fragments: &[&dyn BackupFragment]) -> Option<Manifest> {
-    let found = manifest_of(path)?;
-    let same = content_hash(&found).is_ok_and(|hash| hash == wanted);
-    (same && verify_file(path, fragments).is_ok()).then_some(found)
+    whole_with_after(path, wanted, fragments, || {})
+}
+
+/// `whole_with`, with `between` run between its two reads, where another program, such as a folder
+/// synchroniser, can put another file at `path`. So what is judged is the manifest verification itself read.
+fn whole_with_after(
+    path: &Path,
+    wanted: &str,
+    fragments: &[&dyn BackupFragment],
+    between: impl FnOnce(),
+) -> Option<Manifest> {
+    let holds = |manifest: &Manifest| content_hash(manifest).is_ok_and(|hash| hash == wanted);
+    if !holds(&manifest_of(path)?) {
+        return None;
+    }
+    between();
+    verify_file(path, fragments).ok().filter(holds)
 }
 
 fn manifest_of(path: &Path) -> Option<Manifest> {
@@ -396,11 +412,11 @@ fn manifest_of(path: &Path) -> Option<Manifest> {
 /// Remove what stopped backups left in `target_dir`: files with exactly the `.partial` name Meep gives a
 /// rescue or an ordinary backup, regular files only, never below the folder (D103-A's rule, D150). Unlike an
 /// ordinary backup's sweep it runs only once a good file is in place, and it removes a file only when nothing
-/// is lost with it: it was cut short, or a whole backup beside it holds the same (`is_spent`). From a store
-/// that is damaged now, a whole leftover may be the best copy there is, so it stays and is reported.
+/// is lost with it (`is_spent`). From a store that is damaged now, a leftover may be the best copy there is, so
+/// any other stays and is reported. `good` is the name of the file that was just made or found.
 fn sweep(
     target_dir: &Path,
-    wanted: &str,
+    good: &str,
     fragments: &[&dyn BackupFragment],
     diagnostics: &mut Vec<&'static str>,
 ) {
@@ -421,32 +437,45 @@ fn sweep(
             continue;
         };
         let partial = entry.path();
-        let published = target_dir.join(published.file_name());
-        let spent = is_spent(&partial, &published, wanted, fragments);
+        let whole = [
+            target_dir.join(good),
+            target_dir.join(published.file_name()),
+        ];
+        let spent = is_spent(&partial, &whole, fragments, || {});
         if !spent || fs::remove_file(&partial).is_err() {
             note_kept(diagnostics);
         }
     }
 }
 
-/// Whether nothing is lost with the leftover at `partial`: it was cut short, it holds what the rescue backup
-/// just made or found holds, or it is still a second name of the backup published from it.
+/// Whether nothing is lost with the leftover at `partial`: it is provably cut short, or it is whole and one of
+/// the files in `whole` verifies now with the same content. A damaged leftover is neither, so it stays.
+///
+/// The leftover is judged last, after `between` and right before it is deleted, because the check of the other
+/// file can take long. Files are deleted by name, so the moment after that cannot be closed.
 fn is_spent(
     partial: &Path,
-    published: &Path,
-    wanted: &str,
+    whole: &[PathBuf],
     fragments: &[&dyn BackupFragment],
+    between: impl FnOnce(),
 ) -> bool {
-    if is_cut_short(partial, fragments) {
+    if was_cut_short(partial).unwrap_or(false) {
         return true;
     }
-    let Some(held) = manifest_of(partial) else {
+    let Some(held) = manifest_of(partial).and_then(|m| content_hash(&m).ok()) else {
         return false;
     };
-    let same_as_wanted = content_hash(&held).is_ok_and(|hash| hash == wanted);
-    same_as_wanted
-        || (manifest_of(published).as_ref() == Some(&held)
-            && verify_file(published, fragments).is_ok())
+    let kept = whole
+        .iter()
+        .any(|path| whole_with(path, &held, fragments).is_some());
+    between();
+    kept && whole_with(partial, &held, fragments).is_some()
+}
+
+fn was_cut_short(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    cut_short::is_cut_short(&mut file, len)
 }
 
 /// The content hash two rescue backups of the same data share (CHK024): SHA-256 of the manifest, which holds
@@ -581,5 +610,72 @@ impl Snapshot for Readable<'_> {
 
     fn key_destroyed(&self) -> &[RecordId] {
         self.source.key_destroyed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! A file that another program replaces between two reads. Synthetic values only.
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::{content_hash, is_spent, whole_with, whole_with_after};
+    use crate::{build_archive, read_archive_manifest};
+    use meep_core::address::Address;
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::fragment::BackupFragment;
+    use meep_core::ports::{ChangeLog, Provenance, RecordStore};
+    use meep_core::testing::{FakeStore, SampleFragment};
+    use std::fs;
+    use std::sync::Arc;
+
+    const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
+
+    /// A valid backup of one note, with its content hash. Each call makes another content.
+    fn backup(notes: &SampleFragment) -> (Vec<u8>, String) {
+        let at = parse_rfc3339("2026-11-22T08:00:00Z").unwrap();
+        let store = FakeStore::new(Arc::new(FixedClock::new(at)));
+        store
+            .register_address(Address::parse(NOTES).unwrap())
+            .unwrap();
+        store
+            .save(NOTES, b"synthetic".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let bytes = build_archive(&store.snapshot(), &[notes], "Synthetic read-me.\n").unwrap();
+        let hash = content_hash(&read_archive_manifest(&bytes).unwrap()).unwrap();
+        (bytes, hash)
+    }
+
+    /// Break: the first read's manifest believed once whatever is at the path verifies.
+    #[test]
+    fn a_file_replaced_between_the_reads_is_not_the_wanted_one() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let ((a, wanted), (b, other)) = (backup(&notes), backup(&notes));
+        assert_ne!(wanted, other);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.zip");
+        fs::write(&path, &a).unwrap();
+        assert!(whole_with(&path, &wanted, &fragments).is_some());
+        let swap = || fs::write(&path, &b).unwrap();
+        assert!(whole_with_after(&path, &wanted, &fragments, swap).is_none());
+        assert!(
+            whole_with(&path, &other, &fragments).is_some(),
+            "B is valid"
+        );
+    }
+
+    /// Break: the leftover judged before the longer check of the other file, or by its manifest alone.
+    #[test]
+    fn a_leftover_replaced_while_the_other_file_is_checked_stays() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let ((a, _), (b, _)) = (backup(&notes), backup(&notes));
+        let dir = tempfile::tempdir().unwrap();
+        let (partial, whole) = (dir.path().join("a.partial"), [dir.path().join("a.zip")]);
+        fs::write(&partial, &a).unwrap();
+        fs::write(&whole[0], &a).unwrap();
+        assert!(is_spent(&partial, &whole, &fragments, || {}));
+        let swap = || fs::write(&partial, &b).unwrap();
+        assert!(!is_spent(&partial, &whole, &fragments, swap));
     }
 }
