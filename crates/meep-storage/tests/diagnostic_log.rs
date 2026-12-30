@@ -513,8 +513,8 @@ fn a_write_ahead_log_left_alone_does_not_write_into_the_new_log() {
     assert_eq!(log.lost(), 0);
 }
 
-/// A kill after the new log took the name and before the old write-ahead log went: the next start
-/// says the loss again and goes on.
+/// A kill after the new log took the name and before the write-ahead log of another key's log went:
+/// the next start says the loss again and goes on.
 #[test]
 fn a_kill_before_the_old_write_ahead_log_is_gone_still_says_the_loss() {
     let dir = tempfile::tempdir().unwrap();
