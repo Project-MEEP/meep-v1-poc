@@ -527,8 +527,10 @@ impl LogFile {
         crate::shred::failpoint("diagnostic.staged").map_err(|_| Unusable::Now)?;
         std::fs::rename(self.dir.join(STAGED_FILE), self.dir.join(DIAGNOSTIC_FILE))
             .map_err(|_| Unusable::Now)?;
-        // The old log's side files go last: left beside the new log, they make it unreadable, which
-        // is found and said again; removed first, they could take entries with them unsaid.
+        // The old log's side files go last: left beside the new log, another key's make it unreadable,
+        // which is found and said again; removed first, they could take entries with them unsaid. One
+        // case stays: a stop right here, when the old log was gone and only its write-ahead log was
+        // left. That one is under this key, and the next start may take it over without the mark.
         self.remove_side_files(DIAGNOSTIC_FILE)?;
         self.remove_side_files(STAGED_FILE)?;
         meep_durable::sync_dir(&self.dir).map_err(|_| Unusable::Now)
