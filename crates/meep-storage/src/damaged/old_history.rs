@@ -317,6 +317,6 @@ mod tests {
                 None,
             ))
         };
-        assert!(walk(&db, up, busy, &mut rows, &mut room).is_err());
+        assert!(walk(&db, up, busy, &mut BTreeMap::new(), &mut room).is_err());
     }
 }
