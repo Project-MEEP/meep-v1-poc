@@ -87,16 +87,17 @@ fn the_recovery_key_is_in_no_file_and_not_in_the_keychain() {
 }
 
 /// D26: a first run whose keychain write fails removes everything it made, and the next start
-/// makes the store from the beginning.
+/// makes the store from the beginning. Only the boot log's line about the refusal stays (T133;
+/// `refused_start_log.rs` has its bytes).
 #[test]
-fn a_failed_first_run_leaves_nothing_behind() {
+fn a_failed_first_run_leaves_nothing_behind_but_the_boot_logs_line() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     keys.refuse_set.set(true);
 
     let refusal = start(dir.path(), &keys, Recovery::NotGiven).err().unwrap();
     assert!(matches!(refusal, Refusal::Failed(_)), "{refusal:?}");
-    assert_eq!(names(dir.path()), vec!["store.lock"]);
+    assert_eq!(names(dir.path()), vec!["boot.log", "store.lock"]);
 
     keys.refuse_set.set(false);
     let started = start(dir.path(), &keys, Recovery::NotGiven).unwrap();

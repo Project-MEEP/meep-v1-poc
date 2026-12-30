@@ -605,7 +605,7 @@ const PROVEN: &[(&str, &str, &str)] = &[
     (
         "wal-copy-failed",
         "../meep-storage/src/startup.rs",
-        "archive::keep_if_needed(dir, &lock)",
+        "archive::keep_if_needed(dir, lock)",
     ),
     (
         "store-missing-with-copy",

@@ -37,7 +37,7 @@ fn made(root: &Path, keys: &Keys) -> PathBuf {
     dir
 }
 
-/// One line of a start that failed, as the start will write it.
+/// One line of a start that failed, as `startup` writes it (`refused_start_log.rs` has real starts).
 fn fail(dir: &Path, code: &str) {
     let now = meep_core::clock::Clock::now(&support::clock());
     BootLog::in_folder(dir)
