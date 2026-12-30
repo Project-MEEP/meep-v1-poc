@@ -29,9 +29,7 @@ The documents leave these points open. The code takes the smallest reading; each
 - **Which refusals get a line:** those that have a registered code, once Meep holds the store's lock. A start that finds another Meep running, cannot reach the keychain, asks for the recovery key, or gets a wrong one or none has no code and leaves no line. A code that gets no line goes to standard error.
 - **What counts as unfinished** for a refused start: the store folder lists `store.creating`, `restore.old`, `restore.staging`, or any name that begins with `store.restore.`. When the folder cannot be listed, it cannot be told. A first run that failed and took back all it made is not unfinished, so its line stays.
 - **A panic** is to give the code and the time only (LOG-01 item 3), without the source location of ERR-01 item 1. The panic hook is not connected to the boot log yet.
-- **A number:** an entry can say how many times its event happened (`count`). LOG-01's clarification of 2026-11-22 allows numbers; FR-047 and FR-049 do not name this one. Proposed wording, for the owner to confirm:
-  - FR-047, a sentence after the list of value facts: "An entry may also say how many times its event happened."
-  - FR-049: "The logging interface MUST accept only field references, record aliases, rule IDs, value-fact types, counts of events and enumerations as data, never free text, ..." (the rest unchanged).
+- **A number** (settled by the owner, 2026-12-30): an entry may say how many times its event happened (`count`); FR-047 and FR-049 say so.
 
 ## What an entry may contain
 
