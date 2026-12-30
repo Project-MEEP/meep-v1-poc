@@ -13,9 +13,10 @@ mod kit;
 mod support;
 
 use damaged::{Case, Fixture, sample_warning};
-use meep_backup::{RescueOutcome, write_backup, write_rescue};
+use meep_backup::{RescueOutcome, read_archive_manifest, write_backup, write_rescue};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
+use meep_core::ports::Provenance;
 use meep_core::testing::FakeStore;
 use meep_storage::damaged::{Session, Unlock, View, view_fixture};
 use meep_storage::startup::{self, FolderOutcome};
@@ -191,6 +192,108 @@ fn a_damaged_history_page_does_not_stop_the_rescue() {
     let backup = rescued_from(&f);
     assert_eq!(backup.ids().len(), 3);
     assert_eq!(backup.json(HISTORY)["read_to_end"], json!(false));
+}
+
+/// The numbers of the history entries that read from one end, until damage stops it.
+fn seqs(f: &Fixture, newest_first: bool) -> Vec<i64> {
+    let statement = if newest_first {
+        "SELECT seq FROM change_log NOT INDEXED ORDER BY seq DESC"
+    } else {
+        "SELECT seq FROM change_log NOT INDEXED ORDER BY seq"
+    };
+    let db = support::keyed(&f.kit.dir, &f.data_key);
+    let Ok(mut statement) = db.prepare(statement) else {
+        return Vec::new();
+    };
+    let rows = statement.query_map([], |r| r.get(0));
+    rows.map(|rows| rows.map_while(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+/// Damage one page in the middle of a longer history, so entries read from both ends and not between.
+/// Gives the numbers that still read.
+fn damage_history_middle(f: &Fixture) -> Vec<i64> {
+    const PAGE: usize = 4096;
+    let path = f.kit.dir.join(damage_kit::DB);
+    let sound = std::fs::read(&path).unwrap();
+    let last = seqs(f, true)[0];
+    for page in 1..sound.len() / PAGE {
+        let mut bytes = sound.clone();
+        bytes[page * PAGE + 200] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+        let (mut read, after) = (seqs(f, false), seqs(f, true));
+        if read.first() == Some(&0) && after.first() == Some(&last) && !read.contains(&last) {
+            read.extend(after);
+            read.sort_unstable();
+            return read;
+        }
+    }
+    panic!("no page in the middle of the history")
+}
+
+/// The entries on both sides of a damaged page are kept, and the gap is said. (Break: the walk from the
+/// newest entry left out, which loses everything after the damage.)
+#[test]
+fn history_on_both_sides_of_a_damaged_page_is_kept() {
+    let f = Fixture::new(Case::Healthy);
+    let records = f.kit.records();
+    for n in 0..60 {
+        kit::save(
+            &records,
+            kit::NOTES,
+            &format!("synthetic {n}"),
+            Provenance::Entered,
+        );
+    }
+    drop(records);
+    let readable = damage_history_middle(&f);
+    let backup = rescued_from(&f);
+    let history = backup.json(HISTORY);
+    let kept: Vec<i64> = history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["seq"].as_i64().unwrap())
+        .collect();
+    assert_eq!(kept, readable);
+    assert_eq!(history["read_to_end"], json!(false));
+    assert_eq!(backup.ids().len(), 63);
+}
+
+/// A record that stops reading after the source was taken is listed, and the rest is saved. (Break: the
+/// session's answer for it ends the rescue.)
+#[test]
+fn a_record_damaged_after_the_source_was_taken_is_listed() {
+    let f = Fixture::new(Case::History);
+    let out = tempfile::tempdir().unwrap();
+    let open = session(&f);
+    let clock = f.kit.clock.as_ref();
+    let source = open.rescue_source(clock).unwrap();
+    let copy = support::keyed(&f.kit.dir.join(".meep-damaged"), &f.data_key);
+    let lost = f.ids[1].to_string();
+    copy.execute(
+        "UPDATE records SET content_ct = zeroblob(length(content_ct)) WHERE id = ?1",
+        [&lost],
+    )
+    .unwrap();
+    drop(copy);
+    let (notes, tasks) = kit::fragments();
+    let made = write_rescue(&source, &[&notes, &tasks], clock, out.path()).unwrap();
+    let RescueOutcome::Made(outcome) = made else {
+        panic!("made")
+    };
+    assert_eq!(outcome.record_count, 2);
+    let bytes = std::fs::read(out.path().join(outcome.file_name)).unwrap();
+    let listed = read_archive_manifest(&bytes)
+        .unwrap()
+        .rescue
+        .unwrap()
+        .unread;
+    let named: Vec<_> = listed.iter().map(|u| u.record_id.clone()).collect();
+    assert_eq!(named, [Some(lost)]);
+    drop(source);
+    // The copy itself was changed here, which closing may report; the original was not.
+    let _ = open.close();
 }
 
 /// FR-053: a record with only a warning is saved as it is, and its rule id is listed.

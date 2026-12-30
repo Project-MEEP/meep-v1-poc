@@ -104,6 +104,7 @@ From the clean-code and maintainability review of main at d5c71d6 plus proto/dur
 | RESCUE-01 | A rescue backup can be written but not restored: the import is not built. A restore refuses it by name, so nothing is lost or half restored. | High | Open, not reachable today: no screen or route writes one. T105's import closes it. |
 | RESCUE-02 | A rescue that is stopped hard leaves its `meep-rescue-backup-<time>Z.zip.partial`, which nothing removes: a rescue deletes no file it did not make, and the ordinary backup sweeps only its own name (D103-A). The file is not encrypted. | Medium | Open; an owner question. |
 | RESCUE-03 | A damaged store with no readable record gives no session, so no rescue backup can keep its old history. | Low | Open; the original files stay as they are. |
+| RESCUE-04 | The manifest names every record that could not be read. Above about 100,000 of them it passes the reader's 16 MiB limit, and the rescue is refused before anything is written (`E-BACKUP-TOO-LARGE`). | Low | Open; an owner question. |
 
 ### Windows startup when the folder is refused
 

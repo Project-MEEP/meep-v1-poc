@@ -5,6 +5,8 @@
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/jargon.rs"]
+mod jargon;
 #[path = "support/rescue_source.rs"]
 mod rescue_source;
 mod support;
@@ -165,6 +167,9 @@ fn everything_left_out_is_listed_in_the_manifest_and_the_read_me() {
     assert!(text.contains(&listed), "{text}");
     assert!(text.ends_with("When you restore this backup, Meep starts a new history.\n"));
     assert!(!text.contains("{{") && !text.contains("}}"));
+    // The list is Meep's own words too, so it keeps the fixed text's rules (D100-A).
+    assert_eq!(jargon::found_in(&text), [""; 0]);
+    assert!(text.is_ascii() && !text.contains('\r'));
 }
 
 /// FR-053: a record that only breaks a rule is in the backup as stored, with the rule's id beside its own.
