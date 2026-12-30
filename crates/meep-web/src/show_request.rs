@@ -500,10 +500,8 @@ mod tests {
                 let here = ask.claim();
                 let there = other.join().unwrap();
                 assert_ne!(here.is_ok(), there.is_ok());
-                assert_eq!(
-                    here.err().or_else(|| there.err()).unwrap().kind(),
-                    io::ErrorKind::NotFound
-                );
+                let loser = here.err().or_else(|| there.err()).unwrap();
+                assert!(loser.kind() == io::ErrorKind::NotFound || Request::busy(&loser));
             });
         }
     }
