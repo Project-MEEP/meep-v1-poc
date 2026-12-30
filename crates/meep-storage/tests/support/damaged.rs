@@ -45,6 +45,8 @@ pub struct Fixture {
     pub ids: Vec<RecordId>,
     /// Present for BadKey. Use on a computer with no keychain entry for this store.
     pub wrong_key: Option<RecoveryKey>,
+    /// To damage or read the closed store further, outside Meep.
+    pub data_key: [u8; 32],
 }
 
 impl Fixture {
@@ -114,6 +116,7 @@ impl Fixture {
             kit,
             ids,
             wrong_key: (case == Case::BadKey).then(RecoveryKey::generate),
+            data_key,
         }
     }
 }
@@ -168,7 +171,7 @@ pub fn sample_warning(text: &str) -> Option<&'static str> {
 }
 
 /// Remove a record's rows the way an outside tool would.
-fn remove_rows(kit: &kit::Kit, data_key: &[u8; 32], id: RecordId) {
+pub fn remove_rows(kit: &kit::Kit, data_key: &[u8; 32], id: RecordId) {
     let db = support::keyed(&kit.dir, data_key);
     let id = id.to_string();
     db.execute("DELETE FROM record_keys WHERE record_id = ?1", [&id])

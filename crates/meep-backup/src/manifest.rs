@@ -6,7 +6,7 @@
 
 use crate::entry::{self, Drained, Limits, Zip};
 use crate::layout;
-use crate::source::{Watch, Watched};
+use crate::source::{ArchiveSource, Watch, Watched};
 use meep_core::change_log::ChainHash;
 use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
@@ -40,6 +40,79 @@ pub struct Manifest {
     pub features: Vec<Feature>,
     /// Every other entry of the archive, in archive order.
     pub files: Vec<FileEntry>,
+    /// Required in a rescue backup, and only there (FR-030).
+    /// Not in `manifest_schema`, which goes into owner backups; `rescue_manifest_schema` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub rescue: Option<Rescue>,
+}
+
+/// What a rescue backup says of itself (FR-030, FOUND-03): what it holds, what it could not, and the
+/// warning. Ids, addresses, rule ids and counts only, never a record's content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Rescue {
+    /// The records in the backup: the features' counts together.
+    pub record_count: u64,
+    /// Everything that is not in the backup, or that could not be checked, one item a reason.
+    pub left_out: Vec<LeftOut>,
+    /// The rules that records in the backup break; each record is kept as it was stored (FR-053).
+    pub record_warnings: RecordWarnings,
+    pub warning: Warning,
+}
+
+/// The warning an import repeats: an owner message by its catalog id, whose wording is the catalog's alone,
+/// and what fills its `unreadable`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Warning {
+    pub message_id: String,
+    pub unreadable: String,
+}
+
+/// What is not in a rescue backup for one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftOut {
+    /// `unreadable`, `missing`, `missing-not-checked`, `damaged-part`, `history-part` or
+    /// `history-too-large`. A newer minor version may add a reason, so any text reads.
+    pub reason: String,
+    /// How many records, always the true total; absent when nothing can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The records, as far as they can be named and as many as fit; `count` says how many there are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<UnreadRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnreadRecord {
+    pub record_id: String,
+    /// Where the record belongs, which says its feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordWarnings {
+    /// How many warnings there are, always the true total.
+    pub count: u64,
+    /// As many as fit.
+    pub records: Vec<RecordWarning>,
+}
+
+/// A record in the backup that breaks a rule its feature checks now, by rule id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordWarning {
+    pub record_id: String,
+    pub rule_id: String,
+}
+
+/// A rescue backup's manifest as its schema describes it: an owner backup's members and `rescue`.
+#[derive(JsonSchema)]
+#[schemars(rename = "Manifest")]
+#[allow(dead_code, reason = "a shape for the schema, never built")]
+struct RescueManifest {
+    #[serde(flatten)]
+    manifest: Manifest,
+    rescue: Rescue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -75,12 +148,22 @@ pub struct FileEntry {
     pub sha256: String,
 }
 
-/// The JSON Schema of `manifest.json`, draft 2020-12, set explicitly because schemars may change
-/// its default (FR-036).
+/// The JSON Schema of an owner backup's `manifest.json`, draft 2020-12, set explicitly because schemars may
+/// change its default (FR-036).
 pub fn manifest_schema() -> Value {
+    schema_of::<Manifest>()
+}
+
+/// The JSON Schema of a rescue backup's `manifest.json`.
+pub(crate) fn rescue_manifest_schema() -> Value {
+    schema_of::<RescueManifest>()
+}
+
+/// The one way Meep makes a schema.
+pub(crate) fn schema_of<T: JsonSchema>() -> Value {
     SchemaSettings::draft2020_12()
         .into_generator()
-        .into_root_schema_for::<Manifest>()
+        .into_root_schema_for::<T>()
         .to_value()
 }
 
@@ -129,10 +212,15 @@ pub fn check_fragment_versions(
 /// Checking every entry against its recorded size and SHA-256 is the writer's verification (7b, T084) and
 /// the restore's first step (7c, T097), both in `verify`.
 pub fn read_archive_manifest(archive: &[u8]) -> Result<Manifest, Error> {
+    read_source_manifest(&mut Cursor::new(archive))
+}
+
+/// `read_archive_manifest` from any source, a file included. Nothing but the ZIP's directory and the
+/// manifest is read.
+pub(crate) fn read_source_manifest(source: &mut dyn ArchiveSource) -> Result<Manifest, Error> {
     let watch = Watch::default();
-    let mut source = Cursor::new(archive);
-    let len = u64::try_from(archive.len()).map_err(|_| Error::BackupDamaged)?;
-    let mut zip = entry::open(Watched::new(&mut source, &watch), len, &Limits::D159)
+    let len = source.byte_len().map_err(|_| Error::BackupDamaged)?;
+    let mut zip = entry::open(Watched::new(source, &watch), len, &Limits::D159)
         .map_err(|_| Error::BackupDamaged)?;
     read_zip_manifest(&mut zip, &Limits::D159).map(|(manifest, _)| manifest)
 }
@@ -155,14 +243,21 @@ pub(crate) fn read_zip_manifest(
 
 fn check_members(manifest: &Manifest) -> Result<(), Error> {
     let hex = |text: &str| ChainHash::from_hex(text).is_some();
-    let head = match (&manifest.kind, &manifest.change_log_head) {
-        (_, Some(head)) => hex(&head.hash),
-        (Kind::OwnerBackup, None) => false,
-        (Kind::RescueBackup, None) => true,
+    // An owner backup names its history's head; a rescue backup claims none and says what it is instead.
+    let kind = match (&manifest.kind, &manifest.change_log_head, &manifest.rescue) {
+        (Kind::OwnerBackup, Some(head), None) => hex(&head.hash),
+        (Kind::RescueBackup, None, Some(rescue)) => {
+            let held = manifest
+                .features
+                .iter()
+                .try_fold(0u64, |sum, f| sum.checked_add(f.record_count));
+            held == Some(rescue.record_count)
+        }
+        _ => false,
     };
     let readable = parse_rfc3339(&manifest.as_of).is_ok()
         && manifest.account_id.parse::<AccountId>().is_ok()
-        && head
+        && kind
         && manifest
             .files
             .iter()

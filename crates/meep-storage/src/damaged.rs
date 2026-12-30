@@ -2,13 +2,17 @@
 //! Classification opens only the verified copy and returns no writable handle.
 //! The explicit T104 viewing entry consumes a LockedFolder. Automatic startup
 //! still uses its original check until copy-first startup is enabled.
-//! macOS remains unjudged. No writable store or ordinary backup source escapes.
+//! macOS remains unjudged. No writable store or ordinary backup source escapes. A session gives a
+//! rescue backup its source (T105), which the ordinary writer refuses.
 
 mod classify;
+mod old_history;
+mod rescue;
 mod session;
 #[cfg(feature = "failpoints")]
 pub use classify::classify_fixture;
 pub use classify::{Inspection, State, Unlock, classify};
+pub use rescue::DamagedSnapshot;
 #[cfg(feature = "failpoints")]
 pub use session::view_fixture;
 pub use session::{Session, View, view};
