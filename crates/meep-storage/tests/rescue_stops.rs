@@ -1,6 +1,6 @@
 //! T101, M1: a rescue backup stopped hard at every point (as `crash/backup.rs` does for an ordinary one). A child
 //! process is terminated at the failpoint; what it leaves is checked, and the next rescue of the same store,
-//! which finds the same damage, leaves exactly one good file and no leftover. These tests prove the order of
+//! which finds the same damage, leaves exactly one good file and every leftover as it was. These tests prove the order of
 //! the steps when a process dies, not what a power loss keeps. Synthetic values only.
 #![cfg(feature = "failpoints")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -83,6 +83,7 @@ fn stopped(spec: &str, left: &[&str]) {
         let torn = std::fs::metadata(target.path().join(FIRST_PARTIAL)).unwrap();
         assert_eq!(torn.len(), CHUNK, "{spec}: cut short");
     }
+    let leftover = std::fs::read(target.path().join(FIRST_PARTIAL)).unwrap();
     let published = left.contains(&FIRST_FILE);
     let (exit, kept) = if published {
         (REFUSED, FIRST_FILE)
@@ -90,7 +91,13 @@ fn stopped(spec: &str, left: &[&str]) {
         (OK, SECOND_FILE)
     };
     assert_eq!(rescue(&f, target.path(), SECOND, ""), exit, "{spec}: again");
-    assert_eq!(names(target.path()), [kept], "{spec}: no leftover");
+    let mut expected = vec![FIRST_PARTIAL, kept];
+    expected.sort();
+    assert_eq!(names(target.path()), expected, "{spec}: one good file");
+    assert!(
+        std::fs::read(target.path().join(FIRST_PARTIAL)).unwrap() == leftover,
+        "{spec}: the leftover stays"
+    );
     let (notes, tasks) = kit::fragments();
     assert!(
         verify_file(&target.path().join(kept), &[&notes, &tasks]).is_ok(),
@@ -136,9 +143,4 @@ fn stopped_before_publishing() {
 #[test]
 fn stopped_just_after_publishing() {
     stopped("backup.published=terminate", &[FIRST_FILE, FIRST_PARTIAL]);
-}
-
-#[test]
-fn stopped_before_the_sweep() {
-    stopped("rescue.sweep=terminate", &[FIRST_FILE]);
 }

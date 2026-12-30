@@ -416,143 +416,126 @@ fn find(bytes: &[u8], wanted: &[u8]) -> usize {
         .unwrap()
 }
 
-/// Nothing with a finished name is ever deleted or replaced, and nothing at all goes when no backup is made: a
-/// file of the new one's own name stops it.
-#[test]
-fn a_rescue_that_fails_deletes_and_replaces_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let kept = [
-        "meep-backup-20260101T000000Z.zip.partial",
-        "meep-rescue-backup-20260101T000000Z.zip.partial",
-        NAME,
-    ];
-    for name in kept {
-        std::fs::write(dir.path().join(name), b"synthetic").unwrap();
-    }
-    assert!(matches!(
-        write(&Damaged::with_notes(1), dir.path()),
-        Err(Error::BackupFailed { .. })
-    ));
-    assert_eq!(names(dir.path()), kept);
-    assert_eq!(std::fs::read(dir.path().join(NAME)).unwrap(), b"synthetic");
-}
-
+const ORDINARY_LEFTOVER: &str = "meep-backup-20260101T000000Z.zip.partial";
 const LEFTOVER: &str = "meep-rescue-backup-20260101T000000Z.zip.partial";
 
-/// M1: once a good file is in place, or found there, what a stopped backup left cut short is removed, of
-/// either kind and by exactly the name Meep gives it. A near name and a folder stay. (Breaks: the sweep left
-/// out, run only after a new file, or matching more than its own names.)
-#[test]
-fn leftovers_that_were_cut_short_are_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut source = Damaged::with_notes(2);
-    let near = "meep-rescue-backup-20260101T000000Z.zip.partial.txt";
-    let folder = "meep-rescue-backup-20260102T000000Z.zip.partial";
-    std::fs::write(dir.path().join(near), b"synthetic").unwrap();
-    std::fs::create_dir(dir.path().join(folder)).unwrap();
-    let whole = {
-        let elsewhere = tempfile::tempdir().unwrap();
-        made(&source, elsewhere.path()).1
-    };
-    let leave = || {
-        std::fs::write(dir.path().join(LEFTOVER), &whole[..whole.len() / 2]).unwrap();
-        let ordinary = "meep-backup-20260101T000000Z.zip.partial";
-        std::fs::write(dir.path().join(ordinary), b"").unwrap();
-    };
-    let mut expected = vec![near, folder, NAME];
-    expected.sort();
-    leave();
-    let outcome = rescued(write(&source, dir.path()).unwrap());
-    assert_eq!(names(dir.path()), expected);
-    assert!(outcome.diagnostics.is_empty());
-    leave();
-    source.taken_later(1);
-    assert!(matches!(
-        write(&source, dir.path()),
-        Ok(RescueOutcome::AlreadyThere(_))
-    ));
-    assert_eq!(names(dir.path()), expected);
+/// `whole` with one byte of the content of `part` changed.
+fn spoilt(whole: &[u8], part: &str) -> Vec<u8> {
+    let mut spoilt = whole.to_vec();
+    let at = find(&spoilt, part.as_bytes()) + part.len() + 10;
+    spoilt[at] ^= 0xff;
+    spoilt
 }
 
-/// M1: a stop just after publishing leaves a second name of a whole backup. It goes, whether the next rescue
-/// holds the same or something else, and the backup it names stays.
+/// A rescue deletes and changes nothing it did not make: every kind of leftover, under the name of either kind
+/// of backup, is byte for byte there after a new file is made and after one is found, and is reported. (Break:
+/// any sweep, however careful.)
 #[test]
-fn a_second_name_of_a_published_backup_is_removed() {
-    for changed in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut source = Damaged::with_notes(2);
-        let (first, bytes) = made(&source, dir.path());
-        std::fs::write(dir.path().join(format!("{first}.partial")), &bytes).unwrap();
-        source.taken_later(1);
-        source.unread.damaged_part = changed;
-        let _ = write(&source, dir.path()).unwrap();
-        let left = names(dir.path());
-        assert_eq!(left.len(), 1 + usize::from(changed), "{left:?}");
-        assert_eq!(std::fs::read(dir.path().join(&first)).unwrap(), bytes);
+fn a_rescue_leaves_every_leftover_as_it_is() {
+    let mut source = Damaged::with_notes(2);
+    let (_, double) = made(&source, tempfile::tempdir().unwrap().path());
+    let other = ordinary();
+    for (kind, bytes) in [
+        ("whole", other.clone()),
+        ("a double", double.clone()),
+        ("cut short", other[..other.len() / 2].to_vec()),
+        ("empty", Vec::new()),
+        ("manifest damaged", spoilt(&other, "manifest.json")),
+        ("data damaged", spoilt(&double, "data/sample-notes.json")),
+    ] {
+        for name in [ORDINARY_LEFTOVER, LEFTOVER] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(name), &bytes).unwrap();
+            for hours in [0, 1] {
+                source.taken_later(hours);
+                let outcome = write(&source, dir.path()).unwrap();
+                let made_new = matches!(outcome, RescueOutcome::Made(_));
+                assert_eq!(made_new, hours == 0, "{kind}, {name}");
+                assert_eq!(
+                    rescued(outcome).diagnostics,
+                    [meep_backup::codes::BACKUP_STALE_PARTIAL_KEPT],
+                    "{kind}, {name}"
+                );
+                assert_eq!(names(dir.path()), [name, NAME], "{kind}");
+                assert!(
+                    std::fs::read(dir.path().join(name)).unwrap() == bytes,
+                    "{kind}, {name}"
+                );
+            }
+        }
     }
 }
 
-/// A whole leftover that holds something else may be the best copy of a store that is worse now, so it stays
-/// and is reported; one that holds the same as the new file goes. (Break: every leftover deleted.)
+/// A name that is taken, by a leftover or by a file, is passed over for the next free one: nothing is replaced,
+/// and the rescue does not fail for it. The numbered file is found again as any other. (Breaks: the partial
+/// name not looked at, so every try fails; a numbered file not known as a rescue backup.)
 #[test]
-fn a_whole_leftover_is_removed_only_when_the_same_is_kept() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut source = Damaged::with_notes(3);
-    let (_, more) = made(&source, tempfile::tempdir().unwrap().path());
-    let ordinary_leftover = "meep-backup-20260101T000000Z.zip.partial";
-    std::fs::write(dir.path().join(LEFTOVER), &more).unwrap();
-    std::fs::write(dir.path().join(ordinary_leftover), ordinary()).unwrap();
-    let lost = source.ids()[0];
-    source.inner.set_unreadable(lost);
-    let outcome = rescued(write(&source, dir.path()).unwrap());
-    assert_eq!(names(dir.path()), [ordinary_leftover, LEFTOVER, NAME]);
-    assert_eq!(
-        outcome.diagnostics,
-        [meep_backup::codes::BACKUP_STALE_PARTIAL_KEPT]
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let source = Damaged::with_notes(3);
-    let (_, same) = made(&source, tempfile::tempdir().unwrap().path());
-    std::fs::write(dir.path().join(LEFTOVER), &same).unwrap();
-    // Another store's ids would make other content, so the same source writes both.
-    made(&source, dir.path());
-    assert_eq!(names(dir.path()), [NAME]);
+fn a_taken_name_is_passed_over() {
+    const SECOND: &str = "meep-rescue-backup-20261122T080000Z-2.zip";
+    const THIRD: &str = "meep-rescue-backup-20261122T080000Z-3.zip";
+    let first_partial = format!("{NAME}.partial");
+    let second_partial = format!("{SECOND}.partial");
+    let mut source = Damaged::with_notes(2);
+    for (taken, expected) in [
+        (vec![NAME], SECOND),
+        (vec![first_partial.as_str()], SECOND),
+        (vec![NAME, first_partial.as_str()], SECOND),
+        (vec![NAME, second_partial.as_str()], THIRD),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for name in &taken {
+            std::fs::write(dir.path().join(name), b"synthetic").unwrap();
+        }
+        source.taken_later(0);
+        let (file, _) = made(&source, dir.path());
+        assert_eq!(file, expected, "{taken:?}");
+        source.taken_later(1);
+        let again = write(&source, dir.path()).unwrap();
+        assert!(matches!(again, RescueOutcome::AlreadyThere(_)), "{taken:?}");
+        assert_eq!(rescued(again).file_name, expected);
+        assert_eq!(names(dir.path()).len(), taken.len() + 1, "{taken:?}");
+        for name in &taken {
+            let bytes = std::fs::read(dir.path().join(name)).unwrap();
+            assert_eq!(bytes, b"synthetic", "{name}");
+        }
+    }
 }
 
-/// Damage is no proof that a leftover was cut short: a whole one with only its manifest spoilt, or a double with
-/// spoilt data, stays byte for byte and is reported. (Breaks: a manifest that does not read taken as proof; a
-/// double believed by its manifest.)
+/// A finished name that is only a link to a leftover is no backup that is there: a new file is made, and the
+/// link and the file it leads to stay. (Break: links followed when looking for the same content.)
+#[cfg(unix)]
 #[test]
-fn a_damaged_leftover_is_kept() {
+fn a_link_is_not_a_backup_that_is_there() {
     let mut source = Damaged::with_notes(2);
-    let (_, double) = made(&source, tempfile::tempdir().unwrap().path());
+    let (_, same) = made(&source, tempfile::tempdir().unwrap().path());
     source.taken_later(1);
-    for (name, whole, part) in [
-        (
-            "meep-backup-20260101T000000Z.zip.partial",
-            ordinary(),
-            "manifest.json",
-        ),
-        (LEFTOVER, double.clone(), "manifest.json"),
-        (LEFTOVER, double, "data/sample-notes.json"),
-    ] {
-        let mut spoilt = whole;
-        // Past the entry's name in its own header, so in its content.
-        let at = find(&spoilt, part.as_bytes()) + part.len() + 10;
-        spoilt[at] ^= 0xff;
-        let reads = read_archive_manifest(&spoilt).is_ok();
-        assert_eq!(reads, part != "manifest.json");
+    for leftover in [ORDINARY_LEFTOVER, LEFTOVER] {
+        let finished = leftover.strip_suffix(".partial").unwrap();
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(name), &spoilt).unwrap();
-        let outcome = rescued(write(&source, dir.path()).unwrap());
-        assert_eq!(names(dir.path()).len(), 2, "{name}, {part}");
-        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), spoilt);
-        assert_eq!(
-            outcome.diagnostics,
-            [meep_backup::codes::BACKUP_STALE_PARTIAL_KEPT],
-            "{name}, {part}"
-        );
+        let (real, link) = (dir.path().join(leftover), dir.path().join(finished));
+        std::fs::write(&real, &same).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (file, _) = made(&source, dir.path());
+        assert_ne!(file, finished);
+        assert_eq!(names(dir.path()).len(), 3, "{leftover}");
+        let kept = std::fs::symlink_metadata(&link).unwrap();
+        assert!(kept.file_type().is_symlink(), "{leftover}");
+        assert!(std::fs::read(&real).unwrap() == same, "{leftover}");
+    }
+}
+
+/// A link that already has the wanted name, even one that leads nowhere, takes it.
+#[cfg(unix)]
+#[test]
+fn a_link_with_the_wanted_name_is_passed_over() {
+    for taken in [NAME.to_string(), format!("{NAME}.partial")] {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join(&taken);
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &link).unwrap();
+        let (file, _) = made(&Damaged::with_notes(1), dir.path());
+        assert_eq!(file, "meep-rescue-backup-20261122T080000Z-2.zip");
+        assert!(std::fs::symlink_metadata(&link).is_ok(), "{taken}");
+        assert!(!dir.path().join("nowhere").exists(), "{taken}");
     }
 }
 
