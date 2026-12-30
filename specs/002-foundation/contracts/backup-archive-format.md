@@ -83,9 +83,9 @@ A rescue backup tells its time and counts only after the finished file was read 
 - After a failed write, flush or naming, and after a successful naming, the partial file is removed by its name, so a file that was put there in that moment goes with it.
 - Where the folder has no hard links (D158), the final name is checked and then taken by a rename, so a file that gets that name in between is replaced; so is one whose name could not be checked.
 - A file put at the partial name between the check and the naming gets the final name. The rescue then refuses, and the file stays there. An ordinary backup does not read its file back after the naming, so it does not notice.
-- When the finished file cannot be read back, for example because a scanner holds it, the rescue refuses although the file may be good. The next rescue into that folder finds it as already there.
+- When the finished file cannot be read back, for example because a scanner holds it, the rescue refuses although the file may be good. It stays, not encrypted, and the owner message `backup-failed`, which says that no backup file was made, is then not true. The next rescue into that folder finds it as already there, unless it has become a reparse point by then (last item).
 - Two rescues into one folder at the same time can both write the same content; the search holds only for one after the other.
-- On Windows, a file that is a reparse point does not count as already there, so another one is made. OneDrive makes every file it has synced one, so in a synced folder each rescue makes a new file.
+- On Windows, a file that is a reparse point does not count as already there, so another one is made. A folder synchroniser such as OneDrive may make the files it has synced reparse points, so in a synced folder each rescue may make a new file.
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 
