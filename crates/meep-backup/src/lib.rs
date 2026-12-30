@@ -9,6 +9,7 @@
 
 mod archive;
 pub mod codes;
+mod cut_short;
 mod entry;
 mod fragment;
 mod layout;

@@ -520,6 +520,42 @@ fn a_whole_leftover_is_removed_only_when_the_same_is_kept() {
     assert_eq!(names(dir.path()), [NAME]);
 }
 
+/// Damage is no proof that a leftover was cut short: a whole one with only its manifest spoilt, or a double with
+/// spoilt data, stays byte for byte and is reported. (Breaks: a manifest that does not read taken as proof; a
+/// double believed by its manifest.)
+#[test]
+fn a_damaged_leftover_is_kept() {
+    let mut source = Damaged::with_notes(2);
+    let (_, double) = made(&source, tempfile::tempdir().unwrap().path());
+    source.taken_later(1);
+    for (name, whole, part) in [
+        (
+            "meep-backup-20260101T000000Z.zip.partial",
+            ordinary(),
+            "manifest.json",
+        ),
+        (LEFTOVER, double.clone(), "manifest.json"),
+        (LEFTOVER, double, "data/sample-notes.json"),
+    ] {
+        let mut spoilt = whole;
+        // Past the entry's name in its own header, so in its content.
+        let at = find(&spoilt, part.as_bytes()) + part.len() + 10;
+        spoilt[at] ^= 0xff;
+        let reads = read_archive_manifest(&spoilt).is_ok();
+        assert_eq!(reads, part != "manifest.json");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(name), &spoilt).unwrap();
+        let outcome = rescued(write(&source, dir.path()).unwrap());
+        assert_eq!(names(dir.path()).len(), 2, "{name}, {part}");
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), spoilt);
+        assert_eq!(
+            outcome.diagnostics,
+            [meep_backup::codes::BACKUP_STALE_PARTIAL_KEPT],
+            "{name}, {part}"
+        );
+    }
+}
+
 /// The backup is not encrypted, so on a platform with modes only its owner may read it.
 #[cfg(unix)]
 #[test]
