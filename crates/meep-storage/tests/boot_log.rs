@@ -7,7 +7,7 @@
 
 mod support;
 
-use meep_core::errors::{Cause, Error};
+use meep_core::errors::{Cause, CopyFolder, Error};
 use meep_core::log::{self, DiagnosticCode, Level};
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE, BootLog};
@@ -335,6 +335,20 @@ fn a_store_from_before_the_log_opens_unchanged_with_a_log_beside_it() {
     assert_eq!(schema(dir), before);
     let store = Store::open(dir, &key.db_key().unwrap()).unwrap();
     assert_eq!(store.header().unwrap(), header);
+}
+
+/// A kept copy that could not be checked is no reason to stop a start, and is in the log.
+#[test]
+fn a_skipped_reminder_about_a_kept_copy_is_logged() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let copies = dir.join(CopyFolder::Wal.name());
+    std::fs::create_dir(&copies).unwrap();
+    // A file where a copy's folder should be.
+    std::fs::write(copies.join(format!("pending-{}", "0".repeat(32))), b"").unwrap();
+    let records = opened(&dir, &keys);
+    assert_eq!(logged(&records), [("W-WAL-REMINDER-SKIPPED", false)]);
 }
 
 /// The cap is a setting the shell can give before it opens the records.

@@ -289,6 +289,9 @@ impl OpenStore {
             }
             records.with_diagnostics(diagnostics)
         } else {
+            if self.wal_reminder_skipped {
+                log::last_resort(DiagnosticCode::WAL_REMINDER_SKIPPED);
+            }
             records
         };
         Ok(records.with_snapshot_source(&self.dir, self.db_key))
