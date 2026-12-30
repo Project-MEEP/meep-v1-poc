@@ -85,7 +85,7 @@ A rescue backup tells its time and counts only after the finished file was read 
 - A file put at the partial name between the check and the naming gets the final name. The rescue then refuses, and the file stays there. An ordinary backup does not read its file back after the naming, so it does not notice.
 - When the finished file cannot be read back, for example because a scanner holds it, the rescue refuses although the file may be good. The next rescue into that folder finds it as already there.
 - Two rescues into one folder at the same time can both write the same content; the search holds only for one after the other.
-- On Windows, a file that a cloud service keeps as a placeholder (a reparse point) does not count as already there, so another one is made.
+- On Windows, a file that is a reparse point does not count as already there, so another one is made. OneDrive makes every file it has synced one, so in a synced folder each rescue makes a new file.
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 
