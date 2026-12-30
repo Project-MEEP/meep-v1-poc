@@ -168,6 +168,11 @@ pub enum Error {
     ChainBroken {
         first_seq: u64,
     },
+    /// The history says `count` records should exist whose rows are gone (#173). The store opens
+    /// for viewing only; no ordinary backup is made from it.
+    RecordsMissing {
+        count: u64,
+    },
     /// The record key was destroyed.
     RecordKeyDestroyed,
     /// No key, a wrong key, or not a Meep store; SQLCipher cannot tell these apart (FR-003).
@@ -229,6 +234,11 @@ pub enum Error {
     BackupFailed {
         cause: Cause,
     },
+    /// An owner backup was refused before anything was written because it would pass the size limit
+    /// the reader applies: its largest data part over 1 GiB, or its entries together over 2 GiB
+    /// (issue #177; CWE-400, D159). No file is made and the store is unchanged; trying again
+    /// cannot help, so it has its own text, which carries the code.
+    BackupTooLarge,
     /// An owner backup was refused because `count` records could not be read: rows the snapshot
     /// left out, and records whose read failed while the backup was written (owner decisions
     /// D145-C, D146-A; EXE review N4). No file is written. Shown with the interim text until the
@@ -423,6 +433,10 @@ impl Error {
                 MessageId::HistoryDoesNotVerify,
                 vec![("seq", first_seq.to_string())],
             ),
+            Error::RecordsMissing { count } => (
+                MessageId::RecordsMissingReadonly,
+                vec![("count", count.to_string())],
+            ),
             Error::Stale => (MessageId::RecordChanged, Vec::new()),
             Error::NotFound => (MessageId::RecordNotFound, Vec::new()),
             Error::Unreadable { .. } => (MessageId::RecordUnreadable, Vec::new()),
@@ -453,6 +467,10 @@ impl Error {
             Error::BackupRecordsLeftOut { count } => (
                 MessageId::BackupRecordsUnreadableInterim,
                 vec![("count", count.to_string())],
+            ),
+            Error::BackupTooLarge => (
+                MessageId::BackupTooLarge,
+                vec![("code", self.diagnostic_code().to_string())],
             ),
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
@@ -553,6 +571,7 @@ impl Error {
             Error::UnknownKind => "E-KIND-UNKNOWN",
             Error::DetailRefused { .. } => "E-DETAIL-REFUSED",
             Error::ChainBroken { .. } => "E-HISTORY-UNVERIFIED",
+            Error::RecordsMissing { .. } => "E-RECORDS-MISSING",
             Error::RecordKeyDestroyed => "E-RECORD-DELETED",
             Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
             Error::WorkCopyCleanupFailed { .. } => "E-WORK-COPY-CLEANUP-FAILED",
@@ -572,6 +591,7 @@ impl Error {
             Error::BackupDamaged => "E-BACKUP-DAMAGED",
             Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
             Error::BackupFailed { .. } => "E-BACKUP-FAILED",
+            Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
             Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
@@ -616,6 +636,7 @@ impl Error {
             | Error::KindExists
             | Error::UnknownKind
             | Error::ChainBroken { .. }
+            | Error::RecordsMissing { .. }
             | Error::RecordKeyDestroyed
             | Error::StoreKeyRejected
             | Error::StoreMissing
@@ -635,6 +656,7 @@ impl Error {
             | Error::BackupDamaged
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
+            | Error::BackupTooLarge
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
             | Error::BackupUnreadable
@@ -690,6 +712,7 @@ impl Error {
             | Error::UnknownKind
             | Error::DetailRefused { .. }
             | Error::ChainBroken { .. }
+            | Error::RecordsMissing { .. }
             | Error::RecordKeyDestroyed
             | Error::StoreKeyRejected
             | Error::StoreMissing
@@ -701,6 +724,7 @@ impl Error {
             | Error::BackupTooNew
             | Error::BackupDamaged
             | Error::BackupBuildRefused
+            | Error::BackupTooLarge
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
             | Error::BackupUnreadable

@@ -624,6 +624,10 @@ impl Snapshot for FakeSnapshot {
             .saturating_add(self.unlisted_left_out)
     }
 
+    fn opened_read_only_for_damage(&self) -> bool {
+        false
+    }
+
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
     }

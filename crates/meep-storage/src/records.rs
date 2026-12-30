@@ -45,6 +45,7 @@ use meep_core::ports::{
 };
 use meep_core::restore::LiveStore;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -456,7 +457,8 @@ impl Records {
     /// A restore's one write (spec 002 T097; owner decision D154 a; directive 7c2b P5): in ONE
     /// transaction, `fill` hands every record to a `RestoreSink` that writes it as the backup holds
     /// it (its id, address, provenance and both times kept, its content sealed under a fresh record
-    /// key, with no log entry of its own), then `restored_from_backup` is appended with the date. A
+    /// key, with no log entry of its own), then `restored_from_backup` is appended with the date and the
+    /// number of records written. A
     /// record id given twice is `BackupDamaged`, and an address no feature registered is refused as
     /// a save refuses it (FOUND-13). Any error from `fill` or the writes rolls all of it back, so a
     /// failed import keeps nothing (DL34). Only a store that holds no record takes it: the staged
@@ -468,15 +470,28 @@ impl Records {
         self.writable()?;
         let kind = EventKind::new("restored_from_backup");
         let now = self.now();
-        let details = vec![DetailValue::Date(now.date())];
-        self.registry()?.check_details(&kind, &details)?;
+        self.registry()?.check_details(
+            &kind,
+            &[DetailValue::Date(now.date()), DetailValue::RecordCount(0)],
+        )?;
         self.transact(false, |tx| {
             let any: bool =
                 sql::query_row(tx, ANY_RECORD, [], |r| r.get(0)).map_err(|e| store_failed(&e))?;
             if any {
                 return Err(Error::StoreExists);
             }
-            let done = fill(&RestoringSink { tx, records: self })?;
+            let sink = RestoringSink {
+                tx,
+                records: self,
+                restored: Cell::new(0),
+            };
+            let done = fill(&sink)?;
+            // The number of rows written, so the missing-records rule can tell a restored row
+            // later removed outside Meep (restored records have no entry of their own).
+            let details = vec![
+                DetailValue::Date(now.date()),
+                DetailValue::RecordCount(sink.restored.get()),
+            ];
             log_store::append(
                 tx,
                 NewEntry {
@@ -914,6 +929,8 @@ impl Records {
 struct RestoringSink<'t> {
     tx: &'t Transaction<'t>,
     records: &'t Records,
+    /// Rows written so far; the `restored_from_backup` entry stores it.
+    restored: Cell<u32>,
 }
 
 impl RestoreSink for RestoringSink<'_> {
@@ -959,6 +976,12 @@ impl RestoreSink for RestoringSink<'_> {
             ],
         )
         .map_err(|e| store_failed(&e))?;
+        let count = self
+            .restored
+            .get()
+            .checked_add(1)
+            .ok_or(Error::BackupDamaged)?;
+        self.restored.set(count);
         Ok(())
     }
 }

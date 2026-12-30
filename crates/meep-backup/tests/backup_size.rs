@@ -1,0 +1,285 @@
+//! A backup that would pass the reader's size limit is refused before anything is written, with its
+//! own message, and one from half the limit on is written with a warning (issue #177 variant a;
+//! owner decision 2026-12-29, "warn now, raise later"; CWE-400 limits D159 and D168). Both limits count:
+//! the largest data part and the whole. The limits are small here, set one byte from the measured sizes of a
+//! synthetic backup, so no test needs gigabytes. Run with `--features failpoints`. Synthetic values only.
+
+#![cfg(feature = "failpoints")]
+// ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use meep_backup::{BackupOutcome, SizeLimits, write_backup_within};
+use meep_core::errors::Error;
+use meep_core::messages::MessageId;
+use std::path::Path;
+
+const HUGE: u64 = u64::MAX / 200;
+
+/// A backup of the synthetic store into `dir` under `limits`.
+fn backup(dir: &Path, limits: SizeLimits) -> Result<BackupOutcome, Error> {
+    let (store, clock) = support::store(40);
+    let (notes, tasks) = support::fragments();
+    write_backup_within(
+        &store.snapshot(),
+        &[&notes, &tasks],
+        &store,
+        clock.as_ref(),
+        dir,
+        limits,
+    )
+}
+
+/// The sizes a backup of the synthetic store has: the largest data part and the whole (uncompressed, as
+/// the reader's limits count them), read back from a backup written with limits no test reaches.
+fn measured() -> (u64, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = backup(
+        dir.path(),
+        SizeLimits {
+            data: HUGE,
+            total: HUGE,
+        },
+    )
+    .unwrap();
+    let bytes = std::fs::read(dir.path().join(outcome.file_name)).unwrap();
+    let entries = support::entries(&bytes);
+    let part = entries
+        .iter()
+        .filter(|(name, _)| name.starts_with("data/"))
+        .map(|(_, content)| content.len() as u64)
+        .max()
+        .unwrap();
+    let whole = entries
+        .iter()
+        .map(|(_, content)| content.len() as u64)
+        .sum();
+    (part, whole)
+}
+
+fn within(data: u64, total: u64) -> SizeLimits {
+    SizeLimits { data, total }
+}
+
+fn warning(outcome: &BackupOutcome) -> Option<String> {
+    let found: Vec<_> = outcome
+        .messages
+        .iter()
+        .filter(|m| m.id == MessageId::BackupNearlyTooLarge)
+        .collect();
+    assert!(found.len() <= 1, "at most one warning: {found:?}");
+    found.first().map(|m| {
+        assert_eq!(m.args.len(), 1);
+        assert_eq!(m.args[0].0, "percent");
+        m.args[0].1.clone()
+    })
+}
+
+/// The name the synthetic backup gets (the clock is fixed, so it is the same on every run).
+fn its_file_name() -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = SizeLimits {
+        data: HUGE,
+        total: HUGE,
+    };
+    backup(dir.path(), limits).unwrap().file_name
+}
+
+/// A backup over the limit gives the new error and writes nothing: no backup file, no partial of its
+/// own. An earlier backup of the very same name stays byte for byte as it was. A stale partial of that
+/// name, left by an earlier crash, is removed by step 1's sweep (D103-A), which runs before any size
+/// is known; that is the one thing a refused attempt changes, and it is the sweep every attempt
+/// makes, not a write of this one. (Planted fault: the early check removed, so the backup is written
+/// and the reader's check refuses it late as `BackupFailed`; or the sweep skipped.)
+#[test]
+fn a_backup_over_the_limit_is_refused_and_leaves_nothing() {
+    let (part, whole) = measured();
+    let name = its_file_name();
+    for limits in [within(HUGE, whole - 1), within(part - 1, HUGE)] {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = dir.path().join(&name);
+        std::fs::write(&earlier, b"synthetic earlier backup of the same name").unwrap();
+        let stale = dir.path().join(format!("{name}.partial"));
+        std::fs::write(&stale, b"synthetic stale partial").unwrap();
+        let result = backup(dir.path(), limits);
+        assert_eq!(result.unwrap_err(), Error::BackupTooLarge);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            left,
+            std::slice::from_ref(&name),
+            "no new file and no partial remain"
+        );
+        assert_eq!(
+            std::fs::read(&earlier).unwrap(),
+            b"synthetic earlier backup of the same name"
+        );
+        assert!(
+            !stale.exists(),
+            "the stale partial is swept, as in any attempt"
+        );
+    }
+}
+
+/// The refusal has its own code and message, which carries the code. (Planted fault: the old
+/// `BackupFailed`, whose text says "try again".)
+#[test]
+fn the_refusal_has_its_own_code_and_message() {
+    assert_eq!(
+        Error::BackupTooLarge.diagnostic_code(),
+        "E-BACKUP-TOO-LARGE"
+    );
+    let message = Error::BackupTooLarge.message().unwrap();
+    assert_eq!(message.id, MessageId::BackupTooLarge);
+    assert_eq!(message.args, [("code", "E-BACKUP-TOO-LARGE".to_string())]);
+}
+
+/// Exactly at a limit passes, one byte over fails, for each limit on its own. (Planted fault: `>`
+/// against `>=`, or `<` against `<=`, at either border.)
+#[test]
+fn exactly_at_each_limit_passes_and_one_byte_over_fails() {
+    let (part, whole) = measured();
+    let dir = tempfile::tempdir().unwrap();
+    assert!(backup(dir.path(), within(part, HUGE)).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(backup(dir.path(), within(HUGE, whole)).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(backup(dir.path(), within(part, whole)).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        backup(dir.path(), within(part - 1, whole)).unwrap_err(),
+        Error::BackupTooLarge
+    );
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        backup(dir.path(), within(part, whole - 1)).unwrap_err(),
+        Error::BackupTooLarge
+    );
+}
+
+/// Just under half a limit gives no warning; at half it does, for each limit on its own. (Planted
+/// fault: only one of the two limits looked at.)
+#[test]
+fn the_warning_starts_at_half_of_either_limit() {
+    let (part, whole) = measured();
+    // `2 * part + 1` and `2 * whole + 1`: the backup is just under half.
+    for (under, at) in [
+        (within(2 * part + 1, HUGE), within(2 * part, HUGE)),
+        (within(HUGE, 2 * whole + 1), within(HUGE, 2 * whole)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let outcome = backup(dir.path(), under).unwrap();
+        assert_eq!(warning(&outcome), None);
+        let dir = tempfile::tempdir().unwrap();
+        let outcome = backup(dir.path(), at).unwrap();
+        assert_eq!(warning(&outcome).as_deref(), Some("50"));
+    }
+}
+
+/// The warning goes with a backup that was written: the file is there and reads back. It is no
+/// error. (Planted fault: the warning turned into an error.)
+#[test]
+fn a_warned_backup_is_written() {
+    let (_, whole) = measured();
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = backup(dir.path(), within(HUGE, whole + 1)).unwrap();
+    assert_eq!(warning(&outcome).as_deref(), Some("99"));
+    assert!(dir.path().join(&outcome.file_name).is_file());
+    let (notes, tasks) = support::fragments();
+    meep_backup::verify::verify_file(&dir.path().join(&outcome.file_name), &[&notes, &tasks])
+        .unwrap();
+}
+
+/// The percentage is of whichever limit is closest, rounded down, and a written backup never says
+/// 100. (Planted fault: the first limit or the last one used, rounding up.)
+#[test]
+fn the_percentage_is_of_the_closest_limit_rounded_down_and_never_100() {
+    let (part, whole) = measured();
+    assert!(
+        part >= 600 && whole >= 600,
+        "the synthetic backup is big enough for the rounding below"
+    );
+    // Data limit at about 67 percent used, total limit at about 34: the data limit is the closest.
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = backup(dir.path(), within(part * 3 / 2, whole * 3)).unwrap();
+    assert_eq!(warning(&outcome).as_deref(), Some("66"));
+    // The other way round.
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = backup(dir.path(), within(part * 3, whole * 3 / 2)).unwrap();
+    assert_eq!(warning(&outcome).as_deref(), Some("66"));
+    // Exactly at both limits: 100 would say it is refused, and it was written.
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = backup(dir.path(), within(part, whole)).unwrap();
+    assert_eq!(warning(&outcome).as_deref(), Some("99"));
+}
+
+/// The warning comes after `backup-made` and before the changes-after pair.
+#[test]
+fn the_warning_follows_backup_made() {
+    let (_, whole) = measured();
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = backup(dir.path(), within(HUGE, whole)).unwrap();
+    let ids: Vec<_> = outcome.messages.iter().map(|m| m.id).collect();
+    assert_eq!(
+        ids,
+        [
+            MessageId::BackupNotEncryptedWarning,
+            MessageId::BackupMade,
+            MessageId::BackupNearlyTooLarge,
+        ]
+    );
+}
+
+/// A small backup under the real limits has no warning and is written as before.
+#[test]
+fn under_the_real_limits_a_small_backup_has_no_warning() {
+    let (store, clock) = support::store(2);
+    let (notes, tasks) = support::fragments();
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = meep_backup::write_backup(
+        &store.snapshot(),
+        &[&notes, &tasks],
+        &store,
+        clock.as_ref(),
+        dir.path(),
+    )
+    .unwrap();
+    assert_eq!(warning(&outcome), None);
+}
+
+/// Only `data/` entries count against the data limit: a small store, whose read-me is larger than its
+/// largest data part, fits at exactly that part's size. (Planted fault: every entry judged as data.)
+#[test]
+fn the_read_me_and_the_schemas_do_not_count_against_the_data_limit() {
+    let (store, clock) = support::store(1);
+    let (notes, tasks) = support::fragments();
+    let write = |limits| {
+        let dir = tempfile::tempdir().unwrap();
+        write_backup_within(
+            &store.snapshot(),
+            &[&notes, &tasks],
+            &store,
+            clock.as_ref(),
+            dir.path(),
+            limits,
+        )
+        .map(|outcome| std::fs::read(dir.path().join(outcome.file_name)).unwrap())
+    };
+    let entries = support::entries(&write(within(HUGE, HUGE)).unwrap());
+    let largest = |data: bool| {
+        entries
+            .iter()
+            .filter(|(name, _)| name.starts_with("data/") == data)
+            .map(|(_, content)| content.len() as u64)
+            .max()
+            .unwrap()
+    };
+    assert!(
+        largest(false) > largest(true),
+        "the setup must tell them apart"
+    );
+    assert!(write(within(largest(true), HUGE)).is_ok());
+}

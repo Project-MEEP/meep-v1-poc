@@ -3,7 +3,7 @@ use super::{CheckFolder, private, run};
 use crate::{
     keychain::KeyStore,
     keys::DataKey,
-    log_store, records,
+    log_store, missing_records, records,
     recovery::RecoveryKey,
     slots, sql,
     startup::{FromKeychain, Refusal},
@@ -15,6 +15,7 @@ use meep_core::{
     messages::{MessageId, OwnerMessage},
     ports::Record,
 };
+use std::num::NonZeroU64;
 use std::path::Path;
 
 pub enum Unlock<'a> {
@@ -36,6 +37,9 @@ pub struct Inspection {
     pub unreadable: Vec<RecordId>,
     pub warnings: Vec<(RecordId, &'static str)>,
     pub first_broken: Option<u64>,
+    /// How many records the history says should exist whose rows are gone (#173). Asked only when
+    /// the pages and the history both passed, as at a start, by the same rule.
+    pub missing: Option<NonZeroU64>,
     failed_check: bool,
 }
 
@@ -47,7 +51,7 @@ impl Inspection {
             } else {
                 State::ReadOnly
             }
-        } else if self.first_broken.is_some() {
+        } else if self.first_broken.is_some() || self.missing.is_some() {
             State::ReadOnly
         } else {
             State::Healthy
@@ -78,6 +82,9 @@ impl Inspection {
             if history_only {
                 messages.push(plain(MessageId::StoreReadOnly));
             }
+        }
+        if let Some(count) = self.missing {
+            messages.extend(Error::RecordsMissing { count: count.get() }.message());
         }
         messages
     }
@@ -192,6 +199,22 @@ fn checked<T>(result: rusqlite::Result<T>) -> Result<Option<T>, Refusal> {
 
 fn columns(conn: &rusqlite::Connection, table: &str, required: &[&str]) -> Result<bool, Refusal> {
     Ok(copy_open(crate::store::has_columns(conn, table, required))? == Some(true))
+}
+
+/// The start's rule, on the copy: only after the pages and the history both passed (#173).
+fn check_missing_records(
+    conn: &rusqlite::Connection,
+    report: &mut Inspection,
+) -> Result<(), Refusal> {
+    match missing_records::missing_records(conn) {
+        Ok(missing) => report.missing = missing,
+        Err(Error::ChainBroken { first_seq }) => report.first_broken = Some(first_seq),
+        Err(error) => {
+            copy_open::<()>(Err(error))?;
+            report.failed_check = true;
+        }
+    }
+    Ok(())
 }
 
 fn check_history(conn: &rusqlite::Connection) -> Result<Option<u64>, Refusal> {
@@ -320,6 +343,13 @@ pub(super) fn inspect_with_key(
     )? {
         report.failed_check = true;
         return Ok(report);
+    }
+    // The view may differ from the start on index-only damage: its own integrity check is stricter
+    // than the start's `quick_check`, so it can skip this rule where the start would run it.
+    // As at a start: only when the pages and the history both passed, and, here, only once the two
+    // record tables are known to have their columns, so the rule reads tables that exist (#173).
+    if !report.failed_check && report.first_broken.is_none() {
+        check_missing_records(conn_schema, &mut report)?;
     }
     let row_index = has_index(conn_schema, "records", "sqlite_autoindex_records_1", "id")?;
     let key_index = has_index(

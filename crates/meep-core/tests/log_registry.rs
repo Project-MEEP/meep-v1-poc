@@ -26,6 +26,29 @@ use meep_core::errors::Error;
 use meep_core::ports::EventKind;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// #173: a feature may not send a foundation kind as its own event; a later restore, or a store never
+/// restored, would raise a permanent false missing-records alarm. The refusal is `KindExists`, as
+/// registering the same kind is.
+#[test]
+fn a_feature_event_may_not_carry_a_foundation_kind() {
+    let registry = Registry::new();
+    for (name, _) in registry
+        .kinds()
+        .map(|(n, k)| (n.to_string(), k.clone()))
+        .collect::<Vec<_>>()
+    {
+        let event = meep_core::ports::Event {
+            kind: kind(&name),
+            details: vec![],
+        };
+        assert_eq!(
+            registry.check_events(&[event]),
+            Err(Error::KindExists),
+            "{name}"
+        );
+    }
+}
+
 const NAMES: &str = "Alpha.Meep.Personal.Identity.Names";
 const CONTRACT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

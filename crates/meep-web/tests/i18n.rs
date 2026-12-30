@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 const CATALOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en/foundation.ftl");
 
 /// A value for every named value a foundation message uses.
-const VALUES: [(&str, &str); 10] = [
+const VALUES: [(&str, &str); 11] = [
     ("seq", "42"),
     ("time", "2026-11-30 09:15"),
     ("problems", "the file is cut short"),
@@ -23,6 +23,8 @@ const VALUES: [(&str, &str); 10] = [
     ("folder", "restore.old"),
     // 7c2b2: `restore-no-space` (D170 B4).
     ("needed", "1.2 GB"),
+    // #177: `backup-nearly-too-large`.
+    ("percent", "63"),
 ];
 
 /// The catalog's `id = text` lines (every foundation message is a single line).
@@ -83,6 +85,32 @@ fn rendered_text_is_exact_and_values_are_isolated() {
     assert_eq!(
         render(&code).unwrap(),
         "Something went wrong inside Meep. If this keeps happening, report this code: \u{2068}E-STORE-TOO-NEW\u{2069}"
+    );
+    // The two backup size texts, confirmed word for word by the owner on 2026-12-29 (#177).
+    let too_large = OwnerMessage {
+        id: MessageId::BackupTooLarge,
+        args: vec![("code", "E-BACKUP-TOO-LARGE".to_string())],
+    };
+    assert_eq!(
+        render(&too_large).unwrap(),
+        "Your data is larger than a Meep backup can hold, so no backup file was made. Your data is unchanged. Trying again will not help. Keep your earlier backups, and report this code: \u{2068}E-BACKUP-TOO-LARGE\u{2069}"
+    );
+    let nearly = OwnerMessage {
+        id: MessageId::BackupNearlyTooLarge,
+        args: vec![("percent", "63".to_string())],
+    };
+    assert_eq!(
+        render(&nearly).unwrap(),
+        "Your backup was saved, but it has reached \u{2068}63\u{2069} percent of the most a Meep backup can hold. Past that, Meep cannot make new backups. Check for a newer version of Meep."
+    );
+    // The text of `records-missing-readonly`, confirmed word for word by the owner on 2026-12-29 (#173).
+    let missing = OwnerMessage {
+        id: MessageId::RecordsMissingReadonly,
+        args: vec![("count", "3".to_string())],
+    };
+    assert_eq!(
+        render(&missing).unwrap(),
+        "Records missing from your data file: \u{2068}3\u{2069}. Your history shows no deletion for them. The most likely causes are a software fault or the store being edited outside Meep. You can view the rest, but you cannot make changes. Keep all your earlier backups: the missing records may be in them."
     );
     let c = catalog();
     for id in MessageId::ALL {

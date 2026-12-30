@@ -131,6 +131,10 @@ impl Snapshot for StoreSnapshot<'_> {
         self.left_out
     }
 
+    fn opened_read_only_for_damage(&self) -> bool {
+        self.records.failed_check()
+    }
+
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
     }

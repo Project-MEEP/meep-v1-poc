@@ -30,6 +30,10 @@ pub enum Case {
     RecordTable,
     KeyTable,
     Warning,
+    /// One record's rows removed outside Meep (#173): the history stays as it was, pages and history verify.
+    MissingRow,
+    /// `MissingRow` with the history also broken: the rule must not run (#173).
+    MissingAndHistory,
     /// Single use. Closing kit.records() checkpoints the WAL. Copy the files before opening to reuse.
     PendingLog,
 }
@@ -88,12 +92,18 @@ impl Fixture {
                 corrupt_record(&kit, &data_key, id);
             }
         }
+        if matches!(case, Case::MissingRow | Case::MissingAndHistory) {
+            remove_rows(&kit, &data_key, ids[1]);
+        }
         if case == Case::MissingTable {
             support::keyed(&kit.dir, &data_key)
                 .execute_batch("DROP TABLE record_keys; DROP TABLE records;")
                 .expect("remove record tables");
         }
-        if matches!(case, Case::History | Case::Both | Case::AllAndHistory) {
+        if matches!(
+            case,
+            Case::History | Case::Both | Case::AllAndHistory | Case::MissingAndHistory
+        ) {
             damage_kit::break_history(&kit.dir, &data_key);
         }
         if case == Case::Unreadable {
@@ -155,4 +165,14 @@ pub fn sample_warning(text: &str) -> Option<&'static str> {
     text.chars()
         .any(char::is_control)
         .then_some("SAMPLE-CONTROL")
+}
+
+/// Remove a record's rows the way an outside tool would.
+fn remove_rows(kit: &kit::Kit, data_key: &[u8; 32], id: RecordId) {
+    let db = support::keyed(&kit.dir, data_key);
+    let id = id.to_string();
+    db.execute("DELETE FROM record_keys WHERE record_id = ?1", [&id])
+        .unwrap();
+    db.execute("DELETE FROM records WHERE id = ?1", [&id])
+        .unwrap();
 }

@@ -30,6 +30,7 @@ use crate::keychain::{KeyStore, KeychainKey};
 use crate::keys::{DataKey, Subkey};
 use crate::lock::{self, LockOutcome, StoreLock};
 use crate::log_store;
+use crate::missing_records;
 use crate::records::{Access, Records};
 use crate::recovery::RecoveryKey;
 use crate::restore::{
@@ -130,6 +131,9 @@ enum Health {
     HistoryBroken { first_seq: u64 },
     /// Some data cannot be read (FR-028, FR-033).
     Unreadable,
+    /// The pages read and the history verifies, but it says `count` records should exist whose rows
+    /// are gone (#173). The store opens for viewing only.
+    RecordsMissing { count: u64 },
 }
 
 impl OpenStore {
@@ -203,6 +207,10 @@ impl OpenStore {
             ],
             // D75-A: the rescue backup is not there yet, so the message does not offer it.
             Health::Unreadable => vec![message(MessageId::StoreDamagedReadonlyInterim)],
+            Health::RecordsMissing { count } => Error::RecordsMissing { count }
+                .message()
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -218,7 +226,9 @@ impl OpenStore {
             // Z5: a restore with a step left opens read-only until the next start finishes it.
             Health::Sound if self.restore_finish_pending() => Access::ReadOnly,
             Health::Sound => Access::ReadWrite,
-            Health::HistoryBroken { .. } | Health::Unreadable => Access::ReadOnly,
+            Health::HistoryBroken { .. } | Health::Unreadable | Health::RecordsMissing { .. } => {
+                Access::ReadOnly
+            }
         };
         let damaged = self.health != Health::Sound;
         Records::with_lock(self.store, self.record_wrap, clock, access, Some(self.lock)).map(
@@ -976,7 +986,18 @@ fn health(store: &mut Store) -> Health {
         return Health::Unreadable;
     }
     match log_store::verify_store(conn) {
-        Ok(_) => Health::Sound,
+        Ok(_) => records_health(conn),
+        Err(Error::ChainBroken { first_seq }) => Health::HistoryBroken { first_seq },
+        Err(_) => Health::Unreadable,
+    }
+}
+
+/// Only after the pages and the history have both passed: the records the history says should
+/// exist must have rows (#173). The same rule judges the view of a damaged store.
+fn records_health(conn: &rusqlite::Connection) -> Health {
+    match missing_records::missing_records(conn) {
+        Ok(None) => Health::Sound,
+        Ok(Some(count)) => Health::RecordsMissing { count: count.get() },
         Err(Error::ChainBroken { first_seq }) => Health::HistoryBroken { first_seq },
         Err(_) => Health::Unreadable,
     }

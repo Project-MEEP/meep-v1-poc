@@ -142,6 +142,9 @@ impl Snapshot for WithHead<'_> {
     fn left_out(&self) -> u64 {
         self.inner.left_out()
     }
+    fn opened_read_only_for_damage(&self) -> bool {
+        self.inner.opened_read_only_for_damage()
+    }
     fn key_destroyed(&self) -> &[meep_core::ids::RecordId] {
         self.inner.key_destroyed()
     }
@@ -1051,6 +1054,9 @@ impl Snapshot for HistoryUnread<'_> {
     }
     fn left_out(&self) -> u64 {
         self.0.left_out()
+    }
+    fn opened_read_only_for_damage(&self) -> bool {
+        self.0.opened_read_only_for_damage()
     }
     fn key_destroyed(&self) -> &[meep_core::ids::RecordId] {
         self.0.key_destroyed()

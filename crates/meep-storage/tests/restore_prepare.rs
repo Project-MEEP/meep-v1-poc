@@ -895,9 +895,14 @@ fn the_new_log_is_created_then_restored_from_backup() {
     assert_eq!(kinds, ["store_created", "restored_from_backup"]);
     assert_eq!(
         log[1].details,
-        vec![meep_core::detail::DetailValue::Date(
-            meep_core::clock::parse_rfc3339(kit::AT).unwrap().date()
-        )]
+        vec![
+            meep_core::detail::DetailValue::Date(
+                meep_core::clock::parse_rfc3339(kit::AT).unwrap().date()
+            ),
+            meep_core::detail::DetailValue::RecordCount(
+                u32::try_from(meep_core::ports::RecordStore::list(&staged, None).len()).unwrap()
+            ),
+        ]
     );
     assert_eq!(staged.verify(), Ok(2));
     drop(staged);

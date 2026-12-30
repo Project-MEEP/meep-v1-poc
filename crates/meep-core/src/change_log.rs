@@ -291,7 +291,10 @@ const FOUNDATION_KINDS: &[(&str, &[DetailKey])] = &[
     ("record_deleted", &[]),
     ("backup_made", &[DetailKey::AsOf, DetailKey::RecordCount]),
     ("restored_from_rescue_backup", &[DetailKey::Date]),
-    ("restored_from_backup", &[DetailKey::Date]),
+    (
+        "restored_from_backup",
+        &[DetailKey::Date, DetailKey::RecordCount],
+    ),
     ("notice_dismissed", &[DetailKey::NoticeId]),
 ];
 
@@ -389,10 +392,19 @@ impl Registry {
         Ok(())
     }
 
-    /// `Ok` when every event passes `check_details` (FOUND-08).
+    /// `Ok` when every event a feature sends passes `check_details` (FOUND-08) and none carries a
+    /// foundation kind: a feature's `record_created` after a restore, or in a store never restored,
+    /// would raise a permanent false missing-records alarm (#173). `KindExists`, as registering the
+    /// same kind is refused.
     pub fn check_events(&self, events: &[Event]) -> Result<(), Error> {
-        events
-            .iter()
-            .try_for_each(|event| self.check_details(&event.kind, &event.details))
+        events.iter().try_for_each(|event| {
+            if FOUNDATION_KINDS
+                .iter()
+                .any(|(name, _)| *name == event.kind.as_str())
+            {
+                return Err(Error::KindExists);
+            }
+            self.check_details(&event.kind, &event.details)
+        })
     }
 }
