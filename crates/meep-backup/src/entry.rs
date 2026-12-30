@@ -66,10 +66,10 @@ impl Limits {
 pub(crate) type Zip<'a> = zip::ZipArchive<Watched<'a>>;
 
 /// The fixed part of the ZIP end-of-central-directory record (PKWARE APPNOTE.TXT 6.3.10, section 4.3.16).
-pub(crate) const END_RECORD: usize = 22;
-pub(crate) const END_SIGNATURE: [u8; 4] = *b"PK\x05\x06";
+const END_RECORD: usize = 22;
+const END_SIGNATURE: [u8; 4] = *b"PK\x05\x06";
 /// The first four bytes of every central directory header (APPNOTE 4.3.12).
-pub(crate) const DIRECTORY_SIGNATURE: [u8; 4] = *b"PK\x01\x02";
+const DIRECTORY_SIGNATURE: [u8; 4] = *b"PK\x01\x02";
 
 /// Why `open` refused a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

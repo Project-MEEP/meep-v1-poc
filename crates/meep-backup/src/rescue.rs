@@ -5,15 +5,17 @@
 //! In order: the archive is built in memory and its size checked; an existing rescue backup with the same
 //! content ends it there; otherwise it is written, verified and published exactly as an ordinary backup is
 //! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that). Nothing
-//! is recorded, because a damaged store is never written to (FR-029). Only once a good file is in place are
-//! leftovers of stopped backups removed (`sweep`).
+//! is recorded, because a damaged store is never written to (FR-029).
+//!
+//! A rescue deletes nothing that it did not make itself in this call. What stopped backups left is reported and
+//! stays, whatever it is: when data is damaged, any file may be the last good copy, and a tidy folder is worth
+//! less than that. A name that is taken is passed over for the next free one (`free_name`).
 //!
 //! Only a record that positively cannot be read is left out, and then it is told. Any other failure ends
 //! the backup, so a full disk or a locked file can never make a rescue backup smaller. The records come
 //! first: a history too large for the archive is left out, and told, rather than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
-use crate::cut_short;
 use crate::fragment::json_bytes;
 use crate::layout::{self, BackupFileName};
 use crate::manifest::{
@@ -26,7 +28,7 @@ use crate::size::SizeLimits;
 use crate::time_text;
 use crate::verify::verify_file;
 use crate::writer::{
-    Class, classify, io_failed, made_messages, note_kept, note_publish, point, write_verify_publish,
+    Class, classify, io_failed, made_messages, note_kept, note_publish, write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
 use meep_core::clock::{Clock, parse_rfc3339};
@@ -40,7 +42,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use time::{OffsetDateTime, UtcOffset};
 
 /// The most room a list of records takes in the manifest, whose own limit is 16 MiB (D159). There are two
@@ -134,10 +136,13 @@ fn write_within(
         &time_text::read_me(as_of, offset),
         limits,
     )?;
-    let wanted = content_hash(&rescue.built.manifest)?;
+    let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
-    if let Some((file, as_of)) = same_content_in(target_dir, &wanted, fragments)? {
-        sweep(target_dir, &file, fragments, &mut diagnostics);
+    if folder.iter().any(is_leftover) {
+        note_kept(&mut diagnostics);
+    }
+    let wanted = content_hash(&rescue.built.manifest)?;
+    if let Some((file, as_of)) = same_content_in(&folder, &wanted, fragments) {
         let message = rescue.message(
             MessageId::RescueBackupAlreadyThere,
             vec![("file", file.clone())],
@@ -150,7 +155,7 @@ fn write_within(
         )));
     }
 
-    let name = BackupFileName::rescue_at(as_of);
+    let name = free_name(target_dir, as_of)?;
     let file = name.file_name();
     let (_, moved) = write_verify_publish(
         &rescue.built.bytes,
@@ -158,10 +163,7 @@ fn write_within(
         &target_dir.join(name.partial_name()),
         &target_dir.join(&file),
     )?;
-    // From here the backup counts as made; an injected error is ignored, as in the ordinary writer.
-    let _ = point("rescue.sweep");
     note_publish(&moved, &mut diagnostics);
-    sweep(target_dir, &file, fragments, &mut diagnostics);
     let made = rescue.message(
         MessageId::RescueBackupMade,
         vec![
@@ -352,28 +354,56 @@ static NO_ENTRIES: OldEntries = OldEntries {
     earlier_archive: Vec::new(),
 };
 
-/// The name and moment of a rescue backup in `target_dir` whose content hash is `wanted`. Only one that
-/// verifies whole counts: a damaged or foreign file is no reason not to make a good one.
+fn entries_of(folder: &Path) -> Result<Vec<DirEntry>, Error> {
+    fs::read_dir(folder)
+        .and_then(Iterator::collect)
+        .map_err(|e: io::Error| io_failed(e.kind()))
+}
+
+/// Whether `entry` has the name of an unfinished backup of either kind. Its name alone, because nothing is done
+/// to it.
+fn is_leftover(entry: &DirEntry) -> bool {
+    entry.file_name().to_str().is_some_and(|name| {
+        BackupFileName::parse_partial(name).is_some()
+            || BackupFileName::parse_rescue_partial(name).is_some()
+    })
+}
+
+/// The first name for a rescue backup of `as_of` that nothing in `target_dir` has, nor its partial name. A link
+/// takes a name too, wherever it leads. Only a choice: creating and publishing the file still never replace
+/// one, so a name taken since then is an error, and the next try finds another.
+fn free_name(target_dir: &Path, as_of: OffsetDateTime) -> Result<BackupFileName, Error> {
+    let mut name = BackupFileName::rescue_at(as_of);
+    while is_taken(&target_dir.join(name.file_name()))?
+        || is_taken(&target_dir.join(name.partial_name()))?
+    {
+        name = name.one_more();
+    }
+    Ok(name)
+}
+
+fn is_taken(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_failed(e.kind())),
+    }
+}
+
+/// The name and moment of a rescue backup in `folder` whose content hash is `wanted`. Only a regular file that
+/// verifies whole counts: a damaged or foreign file is no reason not to make a good one, and what a link leads
+/// to can go without it.
 fn same_content_in(
-    target_dir: &Path,
+    folder: &[DirEntry],
     wanted: &str,
     fragments: &[&dyn BackupFragment],
-) -> Result<Option<(String, OffsetDateTime)>, Error> {
-    for entry in fs::read_dir(target_dir).map_err(|e| io_failed(e.kind()))? {
-        let entry = entry.map_err(|e| io_failed(e.kind()))?;
-        let Some(name) = regular_file_name(&entry) else {
-            continue;
-        };
-        if BackupFileName::parse_rescue(&name).is_none() {
-            continue;
-        }
-        if let Some(found) = whole_with(&entry.path(), wanted, fragments)
-            && let Ok(as_of) = parse_rfc3339(&found.as_of)
-        {
-            return Ok(Some((name, as_of)));
-        }
-    }
-    Ok(None)
+) -> Option<(String, OffsetDateTime)> {
+    folder.iter().find_map(|entry| {
+        let name = regular_file_name(entry)?;
+        BackupFileName::parse_rescue(&name)?;
+        let found = whole_with(&entry.path(), wanted, fragments)?;
+        Some((name, parse_rfc3339(&found.as_of).ok()?))
+    })
 }
 
 /// The name of a regular file, never of a folder or a link (`DirEntry::file_type` follows none).
@@ -390,7 +420,7 @@ fn whole_with(path: &Path, wanted: &str, fragments: &[&dyn BackupFragment]) -> O
 }
 
 /// `whole_with`, with `between` run between its two reads, where another program, such as a folder
-/// synchroniser, can put another file at `path`. So what is judged is the manifest verification itself read.
+/// synchroniser, can put another file at `path`. So what counts is the manifest verification itself read.
 fn whole_with_after(
     path: &Path,
     wanted: &str,
@@ -407,75 +437,6 @@ fn whole_with_after(
 
 fn manifest_of(path: &Path) -> Option<Manifest> {
     read_source_manifest(&mut File::open(path).ok()?).ok()
-}
-
-/// Remove what stopped backups left in `target_dir`: files with exactly the `.partial` name Meep gives a
-/// rescue or an ordinary backup, regular files only, never below the folder (D103-A's rule, D150). Unlike an
-/// ordinary backup's sweep it runs only once a good file is in place, and it removes a file only when nothing
-/// is lost with it (`is_spent`). From a store that is damaged now, a leftover may be the best copy there is, so
-/// any other stays and is reported. `good` is the name of the file that was just made or found.
-fn sweep(
-    target_dir: &Path,
-    good: &str,
-    fragments: &[&dyn BackupFragment],
-    diagnostics: &mut Vec<&'static str>,
-) {
-    let Ok(entries) = fs::read_dir(target_dir) else {
-        note_kept(diagnostics);
-        return;
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            note_kept(diagnostics);
-            continue;
-        };
-        let published = regular_file_name(&entry).and_then(|name| {
-            BackupFileName::parse_rescue_partial(&name)
-                .or_else(|| BackupFileName::parse_partial(&name))
-        });
-        let Some(published) = published else {
-            continue;
-        };
-        let partial = entry.path();
-        let whole = [
-            target_dir.join(good),
-            target_dir.join(published.file_name()),
-        ];
-        let spent = is_spent(&partial, &whole, fragments, || {});
-        if !spent || fs::remove_file(&partial).is_err() {
-            note_kept(diagnostics);
-        }
-    }
-}
-
-/// Whether nothing is lost with the leftover at `partial`: it is provably cut short, or it is whole and one of
-/// the files in `whole` verifies now with the same content. A damaged leftover is neither, so it stays.
-///
-/// The leftover is judged last, after `between` and right before it is deleted, because the check of the other
-/// file can take long. Files are deleted by name, so the moment after that cannot be closed.
-fn is_spent(
-    partial: &Path,
-    whole: &[PathBuf],
-    fragments: &[&dyn BackupFragment],
-    between: impl FnOnce(),
-) -> bool {
-    if was_cut_short(partial).unwrap_or(false) {
-        return true;
-    }
-    let Some(held) = manifest_of(partial).and_then(|m| content_hash(&m).ok()) else {
-        return false;
-    };
-    let kept = whole
-        .iter()
-        .any(|path| whole_with(path, &held, fragments).is_some());
-    between();
-    kept && whole_with(partial, &held, fragments).is_some()
-}
-
-fn was_cut_short(path: &Path) -> io::Result<bool> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    cut_short::is_cut_short(&mut file, len)
 }
 
 /// The content hash two rescue backups of the same data share (CHK024): SHA-256 of the manifest, which holds
@@ -618,7 +579,7 @@ mod tests {
     //! A file that another program replaces between two reads. Synthetic values only.
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::{content_hash, is_spent, whole_with, whole_with_after};
+    use super::{content_hash, whole_with, whole_with_after};
     use crate::{build_archive, read_archive_manifest};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -662,20 +623,5 @@ mod tests {
             whole_with(&path, &other, &fragments).is_some(),
             "B is valid"
         );
-    }
-
-    /// Break: the leftover judged before the longer check of the other file, or by its manifest alone.
-    #[test]
-    fn a_leftover_replaced_while_the_other_file_is_checked_stays() {
-        let notes = SampleFragment::notes();
-        let fragments: [&dyn BackupFragment; 1] = [&notes];
-        let ((a, _), (b, _)) = (backup(&notes), backup(&notes));
-        let dir = tempfile::tempdir().unwrap();
-        let (partial, whole) = (dir.path().join("a.partial"), [dir.path().join("a.zip")]);
-        fs::write(&partial, &a).unwrap();
-        fs::write(&whole[0], &a).unwrap();
-        assert!(is_spent(&partial, &whole, &fragments, || {}));
-        let swap = || fs::write(&partial, &b).unwrap();
-        assert!(!is_spent(&partial, &whole, &fragments, swap));
     }
 }
