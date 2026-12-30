@@ -343,3 +343,83 @@ fn missing_database_of_one_reminder_does_not_hide_another() {
     assert!(broken.join("store.db-wal").is_file());
     assert!(!good.exists());
 }
+
+// SQLite resolves a Unix file link before appending "-wal". Exercise a
+// relative target in place and an absolute target outside the store.
+#[cfg(unix)]
+fn link_pair(dir: &Path, target: &Path) {
+    let real = target.join("real.db");
+    fs::rename(dir.join("store.db"), &real).unwrap();
+    fs::rename(dir.join("store.db-wal"), target.join("real.db-wal")).unwrap();
+    let link = if dir == target {
+        Path::new("real.db")
+    } else {
+        real.as_path()
+    };
+    std::os::unix::fs::symlink(link, dir.join("store.db")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_torn_commit_beside_the_link_target_refuses_without_touching_either_file() {
+    for elsewhere in [false, true] {
+        let f = torn();
+        let dir = &f.kit.dir;
+        let other = tempfile::tempdir().unwrap();
+        let target = if elsewhere {
+            other.path()
+        } else {
+            dir.as_path()
+        };
+        let before = bytes(dir);
+        link_pair(dir, target);
+        let result = open(&f.kit);
+        assert!(matches!(
+            result,
+            Err(Refusal::Failed(Error::WalCopyFailed { .. }))
+        ));
+        assert!(fs::read(target.join("real.db")).unwrap() == before[0]);
+        assert!(fs::read(target.join("real.db-wal")).unwrap() == before[1]);
+        assert!(!dir.join("store.db-wal").try_exists().unwrap());
+        assert!(!dir.join(ROOT).try_exists().unwrap());
+        assert!(!target.join(ROOT).try_exists().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn healthy_link_ignores_a_suspect_log_beside_the_alias() {
+    let f = Fixture::new(Case::PendingLog);
+    let dir = &f.kit.dir;
+    let mut unrelated = bytes(dir)[1].clone();
+    unrelated.pop();
+    link_pair(dir, dir);
+    fs::write(dir.join("store.db-wal"), &unrelated).unwrap();
+    let Started::Opened(store) = open(&f.kit).unwrap() else {
+        panic!()
+    };
+    assert!(store.warnings().is_empty());
+    drop(store);
+    assert!(fs::read(dir.join("store.db-wal")).unwrap() == unrelated);
+    assert!(!dir.join(ROOT).try_exists().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn unresolved_database_link_and_unreadable_target_log_refuse_before_open() {
+    let f = Fixture::new(Case::PendingLog);
+    let dir = &f.kit.dir;
+    link_pair(dir, dir);
+    fs::rename(dir.join("real.db-wal"), dir.join("kept")).unwrap();
+    fs::create_dir(dir.join("real.db-wal")).unwrap();
+    assert!(matches!(
+        open(&f.kit),
+        Err(Refusal::Failed(Error::WalCopyFailed { .. }))
+    ));
+    fs::rename(dir.join("real.db"), dir.join("away")).unwrap();
+    assert!(matches!(
+        open(&f.kit),
+        Err(Refusal::Failed(Error::WalCopyFailed { .. }))
+    ));
+    assert!(!dir.join(ROOT).try_exists().unwrap());
+}

@@ -15,9 +15,34 @@ mod tests;
 // Owner decision 2026-12-29. A torn commit can also be an interrupted write.
 const WARN_ON_TORN_COMMIT: bool = true;
 
+// The Unix VFS resolves a file symlink before appending "-wal". Check
+// before routing (even a dangling link is evidence), then again before
+// writable open. Never feed an alias pair to the ordinary copy path.
+#[cfg(unix)]
+pub(super) fn checked_link(dir: &Path) -> io::Result<bool> {
+    let db = dir.join(crate::store::STORE_FILE);
+    match db.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let mut target = db.canonicalize()?.into_os_string();
+    target.push("-wal");
+    if suspect_file(Path::new(&target))? {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(true)
+}
+
 pub(super) fn suspect(dir: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    if checked_link(dir)? {
+        return Ok(false);
+    }
     suspect_file(&dir.join(STORE_WAL_FILE))
 }
+
 fn suspect_file(path: &Path) -> io::Result<bool> {
     let size = match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),

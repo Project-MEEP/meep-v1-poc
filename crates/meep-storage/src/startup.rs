@@ -511,6 +511,8 @@ pub fn start_holding(
 ) -> Result<Started, Refusal> {
     let LockedFolder { dir, lock } = folder;
     let dir = dir.as_path();
+    #[cfg(unix)]
+    check_link_before_routing(dir)?;
     // Check for competing evidence before either recovery path can sweep it.
     let restarted = first_run_candidate(dir).map_err(Refusal::Failed)?;
     // A missing live database may be in restore.old. Route the restore before any sweep.
@@ -592,6 +594,8 @@ pub(crate) fn reopen(
     clock: &dyn Clock,
     lock: StoreLock,
 ) -> Result<OpenStore, Refusal> {
+    #[cfg(unix)]
+    check_link_before_routing(dir)?;
     let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
     match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
         Started::Opened(open) => Ok(open.with_restore(proceed)),
@@ -599,6 +603,16 @@ pub(crate) fn reopen(
             Err(Refusal::Failed(Error::RestoreInconsistent))
         }
     }
+}
+
+#[cfg(unix)]
+fn check_link_before_routing(dir: &Path) -> Result<(), Refusal> {
+    crate::wal::checked_link(dir).map_err(|e| {
+        Refusal::Failed(Error::WalCopyFailed {
+            cause: Cause::Io(e.kind()),
+        })
+    })?;
+    Ok(())
 }
 
 /// First run. Every key is random; nothing is shown or kept but the recovery key returned.
