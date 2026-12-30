@@ -180,7 +180,8 @@ fn read_table(
     })
 }
 
-/// Keep each row as it comes, so a page that fails later loses none before it.
+/// Keep each row as it comes, so a page that fails later loses none before it. A row the walk from the other end
+/// already gave is passed over: it has taken its room once.
 fn walk(
     conn: &Connection,
     statement: &'static str,
@@ -190,13 +191,17 @@ fn walk(
 ) -> Result<Walk, Error> {
     let mut out_of_room = false;
     let walked = sql::query_rows(conn, statement, [], |row| {
+        let rowid: i64 = row.get(0)?;
+        if rows.contains_key(&rowid) {
+            return Ok(());
+        }
         let found = entry(row)?;
         if !room.take(&found) {
             out_of_room = true;
             // Any error ends the walk; this one is never read.
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
-        rows.insert(row.get(0)?, found);
+        rows.insert(rowid, found);
         Ok(())
     });
     if out_of_room {
@@ -294,6 +299,17 @@ mod tests {
             Ok(Walk::Damage)
         );
         assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [1, 2, 4]);
+        // The walk back meets rows 1 and 2 again when row 3 reads this time; they take no room twice.
+        let size = |entry: &OldEntry| serde_json::to_vec(entry).unwrap().len() as u64;
+        let mut exact = Room {
+            left: 4 * size(&rows[&1]),
+        };
+        let mut rows = BTreeMap::new();
+        let forward = walk(&db, up, entry, &mut rows, &mut exact);
+        assert_eq!(forward, Ok(Walk::Damage));
+        let backward = walk(&db, down, common, &mut rows, &mut exact);
+        assert_eq!((backward, exact.left), (Ok(Walk::End), 0));
+        assert_eq!(rows.len(), 4);
         // A failure of the machine is an error, not the end of the history.
         let busy = |_: &Row<'_>| {
             Err(rusqlite::Error::SqliteFailure(

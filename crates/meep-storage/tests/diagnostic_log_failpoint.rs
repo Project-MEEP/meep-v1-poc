@@ -10,7 +10,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::Error;
 use meep_core::failpoint::{Action, armed};
 use meep_core::log::{self, Level};
-use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
+use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -81,6 +81,30 @@ fn a_replacement_that_was_stopped_is_done_and_said_at_the_next_start() {
     assert_eq!(codes(&next), ["E-LOG-ENTRIES-LOST"]);
     drop(next);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// A stop while the very first log is being made: what is left proves no loss, so none is claimed.
+#[test]
+fn a_stop_while_a_new_log_is_made_is_not_called_a_loss() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let left = tempfile::tempdir().unwrap();
+    let stop = armed("diagnostic.staged", Action::Error(ErrorKind::Other));
+    let stopped = open_with(dir.path(), [0x5A; 32]);
+    stale(&stopped);
+    // The folder as a stop at this point leaves it: the log's own name is not taken yet.
+    let staged = "diagnostic.db.new";
+    assert!(!dir.path().join(DIAGNOSTIC_FILE).exists());
+    std::fs::copy(dir.path().join(staged), left.path().join(staged)).unwrap();
+    drop(stopped);
+    drop(stop);
+
+    let next = open_with(left.path(), [0x5A; 32]);
+    assert!(codes(&next).is_empty());
+    stale(&next);
+    assert_eq!(codes(&next), ["E-RECORD-STALE"]);
+    drop(next);
+    assert_eq!(std::fs::read_dir(left.path()).unwrap().count(), 1);
 }
 
 #[test]

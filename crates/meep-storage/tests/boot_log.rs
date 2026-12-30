@@ -173,18 +173,69 @@ fn text_that_is_no_boot_line_never_enters_the_log() {
     assert!(!dir.join(BOOT_FILE).exists());
 }
 
-/// The next failure rewrites the file, so text put in it does not stay there either.
+/// The next failure rewrites the file without what does not read, and says once that something is
+/// missing. The unlock still shows it.
 #[test]
-fn a_line_cut_short_is_gone_with_the_next_write() {
-    let dir = tempfile::tempdir().unwrap();
-    let lock = lock_of(dir.path());
-    let whole = format!("{} E-STORE-TOO-NEW\n", support::CREATED_AT);
-    std::fs::write(dir.path().join(BOOT_FILE), format!("{whole}2026-11")).unwrap();
-    let now = meep_core::clock::Clock::now(&support::clock());
-    BootLog::in_folder(dir.path())
-        .append(&lock, now, DiagnosticCode::find("E-STORE-TOO-NEW").unwrap())
+fn a_boot_log_that_was_cut_says_so_through_later_writes_and_the_unlock() {
+    let line = |code: &str| format!("{} {code}\n", support::CREATED_AT);
+    let (whole, gap) = (line("E-STORE-TOO-NEW"), line("E-LOG-ENTRIES-LOST"));
+    let cuts = [
+        (format!("{whole}2026-11"), whole.as_str()),
+        // Cut inside `E-STORE-MISSING-WITH-COPY`, where it reads as another code.
+        (
+            format!("{whole}{} E-STORE-MISSING", support::CREATED_AT),
+            whole.as_str(),
+        ),
+        // Cut to nothing: Meep removes an empty boot log and never leaves one.
+        (String::new(), ""),
+    ];
+    for (cut, still_read) in cuts {
+        let root = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let dir = made(root.path(), &keys);
+        std::fs::write(dir.join(BOOT_FILE), &cut).unwrap();
+        fail(&dir, "E-STORE-TOO-NEW");
+        assert_eq!(boot_text(&dir), format!("{still_read}{gap}{whole}"));
+        fail(&dir, "E-STORE-TOO-NEW");
+        let expected = format!("{still_read}{gap}{whole}{whole}");
+        assert_eq!(boot_text(&dir), expected, "said once");
+
+        let after_the_time = support::CREATED_AT.len() + 1;
+        let codes: Vec<&str> = expected.lines().map(|l| &l[after_the_time..]).collect();
+        let records = opened(&dir, &keys);
+        let logged = logged(&records);
+        assert!(logged.iter().all(|(_, from_boot_log)| *from_boot_log));
+        assert_eq!(logged.iter().map(|(c, _)| *c).collect::<Vec<_>>(), codes);
+    }
+}
+
+/// The part of an oversized file that is not read is said to be missing, also when what is read ends
+/// with a whole line, and also when a failure rewrites the file before the unlock.
+#[test]
+fn a_boot_log_too_long_to_read_says_that_something_is_missing() {
+    let most = 4 * BOOT_CAP_BYTES;
+    let line = |code: &str| format!("{} {code}\n", support::CREATED_AT);
+    let (short, long) = (line("E-STORE-TOO-NEW"), line("E-STORE-OPEN-FAILED"));
+    let longs = (0..short.len())
+        .find(|n| (most - n * long.len()) % short.len() == 0)
         .unwrap();
-    assert_eq!(boot_text(dir.path()), whole.repeat(2));
+    let shorts = (most - longs * long.len()) / short.len();
+    let read = format!("{}{}", long.repeat(longs), short.repeat(shorts));
+    assert_eq!(read.len(), most, "the last line read is whole");
+    for (rest, gaps) in [("", 0), (line("E-WAL-COPY-FAILED").as_str(), 1)] {
+        for rewritten in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let keys = Keys::new();
+            let dir = made(root.path(), &keys);
+            std::fs::write(dir.join(BOOT_FILE), format!("{read}{rest}")).unwrap();
+            if rewritten {
+                fail(&dir, "E-STORE-TOO-NEW");
+            }
+            let logged = logged(&opened(&dir, &keys));
+            let said = logged.iter().filter(|(c, _)| *c == "E-LOG-ENTRIES-LOST");
+            assert_eq!(said.count(), gaps, "{rest:?}, rewritten: {rewritten}");
+        }
+    }
 }
 
 /// FR-028, FR-029: the damage of a store that is open for viewing only is what the log is for. The
@@ -296,10 +347,11 @@ fn a_code_the_log_cannot_take_goes_to_standard_error() {
     assert!(child.status.success(), "{said}");
     assert!(said.contains("1 passed"), "the child ran no test: {said}");
     let errors = String::from_utf8_lossy(&child.stderr);
-    for code in ["W-WAL-REMINDER-SKIPPED", "E-LOG-ENTRIES-LOST"] {
+    // One gap from each of the three logs.
+    for (code, times) in [("W-WAL-REMINDER-SKIPPED", 1), ("E-LOG-ENTRIES-LOST", 3)] {
         assert_eq!(
             errors.lines().filter(|line| *line == code).count(),
-            1,
+            times,
             "{code}"
         );
     }
@@ -318,6 +370,33 @@ fn a_start_whose_log_takes_nothing() {
     std::fs::create_dir(dir.join(DIAGNOSTIC_FILE)).unwrap();
     let records = opened(&dir, &keys);
     assert_eq!(records.diagnostics().lost(), 1);
+
+    let skipped = DiagnosticCode::WAL_REMINDER_SKIPPED;
+    let not_kept = DiagnosticLog::not_kept();
+    log::write_code(|entry| not_kept.append(entry), skipped);
+    drop(not_kept);
+
+    // A panic while the log is in use shuts it (ERR-01).
+    let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
+    let shut = DiagnosticLog::open(Path::new(&root), key, SizeCap::default(), Arc::new(NoClock));
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        log::write_code(|entry| shut.append(entry), skipped);
+    }));
+    assert!(panicked.is_err());
+    log::write_code(|entry| shut.append(entry), skipped);
+    assert_eq!(shut.lost(), 1);
+}
+
+struct NoClock;
+
+impl meep_core::clock::Clock for NoClock {
+    fn now(&self) -> time::OffsetDateTime {
+        panic!("no time")
+    }
+
+    fn offset_at(&self, _: time::OffsetDateTime) -> time::UtcOffset {
+        time::UtcOffset::UTC
+    }
 }
 
 /// A file where a kept copy's folder should be, so that the reminder about it is skipped.

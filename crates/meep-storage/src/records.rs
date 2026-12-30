@@ -392,7 +392,7 @@ impl Records {
         lock: Option<StoreLock>,
     ) -> Result<Records, Error> {
         let account_id = store.header()?.account_id;
-        let diagnostics = DiagnosticLog::not_kept(clock.clone());
+        let diagnostics = DiagnosticLog::not_kept();
         let records = Records {
             store: Mutex::new(store),
             wrap_subkey,

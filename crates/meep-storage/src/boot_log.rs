@@ -3,7 +3,8 @@
 //! seconds and a registered code, and nothing else: no path, no user name, no free text.
 //!
 //! Every write puts a whole new file in place, made only of lines that read as such, so a line cut
-//! short by a power loss, or text someone else put in the file, is gone with the next write. It is
+//! short, or text someone else put in the file, is gone with the next write. A line with
+//! `E-LOG-ENTRIES-LOST` then says so, and moves into the Diagnostic log like any other. It is
 //! written only under the store's lock: a second start, which is refused, leaves no trace here.
 
 use crate::diagnostic::stamp;
@@ -50,10 +51,11 @@ impl BootLine {
     }
 }
 
-/// The lines that read, oldest first, and how many did not.
+/// The lines that read, oldest first, and what did not.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct BootLines {
     pub lines: Vec<BootLine>,
+    /// One for each such line, one for a file that is empty and one for what is past `MOST_READ`.
     pub left_out: u64,
 }
 
@@ -68,8 +70,8 @@ impl BootLog {
         }
     }
 
-    /// Add one line, dropping the oldest ones over the cap. `_lock` shows the store is this
-    /// program's.
+    /// Add one line, dropping the oldest ones over the cap, after a line that says so when some of
+    /// what was there does not read. `_lock` shows the store is this program's.
     ///
     /// # Errors
     /// The file could not be read or written; what it held is still there.
@@ -80,7 +82,17 @@ impl BootLog {
         code: DiagnosticCode,
     ) -> io::Result<()> {
         let at = stamp(at).ok_or(io::ErrorKind::InvalidInput)?;
-        let mut lines = self.read()?.lines;
+        let BootLines {
+            mut lines,
+            left_out,
+        } = self.read()?;
+        if left_out > 0 {
+            // Beside the new line, so that the cap does not drop it first.
+            lines.push(BootLine {
+                at: at.clone(),
+                code: DiagnosticCode::LOG_ENTRIES_LOST,
+            });
+        }
         lines.push(BootLine { at, code });
         let mut kept: Vec<Vec<u8>> = Vec::new();
         let mut bytes = 0;
@@ -118,11 +130,20 @@ impl BootLog {
         }
         let mut content = Vec::new();
         std::fs::File::open(path)?
-            .take(MOST_READ)
+            .take(MOST_READ + 1)
             .read_to_end(&mut content)?;
         let mut found = BootLines::default();
-        for line in String::from_utf8_lossy(&content).lines() {
-            match BootLine::parse(line) {
+        // Meep never leaves an empty file, only none, so an empty one was cut.
+        if content.is_empty() {
+            found.left_out += 1;
+        }
+        if content.len() as u64 > MOST_READ {
+            content.pop();
+            found.left_out += 1;
+        }
+        for line in String::from_utf8_lossy(&content).split_inclusive('\n') {
+            // Without its end a line was cut, and may read as another code than the one written.
+            match line.strip_suffix('\n').and_then(BootLine::parse) {
                 Some(line) => found.lines.push(line),
                 None => found.left_out += 1,
             }

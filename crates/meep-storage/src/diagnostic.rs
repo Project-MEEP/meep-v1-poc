@@ -3,16 +3,19 @@
 //! per entry of the typed log API (`meep_core::log`), fixed columns, the oldest rows dropped at a
 //! size cap. It is kept on this computer only: no backup, restore or safety copy holds it.
 //!
-//! **It never fails the owner's action.** `append` gives nothing back and waits for nothing: no
-//! busy timeout, no flush for an ordinary entry, and after a failure no new try until a pause is
-//! over. A failure is still not hidden: `lost` counts it, and `E-LOG-ENTRIES-LOST` stands in the log
-//! where entries are missing, before the next entry or as the log closes. When not even that can be
-//! written, the code goes to standard error.
+//! **It never fails the owner's action.** `append` gives nothing back. It never waits for SQLite's
+//! lock on the file, and after a failure it does not try again until a pause is over. It does wait
+//! for another thread that is using the log, and for the disk. A failure is not hidden: `lost`
+//! counts it, and `E-LOG-ENTRIES-LOST` stands in the log where entries are missing, before the next
+//! entry or as the log closes. When not even that can be written, the code goes to standard error.
+//! Only what a power loss or a kill takes, the newest entries and a gap not yet marked, goes unsaid.
 //!
 //! **A log this key cannot read, or a damaged one, is replaced by a new one**, whichever step finds
 //! it. The key comes from a data key that has just opened the store, so such a file belongs to an
 //! earlier store (a restore makes a new data key) or is broken. The new log says that entries are
-//! missing before it takes the old one's name, so no stop can hide the loss. A log with a newer
+//! missing before it takes the old one's name, so no stop can hide the loss. A log with no table, such
+//! as one cut to zero bytes, counts as damaged too: every new log is finished under another name
+//! first, so a stop while one is made leaves no such file, and is not called a loss. A log with a newer
 //! layout is left as it is and nothing is written to it (LOG-02 item B).
 //!
 //! **The boot log moves in after unlock** (`take_boot_log`; LOG-01 item 3): its lines are written in
@@ -36,10 +39,12 @@ use time::{Duration, OffsetDateTime};
 
 /// The log's file name in the store folder.
 pub const DIAGNOSTIC_FILE: &str = "diagnostic.db";
-/// The log that is to replace an unreadable one, until it takes the name.
+/// The log's write-ahead log, beside it while it is open or after a stop.
+const WAL_FILE: &str = "diagnostic.db-wal";
+/// A new log, until it is whole and takes the name.
 const STAGED_FILE: &str = "diagnostic.db.new";
 
-/// The layout this Meep writes, in `user_version`. 0 is a file with no table yet.
+/// The layout this Meep writes, in `user_version`. 0 is a file with no table.
 const LAYOUT: i64 = 1;
 
 /// `at` is UTC in whole seconds; `boot` is a `Boot`. Moving rows are few and brief, so their index
@@ -130,7 +135,6 @@ pub struct Reading {
 pub struct DiagnosticLog {
     /// `None` for a store whose diagnostics are not kept.
     file: Option<Mutex<LogFile>>,
-    clock: Arc<dyn Clock>,
     lost: AtomicU64,
 }
 
@@ -142,7 +146,7 @@ impl DiagnosticLog {
             dir: dir.to_path_buf(),
             key,
             cap,
-            clock: clock.clone(),
+            clock,
             conn: None,
             gap: false,
             pause: None,
@@ -153,17 +157,15 @@ impl DiagnosticLog {
         }
         DiagnosticLog {
             file: Some(Mutex::new(file)),
-            clock,
             lost: AtomicU64::new(0),
         }
     }
 
     /// A log that keeps nothing and counts every entry as lost: for a record store that start-up
     /// did not give out, such as the one a restore stages.
-    pub fn not_kept(clock: Arc<dyn Clock>) -> DiagnosticLog {
+    pub fn not_kept() -> DiagnosticLog {
         DiagnosticLog {
             file: None,
-            clock,
             lost: AtomicU64::new(0),
         }
     }
@@ -175,13 +177,9 @@ impl DiagnosticLog {
 
     /// As `append`, saying whether the entry was kept.
     pub(crate) fn keep(&self, entry: Entry) -> bool {
-        let kept = stamp(self.clock.now()).is_some_and(|at| {
-            let row = NewRow {
-                at,
-                entry: entry.to_stored(),
-            };
-            self.with_file(|file| file.append(&row)).is_some()
-        });
+        let kept = self
+            .with_file(|file| file.append(entry.to_stored()))
+            .is_some();
         if !kept {
             self.count_lost(1);
         }
@@ -223,6 +221,20 @@ impl DiagnosticLog {
         // ERR-01: a poisoned lock is not entered; the entry counts as lost.
         let mut file = self.file.as_ref()?.lock().ok()?;
         f(&mut file).ok()
+    }
+}
+
+/// `LogFile` says what it could not keep. Entries that never reached it are said here: there is no
+/// file, or its lock is poisoned.
+impl Drop for DiagnosticLog {
+    fn drop(&mut self) {
+        let unsaid = match &self.file {
+            None => self.lost() > 0,
+            Some(file) => file.is_poisoned(),
+        };
+        if unsaid {
+            log::last_resort(DiagnosticCode::LOG_ENTRIES_LOST);
+        }
     }
 }
 
@@ -322,14 +334,21 @@ impl LogFile {
         }
     }
 
-    fn append(&mut self, row: &NewRow) -> Result<(), Unusable> {
-        let done = if self.is_paused() {
-            Err(Unusable::Now)
-        } else {
-            self.attempt(|file| file.write(std::slice::from_ref(row), Boot::No, false))
-        };
+    fn append(&mut self, entry: StoredEntry) -> Result<(), Unusable> {
+        let done = self.try_append(entry);
         self.gap |= done.is_err();
         done
+    }
+
+    fn try_append(&mut self, entry: StoredEntry) -> Result<(), Unusable> {
+        if self.is_paused() {
+            return Err(Unusable::Now);
+        }
+        let row = [NewRow {
+            at: self.now()?,
+            entry,
+        }];
+        self.attempt(|file| file.write(&row, Boot::No, false))
     }
 
     /// Write `rows` in one transaction, after a mark when entries are missing before them: from
@@ -406,9 +425,12 @@ impl LogFile {
         }
     }
 
-    /// Whether there is a log to open. When that cannot be told, opening it says why.
+    /// Whether there is a log to open, or what is left of one. When that cannot be told, opening it
+    /// says why.
     fn exists(&self) -> bool {
-        self.dir.join(DIAGNOSTIC_FILE).try_exists().unwrap_or(true)
+        [DIAGNOSTIC_FILE, WAL_FILE]
+            .iter()
+            .any(|name| self.dir.join(name).try_exists().unwrap_or(true))
     }
 
     fn read(&mut self) -> Result<Reading, Unusable> {
@@ -438,41 +460,66 @@ impl LogFile {
     fn connection(&mut self) -> Result<&mut Connection, Unusable> {
         let conn = match self.conn.take() {
             Some(conn) => conn,
-            None => self.connect(DIAGNOSTIC_FILE)?,
+            None => self.open_or_create()?,
         };
         Ok(self.conn.insert(conn))
     }
 
-    /// Open the log called `name`, made when there is none.
-    fn connect(&self, name: &str) -> Result<Connection, Unusable> {
-        let path = self.dir.join(name);
-        if !path.try_exists().map_err(|_| Unusable::Now)? {
-            self.remove_side_files(name)?;
-            // Owner-only from its first byte, as the store is (FR-003).
-            meep_durable::create_owner_only(&path).map_err(|_| Unusable::Now)?;
+    /// Open the log, made when there is none.
+    fn open_or_create(&self) -> Result<Connection, Unusable> {
+        let is_there = |name: &str| {
+            let path = self.dir.join(name);
+            path.try_exists().map_err(|_| Unusable::Now)
+        };
+        if !is_there(DIAGNOSTIC_FILE)? {
+            // Nothing here removes a log and leaves this beside it, so a log was taken away.
+            if is_there(WAL_FILE)? {
+                return Err(Unusable::Unreadable);
+            }
+            self.put_new(None)?;
         }
-        let conn = store::connect_keyed(&path, &self.key).map_err(|e| match e {
-            Error::StoreKeyRejected => Unusable::Unreadable,
-            other => unusable_cause(other.cause()),
-        })?;
+        let conn = self.connect(DIAGNOSTIC_FILE)?;
         // Before any setting: some of them already write to the file.
-        if layout(&conn).map_err(|e| unusable(&e))? > LAYOUT {
-            return Err(Unusable::Now);
+        match layout(&conn).map_err(|e| unusable(&e))? {
+            LAYOUT => {}
+            newer if newer > LAYOUT => return Err(Unusable::Now),
+            // `put_new` gives the name only to a log with its table, so this one lost it.
+            _ => return Err(Unusable::Unreadable),
         }
         prepare(&conn, self.cap.pages()).map_err(|e| unusable(&e))?;
         Ok(conn)
     }
 
-    /// Put a new log in the place of one nobody can read here again. The new one is finished first,
-    /// with the mark that entries are missing, so a stop at any point leaves either the unreadable
-    /// log, found again at the next start, or the mark.
+    fn connect(&self, name: &str) -> Result<Connection, Unusable> {
+        store::connect_keyed(&self.dir.join(name), &self.key).map_err(|e| match e {
+            Error::StoreKeyRejected => Unusable::Unreadable,
+            other => unusable_cause(other.cause()),
+        })
+    }
+
+    /// Put a new log in the place of one nobody can read here again, with the mark that entries are
+    /// missing. A stop at any point leaves either the unreadable log, found again at the next start,
+    /// or the mark.
     fn renew(&mut self) -> Result<(), Unusable> {
         self.conn = None;
+        self.put_new(Some(&self.now()?))?;
+        self.gap = false;
+        Ok(())
+    }
+
+    /// Finish a new log under another name, then give it the log's name. With `gap_at` it holds the
+    /// mark of a gap found at that time. A stop before the rename leaves only the staged file, which
+    /// proves no loss and is made anew.
+    fn put_new(&self, gap_at: Option<&str>) -> Result<(), Unusable> {
         self.remove(STAGED_FILE)?;
         self.remove_side_files(STAGED_FILE)?;
+        // Owner-only from its first byte, as the store is (FR-003).
+        meep_durable::create_owner_only(&self.dir.join(STAGED_FILE)).map_err(|_| Unusable::Now)?;
         let staged = self.connect(STAGED_FILE)?;
-        sql::execute_batch(&staged, FLUSHED).map_err(|e| unusable(&e))?;
-        insert_mark(&staged, &self.now()?)?;
+        create_layout(&staged).map_err(|e| unusable(&e))?;
+        if let Some(at) = gap_at {
+            insert_mark(&staged, at)?;
+        }
         fold_in(&staged)?;
         drop(staged);
         crate::shred::failpoint("diagnostic.staged").map_err(|_| Unusable::Now)?;
@@ -482,9 +529,7 @@ impl LogFile {
         // is found and said again; removed first, they could take entries with them unsaid.
         self.remove_side_files(DIAGNOSTIC_FILE)?;
         self.remove_side_files(STAGED_FILE)?;
-        meep_durable::sync_dir(&self.dir).map_err(|_| Unusable::Now)?;
-        self.gap = false;
-        Ok(())
+        meep_durable::sync_dir(&self.dir).map_err(|_| Unusable::Now)
     }
 
     fn remove(&self, name: &str) -> Result<(), Unusable> {
@@ -532,23 +577,26 @@ fn layout(conn: &Connection) -> rusqlite::Result<i64> {
     sql::query_row(conn, "PRAGMA user_version", [], |r| r.get(0))
 }
 
-/// The settings, the table of a new log, and a cap that was lowered since the last start.
+/// Give a new, empty file the settings it keeps and its table, on the disk at once.
+fn create_layout(conn: &Connection) -> rusqlite::Result<()> {
+    sql::execute_batch(conn, FLUSHED)?;
+    // This has no effect after the first write.
+    sql::execute_batch(conn, "PRAGMA auto_vacuum = INCREMENTAL;")?;
+    sql::execute_batch(conn, "PRAGMA journal_mode = WAL;")?;
+    let tx = conn.unchecked_transaction()?;
+    sql::execute_batch(&tx, CREATE_TABLE)?;
+    tx.commit()
+}
+
+/// The settings of a connection, and a cap that was lowered since the last start.
 fn prepare(conn: &Connection, pages: i64) -> rusqlite::Result<()> {
     sql::execute_batch(conn, UNFLUSHED)?;
     sql::execute_batch(conn, "PRAGMA secure_delete = ON;")?;
     sql::execute_batch(conn, "PRAGMA wal_autocheckpoint = 32;")?;
-    match layout(conn)? {
-        0 => {
-            // The file keeps these two. The first has no effect after the first write.
-            sql::execute_batch(conn, "PRAGMA auto_vacuum = INCREMENTAL;")?;
-            sql::execute_batch(conn, "PRAGMA journal_mode = WAL;")?;
-            let tx = conn.unchecked_transaction()?;
-            sql::execute_batch(&tx, CREATE_TABLE)?;
-            tx.commit()
-        }
-        LAYOUT if page_count(conn)? > pages => shrink(conn, pages),
-        _ => Ok(()),
+    if page_count(conn)? > pages {
+        shrink(conn, pages)?;
     }
+    Ok(())
 }
 
 /// Bring a log over the cap under it and give the space back.
