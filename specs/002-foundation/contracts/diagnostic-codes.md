@@ -90,4 +90,4 @@ Not an `Error` variant: `E-LOG-ENTRIES-LOST` (**Proposed**, T133) is an entry of
 
 Not an `Error` variant: `W-STORE-CHECKPOINT-FAILED` (**Proposed**, T133) is logged as a store closes, with the number of checkpoints after a deletion that could not finish (D56-A). Each was owed and tried again. It has no owner message.
 
-With a count, `E-RECORD-UNREADABLE` in the Diagnostic log stands for everything lists and log reads left out while the store was open, one for each row that does not read and one for each query that failed (`Records::left_out`, D51-C; D54-A adds no code for it).
+With a count, the code of `RecordUnreadable` in the Diagnostic log stands for everything lists and log reads left out while the store was open, one for each row that does not read and one for each query that failed (`Records::left_out`, D51-C; D54-A adds no code for it).
