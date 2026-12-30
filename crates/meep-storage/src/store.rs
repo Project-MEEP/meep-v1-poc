@@ -694,12 +694,14 @@ fn require_page(path: &Path) -> Result<(), Error> {
     if !exists(path)? {
         return Err(Error::StoreMissing);
     }
-    let len = std::fs::metadata(path)
-        .map_err(|e| Error::StoreOpenFailed {
-            cause: Cause::Io(e.kind()),
-        })?
-        .len();
-    if len < MIN_STORE_FILE_BYTES {
+    let found = std::fs::metadata(path).map_err(|e| Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    })?;
+    // A folder has a length too, on some systems below a page: no answer about the key (#227).
+    if !found.is_file() {
+        return Err(Error::StoreOpenFailed { cause: Cause::None });
+    }
+    if found.len() < MIN_STORE_FILE_BYTES {
         return Err(Error::StoreKeyRejected);
     }
     Ok(())
@@ -812,6 +814,8 @@ fn step<T>(at: OpenStep, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::R
     // Outside tests the step is named only by the caller's error mapping.
     #[cfg(not(test))]
     let _ = at;
+    #[cfg(test)]
+    crate::startup::lock_test::observe(crate::startup::lock_test::Point::Sql(at));
     #[cfg(test)]
     if fail_at::get() == Some(at) {
         return Err(rusqlite::Error::SqliteFailure(

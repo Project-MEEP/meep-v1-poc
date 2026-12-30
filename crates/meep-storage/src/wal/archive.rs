@@ -75,6 +75,8 @@ fn with_space(
     if !super::suspect(dir)? {
         return Ok(None);
     }
+    #[cfg(test)]
+    crate::startup::lock_test::observe(crate::startup::lock_test::Point::Reuse);
     if let Some(existing) = identical(dir)? {
         return Ok(Some(existing));
     }
@@ -84,6 +86,8 @@ fn with_space(
         .len()
         .checked_add(dir.join(WAL).symlink_metadata()?.len())
         .ok_or(io::ErrorKind::StorageFull)?;
+    #[cfg(test)]
+    crate::startup::lock_test::observe(crate::startup::lock_test::Point::Space);
     let available = free(dir)?;
     if available.saturating_sub(crate::restore::space::D168_MARGIN.bytes(available)) < total {
         return Err(io::ErrorKind::StorageFull.into());
@@ -93,7 +97,14 @@ fn with_space(
         .try_fill_bytes(&mut nonce)
         .map_err(|_| io::ErrorKind::Other)?;
     let id = ["pending-", &data_encoding::HEXLOWER.encode(&nonce)].concat();
-    retain(dir, lock, &id, |_, _| Ok(())).map(Some)
+    retain(dir, lock, &id, |_step, _| {
+        #[cfg(test)]
+        crate::startup::lock_test::observe(crate::startup::lock_test::Point::Archive(
+            _step as usize,
+        ));
+        Ok(())
+    })
+    .map(Some)
 }
 
 // Fresh proof on each attempt. Never rely on a directory name or a cached digest.

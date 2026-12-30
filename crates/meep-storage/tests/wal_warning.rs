@@ -17,6 +17,10 @@ const ROOT: &str = "wal-copies";
 fn open(k: &kit::Kit) -> Result<Started, Refusal> {
     startup::start(&k.dir, &k.keys, Recovery::NotGiven, k.clock.as_ref())
 }
+/// A keychain with nothing in it, its file outside the store folder.
+fn keys_in(folder: &Path) -> kit::LogKeys {
+    kit::LogKeys::at(&folder.join("keychain.json"))
+}
 fn bytes(path: &Path) -> [Vec<u8>; 2] {
     ["store.db", "store.db-wal"].map(|n| fs::read(path.join(n)).unwrap())
 }
@@ -92,9 +96,10 @@ fn archive_evidence_blocks_creation_marker_cleanup_and_explicit_discard() {
             if marked {
                 fs::write(&marker, []).unwrap();
             }
-            let keys = support::startup_kit::Keys::new();
+            let away = tempfile::tempdir().unwrap();
+            let keys = keys_in(away.path());
             let Err(Refusal::Failed(e)) =
-                support::startup_kit::start(dir, &keys, Recovery::NotGiven)
+                startup::start(dir, &keys, Recovery::NotGiven, &support::clock())
             else {
                 panic!()
             };
@@ -122,11 +127,13 @@ fn archive_evidence_blocks_creation_marker_cleanup_and_explicit_discard() {
 fn empty_archive_root_allows_setup() {
     let t = tempfile::tempdir().unwrap();
     fs::create_dir(t.path().join(ROOT)).unwrap();
+    let away = tempfile::tempdir().unwrap();
     assert!(matches!(
-        support::startup_kit::start(
+        startup::start(
             t.path(),
-            &support::startup_kit::Keys::new(),
-            Recovery::NotGiven
+            &keys_in(away.path()),
+            Recovery::NotGiven,
+            &support::clock()
         ),
         Ok(Started::Created { .. })
     ));

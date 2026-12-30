@@ -49,6 +49,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) mod lock_test;
+
 /// Present only while a first run is being made (owner decision D26).
 pub const CREATING_FILE: &str = "store.creating";
 
@@ -979,12 +982,16 @@ fn checked_open(
     if health == Health::Sound {
         drop(store);
 
+        #[cfg(test)]
+        lock_test::observe(lock_test::Point::Inspect);
         let copy = crate::wal::archive::keep_if_needed(dir, &lock).map_err(|e| {
             Refusal::Failed(Error::WalCopyFailed {
                 cause: Cause::Io(e.kind()),
             })
         })?;
         // An old reminder is advisory. This start's own verified copy must still be present.
+        #[cfg(test)]
+        lock_test::observe(lock_test::Point::Reminders);
         kept = crate::wal::archive::pending(dir);
         if let Some(ref path) = copy
             && !kept.contains(path)
@@ -1014,6 +1021,8 @@ fn open_checked(
     opener: fn(&Path, &DbKey) -> Result<Store, Error>,
 ) -> Result<Store, Refusal> {
     let db_key = data_key.db_key().map_err(Refusal::Failed)?;
+    #[cfg(test)]
+    lock_test::observe(lock_test::Point::Open);
     let store = opener(dir, &db_key).map_err(|e| match e {
         // The slot opened, so the key is right for the slot file: this database is not its store.
         Error::StoreKeyRejected => Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None }),
@@ -1028,6 +1037,8 @@ fn open_checked(
             cause: Cause::None,
         }));
     }
+    #[cfg(test)]
+    lock_test::observe(lock_test::Point::HeaderChecked);
     Ok(store)
 }
 
