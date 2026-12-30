@@ -682,7 +682,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | No database or live slots, store.keys.new | StoreMissing | None |
 /// | Absent database with leftover slots, WAL or SHM | Refuse incomplete store | None |
 /// | No evidence, including empty copy folders alone | First creation | None |
-/// | Live database | Open with slots or refuse | Work copy (see known issues), eligible restore keys under M6b |
+/// | Live database | Open with slots or refuse | Work copy (see COPY-01 in the known issues), eligible restore keys under M6b |
 fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     use meep_core::errors::{CopyFolder, RestoreFolder};
     let marker = entry(&dir.join(CREATING_FILE))?;
