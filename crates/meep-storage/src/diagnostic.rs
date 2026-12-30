@@ -278,7 +278,9 @@ impl Pause {
     const LONGEST: Duration = Duration::seconds(60);
 
     fn after(earlier: Option<Pause>, since: OffsetDateTime) -> Pause {
-        let length = earlier.map_or(Pause::FIRST, |pause| (pause.length * 2).min(Pause::LONGEST));
+        let length = earlier.map_or(Pause::FIRST, |pause| {
+            pause.length.saturating_mul(2).min(Pause::LONGEST)
+        });
         Pause { since, length }
     }
 
@@ -525,8 +527,10 @@ impl LogFile {
         crate::shred::failpoint("diagnostic.staged").map_err(|_| Unusable::Now)?;
         std::fs::rename(self.dir.join(STAGED_FILE), self.dir.join(DIAGNOSTIC_FILE))
             .map_err(|_| Unusable::Now)?;
-        // The old log's side files go last: left beside the new log, they make it unreadable, which
-        // is found and said again; removed first, they could take entries with them unsaid.
+        // The old log's side files go last: left beside the new log, another key's make it unreadable,
+        // which is found and said again; removed first, they could take entries with them unsaid. One
+        // case stays: a stop right here, when the old log was gone and only its write-ahead log was
+        // left. That one is under this key, and the next start may take it over without the mark.
         self.remove_side_files(DIAGNOSTIC_FILE)?;
         self.remove_side_files(STAGED_FILE)?;
         meep_durable::sync_dir(&self.dir).map_err(|_| Unusable::Now)
@@ -692,16 +696,15 @@ fn unusable(e: &rusqlite::Error) -> Unusable {
     unusable_cause(crate::log_store::store_failed(e).cause())
 }
 
-/// Damage is told from everything else by SQLite's primary result code (sqlite.org/rescode.html).
-/// SQLCipher gives the generic error for a page that does not decrypt, and then for everything on
-/// that connection. The statements here are fixed and the layout is known, so nothing else gives it.
+/// Damage is told from everything else by SQLite's primary result code (sqlite.org/rescode.html): a
+/// page that does not decrypt is corrupt, and a first page that does not is no database. A generic
+/// error is not among them, because this log is deleted for what is.
 fn unusable_cause(cause: Cause) -> Unusable {
-    const SQLITE_ERROR: i32 = 1;
     const SQLITE_CORRUPT: i32 = 11;
     const SQLITE_NOTADB: i32 = 26;
     match cause {
         Cause::Sqlite(code) | Cause::SqliteAt { code, .. }
-            if [SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)) =>
+            if [SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)) =>
         {
             Unusable::Unreadable
         }

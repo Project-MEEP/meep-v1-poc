@@ -18,17 +18,18 @@ A log that is damaged, on any page, is found at the next start (every page is re
 
 A boot log of which some part does not read (a line cut short, other text, an empty file, or anything past 256 KiB) gives the same code: in the Diagnostic log at the unlock or, when a line is added before that, in the boot log itself, from where it moves on.
 
-What can go missing with nothing said: the newest entries in a power loss, because an ordinary entry is not flushed; a gap or a count that a kill of Meep or a power loss takes before it is written; a log file deleted whole; and boot lines cut off exactly at the end of a line.
+**A refused start** may write one line to the boot log: the rule is the owner's (2026-12-30) and stands in contracts/ports.md, start-up. How it is read here is in the list below.
+
+What can go missing with nothing said: the newest entries in a power loss, because an ordinary entry is not flushed; a gap or a count that a kill of Meep or a power loss takes before it is written; a log file deleted whole; entries in the log's write-ahead file from a damaged place on, which SQLite leaves out; the mark of a gap, when only the write-ahead file of a log was left and Meep stops just as the new log took its place; and boot lines cut off exactly at the end of a line.
 
 The documents leave these points open. The code takes the smallest reading; each is **Proposed** until the owner answers:
 
 - **A store open for viewing only** keeps a Diagnostic log and takes over its boot log, as any other store does. The log is a file beside the store; no file of the store changes (FR-029).
 - **After a restore:** Meep deletes the earlier store's log at the first start of the restored store, whose data key is another one, and the new log marks the gap. The earlier log does not go into the safety copy. Deleting is all Meep does: the earlier log's key can still be derived from the earlier store's data key, which the safety copy's `store.keys` gives to whoever has that store's keychain entry or its recovery key. So a copy of the log made outside Meep, or what the disk still holds of the deleted file, can be read with them.
-- **A refused start:** nothing writes the boot log yet. Item 3 of LOG-01 asks for a line, and contracts/ports.md (start-up) says that a refusal changes no file. Until the owner says which gives way, no file changes. Proposed wording for ports.md: "a refusal changes no file and no keychain entry (M10, I32), except that it may write to `boot.log`, which holds only times and codes. It does not while a first run or a restore is unfinished, or when that cannot be told."
+- **Which refusals get a line:** those that have a registered code, once Meep holds the store's lock. A start that cannot reach the keychain, asks for the recovery key, or gets a wrong one or none has no code and leaves no line; one exception asks for the key with a code, an interrupted restore that cannot be told finished or not (`E-RESTORE-CANNOT-TELL`), and as that restore is unfinished it leaves no line either. Once the lock is held, a code that gets no line goes to standard error. A start that finds another Meep running, or cannot take the lock, writes nothing anywhere.
+- **What counts as unfinished** for a refused start: the store folder lists `store.creating`, `restore.old`, `restore.staging`, or any name that begins with `store.restore.`. When the folder cannot be listed, it cannot be told. A first run that failed and took back all it made is not unfinished, so its line stays.
 - **A panic** is to give the code and the time only (LOG-01 item 3), without the source location of ERR-01 item 1. The panic hook is not connected to the boot log yet.
-- **A number:** an entry can say how many times its event happened (`count`). LOG-01's clarification of 2026-11-22 allows numbers; FR-047 and FR-049 do not name this one. Proposed wording, for the owner to confirm:
-  - FR-047, a sentence after the list of value facts: "An entry may also say how many times its event happened."
-  - FR-049: "The logging interface MUST accept only field references, record aliases, rule IDs, value-fact types, counts of events and enumerations as data, never free text, ..." (the rest unchanged).
+- **A number** (settled by the owner, 2026-12-30): an entry may say how many times its event happened (`count`); FR-047 and FR-049 say so.
 
 ## What an entry may contain
 
@@ -42,7 +43,7 @@ The documents leave these points open. The code takes the smallest reading; each
 | `record_alias` | alias type |
 | `rule` | `RuleId`, a stable ID such as `NAMEVAL-03`, shared by the spec, the Fluent message, the log and the tests |
 | `shape` | Grapheme count, byte count, script class and NFC-changed flag, and nothing else about a value (FR-047) |
-| `count` | How many times the event happened, a number, absent for a single event (**Proposed**, see "As built") |
+| `count` | How many times the event happened, a number, absent for a single event (owner, 2026-12-30; see "As built") |
 
 Both counts refer to the value after NFC normalization. For names, trim and collapse spaces after NFC and before counting (spec 001 FR-004). The flag reports only whether NFC changed the text. The closed set of script classes is `Latin`, `Arabic`, `Cyrillic`, `Han`, `Common`, `Mixed` and `Other`.
 

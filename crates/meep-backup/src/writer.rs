@@ -8,10 +8,10 @@
 //! no file with a final name and the store unchanged (`BackupFailed`). After publishing, the
 //! backup counts as made whatever happens; what could not be done is reported in `diagnostics`.
 
-use crate::archive::build_archive_within;
+use crate::archive::{Built, build_archive_within};
 use crate::codes;
 use crate::layout::BackupFileName;
-use crate::manifest::FORMAT_VERSION;
+use crate::manifest::{FORMAT_VERSION, Manifest};
 use crate::readme::render_owner;
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
@@ -130,22 +130,21 @@ fn write_within(
             Class::Failed => Error::BackupFailed { cause: e.cause() },
         }
     })?;
-    let bytes = built.bytes;
 
-    // Steps 3 to 5: write, close, verify from disk, publish. Only the partial this call created is
+    // Steps 3 to 5: write, close, verify from disk, publish. Only the name of the partial this call created is
     // ever removed: `PartialFile` owns it (D150).
     let name = BackupFileName::at(as_of);
     let file_name = name.file_name();
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(name.partial_name());
-    let (manifest, moved) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
+    let moved = write_verify_publish(&built, fragments, &partial, &final_path)?;
     note_publish(&moved, &mut diagnostics);
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
     let _ = point("backup.partial.removed");
 
     // Step 6 (D97-A, D98-A): record it.
-    let record_count: u64 = manifest.features.iter().map(|f| f.record_count).sum();
+    let record_count: u64 = built.manifest.features.iter().map(|f| f.record_count).sum();
     let own = match u32::try_from(record_count)
         .map_err(|_| Error::BackupFailed { cause: Cause::None })
         .and_then(|count| ledger.record_backup(as_of, count))
@@ -197,7 +196,8 @@ pub(crate) fn made_messages(made: OwnerMessage, fullness: Fullness) -> Vec<Owner
 
 /// The `.partial` file this backup created, and nothing else (D150; Codex P2 on #134). Only a
 /// successful `create_new` makes one, so no path can remove a name this call did not create: a
-/// link, folder or file that already held the name is left alone. Dropped while armed (an error
+/// link, folder or file that already held the name is left alone. It removes by name, so a file another
+/// program puts there in the meantime would go with it (known issue RESCUE-06). Dropped while armed (an error
 /// or an early return before publishing, or an unwinding panic in a test build) it removes the
 /// file, best effort: the name never looks like a finished backup (FR-043). A release build aborts
 /// on panic without running Drop, and a crash or kill does not run it either: there the next
@@ -221,8 +221,8 @@ impl<'a> PartialFile<'a> {
         Ok((PartialFile { path, armed: true }, file))
     }
 
-    /// Once the file has its final name, `rename_no_replace` has removed the partial name (or reported that
-    /// it could not), so there is nothing left to own.
+    /// Leave the name alone from here: the file has its final name, and `rename_no_replace` has removed the
+    /// partial name (or reported that it could not), or what has the name may not be this call's file.
     fn release(mut self) {
         self.armed = false;
     }
@@ -237,21 +237,21 @@ impl Drop for PartialFile<'_> {
 }
 
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
-/// close; verify on a fresh open; publish by `rename_no_replace`. Returns the manifest and what the publish
-/// reported: whether the partial name was kept, and whether every flush succeeded.
+/// close; verify on a fresh open; publish by `rename_no_replace`. Returns what the publish reported: whether the
+/// partial name was kept, and whether every flush succeeded.
 pub(crate) fn write_verify_publish(
-    bytes: &[u8],
+    built: &Built,
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
-) -> Result<(crate::manifest::Manifest, meep_durable::Moved), Error> {
+) -> Result<meep_durable::Moved, Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
     if final_path.exists() {
         return Err(io_failed(io::ErrorKind::AlreadyExists));
     }
     let (owned, mut file) = PartialFile::create(partial)?;
-    for chunk in bytes.chunks(CHUNK) {
+    for chunk in built.bytes.chunks(CHUNK) {
         point("backup.partial.write")?;
         file.write_all(chunk).map_err(|e| io_failed(e.kind()))?;
     }
@@ -262,7 +262,11 @@ pub(crate) fn write_verify_publish(
     drop(file);
     point("backup.partial.written")?;
 
-    let manifest = verify_file(partial, fragments)?;
+    if let Err(e) = verify_as_built(partial, fragments, &built.manifest) {
+        // What has the name now may be another program's file, so it stays.
+        owned.release();
+        return Err(e);
+    }
     point("backup.verified")?;
 
     point("backup.publish")?;
@@ -276,7 +280,21 @@ pub(crate) fn write_verify_publish(
         })
         .map_err(|e| io_failed(e.kind()))?;
     owned.release();
-    Ok((manifest, moved))
+    Ok(moved)
+}
+
+/// Verify the file at `path` and that it holds what this call built: the manifest has the SHA-256 of every other
+/// part, so an equal one is the same content. Any other file there, however whole, is a failure.
+pub(crate) fn verify_as_built(
+    path: &Path,
+    fragments: &[&dyn BackupFragment],
+    built: &Manifest,
+) -> Result<(), Error> {
+    if verify_file(path, fragments)? == *built {
+        Ok(())
+    } else {
+        Err(Error::BackupFailed { cause: Cause::None })
+    }
 }
 
 /// Report what the publish could not do, each code once.
@@ -458,7 +476,31 @@ pub(crate) fn io_failed(kind: io::ErrorKind) -> Error {
 
 /// A named failpoint (PLAN-18); compiled out without `failpoints`.
 fn point(name: &str) -> Result<(), Error> {
+    #[cfg(test)]
+    meanwhile::run(name);
     meep_core::failpoint!(name).map_err(|e| io_failed(e.kind()))
+}
+
+/// What another program does at a named point, for this crate's own tests: a failpoint can only stop or fail.
+#[cfg(test)]
+pub(crate) mod meanwhile {
+    use std::cell::RefCell;
+
+    type Act = Box<dyn FnOnce()>;
+    thread_local! {
+        static NEXT: RefCell<Option<(&'static str, Act)>> = const { RefCell::new(None) };
+    }
+
+    /// Run `act` once, the next time this thread reaches `point`.
+    pub(crate) fn at(point: &'static str, act: impl FnOnce() + 'static) {
+        NEXT.set(Some((point, Box::new(act))));
+    }
+
+    pub(super) fn run(point: &str) {
+        if let Some((_, act)) = NEXT.with_borrow_mut(|next| next.take_if(|(at, _)| *at == point)) {
+            act();
+        }
+    }
 }
 
 #[cfg(test)]

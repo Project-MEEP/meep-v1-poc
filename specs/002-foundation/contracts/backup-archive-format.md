@@ -75,7 +75,17 @@ Its size limit is that of a data file. A reader checks it as its own kind of ent
 
 ### When a rescue backup already exists (CHK024)
 
-No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only regular files count, never links. Only the target folder is searched (known issue RESCUE-05).
+No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only regular files count, never links. That, and what the file holds, is decided from one open file that must still have the name afterwards. Only the target folder is searched (known issue RESCUE-05).
+
+A rescue backup tells its time and counts only after the finished file was read back under its final name and its manifest was equal to the one just built. Anything else found there is a refusal (`E-BACKUP-FAILED`), and it stays. What another program, such as a folder synchroniser, can still do in that folder (known issue RESCUE-06):
+
+- What it changes after the last check is not seen.
+- After a failed write, flush or naming, and after a successful naming, the partial file is removed by its name, so a file that was put there in that moment goes with it.
+- Where the folder has no hard links (D158), the final name is checked and then taken by a rename, so a file that gets that name in between is replaced; so is one whose name could not be checked.
+- A file put at the partial name between the check and the naming gets the final name. The rescue then refuses, and the file stays there. An ordinary backup does not read its file back after the naming, so it does not notice.
+- When the finished file cannot be read back, for example because a scanner holds it, the rescue refuses although the file may be good. It stays, not encrypted, and the owner message `backup-failed`, which says that no backup file was made, is then not true. The next rescue into that folder finds it as already there, unless it has become a reparse point by then (last item).
+- Two rescues into one folder at the same time can both write the same content; the search holds only for one after the other.
+- On Windows, a file that is a reparse point does not count as already there, so another one is made. A folder synchroniser such as OneDrive may make the files it has synced reparse points, so in a synced folder each rescue may make a new file.
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 
@@ -113,7 +123,7 @@ The same full description is published at `docs/format/` (see PLAN-22); a check 
 1. Take one consistent snapshot (a read transaction on the store) and record `as_of`.
 2. Write every entry into `meep-backup-<...>.zip.partial` in the target folder.
 3. Re-open the partial file and verify: the archive is readable, `manifest.json` parses, every file listed exists with the recorded SHA-256, every record counted is present, and `READ-ME-FIRST.txt` is present and non-empty.
-4. Flush to disk and rename to the final name. A failure at any step deletes the partial file and reports "backup-failed"; no file with a final name exists unless step 3 passed.
+4. Flush to disk and rename to the final name. A failure at any step deletes the partial file and reports "backup-failed"; no file with a final name exists unless step 3 passed. When step 3 itself fails, or finds another content than was written, the partial file stays, because it may be another program's.
 5. Only after the rename, record `last_successful_backup_at` and append `backup_made` to the log.
 
 Changes saved during steps 1 to 4 are written to the store normally and are not held up (FR-041); after the rename, if any change is newer than `as_of`, the owner is told which time the backup reflects (FR-042).
