@@ -4,7 +4,7 @@ FR-016 to FR-019, FR-036 to FR-044, FOUND-02, FOUND-03, FOUND-05, FOUND-06, PLAN
 
 ## Layout
 
-An owner backup is **one zip archive**. The file name is `meep-backup-<as-of UTC, compact>.zip` (for example `meep-backup-20261119T223000Z.zip`); a rescue backup uses `meep-rescue-backup-...zip`.
+An owner backup is **one zip archive**. The file name is `meep-backup-<as-of UTC, compact>.zip` (for example `meep-backup-20261119T223000Z.zip`); a rescue backup uses `meep-rescue-backup-<as-of UTC, compact>.zip`.
 
 ```text
 meep-backup-20261119T223000Z.zip
@@ -32,11 +32,39 @@ meep-backup-20261119T223000Z.zip
 | `change_log_head` | `{seq, hash}`: the last change-log entry at `as_of`, its number and full hash (FOUND-10); required in an owner backup; absent in a rescue backup (7e, D131) |
 | `features` | List of `{fragment_id, fragment_version, record_count}`, sorted by `fragment_id`. A fragment version follows the same rule as `format_version`: a reader refuses a greater major and reads an older version or a greater minor (CHK042, owner decision D127-A) |
 | `files` | For every entry except `manifest.json` itself, in archive order: its path, size in bytes and the SHA-256 of its content |
-| `rescue` | Only for a rescue backup: what could not be read, as a list of `{record_id?, address?, reason}`, and the warning text that must be shown on import (FR-030) |
+| `rescue` | Required in a rescue backup and only there (FR-030): `{record_count, unread, record_warnings, warning}`, see "The rescue section" |
 
 Every hash, here and in `change_log_head`, is 64 lowercase hexadecimal characters. A manifest that is missing, is not JSON, or has a member that does not read as this version writes it is damaged, and the owner sees `restore-backup-damaged` (owner decision D91-B).
 
-Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
+Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID, then, in a rescue backup, `unverified-history/change-log.json`. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
+
+### The rescue section (T105)
+
+A rescue backup without this section, one that names a `change_log_head`, an owner backup with this section, and a `record_count` that is not the sum of the features' counts are all damaged.
+
+| Member | Meaning |
+|---|---|
+| `record_count` | How many records the backup holds |
+| `unread` | What is not in it, as a list of `{record_id?, address?, reason}`; empty when only the history was damaged. The address says the feature. Reasons: `unreadable` (the record does not decrypt or fails its integrity checks), `missing` (the history, which verified, says a record should exist whose row is gone; one item for each, with nothing to name it by), `damaged-part` (part of the data file failed its checks, so records may be lost that nothing names). A reader keeps a reason it does not know |
+| `record_warnings` | Records in the backup that break a rule their feature checks now, as a list of `{record_id, rule_id}`; the records are kept as they were stored (FR-053) |
+| `warning` | `{message_id, unreadable}`: the owner message an import must repeat, `restore-rescue-warning`, and what fills its `unreadable`. The wording itself is the catalog's alone (R10) |
+
+None of it holds anything of a record's content.
+
+### `unverified-history/change-log.json` (FR-031)
+
+`{verified, read_to_end, entries, earlier_archive}`. `verified` is always `false`. `read_to_end` is `false` when part of the history could not be read. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
+
+- Every value is as found: gaps, duplicates and details that do not read are kept. A stored value that is no text, number or null is `{"hex": "..."}`.
+- `record_id` is what the source has. The change log names a record by its alias (FR-048), so in `entries` it is the alias.
+- `entries` also have `actor` and `outcome`, which the change log stores.
+- `earlier_archive` entries also have their own `source_as_of` and `imported_at`. For `entries` the source's moment is the manifest's `as_of`; it is not repeated here, so that two rescue backups of the same damage hold the same file (CHK024).
+
+Its size limit is that of a data file. A reader checks it as its own kind of entry. Until the import exists (T105), a restore refuses a rescue backup, and any backup with an entry under `unverified-history/`, as a named problem, `RESTORE-RESCUE-UNSUPPORTED`, under `manifest`.
+
+### When a rescue backup already exists (CHK024)
+
+No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part.
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 
