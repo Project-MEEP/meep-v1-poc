@@ -278,7 +278,9 @@ impl Pause {
     const LONGEST: Duration = Duration::seconds(60);
 
     fn after(earlier: Option<Pause>, since: OffsetDateTime) -> Pause {
-        let length = earlier.map_or(Pause::FIRST, |pause| (pause.length * 2).min(Pause::LONGEST));
+        let length = earlier.map_or(Pause::FIRST, |pause| {
+            pause.length.saturating_mul(2).min(Pause::LONGEST)
+        });
         Pause { since, length }
     }
 
@@ -692,16 +694,15 @@ fn unusable(e: &rusqlite::Error) -> Unusable {
     unusable_cause(crate::log_store::store_failed(e).cause())
 }
 
-/// Damage is told from everything else by SQLite's primary result code (sqlite.org/rescode.html).
-/// SQLCipher gives the generic error for a page that does not decrypt, and then for everything on
-/// that connection. The statements here are fixed and the layout is known, so nothing else gives it.
+/// Damage is told from everything else by SQLite's primary result code (sqlite.org/rescode.html): a
+/// page that does not decrypt is corrupt, and a first page that does not is no database. A generic
+/// error is not among them, because this log is deleted for what is.
 fn unusable_cause(cause: Cause) -> Unusable {
-    const SQLITE_ERROR: i32 = 1;
     const SQLITE_CORRUPT: i32 = 11;
     const SQLITE_NOTADB: i32 = 26;
     match cause {
         Cause::Sqlite(code) | Cause::SqliteAt { code, .. }
-            if [SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)) =>
+            if [SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)) =>
         {
             Unusable::Unreadable
         }
