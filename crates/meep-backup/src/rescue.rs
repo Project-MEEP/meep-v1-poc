@@ -4,12 +4,13 @@
 //!
 //! In order: the archive is built in memory and its size checked; an existing rescue backup with the same
 //! content ends it there; otherwise it is written, verified and published exactly as an ordinary backup is
-//! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that). Nothing
-//! is recorded, because a damaged store is never written to (FR-029).
+//! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that), then read
+//! back under its final name. Nothing is recorded, because a damaged store is never written to (FR-029).
 //!
-//! A rescue deletes nothing that it did not make itself in this call. What stopped backups left is reported and
-//! stays, whatever it is: when data is damaged, any file may be the last good copy, and a tidy folder is worth
-//! less than that. A name that is taken is passed over for the next free one (`free_name`).
+//! A rescue deletes nothing that it finds. What stopped backups left is reported and stays, whatever it is: when
+//! data is damaged, any file may be the last good copy, and a tidy folder is worth less than that. Its own
+//! partial file it removes by name, which leaves the small gap of known issue RESCUE-06. A name that is taken is
+//! passed over for the next free one (`free_name`).
 //!
 //! Only a record that positively cannot be read is left out, and then it is told. Any other failure ends
 //! the backup, so a full disk or a locked file can never make a rescue backup smaller. The records come
@@ -28,7 +29,8 @@ use crate::size::SizeLimits;
 use crate::time_text;
 use crate::verify::verify_file;
 use crate::writer::{
-    Class, classify, io_failed, made_messages, note_kept, note_publish, write_verify_publish,
+    Class, classify, io_failed, made_messages, note_kept, note_publish, verify_as_built,
+    write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
 use meep_core::clock::{Clock, parse_rfc3339};
@@ -157,12 +159,15 @@ fn write_within(
 
     let name = free_name(target_dir, as_of)?;
     let file = name.file_name();
-    let (_, moved) = write_verify_publish(
-        &rescue.built.bytes,
+    let in_place = target_dir.join(&file);
+    let moved = write_verify_publish(
+        &rescue.built,
         fragments,
         &target_dir.join(name.partial_name()),
-        &target_dir.join(&file),
+        &in_place,
     )?;
+    // Told only of a file that was read back under its final name. Anything else there stays.
+    verify_as_built(&in_place, fragments, &rescue.built.manifest)?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(
         MessageId::RescueBackupMade,
@@ -420,7 +425,8 @@ fn whole_with(path: &Path, wanted: &str, fragments: &[&dyn BackupFragment]) -> O
 }
 
 /// `whole_with`, with `between` run between its two reads, where another program, such as a folder
-/// synchroniser, can put another file at `path`. So what counts is the manifest verification itself read.
+/// synchroniser, can put another file or a link at `path`. So only `verify_file` decides, from its one handle:
+/// what the file is, and the manifest.
 fn whole_with_after(
     path: &Path,
     wanted: &str,
@@ -575,20 +581,34 @@ impl Snapshot for Readable<'_> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/rescue_source.rs"]
+mod rescue_source;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
-    //! A file that another program replaces between two reads. Synthetic values only.
+    //! A file that another program replaces between two looks at it. Synthetic values only.
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::{content_hash, whole_with, whole_with_after};
+    use super::rescue_source::Damaged;
+    use super::support;
+    use super::{content_hash, whole_with, whole_with_after, write_rescue};
+    use crate::writer::meanwhile;
     use crate::{build_archive, read_archive_manifest};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::errors::{Cause, Error};
     use meep_core::fragment::BackupFragment;
     use meep_core::ports::{ChangeLog, Provenance, RecordStore};
     use meep_core::testing::{FakeStore, SampleFragment};
     use std::fs;
+    use std::io;
+    use std::path::Path;
     use std::sync::Arc;
 
+    const NAME: &str = "meep-rescue-backup-20261122T080000Z.zip";
     const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
 
     /// A valid backup of one note, with its content hash. Each call makes another content.
@@ -623,5 +643,89 @@ mod tests {
             whole_with(&path, &other, &fragments).is_some(),
             "B is valid"
         );
+    }
+
+    /// Break: links followed when the file is verified. The bytes are the wanted ones, but they go when the file
+    /// the link leads to goes.
+    #[test]
+    fn a_file_replaced_by_a_link_to_the_same_bytes_is_not_there() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let (bytes, wanted) = backup(&notes);
+        let dir = tempfile::tempdir().unwrap();
+        let (path, aside) = (dir.path().join("backup.zip"), dir.path().join("aside"));
+        fs::write(&path, &bytes).unwrap();
+        let swap = || {
+            fs::rename(&path, &aside).unwrap();
+            link(&aside, &path).unwrap();
+        };
+        assert!(whole_with_after(&path, &wanted, &fragments, swap).is_none());
+        assert!(
+            fs::read(&path).unwrap() == bytes,
+            "the link still leads there"
+        );
+    }
+
+    #[cfg(unix)]
+    fn link(to: &Path, at: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(to, at)
+    }
+
+    /// Needs developer mode or an administrator, as the build machines have.
+    #[cfg(windows)]
+    fn link(to: &Path, at: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_file(to, at)
+    }
+
+    /// Rescue two notes while another program puts `other` in the partial file's place at `point`: the rescue
+    /// has to fail. What is in the folder then, by name.
+    fn swapped_at(point: &'static str, other: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let (partial, sent) = (dir.path().join(format!("{NAME}.partial")), other.to_vec());
+        meanwhile::at(point, move || {
+            let incoming = partial.with_extension("incoming");
+            fs::write(&incoming, sent).unwrap();
+            fs::rename(incoming, partial).unwrap();
+        });
+        let source = Damaged::with_notes(2);
+        let (notes, tasks) = support::fragments();
+        let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
+        let refused = Err(Error::BackupFailed { cause: Cause::None });
+        assert_eq!(result, refused, "{point}");
+        fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|e| {
+                let name = e.file_name().into_string().unwrap();
+                (name, fs::read(e.path()).unwrap())
+            })
+            .collect()
+    }
+
+    /// Another whole rescue backup, of three notes.
+    fn another() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Damaged::with_notes(3);
+        let (notes, tasks) = support::fragments();
+        let _ = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+        fs::read(dir.path().join(NAME)).unwrap()
+    }
+
+    /// Breaks: whatever verifies at the partial name published and told with this rescue's time and count; the
+    /// file that is not this rescue's removed.
+    #[test]
+    fn a_file_put_in_the_partials_place_is_not_published_and_stays() {
+        for other in [another(), b"synthetic".to_vec()] {
+            let left = swapped_at("backup.partial.written", &other);
+            assert!(left == [(format!("{NAME}.partial"), other)]);
+        }
+    }
+
+    /// Break: the finished file not read back, so the other backup is told with this rescue's time and count.
+    #[test]
+    fn a_file_that_took_the_final_name_is_not_told_as_this_one_and_stays() {
+        let other = another();
+        let left = swapped_at("backup.verified", &other);
+        assert!(left == [(NAME.to_string(), other)]);
     }
 }
