@@ -5,6 +5,7 @@
 use super::*;
 use crate::keys::DataKey;
 use meep_core::clock::{FixedClock, parse_rfc3339};
+use meep_core::errors::OpenStep;
 
 fn at(text: &str) -> OffsetDateTime {
     parse_rfc3339(text).unwrap()
@@ -74,17 +75,54 @@ fn the_pause_doubles_up_to_a_minute_and_a_clock_set_back_ends_it() {
     assert!(pause.is_over(start - Duration::seconds(1)));
 }
 
-/// A log with a damaged page after its first two, opened by nobody yet.
+/// A log with one damaged page of rows, neither the oldest nor the newest, opened by nobody yet. A
+/// read of every row meets it; an entry, which goes to the last page, does not.
 fn damaged(dir: &Path) -> LogFile {
+    const PAGE: usize = 5 * 4096;
     let mut file = log_file(dir);
     let rows: Vec<NewRow> = (0..400).map(|_| row()).collect();
     file.write(&rows, Boot::No, false).ok().unwrap();
     drop(file);
     let path = dir.join(DIAGNOSTIC_FILE);
     let mut bytes = std::fs::read(&path).unwrap();
-    bytes[3 * 4096 + 100..3 * 4096 + 200].fill(0xEE);
+    bytes[PAGE + 100..PAGE + 200].fill(0xEE);
     std::fs::write(path, bytes).unwrap();
     log_file(dir)
+}
+
+/// Seen, not only read in its source: SQLCipher hands SQLite an empty page for one that does not
+/// decrypt, and SQLite calls that corrupt (11), not a generic error (1) or no database (26).
+#[test]
+fn a_damaged_page_is_reported_as_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = damaged(dir.path());
+    let conn = file.connection().ok().unwrap();
+    let failed = sql::query_rows(conn, SELECT, [], stored_row).unwrap_err();
+    let cause = crate::log_store::store_failed(&failed).cause();
+    assert_eq!(cause, Cause::Sqlite(11));
+}
+
+/// Only a code that means damage costs the owner the log. SQLite puts more detail in the higher
+/// bits of a code (sqlite.org/rescode.html): 267 is one kind of 11.
+#[test]
+fn only_the_codes_of_damage_make_a_log_unreadable() {
+    let at = |code| Cause::SqliteAt {
+        code,
+        step: OpenStep::FirstRead,
+    };
+    for code in [11, 267, 26] {
+        assert!(unusable_cause(Cause::Sqlite(code)) == Unusable::Unreadable);
+        assert!(unusable_cause(at(code)) == Unusable::Unreadable);
+    }
+    // A generic error, busy, no memory, read-only, disk error, full, cannot open.
+    for code in [1, 5, 7, 8, 10, 13, 14] {
+        assert!(
+            unusable_cause(Cause::Sqlite(code)) == Unusable::Now,
+            "{code}"
+        );
+        assert!(unusable_cause(at(code)) == Unusable::Now, "{code}");
+    }
+    assert!(unusable_cause(Cause::None) == Unusable::Now);
 }
 
 /// Damage that comes after the check at the start is met by whatever reads the page.
@@ -100,6 +138,9 @@ fn a_read_that_meets_damage_replaces_the_log_and_says_so() {
 fn the_check_meets_damage_that_an_entry_would_not() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = damaged(dir.path());
+    assert!(file.write(&[row()], Boot::No, false) == Ok(()));
+    drop(file);
+    let mut file = log_file(dir.path());
     assert!(file.check() == Err(Unusable::Unreadable));
     file.conn = None;
     assert!(file.attempt(LogFile::check) == Ok(()));

@@ -4,7 +4,7 @@
 //! asks `route`. It runs on the file-system port, so the model check runs it too.
 //!
 //! In 7c2b1 the no-record and refusal rows are built: a refusal changes nothing in the folder or the
-//! keychain (M10, I32). 7c2b2 builds the rows prepare's half can leave. 7c2b3 builds the rest:
+//! keychain (M10, I32); `startup` may then add a line to the boot log, never beside a restore's traces. 7c2b2 builds the rows prepare's half can leave. 7c2b3 builds the rest:
 //! - `RollBack` of any phase below Committed, the swap included (`rollback::undo`);
 //! - `RollForward` of a Committed record, checked first against the new store's id in `store.keys`
 //!   (Z7), then F-s1 to F-s3 and Done (`commit::roll_forward`); when an F-step fails the store opens
