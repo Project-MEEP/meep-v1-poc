@@ -250,7 +250,11 @@ fn inspect_restore(dir: &std::path::Path, unlock: &Unlock<'_>) -> Result<(), Err
         route::{Action, ComputerIdRead, KeychainState, route},
     };
     let record = crate::restore::at_start::read_at_start(&StdFs, dir)?;
-    let observed = observe(&StdFs, dir, &record)?;
+    // As at a start: with a record found, whatever fails in looking is the restore's (#164, D199).
+    let observed = observe(&StdFs, dir, &record).map_err(|e| match record {
+        RecordRead::None => e,
+        _ => crate::restore::at_start::failed_at_start(e),
+    })?;
     let (computer, chain) = match (&record, unlock) {
         (RecordRead::Valid(_), Unlock::Keychain(keys)) => match keys.computer_id() {
             Ok(Some(id)) => (ComputerIdRead::Found(id), KeychainState::Available),

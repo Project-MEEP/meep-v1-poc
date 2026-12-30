@@ -13,7 +13,7 @@ Programs running under your account can reach Meep too. When you open
 Meep, a one-time check keeps other computer accounts from connecting.
 Meep cannot protect you from someone with administrator access.
 
-<!-- Spec 002 FR-024, T120 and research.md (network drives and file locks). Synced folders: docs/known-issues.md, XDL8 (#205), still open. -->
+<!-- Spec 002 FR-024, T120 and research.md (network drives and file locks). Synced folders: docs/known-issues.md, XDL8 (mended in #141 and #175; issue #205 closed). -->
 Keep the folder where Meep saves your records on your computer’s own drive.
 Don’t put it on a shared network drive. The lock that keeps two copies of
 Meep from changing the same file at once may fail there. Don’t put it in a

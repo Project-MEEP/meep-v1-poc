@@ -350,3 +350,30 @@ fn listed_restore_record_that_cannot_be_read_names_restore_recovery() {
     assert!(path.is_dir());
     assert!(!f.kit.dir.join(".meep-damaged").exists());
 }
+
+/// #164, D199: a failure while looking at the store beside a restore's record is the restore's too,
+/// as at a start, never `save-failed`.
+#[test]
+fn restore_record_beside_an_unreadable_data_file_names_restore_recovery() {
+    use meep_storage::restore::record::{self, Phase};
+    let f = Fixture::new(Case::Healthy);
+    let path = f.kit.dir.join(record::file_name(5));
+    let staged = record::encode(&restore_kit::record(5, Phase::Staged, restore_kit::THIS)).unwrap();
+    fs::write(&path, &staged).unwrap();
+    let data = f.kit.dir.join("store.db");
+    let aside = f.kit.dir.join("store.aside");
+    fs::rename(&data, &aside).unwrap();
+    fs::create_dir(&data).unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
+        panic!("lock")
+    };
+    let result = view_fixture(folder, Unlock::Keychain(&f.kit.keys), |_| {
+        panic!("must not inspect")
+    });
+    assert!(matches!(
+        result,
+        Err(startup::Refusal::Failed(
+            Error::RestoreRecoveryFailed { .. }
+        ))
+    ));
+}
