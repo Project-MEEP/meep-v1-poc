@@ -1,0 +1,227 @@
+//! T105, FR-031. The old change log of a damaged store, and an archive an earlier rescue restore left, read
+//! as found: gaps, duplicates and unreadable details stay as they are, and nothing is checked or repaired.
+//! Damage in the history never stops the rescue of the records; what cannot be read is said by
+//! `read_to_end`.
+use super::classify::copy_result;
+use crate::{log_store::store_failed, sql, store};
+use data_encoding::HEXLOWER;
+use meep_core::errors::Error;
+use meep_core::rescue::{OldEntry, OldHistory};
+use rusqlite::{Connection, Row, types::ValueRef};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const TABLE_EXISTS: &str =
+    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)";
+
+/// One table of old entries. Both statements give the row id, the seven members every entry has, and the two
+/// only this table has; the second walks from the other end, for the rows past a damaged page.
+struct Table {
+    name: &'static str,
+    columns: &'static [&'static str],
+    forward: &'static str,
+    backward: &'static str,
+    entry: fn(&Row<'_>) -> rusqlite::Result<OldEntry>,
+}
+
+const LIVE: Table = Table {
+    name: "change_log",
+    columns: &[
+        "seq",
+        "ts",
+        "record_alias",
+        "kind",
+        "details",
+        "prev_hash",
+        "hash",
+        "actor",
+        "outcome",
+    ],
+    forward: "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
+        FROM change_log NOT INDEXED ORDER BY rowid",
+    backward: "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
+        FROM change_log NOT INDEXED ORDER BY rowid DESC",
+    entry: |row| {
+        Ok(OldEntry {
+            actor: Some(found(row, 8)?),
+            outcome: Some(found(row, 9)?),
+            ..common(row)?
+        })
+    },
+};
+
+/// data-model.md `unverified_log_archive`; absent unless a rescue restore happened.
+const ARCHIVED: Table = Table {
+    name: "unverified_log_archive",
+    columns: &[
+        "seq",
+        "ts",
+        "record_id",
+        "kind",
+        "details",
+        "stored_prev_hash",
+        "stored_hash",
+        "source_as_of",
+        "imported_at",
+    ],
+    forward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
+        source_as_of, imported_at FROM unverified_log_archive NOT INDEXED ORDER BY rowid",
+    backward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
+        source_as_of, imported_at FROM unverified_log_archive NOT INDEXED ORDER BY rowid DESC",
+    entry: |row| {
+        Ok(OldEntry {
+            source_as_of: Some(found(row, 8)?),
+            imported_at: Some(found(row, 9)?),
+            ..common(row)?
+        })
+    },
+};
+
+/// Everything readable of both. `open` gives a fresh connection to the working copy each time, because a
+/// failed page can spoil later reads on the same one. A failure of the machine is an error, never a gap.
+pub(super) fn read(open: impl Fn() -> Result<store::Store, Error>) -> Result<OldHistory, Error> {
+    // A store without its live log has lost it; one without the archive never had one.
+    let (entries, live) = read_table(&open, &LIVE)?.unwrap_or((Vec::new(), false));
+    let (earlier_archive, archived) = read_table(&open, &ARCHIVED)?.unwrap_or((Vec::new(), true));
+    Ok(OldHistory {
+        read_to_end: live && archived,
+        entries,
+        earlier_archive,
+    })
+}
+
+/// The table's rows in order and whether all were read; `None` when there is no such table.
+fn read_table(
+    open: &impl Fn() -> Result<store::Store, Error>,
+    table: &Table,
+) -> Result<Option<(Vec<OldEntry>, bool)>, Error> {
+    let lost = Ok(Some((Vec::new(), false)));
+    let Some(copy) = copy_result(open())? else {
+        return lost;
+    };
+    let exists = sql::query_row(copy.conn(), TABLE_EXISTS, [table.name], |r| {
+        r.get::<_, bool>(0)
+    });
+    match copy_result(exists.map_err(|e| store_failed(&e)))? {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        None => return lost,
+    }
+    // Asked first, so a changed table is damage and not an SQL error.
+    if copy_result(store::has_columns(copy.conn(), table.name, table.columns))? != Some(true) {
+        return lost;
+    }
+    let mut rows = BTreeMap::new();
+    let whole = walk(copy.conn(), table.forward, table.entry, &mut rows)?;
+    if !whole && let Some(copy) = copy_result(open())? {
+        walk(copy.conn(), table.backward, table.entry, &mut rows)?;
+    }
+    Ok(Some((rows.into_values().collect(), whole)))
+}
+
+/// Keep each row as it comes, so a page that fails later loses none before it. `false` when it stopped at
+/// damage.
+fn walk(
+    conn: &Connection,
+    statement: &'static str,
+    entry: fn(&Row<'_>) -> rusqlite::Result<OldEntry>,
+    rows: &mut BTreeMap<i64, OldEntry>,
+) -> Result<bool, Error> {
+    let walked = sql::query_rows(conn, statement, [], |row| {
+        rows.insert(row.get(0)?, entry(row)?);
+        Ok(())
+    });
+    Ok(copy_result(walked.map_err(|e| store_failed(&e)))?.is_some())
+}
+
+fn common(row: &Row<'_>) -> rusqlite::Result<OldEntry> {
+    Ok(OldEntry {
+        seq: found(row, 1)?,
+        ts: found(row, 2)?,
+        record_id: found(row, 3)?,
+        kind: found(row, 4)?,
+        details: found(row, 5)?,
+        stored_prev_hash: found(row, 6)?,
+        stored_hash: found(row, 7)?,
+        actor: None,
+        outcome: None,
+        source_as_of: None,
+        imported_at: None,
+    })
+}
+
+/// A stored value as JSON, with nothing lost: bytes that are no text are given in hexadecimal.
+fn found(row: &Row<'_>, column: usize) -> rusqlite::Result<Value> {
+    Ok(match row.get_ref(column)? {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(n) => Value::from(n),
+        ValueRef::Real(n) => Value::from(n),
+        ValueRef::Text(bytes) => {
+            std::str::from_utf8(bytes).map_or_else(|_| hex(bytes), Value::from)
+        }
+        ValueRef::Blob(bytes) => hex(bytes),
+    })
+}
+
+fn hex(bytes: &[u8]) -> Value {
+    json!({ "hex": HEXLOWER.encode(bytes) })
+}
+
+#[cfg(test)]
+mod tests {
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    const EVERY_TYPE: &str = "SELECT NULL, -7, 'text', x'00ff', CAST(x'41ff' AS TEXT)";
+
+    /// Break: text that is no UTF-8 or a blob turned into an empty or a replaced text.
+    #[test]
+    fn a_stored_value_of_any_type_is_kept() {
+        let db = Connection::open_in_memory().unwrap();
+        let values = sql::query_row(&db, EVERY_TYPE, [], |r| {
+            (0..5).map(|column| found(r, column)).collect()
+        });
+        let values: Vec<Value> = values.unwrap();
+        assert_eq!(
+            json!(values),
+            json!([null, -7, "text", {"hex": "00ff"}, {"hex": "41ff"}])
+        );
+    }
+
+    /// A walk that stops part way keeps what came before and says it did not finish; the walk from the other
+    /// end adds the rest.
+    #[test]
+    fn rows_on_both_sides_of_a_damaged_one_are_kept() {
+        let db = Connection::open_in_memory().unwrap();
+        sql::execute_batch(&db, "CREATE TABLE sample (v)").unwrap();
+        for n in 1..=4 {
+            sql::execute(&db, "INSERT INTO sample VALUES (?1)", [n]).unwrap();
+        }
+        // Row 3 fails to read as damage does: `entry` gives SQLITE_CORRUPT.
+        let entry = |row: &Row<'_>| {
+            if row.get::<_, i64>(0)? == 3 {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    None,
+                ));
+            }
+            common(row)
+        };
+        let mut rows = BTreeMap::new();
+        let up = "SELECT rowid, v, v, v, v, v, v, v FROM sample ORDER BY rowid";
+        let down = "SELECT rowid, v, v, v, v, v, v, v FROM sample ORDER BY rowid DESC";
+        assert_eq!(walk(&db, up, entry, &mut rows), Ok(false));
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(walk(&db, down, entry, &mut rows), Ok(false));
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [1, 2, 4]);
+        // A failure of the machine is an error, not the end of the history.
+        let busy = |_: &Row<'_>| {
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+                None,
+            ))
+        };
+        assert!(walk(&db, up, busy, &mut rows).is_err());
+    }
+}

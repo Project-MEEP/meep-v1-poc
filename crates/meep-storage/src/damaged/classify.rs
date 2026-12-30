@@ -40,7 +40,8 @@ pub struct Inspection {
     /// How many records the history says should exist whose rows are gone (#173). Asked only when
     /// the pages and the history both passed, as at a start, by the same rule.
     pub missing: Option<NonZeroU64>,
-    failed_check: bool,
+    /// Part of the data file failed a check, so there may be records that nothing names.
+    pub(super) failed_check: bool,
 }
 
 impl Inspection {
@@ -387,7 +388,6 @@ pub(super) fn inspect_with_key(
         };
         let via_row = indexed.is_none();
         let record = if via_row && let Some(&key) = keys.get(&id) {
-            report.failed_check = true;
             if by_row.is_none() {
                 by_row = fresh()?;
             }
@@ -399,6 +399,9 @@ pub(super) fn inspect_with_key(
                 row,
                 key,
             ))?;
+            // Read by its row and not by its index: the index is damaged. Read by neither: the record
+            // is, which `unreadable` says, and nothing else is in doubt for it.
+            report.failed_check |= read.is_some();
             if read.is_none() {
                 by_row = None;
             }

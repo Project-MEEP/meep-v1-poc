@@ -16,6 +16,7 @@ use meep_core::{
     messages::OwnerMessage,
     ports::{ApplyError, Change, Envelope, Event, Provenance, Record},
 };
+use std::num::NonZeroU64;
 use std::sync::{Mutex, MutexGuard};
 use time::OffsetDateTime;
 
@@ -139,6 +140,21 @@ impl Session {
     }
     pub fn warnings(&self) -> Vec<(RecordId, &'static str)> {
         self.contents().report.warnings.clone()
+    }
+
+    /// How many records the history says are gone (#173).
+    pub(super) fn missing(&self) -> u64 {
+        self.contents().report.missing.map_or(0, NonZeroU64::get)
+    }
+
+    /// Whether part of the data file failed its checks, so records may be lost that nothing names.
+    pub(super) fn failed_check(&self) -> bool {
+        self.contents().report.failed_check
+    }
+
+    /// A fresh read-only connection to the working copy.
+    pub(super) fn open_copy(&self) -> Result<Store, Error> {
+        Store::inspect_copy(&self.copy.path, &self.contents().reader.db)
     }
 
     /// Explicit close reports any cleanup or original-file verification failure.
