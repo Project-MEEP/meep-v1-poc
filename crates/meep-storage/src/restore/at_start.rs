@@ -233,7 +233,7 @@ pub(crate) fn key_for(which: Which) -> RestoreKeyFor {
 /// #164, D199: whatever fails at a start that finds a restore's record names the restore
 /// (`restore-recovery-failed`), never `save-failed` or `restore-no-hard-links`: their "nothing was changed"
 /// is untrue once a restore has moved files. The cause goes to the diagnostic log only.
-fn failed_at_start(e: Error) -> Error {
+pub(crate) fn failed_at_start(e: Error) -> Error {
     match e {
         Error::StoreFailed { cause } | Error::StoreOpenFailed { cause } => {
             Error::RestoreRecoveryFailed { cause }

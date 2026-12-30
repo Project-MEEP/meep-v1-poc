@@ -15,7 +15,9 @@ use meep_core::{
     ids::{AccountId, RecordId},
     messages::OwnerMessage,
     ports::{ApplyError, Change, Envelope, Event, Provenance, Record},
+    rescue::Missing,
 };
+use std::num::NonZeroU64;
 use std::sync::{Mutex, MutexGuard};
 use time::OffsetDateTime;
 
@@ -141,6 +143,26 @@ impl Session {
         self.contents().report.warnings.clone()
     }
 
+    /// How many records the history says are gone (#173), where it could say.
+    pub(super) fn missing(&self) -> Missing {
+        let report = &self.contents().report;
+        if report.missing_checked {
+            Missing::Counted(report.missing.map_or(0, NonZeroU64::get))
+        } else {
+            Missing::NotChecked
+        }
+    }
+
+    /// Whether part of the data file failed its checks, so records may be lost that nothing names.
+    pub(super) fn failed_check(&self) -> bool {
+        self.contents().report.failed_check
+    }
+
+    /// A fresh read-only connection to the working copy.
+    pub(super) fn open_copy(&self) -> Result<Store, Error> {
+        Store::inspect_copy(&self.copy.path, &self.contents().reader.db)
+    }
+
     /// Explicit close reports any cleanup or original-file verification failure.
     pub fn close(mut self) -> Result<(), Refusal> {
         self.copy.finish().map_err(Failure::refusal)
@@ -250,7 +272,11 @@ fn inspect_restore(dir: &std::path::Path, unlock: &Unlock<'_>) -> Result<(), Err
         route::{Action, ComputerIdRead, KeychainState, route},
     };
     let record = crate::restore::at_start::read_at_start(&StdFs, dir)?;
-    let observed = observe(&StdFs, dir, &record)?;
+    // As at a start: with a record found, whatever fails in looking is the restore's (#164, D199).
+    let observed = observe(&StdFs, dir, &record).map_err(|e| match record {
+        RecordRead::None => e,
+        _ => crate::restore::at_start::failed_at_start(e),
+    })?;
     let (computer, chain) = match (&record, unlock) {
         (RecordRead::Valid(_), Unlock::Keychain(keys)) => match keys.computer_id() {
             Ok(Some(id)) => (ComputerIdRead::Found(id), KeychainState::Available),

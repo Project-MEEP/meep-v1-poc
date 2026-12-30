@@ -139,12 +139,7 @@ fn write_within(
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(name.partial_name());
     let (manifest, moved) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
-    if moved.source_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
-        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
-    }
-    if !moved.flushed {
-        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
-    }
+    note_publish(&moved, &mut diagnostics);
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
     let _ = point("backup.partial.removed");
@@ -172,17 +167,7 @@ fn write_within(
     });
 
     let time = time_text::on_screen(as_of, offset);
-    let mut messages = vec![
-        message(MessageId::BackupNotEncryptedWarning, None),
-        message(MessageId::BackupMade, Some(&time)),
-    ];
-    // Issue #177: from half of a size limit on, the backup is written and says how full it is.
-    if let Fullness::NearlyFull { percent } = built.fullness {
-        messages.push(OwnerMessage {
-            id: MessageId::BackupNearlyTooLarge,
-            args: vec![("percent", percent.to_string())],
-        });
-    }
+    let mut messages = made_messages(message(MessageId::BackupMade, Some(&time)), built.fullness);
     if changed {
         messages.push(message(MessageId::BackupChangesAfter, Some(&time)));
         messages.push(message(MessageId::BackupMakeAnother, None));
@@ -195,6 +180,19 @@ fn write_within(
         messages,
         diagnostics,
     })
+}
+
+/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from half of a size limit
+/// on, how full it is (issue #177).
+pub(crate) fn made_messages(made: OwnerMessage, fullness: Fullness) -> Vec<OwnerMessage> {
+    let mut messages = vec![message(MessageId::BackupNotEncryptedWarning, None), made];
+    if let Fullness::NearlyFull { percent } = fullness {
+        messages.push(OwnerMessage {
+            id: MessageId::BackupNearlyTooLarge,
+            args: vec![("percent", percent.to_string())],
+        });
+    }
+    messages
 }
 
 /// The `.partial` file this backup created, and nothing else (D150; Codex P2 on #134). Only a
@@ -241,7 +239,7 @@ impl Drop for PartialFile<'_> {
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
 /// close; verify on a fresh open; publish by `rename_no_replace`. Returns the manifest and what the publish
 /// reported: whether the partial name was kept, and whether every flush succeeded.
-fn write_verify_publish(
+pub(crate) fn write_verify_publish(
     bytes: &[u8],
     fragments: &[&dyn BackupFragment],
     partial: &Path,
@@ -279,6 +277,23 @@ fn write_verify_publish(
         .map_err(|e| io_failed(e.kind()))?;
     owned.release();
     Ok((manifest, moved))
+}
+
+/// Report what the publish could not do, each code once.
+pub(crate) fn note_publish(moved: &meep_durable::Moved, diagnostics: &mut Vec<&'static str>) {
+    if moved.source_kept {
+        note_kept(diagnostics);
+    }
+    if !moved.flushed {
+        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
+    }
+}
+
+/// Report, once, that a partial file is still there.
+pub(crate) fn note_kept(diagnostics: &mut Vec<&'static str>) {
+    if !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
+        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+    }
 }
 
 /// Remove `meep-backup-<8 digits>T<6 digits>Z.zip.partial` files in `target_dir`, and nothing
@@ -320,7 +335,7 @@ fn is_stale_partial(name: &str) -> bool {
 /// How an error from building the archive is reported (Revision 1, item 8). No wildcard: a new
 /// variant does not compile until it is placed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     /// A record could not be read: the backup is refused (D145-C).
     LeftOut,
     /// Kept as it is: a programmer error, or already a backup refusal.
@@ -329,7 +344,7 @@ enum Class {
     Failed,
 }
 
-fn classify(e: &Error) -> Class {
+pub(crate) fn classify(e: &Error) -> Class {
     match e {
         Error::Unreadable { .. } => Class::LeftOut,
         Error::BackupBuildRefused
@@ -435,14 +450,14 @@ fn message(id: MessageId, time: Option<&str>) -> OwnerMessage {
     }
 }
 
-fn io_failed(kind: io::ErrorKind) -> Error {
+pub(crate) fn io_failed(kind: io::ErrorKind) -> Error {
     Error::BackupFailed {
         cause: Cause::Io(kind),
     }
 }
 
 /// A named failpoint (PLAN-18); compiled out without `failpoints`.
-fn point(name: &str) -> Result<(), Error> {
+pub(crate) fn point(name: &str) -> Result<(), Error> {
     meep_core::failpoint!(name).map_err(|e| io_failed(e.kind()))
 }
 

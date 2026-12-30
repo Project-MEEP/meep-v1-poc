@@ -39,6 +39,9 @@ history-does-not-verify = Your history does not verify. The first entry that doe
 records-missing-readonly = Records missing from your data file: { $count }. Your history shows no deletion for them. The most likely causes are a software fault or the store being edited outside Meep. You can view the rest, but you cannot make changes. Keep all your earlier backups: the missing records may be in them.
 backup-not-encrypted-warning = This backup is not encrypted. Anyone who has the file can read everything in it. Keep it somewhere safe.
 backup-made = Backup saved. It shows your data as of { $time }.
+# Proposed (T105); no screen shows these yet
+rescue-backup-made = Rescue backup saved. Records in it: { $count }, as of { $time }. It does not include: { $unreadable }. Keep your earlier backups: they may hold what is not in this one.
+rescue-backup-already-there = Meep made no new rescue backup, because this folder already has one with the same content: { $file }. It does not include: { $unreadable }.
 backup-changes-after = Changes you made after { $time } aren't in this backup.
 backup-make-another = Make another backup
 backup-failed = The backup did not finish, so no backup file was made. Your data is unchanged. Try again.

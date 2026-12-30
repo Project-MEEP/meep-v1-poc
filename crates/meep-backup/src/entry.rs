@@ -27,7 +27,7 @@ pub(crate) struct Limits {
     pub(crate) schema: u64,
     /// `manifest.json`, which is not listed in itself.
     pub(crate) manifest: u64,
-    /// Each `data/*.json`.
+    /// Each `data/*.json`, and a rescue backup's `unverified-history/` file.
     pub(crate) data: u64,
     /// Every entry together, the manifest included.
     pub(crate) total: u64,
@@ -57,7 +57,7 @@ impl Limits {
         match path {
             layout::README => self.readme,
             layout::MANIFEST => self.manifest,
-            p if layout::is_data(p) => self.data,
+            p if layout::has_data_limit(p) => self.data,
             _ => self.schema,
         }
     }

@@ -21,6 +21,7 @@
 //! failure rolls everything back and is reported with its position (FOUND-09, FR-058, D61-A).
 //! Nothing here logs; the change log carries the record's alias, never its id or content (FR-048).
 
+use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
@@ -39,6 +40,7 @@ use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{RestoreSink, RestoredRecord};
 use meep_core::ids::{AccountId, RecordId};
+use meep_core::log::{self, DiagnosticCode};
 use meep_core::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
     LogEntryView, Outcome, Provenance, Record, RecordStore,
@@ -332,13 +334,35 @@ pub struct Records {
     clock: Arc<dyn Clock>,
     registry: Mutex<Registry>,
     access: Access,
-    left_out: AtomicU64,
     checkpoint_owed: AtomicBool,
-    checkpoints_failed: AtomicU64,
     snapshot_source: Option<SnapshotSource>,
     /// The start-up check found this store damaged, so it is open read-only (`startup::Health`).
     failed_check: bool,
+    /// Closed before the lock is released (fields drop in order).
+    session: Session,
     _lock: Option<StoreLock>,
+}
+
+/// What this record store counts while it is open, and the log that is told as it closes (T133). One
+/// entry for each count that is not zero: a list of a damaged store may be asked for many times.
+struct Session {
+    left_out: AtomicU64,
+    checkpoints_failed: AtomicU64,
+    diagnostics: DiagnosticLog,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        for (code, count) in [
+            (DiagnosticCode::ROWS_LEFT_OUT, &self.left_out),
+            (DiagnosticCode::CHECKPOINTS_FAILED, &self.checkpoints_failed),
+        ] {
+            let count = count.load(Ordering::Relaxed);
+            if count > 0 {
+                log::write_count(|entry| self.diagnostics.append(entry), code, count);
+            }
+        }
+    }
 }
 
 /// What `Records::snapshot` needs to open its own read-only connection: the store folder and the
@@ -368,6 +392,7 @@ impl Records {
         lock: Option<StoreLock>,
     ) -> Result<Records, Error> {
         let account_id = store.header()?.account_id;
+        let diagnostics = DiagnosticLog::not_kept(clock.clone());
         let records = Records {
             store: Mutex::new(store),
             wrap_subkey,
@@ -375,14 +400,17 @@ impl Records {
             clock,
             registry: Mutex::new(Registry::new()),
             access,
-            left_out: AtomicU64::new(0),
             // A store opened again may hold a log whose delete was never folded in (a crash after
             // the commit, or a close while another connection held the log), so a writable store
             // owes a checkpoint (D56-A) and tries it as it opens, without waiting (D71-A, FR-041).
             checkpoint_owed: AtomicBool::new(access == Access::ReadWrite),
-            checkpoints_failed: AtomicU64::new(0),
             snapshot_source: None,
             failed_check: false,
+            session: Session {
+                left_out: AtomicU64::new(0),
+                checkpoints_failed: AtomicU64::new(0),
+                diagnostics,
+            },
             _lock: lock,
         };
         records.settle(records.store()?.conn_mut());
@@ -507,6 +535,18 @@ impl Records {
         })
     }
 
+    /// The same record store, keeping its diagnostics in `diagnostics` (T133).
+    pub(crate) fn with_diagnostics(mut self, diagnostics: DiagnosticLog) -> Records {
+        self.session.diagnostics = diagnostics;
+        self
+    }
+
+    /// The Diagnostic log of this store, the sink for `meep_core::log::write` (T133). It keeps
+    /// nothing for a store that start-up did not give out.
+    pub fn diagnostics(&self) -> &DiagnosticLog {
+        &self.session.diagnostics
+    }
+
     /// The same record store, marked as one whose start-up check failed, when it did.
     pub(crate) fn with_failed_check(self, failed_check: bool) -> Records {
         Records {
@@ -595,9 +635,10 @@ impl Records {
     /// How many times `list` or `read_log` has left something out since this record store was
     /// made: one for each stored row it could not read as an envelope or a log entry, and one for
     /// each list or log read whose query failed (D51-C, D54-A). A count only, with nothing about
-    /// the rows. The Diagnostic log reports it once it exists (T133).
+    /// the rows. The Diagnostic log is told as
+    /// this record store closes (T133).
     pub fn left_out(&self) -> u64 {
-        self.left_out.load(Ordering::Relaxed)
+        self.session.left_out.load(Ordering::Relaxed)
     }
 
     /// The change log's entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md
@@ -631,14 +672,14 @@ impl Records {
     }
 
     fn count_left_out(&self) {
-        self.left_out.fetch_add(1, Ordering::Relaxed);
+        self.session.left_out.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many checkpoints after a delete or a destroyed key could not finish since this record
-    /// store was made, retries included (D56-A). A count only. The Diagnostic log reports it once
-    /// it exists (T133).
+    /// store was made, retries included (D56-A). A count only. The Diagnostic
+    /// log is told as this record store closes (T133).
     pub fn checkpoints_failed(&self) -> u64 {
-        self.checkpoints_failed.load(Ordering::Relaxed)
+        self.session.checkpoints_failed.load(Ordering::Relaxed)
     }
 
     /// Fold and truncate the write-ahead log after a delete. One that cannot finish is owed and
@@ -660,7 +701,9 @@ impl Records {
     fn owe_checkpoint(&self, owed: bool) {
         self.checkpoint_owed.store(owed, Ordering::Relaxed);
         if owed {
-            self.checkpoints_failed.fetch_add(1, Ordering::Relaxed);
+            self.session
+                .checkpoints_failed
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1063,7 +1106,7 @@ impl RecordStore for Records {
             self.account_id,
             store.conn(),
             address_prefix,
-            &self.left_out,
+            &self.session.left_out,
         )
     }
 
