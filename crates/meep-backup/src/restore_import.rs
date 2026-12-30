@@ -10,6 +10,7 @@
 //! fragment whose data breaks its own rules `BackupDamaged`; prepare's transaction then keeps nothing
 //! (DL34, condition b).
 
+use crate::fragment::refuse_unwritable_ids;
 use crate::layout;
 use crate::restore_check::restore_error;
 use crate::restore_compare::{PrintingSink, Prints, compare_staged};
@@ -77,6 +78,7 @@ impl FragmentVisitor for Apply<'_> {
 
 impl RestoreImport for StreamingImport<'_> {
     fn import(&mut self, sink: &dyn RestoreSink) -> Result<Imported, Error> {
+        refuse_unwritable_ids(self.fragments)?;
         let printing = PrintingSink::wrapping(sink);
         let mut apply = Apply {
             sink: &printing,

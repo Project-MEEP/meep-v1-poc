@@ -91,7 +91,7 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 The same record (D134) has the server show the first-run and recovery pages itself, so those do not wait for this spec.
 
-**Q-E, the fact behind it.** A restore keeps the whole earlier store whether or not it counts as empty. "Empty" decides only whether the confirmation must be typed (`restore/prepare.rs`, the pre-flight's `live_is_empty` check). Commit then sets aside every file of the store and proves each by its hash, with no condition (`restore/commit.rs`, `swap`). So changed settings and notices are in the safety copy. What the patient sees after the restore is the backup's settings.
+**Q-E, the fact behind it.** A restore keeps the whole earlier store whether or not it counts as empty. "Empty" decides only whether the confirmation must be typed (`restore/prepare.rs`, the pre-flight's `confirmation_covers` check). Commit then sets aside every file of the store and proves each by its hash, with no condition (`restore/commit.rs`, `swap`). So changed settings and notices are in the safety copy. What the patient sees after the restore is the backup's settings.
 
 ## Standards alignment
 

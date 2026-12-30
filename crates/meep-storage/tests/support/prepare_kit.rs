@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use meep_backup::build_archive;
-use meep_backup::restore_check::{LiveStore, Preview, restore_preview};
+use meep_backup::restore_check::{Preview, restore_preview};
 use meep_core::address::Address;
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::{Cause, Error};
@@ -366,11 +366,9 @@ pub fn preview(records: &Records, bytes: &[u8]) -> Preview {
     let (notes, tasks) = fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let source = &mut std::io::Cursor::new(bytes.to_vec());
-    match records.snapshot() {
-        Ok(snapshot) => restore_preview(&snapshot, source, &fragments),
-        Err(_) => restore_preview(LiveStore::Unreadable, source, &fragments),
-    }
-    .expect("preview")
+    records
+        .read_live(|live| restore_preview(live, source, &fragments))
+        .expect("preview")
 }
 
 /// The preview's pin; the backup must be ready.
@@ -380,6 +378,13 @@ pub fn pin(records: &Records, bytes: &[u8]) -> PreviewPin {
 
 pub fn replace() -> ReplaceConfirmation {
     ReplaceConfirmation::Typed(meep_core::restore::REPLACE_EVERYTHING.to_string())
+}
+
+/// "Replace everything" typed twice on the preview `pin` pins, as a backup of another account needs (D167
+/// C1 b).
+pub fn replace_twice(pin: &PreviewPin) -> ReplaceConfirmation {
+    let words = meep_core::restore::REPLACE_EVERYTHING;
+    ReplaceConfirmation::typed_twice(words, words, pin).expect("the exact words, twice")
 }
 
 /// Every record a store holds, read, in id order.

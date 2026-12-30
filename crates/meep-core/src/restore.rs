@@ -70,6 +70,79 @@ pub fn live_head(snapshot: &dyn Snapshot, compared_at: Option<u64>) -> LiveHead 
     }
 }
 
+/// Whose data a restore would replace, as its preview and its prepare each read it (N11; owner decision
+/// D167 C1 b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveAccount {
+    /// The store is empty: no data would be replaced, so there is no other account's to protect.
+    NoData,
+    /// The account of a store that holds data.
+    Of(AccountId),
+    /// Neither a snapshot nor the store's header can be read, so whose data it holds is not known (D197).
+    Unreadable,
+}
+
+impl LiveAccount {
+    /// Whether the store may hold data. One that cannot be read counts as holding it (D197).
+    pub fn holds_data(self) -> bool {
+        self != LiveAccount::NoData
+    }
+
+    /// Whether the store is known to hold the data of another account than `backup`.
+    pub fn is_other_than(self, backup: AccountId) -> bool {
+        matches!(self, LiveAccount::Of(live) if live != backup)
+    }
+}
+
+/// Whose data the live store holds, through `snapshot`.
+pub fn live_account(snapshot: &dyn Snapshot) -> LiveAccount {
+    if store_is_empty(snapshot) {
+        LiveAccount::NoData
+    } else {
+        LiveAccount::Of(snapshot.account_id())
+    }
+}
+
+/// The live store as it can be read for a restore, now (owner decision D197). One rule for the preview
+/// (`meep-backup`) and prepare (`meep-storage`), so both give the same account and head for the same store,
+/// damaged or not. A snapshot that opened converts by reference.
+#[derive(Clone, Copy)]
+pub enum LiveStore<'a> {
+    Read(&'a dyn Snapshot),
+    /// No snapshot can be taken. The caller says so, and never passes an empty one in its place.
+    Unreadable {
+        /// The account the store's header names; `None` only when the header itself cannot be read.
+        account: Option<AccountId>,
+    },
+}
+
+impl<'a, S: Snapshot> From<&'a S> for LiveStore<'a> {
+    fn from(snapshot: &'a S) -> LiveStore<'a> {
+        LiveStore::Read(snapshot)
+    }
+}
+
+impl LiveStore<'_> {
+    /// Whose data the store holds. Damage that keeps a snapshot from being taken does not hide the
+    /// account its header names (D167 C1 b), and such a store counts as holding data (D197).
+    pub fn account(&self) -> LiveAccount {
+        match self {
+            LiveStore::Read(snapshot) => live_account(*snapshot),
+            LiveStore::Unreadable { account } => {
+                account.map_or(LiveAccount::Unreadable, LiveAccount::Of)
+            }
+        }
+    }
+
+    /// The store's change-log head, read as `live_head` reads it.
+    pub fn head(&self, compared_at: Option<u64>) -> LiveHead {
+        match self {
+            LiveStore::Read(snapshot) => live_head(*snapshot, compared_at),
+            LiveStore::Unreadable { .. } => LiveHead::Unreadable,
+        }
+    }
+}
+
 /// What the preview a restore was confirmed on pins (N11; the streaming design, section 5), so
 /// prepare restores exactly the archive and the store the owner saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +154,9 @@ pub struct PreviewPin {
     /// The backup's change-log head seq, where the preview compared the two histories, so prepare reads
     /// the live store's head by the same rule (`live_head`); `None` for a backup that records no head.
     pub compared_at: Option<u64>,
+    /// Whose data the live store held at the preview, so a store exchanged since is found though its
+    /// head is at the same seq (D167 C1 b).
+    pub live_account: LiveAccount,
     /// The account the backup's store data names, which the staged store is made with (P4).
     pub account_id: AccountId,
     /// The size of the known fragments' data the manifest lists: the staged store's estimate for
@@ -89,19 +165,56 @@ pub struct PreviewPin {
 }
 
 /// The owner's answer to "Replace everything" (FR-017, T143, NAMES-07, DL18).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ReplaceConfirmation {
     /// No confirmation was asked: the shell saw an empty store.
     NotNeeded,
     /// What the owner typed.
     Typed(String),
+    /// The words, typed a second time after the preview named another account (D167 C1 b).
+    TypedTwice(TypedTwice),
+}
+
+/// Proof that `REPLACE_EVERYTHING` was typed exactly, twice, on one preview. Only
+/// `ReplaceConfirmation::typed_twice` makes one, so a restore of another account's backup cannot be
+/// confirmed with one answer. It holds that preview's pin, so it confirms no other backup, and no other
+/// live account or head, than the owner was shown. It cannot be copied, so one answer is used once:
+///
+/// ```
+/// fn copied<T: Clone>() {}
+/// copied::<meep_core::restore::PreviewPin>();
+/// ```
+///
+/// ```compile_fail
+/// fn copied<T: Clone>() {}
+/// copied::<meep_core::restore::TypedTwice>();
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct TypedTwice {
+    pin: PreviewPin,
 }
 
 impl ReplaceConfirmation {
-    /// Whether this answer lets a restore replace a store that holds data: exactly the words
-    /// `REPLACE_EVERYTHING`, as typed.
-    pub fn replaces_everything(&self) -> bool {
-        matches!(self, ReplaceConfirmation::Typed(text) if text == REPLACE_EVERYTHING)
+    /// Both answers of a restore of another account's backup, typed on the preview that `pin` pins (D167
+    /// C1 b), or `None` unless each is exactly the words `REPLACE_EVERYTHING`.
+    pub fn typed_twice(first: &str, second: &str, pin: &PreviewPin) -> Option<ReplaceConfirmation> {
+        (first == REPLACE_EVERYTHING && second == REPLACE_EVERYTHING)
+            .then_some(ReplaceConfirmation::TypedTwice(TypedTwice { pin: *pin }))
+    }
+
+    /// Whether this answer lets the restore `pin` pins replace a store that holds data: exactly the words
+    /// `REPLACE_EVERYTHING`, as typed. Typed twice on another preview, it is no answer to this one.
+    pub fn replaces_everything(&self, pin: &PreviewPin) -> bool {
+        match self {
+            ReplaceConfirmation::NotNeeded => false,
+            ReplaceConfirmation::Typed(text) => text == REPLACE_EVERYTHING,
+            ReplaceConfirmation::TypedTwice(typed) => typed.pin == *pin,
+        }
+    }
+
+    /// Whether this answer lets the restore `pin` pins replace the data here with another account's.
+    pub fn replaces_another_account(&self, pin: &PreviewPin) -> bool {
+        matches!(self, ReplaceConfirmation::TypedTwice(typed) if typed.pin == *pin)
     }
 }
 

@@ -197,11 +197,24 @@ fn a_broken_table_keeps_ids_from_the_index() {
 }
 
 #[test]
-fn unreachable_keychain_asks_for_recovery() {
+fn unreachable_keychain_is_told_apart_from_a_missing_key() {
     let f = Fixture::new(Case::Healthy);
     f.kit.keys.refuse_get.set(true);
     let result = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![]);
-    assert!(matches!(result, Err(Refusal::NeedsRecoveryKey)));
+    assert!(matches!(result, Err(Refusal::KeychainUnreachable)));
+}
+
+/// Break: the keychain read a second time to open the slot. A read between the two that failed would end
+/// an inspection the first answer was enough for.
+#[test]
+fn an_inspection_reads_the_keychain_once() {
+    let f = Fixture::new(Case::Healthy);
+    f.kit.keys.take_calls();
+    let result = classify_fixture(&f.kit.dir, Unlock::Keychain(&f.kit.keys), |_| vec![]);
+    assert!(result.is_ok());
+    let calls = f.kit.keys.take_calls();
+    let reads = calls.iter().filter(|c| c.starts_with("get")).count();
+    assert_eq!(reads, 1, "{calls:?}");
 }
 
 #[test]
@@ -352,4 +365,30 @@ fn missing_automatic_indexes_preserve_readable_records_and_signal_damage() {
         assert!(report.unreadable.is_empty());
         assert!(report.first_broken.is_none());
     }
+}
+
+#[test]
+fn automatic_index_on_another_column_is_damage() {
+    let data = rand::random();
+    let kit = kit::Kit::with_data_key(data);
+    let records = kit.records();
+    let id = kit::save(
+        &records,
+        kit::NOTES,
+        "one",
+        meep_core::ports::Provenance::Entered,
+    );
+    drop(records);
+    support::keyed(&kit.dir, &data)
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+         CREATE TABLE rebuilt (id TEXT, alias TEXT UNIQUE, address TEXT, provenance TEXT,
+             authority TEXT,created_at TEXT,updated_at TEXT,content_ct BLOB,content_nonce BLOB);
+         INSERT INTO rebuilt SELECT * FROM records;
+         DROP TABLE records; ALTER TABLE rebuilt RENAME TO records;",
+        )
+        .unwrap();
+    let report = classify_fixture(&kit.dir, Unlock::Keychain(&kit.keys), |_| vec![]).unwrap();
+    assert_eq!(report.state(), State::ReadOnly);
+    assert_eq!(report.readable, [id]);
 }

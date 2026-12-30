@@ -77,7 +77,7 @@ pub enum TokenEnd {
     NotYet { left: Duration },
     /// The token was exchanged: Meep goes on (SEC-08).
     Exchanged,
-    /// There was no exchange, and none can come any more. When the time ran out, Meep stops (SEC-08);
+    /// There was no exchange, and none can come any more. Only an initial timeout stops Meep (SEC-08).
     /// whoever retired the exchange knows why it did.
     NoExchange,
 }
@@ -676,5 +676,60 @@ mod tests {
         let (exchange, pass) = Exchange::begin().unwrap();
         assert_eq!(format!("{exchange:?}"), "Exchange(..)");
         assert_eq!(format!("{pass:?}"), "LaunchPass(..)");
+    }
+}
+
+/// The guard snapshots one exchange before reading a request body.
+#[derive(Clone, Debug)]
+pub(crate) struct Current(std::sync::Arc<Mutex<std::sync::Arc<Exchange>>>);
+impl Current {
+    pub(crate) fn first(exchange: std::sync::Arc<Exchange>) -> Self {
+        Self(std::sync::Arc::new(Mutex::new(exchange)))
+    }
+    pub(crate) fn get(&self) -> std::sync::Arc<Exchange> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    pub(crate) fn renew(&self) -> Result<Option<LaunchPass>, RandomError> {
+        let mut active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(active.end_if_due(), TokenEnd::NotYet { .. }) {
+            return Ok(None);
+        }
+        let (exchange, pass) = Exchange::begin()?;
+        *active = exchange.into();
+        Ok(Some(pass))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod reopening {
+    use super::*;
+    #[test]
+    fn one_new_pass_only_after_the_last_ended() {
+        let (first, pass) = Exchange::begin().unwrap();
+        let current = Current::first(first.into());
+        assert!(current.renew().unwrap().is_none());
+        let old = current.get();
+        let form = format!("token={}", pass.token.as_str());
+        let number = b"number=00000000000000000000000000000000";
+        let proof = old.proof_for(number, "localhost").unwrap();
+        assert!(old.takes(form.as_bytes()));
+        let next = current.renew().unwrap().unwrap();
+        let now = current.get();
+        assert!(!now.is_at(&pass.path.parse().unwrap()));
+        assert!(now.is_at(&next.path.parse().unwrap()));
+        assert!(old.proof_for(number, "localhost").is_none());
+        assert!(now.proof_for(number, "localhost").unwrap() != proof);
+        assert!(!now.takes(form.as_bytes()));
+        let fresh = format!("token={}", next.token.as_str());
+        assert!(!old.takes(fresh.as_bytes()));
+        assert!(now.takes(fresh.as_bytes()));
+        assert!(!now.takes(fresh.as_bytes()));
+        assert!(current.renew().unwrap().is_some());
+        current.get().retire();
+        assert!(current.renew().unwrap().is_some());
     }
 }

@@ -128,7 +128,10 @@ fn on_a_mac_meep_refuses_to_launch() {
     assert_eq!(refused.err(), Some(StartFailure::NotOnMacs));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     for system in [System::Windows, System::Linux] {
-        assert!(take_store_lock(system, &store, &launch, || {}).is_ok());
+        assert!(matches!(
+            take_store_lock(system, &store, &launch, || {}),
+            Ok(Some(_))
+        ));
     }
 }
 
@@ -204,7 +207,14 @@ mod launched {
     fn place() -> Place {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("store")).unwrap();
-        fs::create_dir(root.path().join("launch")).unwrap();
+        let launch = root.path().join("launch");
+        fs::create_dir(&launch).unwrap();
+        // Private, as Meep makes it: a second start refuses a launch folder that others can read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launch, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Place {
             root,
             events: Events::default(),
@@ -530,6 +540,44 @@ mod launched {
         assert!(setup.place.is_locked());
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stuck_used_file_does_not_block_new_launches() {
+        let setup = setup();
+        setup.failures.store(1000, Ordering::SeqCst);
+        let dir = setup.place.root.path().join("launch");
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (tx, rx) = oneshot::channel();
+        let mut meep = opened(
+            setup
+                .launch(move |opened| {
+                    let tab = block_on(sign_in(&opened)).unwrap();
+                    assert!(tx.send((opened.address, tab)).is_ok());
+                    Ok(())
+                })
+                .await,
+        );
+        let (address, tab) = rx.await.unwrap();
+        let request = dir.join(format!("meep-show-{}.request", "ca".repeat(32)));
+        let file = dir.join(format!("meep-launch-{}.html", "ca".repeat(32)));
+        fs::write(&request, []).unwrap();
+        let scenario = async {
+            while request.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(setup.place.launch_file().exists());
+            assert!(is_open(address, &tab).await);
+            assert!(sign_in(&read_launch_file(&file)).await.is_some());
+        };
+        tokio::select! {_=meep.run()=>panic!("stopped"),done=tokio::time::timeout(Duration::from_secs(5),scenario)=>done.unwrap()}
+        assert_eq!(meep.close().await, StoreEnd::Released);
+        assert!(!file.exists());
+    }
+
     /// The opener says that nothing was shown: the launch is given up at once, with that reason and not
     /// the one for a browser that stayed silent.
     #[tokio::test(flavor = "multi_thread")]
@@ -724,9 +772,10 @@ mod launched {
             || {},
         )
         .unwrap();
-        let refusal = startup::start_holding(locked, &NoKeys, Recovery::NotGiven, &SystemClock)
-            .err()
-            .expect("an unknown entry stops cleanup");
+        let refusal =
+            startup::start_holding(locked.unwrap(), &NoKeys, Recovery::NotGiven, &SystemClock)
+                .err()
+                .expect("an unknown entry stops cleanup");
         let Refusal::Failed(error) = &refusal else {
             panic!("expected a cleanup failure");
         };
@@ -776,8 +825,9 @@ mod launched {
     }
 
     fn real_records(store_folder: &Path, launch_folder: &Path) -> Arc<Records> {
-        let locked =
-            take_store_lock(System::current(), store_folder, launch_folder, || {}).unwrap();
+        let locked = take_store_lock(System::current(), store_folder, launch_folder, || {})
+            .unwrap()
+            .unwrap();
         let clock = Arc::new(SystemClock);
         let started = startup::start_holding(locked, &NoKeys, Recovery::NotGiven, clock.as_ref());
         let Ok(Started::Created { open, .. }) = started else {
@@ -896,6 +946,70 @@ mod launched {
             assert_eq!(meep.close().await, StoreEnd::Released);
             assert!(!place.is_locked());
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_launch_keeps_both_tabs_and_clears_other_requests() {
+        let place = place();
+        let folder = place.root.path().join("launch");
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let records = real_records(&place.store_folder(), &folder);
+        let pages = pages_of(&records);
+        let (send, first) = oneshot::channel();
+        let computer = Computer {
+            open: Box::new(move |path| {
+                let opened = read_launch_file(path);
+                let page = block_on(sign_in(&opened)).unwrap();
+                assert!(send.send((opened, page)).is_ok());
+                Ok(())
+            }),
+            ..Computer::real(folder.clone())
+        };
+        let mut meep = opened(
+            in_time(launch_on(
+                bind_fresh(&mut HashSet::new()).await,
+                records,
+                pages,
+                computer,
+            ))
+            .await,
+        );
+        let (old, tab) = first.await.unwrap();
+        let request = folder.join(format!("meep-show-{}.request", "ab".repeat(32)));
+        let file = folder.join(format!("meep-launch-{}.html", "ab".repeat(32)));
+        let other = folder.join(format!("meep-show-{}.request", "cd".repeat(32)));
+        let wrong = folder.join("meep-show-short.request");
+        fs::write(&request, []).unwrap();
+        fs::write(&wrong, []).unwrap();
+        let scenario = async {
+            while request.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let next = read_launch_file(&file);
+            assert!(
+                next.file.path != old.file.path
+                    && next.file.token != old.file.token
+                    && next.file.proof_key != old.file.proof_key
+            );
+            assert!(sign_in(&old).await.is_none());
+            fs::write(&other, []).unwrap();
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            assert!(other.exists());
+            let new_tab = sign_in(&next).await.unwrap();
+            assert!(is_open(old.address, &tab).await && is_open(next.address, &new_tab).await);
+            assert!(sign_in(&next).await.is_none());
+            while file.exists() || other.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(wrong.exists());
+        };
+        tokio::select! { _=meep.run()=>panic!("stopped"),done=tokio::time::timeout(Duration::from_secs(5),scenario)=>done.unwrap()}
+        assert_eq!(meep.close().await, StoreEnd::Released);
     }
 
     /// Exercise the real writer and its cleanup without a listener or a browser.

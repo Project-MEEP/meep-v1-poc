@@ -4,6 +4,8 @@
 store-already-open = Meep may already be open. If it isn't, restart your computer and try again.
 store-created-recovery-key = Your recovery key is shown below. It is shown only once. Print it or write it down and keep it somewhere safe. If you lose both this key and the one on your computer, your data cannot be recovered.
 store-needs-recovery-key = Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data.
+# Confirmed (D167 C2 b)
+store-keychain-unreachable = Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key.
 store-lost-both-keys = Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store.
 store-wrong-key = That key does not open this store. Check it and try again.
 store-damaged-readonly = Some of your data could not be read. Meep has opened what it can, and you cannot make changes. You can make a rescue backup of what can be read.
@@ -37,6 +39,7 @@ restore-needs-replace-everything = This store already holds data. Restoring will
 restore-goes-back = This backup is { $count } changes older than your current data. Restoring it loses those changes.
 restore-same-history = This backup holds the same history as your current data.
 restore-cannot-compare = This backup is from a different history than your current data, so Meep cannot say how much would change.
+restore-other-account = This backup belongs to a different Meep account than your current data. To replace your current data with it, type "Replace everything" again. Meep keeps your current data as a safety copy.
 restore-refused = This backup cannot be restored, and nothing was changed. These problems were found: { $problems }
 restore-version-too-new = This backup was made by a newer version of Meep and cannot be read by this one. Nothing was changed. Update Meep and try again.
 restore-backup-damaged = This backup file is damaged or incomplete, so it cannot be restored. Nothing was changed. Try another backup.
@@ -68,8 +71,8 @@ restore-replaced = Meep restored your backup. Your earlier data was kept, unchan
 restore-replaced-unverified = Meep restored your backup. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.
 restore-no-safety-copy = Meep could not keep an exact copy of your current data, so it did not restore. Nothing was changed. Check that the drive that holds your data is connected and working, then try again.
 restore-cannot-tell = A restore was interrupted, and Meep needs a recovery key to go on, so it has stopped there. Your data is still saved. If you started the restore on another computer, open Meep there. Otherwise, find your recovery key, then open Meep again.
-restore-ask-old-key = A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. That data is still saved. Type the recovery key you had before the restore to undo it.
-restore-ask-new-key = A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Your data is still saved. Type the new recovery key the restore showed you to finish it.
+restore-ask-old-key = A restore was interrupted and must be undone, but Meep cannot get the key for your earlier data from this computer's keychain. That data is still saved. Type the recovery key you had before the restore to undo it.
+restore-ask-new-key = A restore was interrupted after your backup was put in place, but Meep cannot get its key from this computer's keychain. Your data is still saved. Type the new recovery key the restore showed you to finish it.
 restore-undone-at-start = A restore was interrupted, so Meep undid it when it started. Your data is as it was before the restore.
 restore-finished-at-start = A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy in the folder { $folder }. Keep your old recovery key for as long as you keep that copy.
 restore-finished-at-start-unverified = A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.

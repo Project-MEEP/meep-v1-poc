@@ -78,7 +78,7 @@ fn committed_restore_adopts_account_and_does_not_reissue_fresh_keys_on_restart()
         &keys,
         &mut import,
         &pin,
-        kit::replace(),
+        kit::replace_twice(&pin),
         clock.clone(),
         &Plenty,
     )

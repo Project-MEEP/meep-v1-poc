@@ -63,8 +63,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `restore-live-unreadable`; 83 with the launch file's two texts (SEC-08); 88 with the five texts of a
     // start that fails or ends without a sign-in (N2, N3, SEC-08); 89 `start-waiting`
     // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
-    // the check of a damaged store (T103; owner, 2026-12-29).
-    assert_eq!(MessageId::ALL.len(), 95);
+    // the check of a damaged store (T103; owner, 2026-12-29); 96 with `store-keychain-unreachable` (D167 C2 b),
+    // 97 with `restore-other-account` (D167 C1 b).
+    assert_eq!(MessageId::ALL.len(), 97);
 }
 
 #[test]
@@ -77,6 +78,15 @@ fn the_two_owner_specified_texts_are_exact() {
     assert_eq!(
         c["backup-changes-after"],
         "Changes you made after { $time } aren't in this backup."
+    );
+}
+
+/// The keychain text, as the owner decided it (D167 C2 b). Exact; do not reword.
+#[test]
+fn the_keychain_unreachable_text_is_exact() {
+    assert_eq!(
+        catalog()["store-keychain-unreachable"],
+        "Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key."
     );
 }
 
@@ -307,6 +317,15 @@ fn the_owner_approved_records_unreadable_texts_are_exact() {
     );
 }
 
+/// The sentence the owner decided for a backup of another account (D167 C1 b; #180). Exact; do not reword.
+#[test]
+fn the_owner_decided_other_account_text_is_exact() {
+    assert_eq!(
+        catalog()["restore-other-account"],
+        "This backup belongs to a different Meep account than your current data. To replace your current data with it, type \"Replace everything\" again. Meep keeps your current data as a safety copy."
+    );
+}
+
 /// Owner-confirmed wording for the start-up refusals of an interrupted restore and the leftover
 /// restore folder (WDP-7c Revision 5; 7c2b1). D167 (2026-12-08, batch 1 B2, B3, B6, B10) confirmed
 /// four texts; D170 (2026-12-08, batch 2) confirmed their IDs (C1 to C3), the stranded text naming
@@ -470,11 +489,11 @@ fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-ask-old-key",
-            "A restore was interrupted and must be undone, but this computer's password store does not have the key for your earlier data. That data is still saved. Type the recovery key you had before the restore to undo it.",
+            "A restore was interrupted and must be undone, but Meep cannot get the key for your earlier data from this computer's keychain. That data is still saved. Type the recovery key you had before the restore to undo it.",
         ),
         (
             "restore-ask-new-key",
-            "A restore was interrupted after your backup was put in place, but this computer's password store does not have its key. Your data is still saved. Type the new recovery key the restore showed you to finish it.",
+            "A restore was interrupted after your backup was put in place, but Meep cannot get its key from this computer's keychain. Your data is still saved. Type the new recovery key the restore showed you to finish it.",
         ),
         (
             "restore-undone-at-start",

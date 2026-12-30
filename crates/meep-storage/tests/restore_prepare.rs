@@ -175,6 +175,143 @@ fn a_store_with_data_needs_replace_everything_typed() {
     assert!(prepared.is_ok(), "an empty store needs no confirmation");
 }
 
+/// A backup of another store, so of another account, made by using the product.
+fn another_accounts_backup() -> Vec<u8> {
+    let other = Kit::new();
+    let records = other.records();
+    kit::seed(&records, &other.clock);
+    kit::backup(&records)
+}
+
+/// D167 C1 b, XDL13 (break 6: the second confirmation not asked): another account's backup replaces a
+/// store that holds data only when "Replace everything" is typed twice. Fewer answers refuse at P1, with
+/// nothing changed on disk or in the keychain.
+#[test]
+fn another_accounts_backup_needs_the_words_typed_twice() {
+    let _serial = serial();
+    let (kit, mut records, _) = kit_with_backup();
+    let bytes = another_accounts_backup();
+    let pin = kit::pin(&records, &bytes);
+    let live = kit::all(&records);
+    let before = kit.listing();
+    for (confirm, reason) in [
+        (
+            ReplaceConfirmation::NotNeeded,
+            Error::RestoreNeedsReplaceEverything,
+        ),
+        (kit::replace(), Error::RestoreOtherAccount),
+    ] {
+        kit.keys.take_calls();
+        let result = prepare(
+            &kit,
+            records,
+            &mut Cursor::new(bytes.clone()),
+            &pin,
+            confirm,
+            &Plenty,
+        );
+        let calls = kit.keys.take_calls();
+        assert_eq!(refused(&kit, result, &live), reason);
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("set") || c.starts_with("delete")),
+            "{calls:?}"
+        );
+        nothing_left(&kit, &before);
+        assert_eq!(kit.listing(), before, "refused before anything is made");
+        records = kit.records();
+    }
+    let prepared = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(bytes),
+        &pin,
+        kit::replace_twice(&pin),
+        &Plenty,
+    );
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+}
+
+/// D167 C1 b (break: an answer typed on one preview taken for another): the words typed twice for one
+/// backup confirm no other backup, though both are of another account. Prepare refuses at P1, with nothing
+/// changed.
+#[test]
+fn a_confirmation_typed_for_one_backup_does_not_confirm_another() {
+    let _serial = serial();
+    let (kit, records, _) = kit_with_backup();
+    let shown = kit::pin(&records, &another_accounts_backup());
+    let bytes = another_accounts_backup();
+    let pin = kit::pin(&records, &bytes);
+    let live = kit::all(&records);
+    let before = kit.listing();
+    let result = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(bytes),
+        &pin,
+        kit::replace_twice(&shown),
+        &Plenty,
+    );
+    assert_eq!(
+        refused(&kit, result, &live),
+        Error::RestoreNeedsReplaceEverything
+    );
+    nothing_left(&kit, &before);
+    assert_eq!(kit.listing(), before, "refused before anything is made");
+}
+
+/// D167 C1 b, N11 (break 7: the live account not checked again): the store previewed was the backup's own,
+/// and the store prepared is another account's with its head at the same seq, so only the account tells
+/// them apart. It refuses however often the words were typed, since the owner was never told.
+#[test]
+fn a_store_of_another_account_than_previewed_refuses() {
+    let _serial = serial();
+    let (_previewed, records, bytes) = kit_with_backup();
+    let pin = kit::pin(&records, &bytes);
+    drop(records);
+    let (kit, mut records, _) = kit_with_backup();
+    assert_eq!(kit::pin(&records, &bytes).head_seq, pin.head_seq);
+    let live = kit::all(&records);
+    let before = kit.listing();
+    for confirm in [kit::replace(), kit::replace_twice(&pin)] {
+        let result = prepare(
+            &kit,
+            records,
+            &mut Cursor::new(bytes.clone()),
+            &pin,
+            confirm,
+            &Plenty,
+        );
+        assert_eq!(refused(&kit, result, &live), Error::RestoreStoreChanged);
+        nothing_left(&kit, &before);
+        assert_eq!(kit.listing(), before, "refused before anything is made");
+        records = kit.records();
+    }
+}
+
+/// D167 C1 b, N11, DL22 (break 8: the archive not checked against the pin): the backup previewed was the
+/// owner's own, and the file is then exchanged for another account's: the one import pass finds it, and
+/// the restore rolls back in the call.
+#[test]
+fn a_backup_exchanged_for_another_accounts_refuses() {
+    let _serial = serial();
+    let (kit, records, bytes) = kit_with_backup();
+    let pin = kit::pin(&records, &bytes);
+    let live = kit::all(&records);
+    let before = kit.listing();
+    let result = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(another_accounts_backup()),
+        &pin,
+        kit::replace(),
+        &Plenty,
+    );
+    assert_eq!(refused(&kit, result, &live), Error::RestoreBackupChanged);
+    nothing_left(&kit, &before);
+}
+
 /// A source that serves one archive on its first pass and another on every later one: a file replaced
 /// between two reads. A pass starts with `byte_len`.
 struct Swapped {
@@ -710,7 +847,7 @@ fn a_restore_keeps_ids_times_provenance_and_content() {
         records,
         &mut Cursor::new(bytes),
         &pin,
-        kit::replace(),
+        kit::replace_twice(&pin),
         &Plenty,
     )
     .unwrap();

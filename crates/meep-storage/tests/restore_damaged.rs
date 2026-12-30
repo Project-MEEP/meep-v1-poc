@@ -32,7 +32,7 @@ use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Provenance, Record};
-use meep_core::restore::{LiveHead, PreviewPin, ReplaceConfirmation};
+use meep_core::restore::{LiveAccount, LiveHead, PreviewPin, ReplaceConfirmation};
 use meep_storage::records::Records;
 use meep_storage::restore::commit::CleanupStep;
 use meep_storage::restore::fs::{RestoreFs, StdFs};
@@ -208,6 +208,14 @@ fn commit(prepared: Prepared<'_>) -> Result<Restored, RestoreRefusal> {
     restore_commit(prepared, confirmed)
 }
 
+/// A backup of another store, so of another account, made by using the product.
+fn another_accounts_backup() -> Vec<u8> {
+    let other = Kit::new();
+    let records = other.records();
+    kit::seed(&records, &other.clock);
+    kit::backup(&records)
+}
+
 /// What `refusal`'s reason is, when the restore went no further.
 fn reason<T>(result: Result<T, RestoreRefusal>) -> Error {
     match result {
@@ -298,6 +306,38 @@ fn a_restore_over_a_broken_history_keeps_it_exactly() {
     restores_over(Damage::History, &History::Back(60), |head| {
         matches!(head, LiveHead::At(Some(_)))
     });
+}
+
+/// D167 C1 b, D197, XDL13 (break: a store whose snapshot cannot be taken called of no known account): the
+/// header still names the account of the data, so another account's backup is named in the preview and
+/// refused unless the words are typed twice, as over a sound store.
+#[test]
+fn another_accounts_backup_over_a_damaged_page_needs_the_words_typed_twice() {
+    let _serial = serial();
+    let mut case = Case::damaged(Damage::Page);
+    let own = case.pin(&case.kit.records()).account_id;
+    case.backup = another_accounts_backup();
+    let old = case.kit.store_id();
+    let files = store_bytes(&case.kit.dir);
+
+    let records = case.kit.records();
+    let preview = kit::preview(&records, &case.backup);
+    assert!(preview.needs_replace_everything);
+    assert_eq!(preview.history, Some(History::OtherAccount));
+    let pin = preview.pin.expect("a ready backup");
+    assert_eq!(pin.head_seq, LiveHead::Unreadable);
+    assert_eq!(pin.live_account, LiveAccount::Of(own));
+
+    let refused = case.prepare(&StdFs, records, &pin, kit::replace());
+    assert_eq!(reason(refused), Error::RestoreOtherAccount);
+    case.nothing_changed(&files, old);
+
+    let records = case.kit.records();
+    let prepared = case.prepare(&StdFs, records, &pin, kit::replace_twice(&pin));
+    let prepared = prepared.expect("prepared");
+    let folder = prepared.safety_folder();
+    commit(prepared).expect("restored");
+    case.kept_and_marked(&folder, &files);
 }
 
 /// D197, amending 7c2a Q4 (break DM4: prepare does not read the history where the preview did): damage in

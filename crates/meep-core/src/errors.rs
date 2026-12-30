@@ -322,6 +322,9 @@ pub enum Error {
     /// A restore into a store that holds data was asked without the typed "Replace everything"
     /// (FR-017, T143, NAMES-07, DL18). Nothing is changed.
     RestoreNeedsReplaceEverything,
+    /// A restore of another account's backup over a store that holds data was asked with "Replace
+    /// everything" typed once, not twice (owner decision D167 C1 b). Nothing is changed.
+    RestoreOtherAccount,
     /// 7c2b3 (M13 as amended by owner decision D197): Meep could not keep an exact copy of the earlier
     /// store: a file could not be read to hash it (refused before anything was written), could not be set
     /// aside, or did not match its recorded hash once it was (rolled back in the call). Nothing is
@@ -403,7 +406,7 @@ impl Error {
             Error::Stale => (MessageId::RecordChanged, Vec::new()),
             Error::NotFound => (MessageId::RecordNotFound, Vec::new()),
             Error::Unreadable { .. } => (MessageId::RecordUnreadable, Vec::new()),
-            Error::RecordKeyDestroyed => (MessageId::RecordDeleted, Vec::new()),
+            Error::RecordKeyDestroyed => (MessageId::RecordUnreadable, Vec::new()),
             Error::StoreKeyRejected => (MessageId::StoreWrongKey, Vec::new()),
             Error::WorkCopyCleanupFailed { .. } => (
                 MessageId::WorkCopyCleanupFailed,
@@ -475,6 +478,7 @@ impl Error {
             Error::RestoreNeedsReplaceEverything => {
                 (MessageId::RestoreNeedsReplaceEverything, Vec::new())
             }
+            Error::RestoreOtherAccount => (MessageId::RestoreOtherAccount, Vec::new()),
             Error::RestoreNoSafetyCopy => (MessageId::RestoreNoSafetyCopy, Vec::new()),
             Error::RestoreCannotTell {
                 which: Some(RestoreKeyFor::Old),
@@ -566,6 +570,7 @@ impl Error {
             Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
             Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
             Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
+            Error::RestoreOtherAccount => "E-RESTORE-OTHER-ACCOUNT",
             Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
             Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
             Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",
@@ -627,6 +632,7 @@ impl Error {
             | Error::RestoreNoSpace { .. }
             | Error::RestoreKeyNotConfirmed
             | Error::RestoreNeedsReplaceEverything
+            | Error::RestoreOtherAccount
             | Error::RestoreNoSafetyCopy
             | Error::RestoreCannotTell { .. }
             | Error::RestoreSafetyFolderExists
@@ -690,6 +696,7 @@ impl Error {
             | Error::RestoreNoSpace { .. }
             | Error::RestoreKeyNotConfirmed
             | Error::RestoreNeedsReplaceEverything
+            | Error::RestoreOtherAccount
             | Error::RestoreNoSafetyCopy
             | Error::RestoreCannotTell { .. }
             | Error::RestoreSafetyFolderExists => Cause::None,

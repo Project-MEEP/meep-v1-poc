@@ -50,7 +50,7 @@ pub struct Launch {
     /// `http://<ip>:<port>`, the only accepted `Origin`.
     origin: String,
     session: Session,
-    exchange: Arc<Exchange>,
+    exchange: crate::launch::Current,
 }
 
 /// What a request gets that passed every check.
@@ -80,7 +80,7 @@ impl Launch {
             host,
             origin,
             session,
-            exchange,
+            exchange: crate::launch::Current::first(exchange),
         }
     }
 
@@ -90,8 +90,9 @@ impl Launch {
         if !self.any_address_admits(request) {
             return None;
         }
-        if self.exchange.is_at(&request.uri) {
-            return self.launch_form(request, body).await;
+        let exchange = self.exchange.get();
+        if exchange.is_at(&request.uri) {
+            return self.launch_form(request, body, &exchange).await;
         }
         self.admitted_body(request, body).await.map(Admitted::Page)
     }
@@ -107,7 +108,12 @@ impl Launch {
     /// where a wrong address is refused at once. That confirms the address to someone who already
     /// has all of it. It is the same wait when the token has ended: a look at the token before the
     /// body would refuse sooner then, and so tell that the token was used or is too old.
-    async fn launch_form(&self, request: &Parts, body: Body) -> Option<Admitted> {
+    async fn launch_form(
+        &self,
+        request: &Parts,
+        body: Body,
+        exchange: &Exchange,
+    ) -> Option<Admitted> {
         let headers = &request.headers;
         let head_ok = request.method == Method::POST
             && self.fetch_metadata_allows(&request.method, headers, Sender::LaunchFile)
@@ -116,10 +122,10 @@ impl Launch {
             return None;
         }
         let sent = read_form(body).await?;
-        if self.exchange.takes(&sent) {
+        if exchange.takes(&sent) {
             return Some(Admitted::Session);
         }
-        let proof = self.exchange.proof_for(&sent, &self.host);
+        let proof = exchange.proof_for(&sent, &self.host);
         proof.map(Admitted::Proof)
     }
 
@@ -299,6 +305,9 @@ pub struct Guard {
 }
 
 impl Guard {
+    pub(crate) fn current(&self) -> crate::launch::Current {
+        self.launch.exchange.clone()
+    }
     pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         Self {
             launch: Arc::new(Launch::new(address, session, exchange)),
@@ -344,5 +353,57 @@ mod tests {
         assert!(!is_origin_form("*"), "asterisk-form");
         assert!(!is_origin_form("127.0.0.1:80"), "authority-form");
         assert!(!is_origin_form("http://127.0.0.1:80/a"), "absolute-form");
+    }
+
+    // SEC-08 point 7. Hold the exchange as admitted() does before the body
+    // arrives. A replacement during that read cannot answer the old path.
+    #[cfg(feature = "testing")]
+    #[tokio::test]
+    async fn a_form_stays_with_the_exchange_its_head_met() {
+        use crate::launch::testing::carried;
+        let (old, pass) = Exchange::begin().unwrap();
+        let launch = Launch::new(
+            "127.0.0.1:12345".parse().unwrap(),
+            Session::generate().unwrap(),
+            old.into(),
+        );
+        let head = |path: &str| {
+            axum::http::Request::post(path)
+                .header(header::HOST, &launch.host)
+                .header(header::ORIGIN, "null")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let request = head(&carried(&pass).path);
+        let snapshot = launch.exchange.get();
+        assert!(snapshot.is_at(&request.uri));
+        snapshot.retire();
+        let fresh = carried(&launch.exchange.renew().unwrap().unwrap());
+        let form = || Body::from(format!("token={}", fresh.token));
+        let proof = || Body::from("number=00000000000000000000000000000000");
+        assert!(
+            launch
+                .launch_form(&request, proof(), &snapshot)
+                .await
+                .is_none()
+        );
+        assert!(
+            launch
+                .launch_form(&request, form(), &snapshot)
+                .await
+                .is_none()
+        );
+        let valid = head(&fresh.path);
+        assert!(matches!(
+            launch.admitted(&valid, proof()).await,
+            Some(Admitted::Proof(_))
+        ));
+        assert!(matches!(
+            launch.admitted(&valid, form()).await,
+            Some(Admitted::Session)
+        ));
     }
 }

@@ -90,6 +90,17 @@ fn unclaimed(snapshot: &dyn Snapshot, claims: &BTreeMap<RecordId, u64>) -> u64 {
     missing + extra
 }
 
+/// A reader's use of the writer's id rule: a fragment whose id the writer would refuse (`valid_id`,
+/// reserved ids included) is refused with the writer's error, before anything is read or applied
+/// (FRAG-01).
+pub(crate) fn refuse_unwritable_ids(fragments: &[&dyn BackupFragment]) -> Result<(), Error> {
+    if fragments.iter().all(|f| valid_id(f.fragment_id())) {
+        Ok(())
+    } else {
+        Err(Error::BackupBuildRefused)
+    }
+}
+
 /// `^[a-z][a-z0-9-]*$`, and not an id whose entries would collide with the envelope's own
 /// (`layout::is_reserved_id`: `store`, `manifest`).
 fn valid_id(id: &str) -> bool {

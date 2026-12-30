@@ -144,10 +144,23 @@ pub fn guarded(
     session: Session,
     exchange: Arc<Exchange>,
 ) -> Guarded {
+    renewable(pages, address, session, exchange).0
+}
+
+pub(crate) fn renewable(
+    pages: Router,
+    address: SocketAddrV4,
+    session: Session,
+    exchange: Arc<Exchange>,
+) -> (Guarded, crate::launch::Current) {
     let inner = Router::new().nest(&session.address_prefix(), pages);
     let router = Router::new().fallback_service(inner);
     let state = Guard::new(address, session, exchange);
-    Guarded(router.layer(from_fn_with_state(state, guard)))
+    let current = state.current();
+    (
+        Guarded(router.layer(from_fn_with_state(state, guard))),
+        current,
+    )
 }
 
 /// Serves the guarded `router` on `listener` under `Limits::STANDARD`. It does not return: an

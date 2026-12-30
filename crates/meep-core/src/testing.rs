@@ -780,7 +780,10 @@ impl BackupFragment for SampleFragment {
             .iter()
             .map(|e| sample_record(snapshot, e))
             .collect::<Result<Vec<Value>, Error>>()?;
-        Ok(json!({ "records": records }))
+        // The list is moved in: `json!` would copy it, and hold the whole fragment twice (MEM-02).
+        let mut data = serde_json::Map::new();
+        data.insert("records".to_string(), Value::Array(records));
+        Ok(Value::Object(data))
     }
 
     fn schema(&self) -> Value {

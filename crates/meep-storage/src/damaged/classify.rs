@@ -1,8 +1,13 @@
 //! T100, T103. The store and connection never leave the inspection.
 use super::{CheckFolder, private, run};
 use crate::{
-    keychain::KeyStore, keys::DataKey, log_store, records, recovery::RecoveryKey, slots, sql,
-    startup::Refusal, store::Store,
+    keychain::KeyStore,
+    keys::DataKey,
+    log_store, records,
+    recovery::RecoveryKey,
+    slots, sql,
+    startup::{FromKeychain, Refusal},
+    store::Store,
 };
 use meep_core::{
     errors::{Cause, Error},
@@ -111,8 +116,12 @@ fn classify_with(
 pub(super) fn data_key(dir: &Path, unlock: Unlock<'_>) -> Result<DataKey, Refusal> {
     match unlock {
         Unlock::Keychain(keys) => {
-            let id = slots::read(dir).map_err(Refusal::Failed)?.store_id;
-            crate::startup::keychain_data_key(dir, keys, &id)?.ok_or(Refusal::NeedsRecoveryKey)
+            let slots = slots::read(dir).map_err(Refusal::Failed)?;
+            match crate::startup::keychain_data_key(&slots, keys)? {
+                FromKeychain::Found(data_key) => Ok(data_key),
+                FromKeychain::Missing => Err(Refusal::NeedsRecoveryKey),
+                FromKeychain::Unreachable => Err(Refusal::KeychainUnreachable),
+            }
         }
         Unlock::Recovery(key) => slots::unwrap_with_recovery(dir, key).map_err(|e| match e {
             Error::StoreKeyRejected => Refusal::WrongKey,
@@ -312,8 +321,13 @@ pub(super) fn inspect_with_key(
         report.failed_check = true;
         return Ok(report);
     }
-    let row_index = has_index(conn_schema, "records", "sqlite_autoindex_records_1")?;
-    let key_index = has_index(conn_schema, "record_keys", "sqlite_autoindex_record_keys_1")?;
+    let row_index = has_index(conn_schema, "records", "sqlite_autoindex_records_1", "id")?;
+    let key_index = has_index(
+        conn_schema,
+        "record_keys",
+        "sqlite_autoindex_record_keys_1",
+        "record_id",
+    )?;
     let rows = locations(
         conn,
         &fresh,
@@ -414,11 +428,17 @@ fn scan_ids(conn: &rusqlite::Connection, statement: &'static str) -> Result<Scan
 
 // A rebuilt table may still contain valid rows. Check the schema before
 // preparing INDEXED BY so we never mistake a generic SQL error for damage.
-fn has_index(conn: &rusqlite::Connection, table: &str, index: &str) -> Result<bool, Refusal> {
+fn has_index(
+    conn: &rusqlite::Connection,
+    table: &str,
+    index: &str,
+    column: &str,
+) -> Result<bool, Refusal> {
     Ok(checked(sql::query_row(
         conn,
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name=?1 AND name=?2)",
-        [table, index],
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name=?1 AND name=?2)
+         AND (SELECT count(*)=1 AND coalesce(min(name)=?3,0) FROM pragma_index_info(?2))",
+        [table, index, column],
         |r| r.get::<_, bool>(0),
     ))? == Some(true))
 }

@@ -49,8 +49,8 @@ use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{FormatVersion, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::restore::{
-    Imported, LiveHead, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation, RestoreImport,
-    StoreData,
+    Imported, LiveAccount, LiveHead, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation,
+    RestoreImport, StoreData,
 };
 use meep_storage::keychain::KeyStore;
 use meep_storage::restore::at_start::{Proceed, at_start};
@@ -127,8 +127,8 @@ struct ModelStore<'a> {
 }
 
 impl PrepareStore for ModelStore<'_> {
-    fn live_is_empty(&self) -> Result<bool, Error> {
-        Ok(false)
+    fn live_account(&self) -> Result<LiveAccount, Error> {
+        Ok(LiveAccount::Of(account()))
     }
     fn live_head(&self, _: Option<u64>) -> Result<LiveHead, Error> {
         Ok(head(self.damaged))
@@ -241,12 +241,20 @@ fn head(damaged: bool) -> LiveHead {
     }
 }
 
+/// The one account of every run: the backup is the live store's own, and its header names it even when it
+/// is damaged.
+fn account() -> AccountId {
+    static ACCOUNT: OnceLock<AccountId> = OnceLock::new();
+    *ACCOUNT.get_or_init(AccountId::new)
+}
+
 fn pin(damaged: bool) -> PreviewPin {
     PreviewPin {
         archive_sha256: [0x5e; 32],
         head_seq: head(damaged),
         compared_at: Some(5),
-        account_id: AccountId::new(),
+        live_account: LiveAccount::Of(account()),
+        account_id: account(),
         known_data_bytes: 4096,
     }
 }

@@ -12,6 +12,7 @@ use meep_backup::restore_check::{
     ArchiveSource, Checked, History, LiveStore, PROBLEM_LIMIT, Preview, ProblemReport,
     UNKNOWN_FRAGMENT, check_backup, restore_preview, store_is_empty,
 };
+use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_bytes;
 use meep_core::change_log::ChainHash;
 use meep_core::errors::{Cause, Error};
@@ -19,8 +20,8 @@ use meep_core::fragment::{BackupFragment, FormatVersion, LogHead, Problem, Resto
 use meep_core::ids::AccountId;
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
-use meep_core::restore::LiveHead;
-use meep_core::testing::{FakeStore, SampleFragment};
+use meep_core::restore::{LiveAccount, LiveHead, RestoreImport};
+use meep_core::testing::{FakeRestoreSink, FakeStore, SampleFragment};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -657,8 +658,8 @@ fn the_preview_says_whether_replace_everything_is_needed() {
     assert!(preview.needs_replace_everything);
     assert_eq!(
         preview.history,
-        Some(History::CannotCompare),
-        "a backup of another store's history cannot be compared"
+        Some(History::OtherAccount),
+        "each store made here has an account of its own"
     );
     assert_eq!(
         (full.list(None), full.snapshot().log_head()),
@@ -682,7 +683,8 @@ fn a_newer_fragment_major_is_backup_too_new() {
 }
 
 /// R5, D153 (break: an empty store compared anyway): restoring into an empty store loses nothing,
-/// so the preview makes no comparison and shows no history text.
+/// so the preview makes no comparison and shows no history text. The backup is another account's, and an
+/// empty store has no data of its own to protect from it (D167 C1 b).
 #[test]
 fn the_preview_of_an_empty_store_makes_no_comparison() {
     let (empty, _) = support::store(0);
@@ -690,6 +692,10 @@ fn the_preview_of_an_empty_store_makes_no_comparison() {
     assert_eq!(preview.checked, Checked::Ready);
     assert_eq!(preview.history, Some(History::Empty));
     assert_eq!(History::Empty.message(), None);
+    assert!(!preview.needs_replace_everything);
+    let pin = preview.pin.unwrap();
+    assert_ne!(pin.account_id, empty.account_id());
+    assert_eq!(pin.live_account, LiveAccount::NoData);
 }
 
 /// D153, Q6 (break: no "same" case, so nothing saved since reads as zero changes back): a backup of
@@ -720,23 +726,75 @@ fn the_preview_counts_how_far_back_a_backup_goes() {
     assert_eq!(message.args, vec![("count", "2".to_string())]);
 }
 
-/// Item 12 (break: the account not compared): a backup whose account differs, rewritten in the
-/// manifest and in `data/store.json` alike so the store data's own checks pass, cannot be compared,
-/// though its head is the live store's.
+/// The archive `bytes` as a backup of `account`: rewritten in the manifest and in `data/store.json` alike,
+/// so the store data's own checks pass.
+fn of_account(bytes: &[u8], account: AccountId) -> Vec<u8> {
+    let id = account.to_string();
+    let bytes = change_store_data(bytes, |d| d["account_id"] = Value::from(id.clone()));
+    rewrite_manifest(&bytes, |m| m["account_id"] = Value::from(id.clone()))
+}
+
+/// The archive `bytes` as a rescue backup, which records no head (7c2a Q9).
+fn without_head(bytes: &[u8]) -> Vec<u8> {
+    rewrite_manifest(bytes, |m| {
+        m["kind"] = Value::from("rescue-backup");
+        m.as_object_mut().unwrap().remove("change_log_head");
+    })
+}
+
+/// D167 C1 b, XDL13 (break 1: the account not compared): a backup of another account is named as that,
+/// though its head is the live store's, and the pin holds both accounts for prepare to check again.
 #[test]
-fn another_account_cannot_be_compared() {
+fn another_accounts_backup_is_named() {
     let (store, _) = support::store(2);
-    let other = AccountId::new().to_string();
-    let bytes = change_store_data(&backup_of(&store), |d| {
-        d["account_id"] = Value::from(other.clone());
-    });
-    let bytes = rewrite_manifest(&bytes, |m| m["account_id"] = Value::from(other.clone()));
-    let preview = preview(&store, &bytes);
+    let other = AccountId::new();
+    let preview = preview(&store, &of_account(&backup_of(&store), other));
     assert_eq!(preview.checked, Checked::Ready);
-    assert_eq!(preview.history, Some(History::CannotCompare));
+    assert!(preview.needs_replace_everything);
+    assert_eq!(preview.history, Some(History::OtherAccount));
+    let message = History::OtherAccount.message().unwrap();
+    assert_eq!(message.id, MessageId::RestoreOtherAccount);
+    assert!(message.args.is_empty());
+    let pin = preview.pin.unwrap();
+    assert_eq!(pin.live_account, LiveAccount::Of(store.account_id()));
+    assert_eq!(pin.account_id, other);
+}
+
+/// D167 C1 b, 7c2a Q9 (break 5: the account compared only where the histories are): a rescue backup, with
+/// no head to compare, is still named when it is another account's. The owner's own cannot be compared.
+#[test]
+fn a_backup_with_no_head_still_names_another_account() {
+    let (store, _) = support::store(2);
+    let own = without_head(&backup_of(&store));
+    let found = preview(&store, &own);
+    assert_eq!(found.checked, Checked::Ready);
+    assert_eq!(found.history, Some(History::CannotCompare));
     let message = History::CannotCompare.message().unwrap();
     assert_eq!(message.id, MessageId::RestoreCannotCompare);
     assert!(message.args.is_empty());
+    let found = preview(&store, &of_account(&own, AccountId::new()));
+    assert_eq!(found.checked, Checked::Ready);
+    assert_eq!(found.history, Some(History::OtherAccount));
+}
+
+/// D167 C1 b, D197 (break 5): a live store that opened, but whose history cannot be read, still has a
+/// known account, so another account's backup is named and not hidden behind the damage.
+#[test]
+fn a_damaged_history_does_not_hide_another_account() {
+    let (store, _) = support::store(2);
+    let bytes = of_account(&backup_of(&store), AccountId::new());
+    let inner = store.snapshot();
+    let (notes, tasks) = support::fragments();
+    let preview = restore_preview(
+        &HistoryUnread(&inner),
+        &mut source(&bytes),
+        &[&notes, &tasks],
+    )
+    .unwrap();
+    assert_eq!(preview.history, Some(History::OtherAccount));
+    let pin = preview.pin.unwrap();
+    assert_eq!(pin.head_seq, LiveHead::Unreadable);
+    assert_eq!(pin.live_account, LiveAccount::Of(store.account_id()));
 }
 
 /// Item 12 (break: the entry at the backup's head not compared): a backup whose head names another
@@ -1011,26 +1069,45 @@ fn says_unreadable(preview: &Preview) {
     assert_eq!(preview.pin.unwrap().head_seq, LiveHead::Unreadable);
 }
 
+/// The preview of `bytes` over a live store no snapshot can be taken of, whose header names `account`.
+fn over_unreadable(account: Option<AccountId>, bytes: &[u8]) -> Preview {
+    let (notes, tasks) = support::fragments();
+    let live = LiveStore::Unreadable { account };
+    restore_preview(live, &mut source(bytes), &[&notes, &tasks]).unwrap()
+}
+
+/// D167 C1 b, D197, XDL13 (break: the account the header names left out of the answer): a live store no
+/// snapshot can be taken of still has the account its header names, so another account's backup is named,
+/// and the store's own backup is previewed as over any unreadable store.
+#[test]
+fn an_unreadable_store_with_a_known_account_still_names_another() {
+    let bytes = sample();
+    let backup = over_unreadable(None, &bytes).pin.unwrap().account_id;
+
+    let own = over_unreadable(Some(backup), &bytes);
+    says_unreadable(&own);
+    assert_eq!(own.pin.unwrap().live_account, LiveAccount::Of(backup));
+
+    let live = AccountId::new();
+    let another = over_unreadable(Some(live), &bytes);
+    assert!(another.needs_replace_everything);
+    assert_eq!(another.history, Some(History::OtherAccount));
+    let pin = another.pin.unwrap();
+    assert_eq!(pin.live_account, LiveAccount::Of(live));
+    assert_eq!(pin.head_seq, LiveHead::Unreadable);
+}
+
 /// D197, XDL12 (break LU1: a live store that cannot be read counts as empty): a live store whose snapshot
-/// cannot be taken is previewed as unreadable. "Replace everything" is needed, and nothing is said about
-/// how far back the backup goes.
+/// cannot be taken, and whose header cannot be read, is previewed as unreadable. "Replace everything" is
+/// needed, and nothing is said about how far back the backup goes.
 #[test]
 fn a_live_store_that_cannot_be_read_is_previewed_as_unreadable() {
-    let (notes, tasks) = support::fragments();
-    let preview = restore_preview(
-        LiveStore::Unreadable,
-        &mut source(&sample()),
-        &[&notes, &tasks],
-    )
-    .unwrap();
+    let preview = over_unreadable(None, &sample());
     says_unreadable(&preview);
+    // Whose data it holds is not known, so the backup is not called another account's (D167 C1 b).
+    assert_eq!(preview.pin.unwrap().live_account, LiveAccount::Unreadable);
     // A refused backup is still refused, with no comparison and no pin (7c2a Q2).
-    let refused = restore_preview(
-        LiveStore::Unreadable,
-        &mut source(&with_store_data(&sample(), b"[]")),
-        &[&notes, &tasks],
-    )
-    .unwrap();
+    let refused = over_unreadable(None, &with_store_data(&sample(), b"[]"));
     assert!(matches!(refused.checked, Checked::Refused(_)));
     assert!(refused.needs_replace_everything);
     assert_eq!(refused.history, None);
@@ -1331,4 +1408,105 @@ fn the_store_data_rules_carry_the_confirmed_texts() {
         .collect();
     assert_eq!(rows, expected);
     assert!(!contract.contains("`STORE-0"), "an old STORE-nn id is left");
+}
+
+/// The notes fragment under another id, to give a reader an id the writer would refuse (FRAG-01).
+struct Renamed {
+    inner: SampleFragment,
+    id: &'static str,
+}
+
+impl BackupFragment for Renamed {
+    fn fragment_id(&self) -> &str {
+        self.id
+    }
+    fn fragment_version(&self) -> FormatVersion {
+        self.inner.fragment_version()
+    }
+    fn record_count(&self, data: &Value) -> Option<u64> {
+        self.inner.record_count(data)
+    }
+    fn record_ids(&self, data: &Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        self.inner.record_ids(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        self.inner.export(snapshot)
+    }
+    fn schema(&self) -> Value {
+        self.inner.schema()
+    }
+    fn readme_section(&self) -> String {
+        self.inner.readme_section()
+    }
+    fn validate(&self, data: &Value) -> Vec<Problem> {
+        self.inner.validate(data)
+    }
+    fn unknown_members(&self, data: &Value) -> Vec<Problem> {
+        self.inner.unknown_members(data)
+    }
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
+        self.inner.apply(data, sink)
+    }
+}
+
+/// What the preview's check and the import make of a good backup read with a fragment called `id`:
+/// the check's result, the import's result, and how many records the import wrote.
+fn read_with_id(id: &'static str) -> (Result<Checked, Error>, Result<(), Error>, usize) {
+    let bytes = sample();
+    let (_, tasks) = support::fragments();
+    let named = Renamed {
+        inner: SampleFragment::notes(),
+        id,
+    };
+    let checked = check_backup(&mut source(&bytes), &[&named, &tasks]);
+    let sink = FakeRestoreSink::new();
+    let mut src = source(&bytes);
+    let fragments: [&dyn BackupFragment; 2] = [&named, &tasks];
+    let imported = StreamingImport::new(&mut src, &fragments)
+        .import(&sink)
+        .map(|_| ());
+    (checked, imported, sink.records().len())
+}
+
+/// FRAG-01 (break: the reader does not apply the writer's id rule): a reserved id is refused when
+/// read, in the preview's check and in the import, with the writer's error, and nothing is written.
+#[test]
+fn a_reserved_fragment_id_is_refused_when_read() {
+    for id in ["store", "manifest"] {
+        let (checked, imported, written) = read_with_id(id);
+        assert_eq!(checked, Err(Error::BackupBuildRefused), "check of {id}");
+        assert_eq!(imported, Err(Error::BackupBuildRefused), "import of {id}");
+        assert_eq!(written, 0, "records written for {id}");
+    }
+}
+
+/// FRAG-01: the preview refuses it too, and the same ids as the writer's rule: capitals and Unicode
+/// look-alikes are malformed ids, which the writer refuses.
+#[test]
+fn the_preview_refuses_what_the_writer_refuses() {
+    for id in ["store", "manifest", "Store", "MANIFEST", "st\u{43e}re"] {
+        let named = Renamed {
+            inner: SampleFragment::notes(),
+            id,
+        };
+        let (store, _) = support::store(2);
+        let result = restore_preview(&store.snapshot(), &mut source(&sample()), &[&named]);
+        assert_eq!(
+            result.err(),
+            Some(Error::BackupBuildRefused),
+            "preview of {id}"
+        );
+    }
+}
+
+/// FRAG-01: a similar, allowed id is not refused by this rule: `stores` reads as any other
+/// fragment (here, one the backup does not hold), and `Store` is refused as the writer refuses it.
+#[test]
+fn a_similar_allowed_fragment_id_is_not_refused() {
+    let (checked, imported, _) = read_with_id("stores");
+    assert_ne!(checked, Err(Error::BackupBuildRefused));
+    assert_ne!(imported, Err(Error::BackupBuildRefused));
+    let (checked, imported, _) = read_with_id("Store");
+    assert_eq!(checked, Err(Error::BackupBuildRefused));
+    assert_eq!(imported, Err(Error::BackupBuildRefused));
 }

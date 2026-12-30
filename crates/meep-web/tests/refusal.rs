@@ -28,6 +28,10 @@ fn each_refusal_is_one_line_of_its_owner_text_and_exit_code_1() {
             "Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data.\n",
         ),
         (
+            Refusal::KeychainUnreachable,
+            "Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key.\n",
+        ),
+        (
             Refusal::LostBothKeys,
             "Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store.\n",
         ),

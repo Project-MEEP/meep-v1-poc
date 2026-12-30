@@ -70,7 +70,7 @@ pub fn write_launch_page<'l>(
 }
 
 /// The page for one launch. It takes the pass by value, so the page is all that is left of it.
-fn page_for(pass: LaunchPass, address: SocketAddrV4) -> String {
+pub(crate) fn page_for(pass: LaunchPass, address: SocketAddrV4) -> String {
     let needs_javascript = text_of(MessageId::LaunchNeedsJavascript);
     let check_failed = text_of(MessageId::LaunchCheckFailed);
     let host = address.to_string();
