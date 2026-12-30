@@ -500,12 +500,14 @@ fn killed_with_entries(dir: &Path) {
     assert!(std::fs::metadata(dir.join(WAL_FILE)).unwrap().len() > 0);
 }
 
-/// The old write-ahead log goes with the old log: beside the new one it would make that unreadable.
+/// The write-ahead log of a log that was taken away holds pages under this very key. Left beside
+/// the new log it would write them over the mark, so it goes.
 #[test]
-fn a_replaced_logs_write_ahead_log_does_not_spoil_the_new_log() {
+fn a_write_ahead_log_left_alone_does_not_write_into_the_new_log() {
     let dir = tempfile::tempdir().unwrap();
     killed_with_entries(dir.path());
-    let log = open_with(dir.path(), [0x77; 32], SizeCap::default());
+    std::fs::remove_file(dir.path().join(DIAGNOSTIC_FILE)).unwrap();
+    let log = open(dir.path());
     write(&log, &Error::NotFound);
     assert_eq!(codes(&log), ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"]);
     assert_eq!(log.lost(), 0);
