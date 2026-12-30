@@ -120,6 +120,16 @@ fn no_ordinary_backup_from_a_store_opened_read_only_because_of_damage() {
         assert_eq!(result, Err(Error::StoreReadOnly), "{case:?}");
         assert!(names.is_empty(), "{case:?}: {names:?}");
     }
+    // The third kind of damage: a page that does not read, whether or not a record is lost with it.
+    let f = Fixture::new(Case::Healthy);
+    let clock: std::sync::Arc<dyn Clock> = f.kit.clock.clone();
+    damage_kit::damage_page(&f.kit.dir, &f.kit.keys, &clock, |records| {
+        records.list(None).len() == 3
+    });
+    let records = f.kit.records_of(start(&f));
+    let (result, names) = ordinary_backup(&f, &records);
+    assert_eq!(result, Err(Error::StoreReadOnly), "a damaged page");
+    assert!(names.is_empty(), "a damaged page: {names:?}");
     let f = Fixture::new(Case::Healthy);
     let records = f.kit.records_of(start(&f));
     let (result, names) = ordinary_backup(&f, &records);
