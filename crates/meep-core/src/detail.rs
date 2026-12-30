@@ -53,6 +53,7 @@ macro_rules! closed_set {
         }
     };
 }
+pub(crate) use closed_set;
 
 /// Why stored text was not accepted as a detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub enum StoredValueError {
 }
 
 /// `^[a-z][a-z0-9<sep>]*$`: the shape of every stable code.
-fn code_grammar(text: &str, sep: char) -> bool {
+pub(crate) fn code_grammar(text: &str, sep: char) -> bool {
     let mut chars = text.chars();
     matches!(chars.next(), Some('a'..='z'))
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == sep)

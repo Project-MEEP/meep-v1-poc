@@ -299,7 +299,7 @@ pub(crate) fn pending(dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut skipped = false;
     if collect_pending(dir, &mut paths, &mut skipped).is_err() || skipped {
-        meep_core::log::wal_reminder_skipped();
+        meep_core::log::last_resort(meep_core::log::DiagnosticCode::WAL_REMINDER_SKIPPED);
     }
     paths
 }

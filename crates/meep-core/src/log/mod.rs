@@ -1,45 +1,36 @@
-//! Typed diagnostic logging (spec 002 T130-T131, LOG-01, FR-047, FR-049).
+//! Typed diagnostic logging (spec 002 T130-T131, T133, LOG-01, FR-047, FR-049).
 //! History already uses Actor and Outcome in the change-log port.
 
 use crate::alias::Alias;
-use crate::detail::{DetailKey, PartRole};
+use crate::detail::{DetailKey, PartRole, StoredValueError, closed_set, code_grammar};
 use crate::errors::{Cause, Error};
+use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
-    Error,
-    Warn,
-    Info,
-    Debug,
+mod codes;
+mod stored;
+
+pub use codes::DiagnosticCode;
+pub use stored::StoredEntry;
+
+closed_set! {
+    Level ['-'] {
+        Error => "error",
+        Warn => "warn",
+        Info => "info",
+        Debug => "debug",
+    }
 }
-
-/// Only a registered code can be extracted from an error (ERR-01).
-///
-/// ```
-/// use meep_core::{errors::Error, log::{DiagnosticCode, DiagnosticEvent}};
-/// let DiagnosticEvent::Error(code) = DiagnosticEvent::from(&Error::NotFound);
-/// let _: DiagnosticCode = code;
-/// ```
-///
-/// ```compile_fail
-/// use meep_core::{errors::Error, log::{DiagnosticCode, DiagnosticEvent}};
-/// let DiagnosticEvent::Error(code) = DiagnosticEvent::from(&Error::NotFound);
-/// let _: DiagnosticCode = DiagnosticCode("fake\nentry");
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DiagnosticCode(&'static str);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticEvent {
     Error(DiagnosticCode),
 }
 
-/// Best-effort startup diagnostic until the durable sink is wired (T133).
-/// One fixed code per scan, with no folder name or operating system text.
-pub fn wal_reminder_skipped() {
+/// The last resort when no log file can take `code`: its fixed text goes to standard error, so the
+/// failure to log is not silent. No path and no operating system text (LOG-01 item 3).
+pub fn last_resort(code: DiagnosticCode) {
     use std::io::Write;
-    let event = DiagnosticEvent::Error(DiagnosticCode("W-WAL-REMINDER-SKIPPED"));
-    let _ = writeln!(std::io::stderr().lock(), "{}", event.code());
+    let _ = writeln!(std::io::stderr().lock(), "{}", code.as_str());
 }
 
 impl From<&Error> for DiagnosticEvent {
@@ -70,6 +61,9 @@ pub enum RuleId {
 }
 
 impl RuleId {
+    /// Every rule, in a fixed order.
+    pub const ALL: &'static [RuleId] = &[RuleId::NameVal03];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NameVal03 => "NAMEVAL-03",
@@ -77,16 +71,17 @@ impl RuleId {
     }
 }
 
-/// The caller reports a class, never a sample character or script name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScriptClass {
-    Latin,
-    Arabic,
-    Cyrillic,
-    Han,
-    Common,
-    Mixed,
-    Other,
+closed_set! {
+    /// The caller reports a class, never a sample character or script name.
+    ScriptClass ['-'] {
+        Latin => "latin",
+        Arabic => "arabic",
+        Cyrillic => "cyrillic",
+        Han => "han",
+        Common => "common",
+        Mixed => "mixed",
+        Other => "other",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,5 +195,26 @@ pub fn write<R>(
         record_alias,
         rule,
         shape,
+    })
+}
+
+/// Send an entry for `code` alone to the adapter: a registered condition that is no [`Error`], such
+/// as a backup that counts as made but could not be flushed. It has the code's own level and no
+/// other member. As in [`write`], there is no parameter that takes text.
+///
+/// ```compile_fail
+/// use meep_core::log::write_code;
+/// write_code(|_| (), "E-PANIC");
+/// ```
+pub fn write_code<R>(sink: impl FnOnce(Entry) -> R, code: DiagnosticCode) -> R {
+    sink(Entry {
+        level: code.level(),
+        event: DiagnosticEvent::Error(code),
+        cause: Cause::None,
+        detail_key: None,
+        field: None,
+        record_alias: None,
+        rule: None,
+        shape: None,
     })
 }
