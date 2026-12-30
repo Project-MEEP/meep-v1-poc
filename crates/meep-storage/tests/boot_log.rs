@@ -217,7 +217,7 @@ fn a_boot_log_too_long_to_read_says_that_something_is_missing() {
     let line = |code: &str| format!("{} {code}\n", support::CREATED_AT);
     let (short, long) = (line("E-STORE-TOO-NEW"), line("E-STORE-OPEN-FAILED"));
     let longs = (0..short.len())
-        .find(|n| (most - n * long.len()) % short.len() == 0)
+        .find(|n| (most - n * long.len()).is_multiple_of(short.len()))
         .unwrap();
     let shorts = (most - longs * long.len()) / short.len();
     let read = format!("{}{}", long.repeat(longs), short.repeat(shorts));
