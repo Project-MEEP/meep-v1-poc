@@ -4,7 +4,7 @@ FR-016 to FR-019, FR-036 to FR-044, FOUND-02, FOUND-03, FOUND-05, FOUND-06, PLAN
 
 ## Layout
 
-An owner backup is **one zip archive**. The file name is `meep-backup-<as-of UTC, compact>.zip` (for example `meep-backup-20261119T223000Z.zip`); a rescue backup uses `meep-rescue-backup-<as-of UTC, compact>.zip`.
+An owner backup is **one zip archive**. The file name is `meep-backup-<as-of UTC, compact>.zip` (for example `meep-backup-20261119T223000Z.zip`); a rescue backup uses `meep-rescue-backup-<as-of UTC, compact>.zip`. When that name, or its `.partial` name, is taken in the folder, the rescue backup takes the first free one of `...Z-2.zip`, `...Z-3.zip` and on.
 
 ```text
 meep-backup-20261119T223000Z.zip
@@ -75,7 +75,7 @@ Its size limit is that of a data file. A reader checks it as its own kind of ent
 
 ### When a rescue backup already exists (CHK024)
 
-No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only the target folder is searched (known issue RESCUE-05).
+No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only regular files count, never links. Only the target folder is searched (known issue RESCUE-05).
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 

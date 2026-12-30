@@ -457,7 +457,7 @@ pub(crate) fn io_failed(kind: io::ErrorKind) -> Error {
 }
 
 /// A named failpoint (PLAN-18); compiled out without `failpoints`.
-pub(crate) fn point(name: &str) -> Result<(), Error> {
+fn point(name: &str) -> Result<(), Error> {
     meep_core::failpoint!(name).map_err(|e| io_failed(e.kind()))
 }
 
