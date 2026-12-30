@@ -23,6 +23,10 @@ work-copy-failed = Meep could not make a temporary copy to check your data. Clos
 work-copy-remove-failed = Meep could not remove the temporary copy it just made. Close other programs that may be using it, then start Meep again.
 # Confirmed (T103; owner, 2026-12-29)
 store-original-changed = Meep could not confirm that your original files stayed the same. Close other programs that may be using them, then start Meep again.
+# Confirmed (#262, owner, 2026-12-29)
+wal-copy-kept = Some of your newest changes may be missing, because the file that held them could not be read to the end. Meep opened everything it could read and kept a copy of your data as it was: { $folder }. Keep this folder.
+# Confirmed (#262, owner, 2026-12-29)
+wal-copy-failed = Some of your newest changes may be missing, because the file that held them could not be read to the end. Meep could not keep a safe copy first, so it did not open your data. Nothing was changed. Check that your disk has free space, then start Meep again.
 # Confirmed (#175, owner, 2026-12-29). Only the reserved folder name.
 store-missing-with-copy = Your data file is missing, but an earlier copy is still here: { $folder }. Meep did not open, change or delete anything. Keep this folder.
 # Confirmed (T103, FR-045, 2026-12-29)
@@ -107,7 +111,7 @@ store-recovered-new-key = Your data is open. Meep has stored a new key on this c
 store-recovered-key-not-stored = Your data is open, but Meep could not store a new key on this computer. You will be asked for your recovery key next time.
 recovery-key-group-mistyped = Group { $group } of your recovery key has a typing mistake. Check that group and try again.
 recovery-key-id = Recovery key ID: { $key_id }
-record-delete-backups-note = Backups you made before this deletion still contain this item until you delete those backups.
+record-delete-backups-note = Backups you made and copies Meep kept before this deletion still contain this item until you delete them.
 recovery-key-not-valid = That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again.
 # The launch file: Confirmed (SEC-08)
 launch-check-failed = This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer.

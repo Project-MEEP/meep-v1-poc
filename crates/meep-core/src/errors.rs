@@ -8,10 +8,11 @@ use crate::ids::RecordId;
 use crate::messages::{MessageId, OwnerMessage};
 use std::fmt;
 
-/// The two reserved folders where a copy can survive the main store.
+/// The reserved folders where a copy can survive the main store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyFolder {
     Safety,
+    Wal,
     Work,
 }
 
@@ -20,6 +21,7 @@ impl CopyFolder {
         match self {
             Self::Safety => "safety",
             Self::Work => WORK_COPY_FOLDER,
+            Self::Wal => "wal-copies",
         }
     }
 }
@@ -198,6 +200,10 @@ pub enum Error {
     },
     /// The store file to open does not exist.
     StoreMissing,
+    /// Pending saves may be missing and no verified copy could be kept (#262).
+    WalCopyFailed {
+        cause: Cause,
+    },
     /// No live database or restore to route. A nonempty copy folder remains untouched.
     StoreMissingWithCopy {
         folder: CopyFolder,
@@ -468,6 +474,7 @@ impl Error {
                 MessageId::BackupRecordsUnreadableInterim,
                 vec![("count", count.to_string())],
             ),
+            Error::WalCopyFailed { .. } => (MessageId::WalCopyFailed, Vec::new()),
             Error::BackupTooLarge => (
                 MessageId::BackupTooLarge,
                 vec![("code", self.diagnostic_code().to_string())],
@@ -583,6 +590,7 @@ impl Error {
             Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
             Error::StoreMissing => "E-STORE-MISSING",
             Error::StoreExists => "E-STORE-EXISTS",
+            Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
@@ -643,6 +651,7 @@ impl Error {
             | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
+            | Error::WalCopyFailed { .. }
             | Error::WorkCopyFolderRefused { .. }
             | Error::WorkCopyNoSpace { .. }
             | Error::WorkCopyFailed { .. }
@@ -693,6 +702,7 @@ impl Error {
     pub fn cause(&self) -> Cause {
         match self {
             Error::StoreFailed { cause }
+            | Error::WalCopyFailed { cause }
             | Error::WorkCopyFolderRefused { cause }
             | Error::WorkCopyNoSpace { cause }
             | Error::WorkCopyFailed { cause }

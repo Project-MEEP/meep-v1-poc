@@ -361,6 +361,7 @@ fn classify(e: &Error) -> Class {
         | Error::StoreMissing
         | Error::StoreMissingWithCopy { .. }
         | Error::StoreExists
+        | Error::WalCopyFailed { .. }
         | Error::StoreFirstRunUnproven
         | Error::StoreOpenFailed { .. }
         | Error::TestBuildRefused
@@ -501,6 +502,7 @@ mod tests {
                 folder: meep_core::errors::CopyFolder::Work,
             },
             Error::StoreExists,
+            Error::WalCopyFailed { cause: Cause::None },
             Error::StoreFirstRunUnproven,
             Error::StoreOpenFailed { cause: Cause::None },
             Error::TestBuildRefused,

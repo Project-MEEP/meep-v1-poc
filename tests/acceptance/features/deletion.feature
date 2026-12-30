@@ -55,5 +55,5 @@ Feature: Deleting a record destroys it for good
     Given a store Meep has made
     And a record saved with sentinel content
     When the owner deletes the record
-    Then the message "record-delete-backups-note" reads "Backups you made before this deletion still contain this item until you delete those backups."
+    Then the message "record-delete-backups-note" reads "Backups you made and copies Meep kept before this deletion still contain this item until you delete them."
     And the deletion page in docs says that earlier backups and copies outside Meep cannot be recalled

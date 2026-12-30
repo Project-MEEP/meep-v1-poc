@@ -5,9 +5,8 @@ What deleting a record in Meep does, what it cannot do, and what the change log 
 
 ## What deleting does
 
-- The record's content and its own key are destroyed. From that moment nothing in Meep can read
-  the record again: not a feature and not you (FR-010, R8).
-- Its old bytes are then erased from everything Meep manages: the store file, its history working
+- The live store destroys the record's content and its own key. From that moment you and Meep's features cannot read the record from that store (FR-010, R8).
+- Its old bytes are then erased from the live store, including the store file, its history working
   files (the write-ahead log) and its freed space (FR-010, SC-002). Meep does this straight after
   the deletion. If a backup or another reader is using the store at that moment, Meep does not
   wait for it (FR-041). Then, or if the erasure fails, it is tried again before each later change
@@ -21,7 +20,9 @@ What deleting a record in Meep does, what it cannot do, and what the change log 
 
 ## What deleting cannot do
 
-Meep cannot recall copies it does not manage (FR-010, R8, spec 001 FR-033):
+Deleting a record leaves these copies alone (FR-010, R8, spec 001 FR-033).
+
+- **Earlier restore safety copies and pending log copies** can still hold the record and its key. Keep this in mind if you keep the copies.
 
 - **Backups and exports made before the deletion still contain the record and its key**, until
   you delete those backups or exports yourself. Meep does not change them, and does not claim to.
@@ -29,9 +30,9 @@ Meep cannot recall copies it does not manage (FR-010, R8, spec 001 FR-033):
   the deletion stays wherever it went.
 
 When you delete, Meep tells you so (`record-delete-backups-note`, wording approved by the owner,
-D29):
+D29, updated 2026-12-29 for #262):
 
-> Backups you made before this deletion still contain this item until you delete those backups.
+> Backups you made and copies Meep kept before this deletion still contain this item until you delete them.
 
 ## What the change log keeps after a deletion
 

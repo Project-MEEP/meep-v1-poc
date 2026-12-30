@@ -38,6 +38,8 @@ messages! {
     WorkCopyFailed => "work-copy-failed",
     WorkCopyRemoveFailed => "work-copy-remove-failed",
     StoreOriginalChanged => "store-original-changed",
+    WalCopyFailed => "wal-copy-failed",
+    WalCopyKept => "wal-copy-kept",
     StoreMissingWithCopy => "store-missing-with-copy",
     WorkCopyCleanupFailed => "work-copy-cleanup-failed",
     StoreUnreadable => "store-unreadable",

@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# FOUND-16, #262. Only the available bytes of the store volume.
+fs4 = { version = "=1.1.1", default-features = false }
 meep-core = { path = "../meep-core", version = "0.0.0" }
 # Folder flushes, one owner for both crates (WDP-7c Revision 3, N1).
 meep-durable = { path = "../meep-durable", version = "0.0.0" }

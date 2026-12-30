@@ -49,6 +49,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) mod lock_test;
+
 /// Present only while a first run is being made (owner decision D26).
 pub const CREATING_FILE: &str = "store.creating";
 
@@ -89,6 +92,7 @@ pub struct OpenStore {
     restore: Option<RestoreOutcome>,
     /// The call that opened this store tells the owner how its restore ended, so `warnings` does not.
     restore_told: bool,
+    wal_copies: Vec<PathBuf>,
 }
 
 /// What the restore's part of a start did that the owner is told about (7c2b3; texts Confirmed, D199).
@@ -152,6 +156,7 @@ impl OpenStore {
             health: Health::Sound,
             restore: None,
             restore_told: false,
+            wal_copies: Vec::new(),
         })
     }
 
@@ -181,14 +186,26 @@ impl OpenStore {
         self
     }
 
-    /// The owner's warnings from the start-up check, empty for a sound store (T080, FR-033). A
+    /// The owner's warnings from the start-up check, including any log copy even for a sound store (T080, FR-033). A
     /// history that does not verify names its first broken entry and says the store is read-only;
     /// unreadable data has its own message, which says so itself (D72-A, PLAN-26).
     pub fn warnings(&self) -> Vec<OwnerMessage> {
         let restore = self.restore.as_ref().filter(|_| !self.restore_told);
         let mut out: Vec<OwnerMessage> = restore.map(RestoreOutcome::message).into_iter().collect();
+        if !self.wal_copies.is_empty() {
+            out.push(OwnerMessage {
+                id: MessageId::WalCopyKept,
+                args: vec![("folder", crate::wal::archive::ROOT.to_owned())],
+            });
+        }
         out.extend(self.health_warnings());
         out
+    }
+
+    /// Call only after the owner has seen the warning. Keep every copy.
+    /// A crash before this call may repeat the warning (#262).
+    pub fn acknowledge_wal_warning(&mut self) -> std::io::Result<()> {
+        crate::wal::archive::acknowledge(&self.dir, &mut self.wal_copies)
     }
 
     fn health_warnings(&self) -> Vec<OwnerMessage> {
@@ -494,6 +511,8 @@ pub fn start_holding(
 ) -> Result<Started, Refusal> {
     let LockedFolder { dir, lock } = folder;
     let dir = dir.as_path();
+    #[cfg(unix)]
+    check_link_before_routing(dir)?;
     // Check for competing evidence before either recovery path can sweep it.
     let restarted = first_run_candidate(dir).map_err(Refusal::Failed)?;
     // A missing live database may be in restore.old. Route the restore before any sweep.
@@ -575,6 +594,8 @@ pub(crate) fn reopen(
     clock: &dyn Clock,
     lock: StoreLock,
 ) -> Result<OpenStore, Refusal> {
+    #[cfg(unix)]
+    check_link_before_routing(dir)?;
     let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
     match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
         Started::Opened(open) => Ok(open.with_restore(proceed)),
@@ -582,6 +603,16 @@ pub(crate) fn reopen(
             Err(Refusal::Failed(Error::RestoreInconsistent))
         }
     }
+}
+
+#[cfg(unix)]
+fn check_link_before_routing(dir: &Path) -> Result<(), Refusal> {
+    crate::wal::checked_link(dir).map_err(|e| {
+        Refusal::Failed(Error::WalCopyFailed {
+            cause: Cause::Io(e.kind()),
+        })
+    })?;
+    Ok(())
 }
 
 /// First run. Every key is random; nothing is shown or kept but the recovery key returned.
@@ -687,6 +718,10 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | Marker and staged slots (store.keys.new), setup not confirmed | StoreFirstRunUnproven | None |
 /// | Marker and no competing evidence | Verify setup after normal routing | Confirmed marker only, or proven empty unfinished files |
 /// | No marker, restore record or old/staging folder | Restore router first, even with safety copies | Its own recovery, no sweep without a live database |
+/// | Marker with any wal-copies evidence, including an interrupted copy | Refuse setup and explicit discard | None |
+/// | No marker, restore or database, retained log pair | Name wal-copies | None |
+/// | Same, incomplete evidence | StoreMissing | None |
+/// | Empty wal-copies root | Continue | None |
 /// | Only temporary restore records, no live files | RestoreInconsistent before writing a marker | None |
 /// | No restore or database, nonempty copy folder (even with slots) | Name the folder | None |
 /// | No database or live slots, store.keys.new | StoreMissing | None |
@@ -720,6 +755,7 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     {
         return Ok(false);
     }
+    check_archives(dir, marked)?;
     let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
     // A temporary record would conflict with the marker if setup were interrupted.
     if candidate {
@@ -846,9 +882,22 @@ pub fn discard_unfinished_first_run_under(
     if !exists(&dir.join(CREATING_FILE))? {
         return Err(Error::NotFound);
     }
+    check_archives(dir, true)?;
     remove_first_run_files(dir, key_store)?;
     meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))?;
     remove_durably(dir, &dir.join(CREATING_FILE))
+}
+
+fn check_archives(dir: &Path, marked: bool) -> Result<(), Error> {
+    use crate::wal::archive::{self, Evidence};
+    match archive::evidence(dir) {
+        Ok(Evidence::None) => Ok(()),
+        _ if marked => Err(Error::StoreFirstRunUnproven),
+        Ok(Evidence::Pair) => Err(Error::StoreMissingWithCopy {
+            folder: meep_core::errors::CopyFolder::Wal,
+        }),
+        _ => Err(Error::StoreMissing),
+    }
 }
 
 /// Remove only the unfinished files and keychain entry. The caller owns the marker.
@@ -943,11 +992,36 @@ fn checked_open(
 ) -> Result<OpenStore, Refusal> {
     let mut store = open_checked(dir, data_key, store_id, Store::open_read_only)?;
     let health = health(&mut store);
+    let mut kept = Vec::new();
     if health == Health::Sound {
         drop(store);
+
+        #[cfg(test)]
+        lock_test::observe(lock_test::Point::Inspect);
+        let copy = crate::wal::archive::keep_if_needed(dir, &lock).map_err(|e| {
+            Refusal::Failed(Error::WalCopyFailed {
+                cause: Cause::Io(e.kind()),
+            })
+        })?;
+        // An old reminder is advisory. This start's own verified copy must still be present.
+        #[cfg(test)]
+        lock_test::observe(lock_test::Point::Reminders);
+        kept = crate::wal::archive::pending(dir);
+        if let Some(ref path) = copy
+            && !kept.contains(path)
+        {
+            return Err(Refusal::Failed(Error::WalCopyFailed { cause: Cause::None }));
+        }
+        let _ = meep_core::failpoint!("wal.before_open");
         store = open_checked(dir, data_key, store_id, Store::open)?;
+        let _ = meep_core::failpoint!("wal.after_open");
+        if copy.is_some() {
+            // A busy reader can defer this. The pair is already retained.
+            let _ = crate::shred::checkpoint(store.conn());
+        }
     }
     let mut open = OpenStore::new(store, dir, data_key, lock).map_err(Refusal::Failed)?;
+    open.wal_copies = kept;
     open.health = health;
     Ok(open)
 }
@@ -961,6 +1035,8 @@ fn open_checked(
     opener: fn(&Path, &DbKey) -> Result<Store, Error>,
 ) -> Result<Store, Refusal> {
     let db_key = data_key.db_key().map_err(Refusal::Failed)?;
+    #[cfg(test)]
+    lock_test::observe(lock_test::Point::Open);
     let store = opener(dir, &db_key).map_err(|e| match e {
         // The slot opened, so the key is right for the slot file: this database is not its store.
         Error::StoreKeyRejected => Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None }),
@@ -975,6 +1051,8 @@ fn open_checked(
             cause: Cause::None,
         }));
     }
+    #[cfg(test)]
+    lock_test::observe(lock_test::Point::HeaderChecked);
     Ok(store)
 }
 

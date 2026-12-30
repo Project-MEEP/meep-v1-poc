@@ -20,3 +20,4 @@ pub mod sql;
 pub mod startup;
 pub mod store;
 pub mod test_features;
+mod wal;
