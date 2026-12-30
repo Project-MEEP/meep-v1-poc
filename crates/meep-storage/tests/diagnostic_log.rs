@@ -487,6 +487,46 @@ fn the_mark_of_a_replaced_log_is_there_after_a_restart() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+const WAL_FILE: &str = "diagnostic.db-wal";
+
+/// A log as a killed Meep leaves it, with entries still in its write-ahead log.
+fn killed_with_entries(dir: &Path) {
+    let running = tempfile::tempdir().unwrap();
+    let log = open(running.path());
+    write(&log, &Error::Stale);
+    for name in [DIAGNOSTIC_FILE, WAL_FILE] {
+        std::fs::copy(running.path().join(name), dir.join(name)).unwrap();
+    }
+    assert!(std::fs::metadata(dir.join(WAL_FILE)).unwrap().len() > 0);
+}
+
+/// The old write-ahead log goes with the old log: beside the new one it would make that unreadable.
+#[test]
+fn a_replaced_logs_write_ahead_log_does_not_spoil_the_new_log() {
+    let dir = tempfile::tempdir().unwrap();
+    killed_with_entries(dir.path());
+    let log = open_with(dir.path(), [0x77; 32], SizeCap::default());
+    write(&log, &Error::NotFound);
+    assert_eq!(codes(&log), ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"]);
+    assert_eq!(log.lost(), 0);
+}
+
+/// A kill after the new log took the name and before the old write-ahead log went: the next start
+/// says the loss again and goes on.
+#[test]
+fn a_kill_before_the_old_write_ahead_log_is_gone_still_says_the_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    killed_with_entries(dir.path());
+    let old_wal = std::fs::read(dir.path().join(WAL_FILE)).unwrap();
+    drop(open_with(dir.path(), [0x77; 32], SizeCap::default()));
+    std::fs::write(dir.path().join(WAL_FILE), old_wal).unwrap();
+
+    let log = open_with(dir.path(), [0x77; 32], SizeCap::default());
+    write(&log, &Error::NotFound);
+    assert_eq!(codes(&log), ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"]);
+    assert_eq!(log.lost(), 0);
+}
+
 /// FR-003, as for the store: the log and its side files are the owner's only.
 #[cfg(unix)]
 #[test]
