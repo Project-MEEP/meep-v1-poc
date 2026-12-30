@@ -1,0 +1,142 @@
+//! The boot log (spec 002 T133; LOG-01 item 3, FR-046): what goes wrong before the store is
+//! unlocked, in plain text, because there is no key yet. One line per entry, a UTC time in whole
+//! seconds and a registered code, and nothing else: no path, no user name, no free text.
+//!
+//! Every write puts a whole new file in place, made only of lines that read as such, so a line cut
+//! short by a power loss, or text someone else put in the file, is gone with the next write. It is
+//! written only under the store's lock: a second start, which is refused, leaves no trace here.
+
+use crate::diagnostic::stamp;
+use crate::lock::StoreLock;
+use meep_core::clock::parse_rfc3339;
+use meep_core::log::DiagnosticCode;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
+
+/// The boot log's file name in the store folder.
+pub const BOOT_FILE: &str = "boot.log";
+/// The next boot log, until it takes the name.
+const STAGED: &str = "boot.log.new";
+
+/// The most bytes the boot log takes: more than a thousand failed starts. A constant, because a
+/// setting of the owner's is in the store, which is still closed.
+pub const BOOT_CAP_BYTES: usize = 64 * 1024;
+
+/// A file this Meep wrote is never longer; the rest of a longer one is not read.
+const MOST_READ: u64 = 4 * BOOT_CAP_BYTES as u64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BootLine {
+    /// As the file has it, which is as `stamp` writes it.
+    pub at: String,
+    pub code: DiagnosticCode,
+}
+
+impl BootLine {
+    fn parse(line: &str) -> Option<BootLine> {
+        let (at, code) = line.split_once(' ')?;
+        let written = stamp(parse_rfc3339(at).ok()?)?;
+        (written == at).then_some(BootLine {
+            at: written,
+            code: DiagnosticCode::find(code)?,
+        })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        [self.at.as_str(), " ", self.code.as_str(), "\n"]
+            .concat()
+            .into_bytes()
+    }
+}
+
+/// The lines that read, oldest first, and how many did not.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct BootLines {
+    pub lines: Vec<BootLine>,
+    pub left_out: u64,
+}
+
+pub struct BootLog {
+    dir: PathBuf,
+}
+
+impl BootLog {
+    pub fn in_folder(dir: &Path) -> BootLog {
+        BootLog {
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    /// Add one line, dropping the oldest ones over the cap. `_lock` shows the store is this
+    /// program's.
+    ///
+    /// # Errors
+    /// The file could not be read or written; what it held is still there.
+    pub fn append(
+        &self,
+        _lock: &StoreLock,
+        at: OffsetDateTime,
+        code: DiagnosticCode,
+    ) -> io::Result<()> {
+        let at = stamp(at).ok_or(io::ErrorKind::InvalidInput)?;
+        let mut lines = self.read()?.lines;
+        lines.push(BootLine { at, code });
+        let mut kept: Vec<Vec<u8>> = Vec::new();
+        let mut bytes = 0;
+        for line in lines.iter().rev().map(BootLine::bytes) {
+            bytes += line.len();
+            if bytes > BOOT_CAP_BYTES {
+                break;
+            }
+            kept.push(line);
+        }
+        kept.reverse();
+        self.replace(&kept.concat())
+    }
+
+    fn replace(&self, content: &[u8]) -> io::Result<()> {
+        let staged = self.dir.join(STAGED);
+        meep_durable::remove_if_present(&staged)?;
+        let mut file = meep_durable::create_owner_only(&staged)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        meep_core::failpoint!("boot.staged")?;
+        std::fs::rename(&staged, self.dir.join(BOOT_FILE))?;
+        meep_durable::sync_dir(&self.dir)
+    }
+
+    /// What the boot log holds; no file holds nothing.
+    pub(crate) fn read(&self) -> io::Result<BootLines> {
+        let path = self.dir.join(BOOT_FILE);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BootLines::default()),
+            Ok(found) if found.is_file() => {}
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(e) => return Err(e),
+        }
+        let mut content = Vec::new();
+        std::fs::File::open(path)?
+            .take(MOST_READ)
+            .read_to_end(&mut content)?;
+        let mut found = BootLines::default();
+        for line in String::from_utf8_lossy(&content).lines() {
+            match BootLine::parse(line) {
+                Some(line) => found.lines.push(line),
+                None => found.left_out += 1,
+            }
+        }
+        Ok(found)
+    }
+
+    /// Remove the file, durably. No file is an empty boot log.
+    pub(crate) fn clear(&self) -> io::Result<()> {
+        meep_durable::remove_if_present(&self.dir.join(STAGED))?;
+        let path = self.dir.join(BOOT_FILE);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => meep_durable::remove_durably(&self.dir, &path),
+        }
+    }
+}

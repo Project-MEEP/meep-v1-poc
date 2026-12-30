@@ -12,7 +12,15 @@
 //! data key that has just opened the store, so such a file belongs to an earlier store (a restore
 //! makes a new data key) or is broken; either way nobody can read it here again. A log with a newer
 //! layout is left as it is and nothing is written to it (LOG-02 item B).
+//!
+//! **The boot log moves in after unlock** (`take_boot_log`; LOG-01 item 3): its lines are written in
+//! one flushed transaction, marked as moving; then the boot log is cleared; then the mark is
+//! settled. A stop in between leaves moving rows, and the next start adds only the lines that have
+//! no moving row with the same time and code, one for one. So no entry is lost or doubled, also when
+//! the boot log grew or was trimmed since. One case is not told apart: after a stop between the
+//! last two steps, a new failure with the very time (to the second) and code of a moving row.
 
+use crate::boot_log::{BootLine, BootLines, BootLog};
 use crate::sql;
 use crate::store::{self, DbKey};
 use meep_core::clock::{Clock, to_rfc3339};
@@ -33,7 +41,8 @@ const SIDE_FILES: [&str; 2] = ["diagnostic.db-wal", "diagnostic.db-shm"];
 /// The layout this Meep writes, in `user_version`. 0 is a file with no table yet.
 const LAYOUT: i64 = 1;
 
-/// `at` is UTC in whole seconds. `boot` says whether the entry came from the boot log.
+/// `at` is UTC in whole seconds; `boot` is a `Boot`. Moving rows are few and brief, so their index
+/// spares every start a look through the whole log.
 const CREATE_TABLE: &str = "CREATE TABLE diagnostic_log (
     seq INTEGER PRIMARY KEY,
     at TEXT NOT NULL,
@@ -50,6 +59,7 @@ const CREATE_TABLE: &str = "CREATE TABLE diagnostic_log (
     script TEXT,
     nfc_changed INTEGER
 ) STRICT;
+CREATE INDEX diagnostic_log_moving ON diagnostic_log (seq) WHERE boot = 1;
 PRAGMA user_version = 1;";
 
 const INSERT: &str = "INSERT INTO diagnostic_log (at, boot, level, code, cause, detail_key, field,
@@ -62,6 +72,10 @@ const SELECT: &str = "SELECT at, boot, level, code, cause, detail_key, field, re
 /// A few rows at a time, so an ordinary entry at the cap costs about what it adds.
 const DROP_OLDEST: &str = "DELETE FROM diagnostic_log WHERE seq IN
     (SELECT seq FROM diagnostic_log ORDER BY seq LIMIT 16)";
+
+/// 1 is `Boot::Moving`; 2 is a line the boot log no longer holds.
+const SELECT_MOVING: &str = "SELECT at, code FROM diagnostic_log WHERE boot = 1 ORDER BY seq";
+const SETTLE_MOVING: &str = "UPDATE diagnostic_log SET boot = 2 WHERE boot = 1";
 
 const PAGE_BYTES: u64 = 4096;
 /// The part of the cap left for the side files: 32 pages of write-ahead log before it is folded
@@ -119,8 +133,8 @@ pub struct DiagnosticLog {
 }
 
 impl DiagnosticLog {
-    /// The log in the store folder `dir`, made when there is none. It never fails: a log that
-    /// cannot be opened now is tried again at each entry.
+    /// The log in the store folder `dir`. No file is made until there is an entry to keep. It
+    /// never fails: a log that cannot be opened now is tried again at each entry.
     pub fn open(dir: &Path, key: DbKey, cap: SizeCap, clock: Arc<dyn Clock>) -> DiagnosticLog {
         let mut file = LogFile {
             dir: dir.to_path_buf(),
@@ -129,8 +143,11 @@ impl DiagnosticLog {
             conn: None,
             gap: false,
         };
-        // A failure here loses nothing yet; the first entry that fails is counted.
-        let _ = file.write(&[]);
+        // For a lowered cap or a damaged log. A failure here loses nothing yet; the first entry
+        // that fails is counted.
+        if file.exists() {
+            let _ = file.write(&[]);
+        }
         DiagnosticLog {
             file: Some(Mutex::new(file)),
             clock,
@@ -163,6 +180,18 @@ impl DiagnosticLog {
         }
     }
 
+    /// Move what `boot` holds into this log, then empty it. When that cannot be done now, the boot
+    /// log stays for the next start and nothing is lost.
+    pub fn take_boot_log(&self, boot: &BootLog) {
+        let Ok(found) = boot.read() else {
+            return self.count_lost(1);
+        };
+        let taken = self.with_file(|file| file.take_boot_lines(&found, boot));
+        if taken.is_some() {
+            self.count_lost(found.left_out);
+        }
+    }
+
     /// How many entries could not be kept since this store was opened. A count only.
     pub fn lost(&self) -> u64 {
         self.lost.load(Ordering::Relaxed)
@@ -185,7 +214,7 @@ impl DiagnosticLog {
 }
 
 /// UTC in whole seconds: a time says when, and need not say more.
-fn stamp(at: OffsetDateTime) -> Option<String> {
+pub(crate) fn stamp(at: OffsetDateTime) -> Option<String> {
     to_rfc3339(at.replace_nanosecond(0).ok()?).ok()
 }
 
@@ -193,6 +222,8 @@ fn stamp(at: OffsetDateTime) -> Option<String> {
 #[derive(Clone, Copy)]
 enum Boot {
     No = 0,
+    /// Copied from the boot log, which may still hold the line. `SETTLE_MOVING` makes it 2.
+    Moving = 1,
 }
 
 struct NewRow {
@@ -240,6 +271,12 @@ impl LogFile {
         let Some(first) = rows.first() else {
             return Ok(());
         };
+        // The boot log is cleared next, so its lines must be on the disk, not only written.
+        match first.boot {
+            Boot::Moving => sql::execute_batch(conn, FLUSHED),
+            Boot::No => sql::execute_batch(conn, UNFLUSHED),
+        }
+        .map_err(|e| unusable(&e))?;
         let tx = conn.transaction().map_err(|e| unusable(&e))?;
         if gap {
             let mark = log::write_code(|entry| entry, DiagnosticCode::LOG_ENTRIES_LOST);
@@ -253,7 +290,55 @@ impl LogFile {
         tx.commit().map_err(|e| unusable(&e))
     }
 
+    fn take_boot_lines(&mut self, found: &BootLines, boot: &BootLog) -> Result<(), Unusable> {
+        if !self.exists() && *found == BootLines::default() {
+            return Ok(());
+        }
+        let gap_before = self.gap;
+        self.gap |= found.left_out > 0;
+        if !found.lines.is_empty() {
+            let mut moving = self.moving()?;
+            let rows: Vec<NewRow> = found
+                .lines
+                .iter()
+                .filter(|line| !take_one(&mut moving, line))
+                .map(|line| NewRow {
+                    at: line.at.clone(),
+                    boot: Boot::Moving,
+                    entry: log::write_code(|entry| entry.to_stored(), line.code),
+                })
+                .collect();
+            if let Err(e) = self.write(&rows) {
+                // The lines wait in the boot log: nothing is missing here.
+                self.gap = gap_before;
+                return Err(e);
+            }
+        }
+        crate::shred::failpoint("boot.moved").map_err(|_| Unusable::Now)?;
+        boot.clear().map_err(|_| Unusable::Now)?;
+        crate::shred::failpoint("boot.cleared").map_err(|_| Unusable::Now)?;
+        sql::execute(self.connection()?, SETTLE_MOVING, [])
+            .map(drop)
+            .map_err(|e| unusable(&e))
+    }
+
+    /// The time and code of each row whose boot line may still be there.
+    fn moving(&mut self) -> Result<Vec<(String, String)>, Unusable> {
+        sql::query_rows(self.connection()?, SELECT_MOVING, [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| unusable(&e))
+    }
+
+    /// Whether there is a log to open. When that cannot be told, opening it says why.
+    fn exists(&self) -> bool {
+        self.dir.join(DIAGNOSTIC_FILE).try_exists().unwrap_or(true)
+    }
+
     fn read(&mut self) -> Result<Reading, Unusable> {
+        if !self.exists() {
+            return Ok(Reading::default());
+        }
         let rows = sql::query_rows(self.connection()?, SELECT, [], stored_row)
             .map_err(|e| unusable(&e))?;
         let mut reading = Reading::default();
@@ -313,22 +398,37 @@ impl LogFile {
     }
 }
 
+/// Take one row with `line`'s time and code out of `moving`; `false` when there is none.
+fn take_one(moving: &mut Vec<(String, String)>, line: &BootLine) -> bool {
+    let same = |(at, code): &(String, String)| *at == line.at && code == line.code.as_str();
+    match moving.iter().position(same) {
+        Some(found) => {
+            moving.remove(found);
+            true
+        }
+        None => false,
+    }
+}
+
+const FLUSHED: &str = "PRAGMA synchronous = FULL;";
+/// An entry may be lost with the power; the log stays whole (sqlite.org/pragma.html, WAL).
+const UNFLUSHED: &str = "PRAGMA synchronous = NORMAL;";
+
 fn layout(conn: &Connection) -> rusqlite::Result<i64> {
     sql::query_row(conn, "PRAGMA user_version", [], |r| r.get(0))
 }
 
 /// The settings, the table of a new log, and a cap that was lowered since the last start.
 fn prepare(conn: &Connection, pages: i64) -> rusqlite::Result<()> {
-    // Before the first write, or it has no effect.
-    sql::execute_batch(conn, "PRAGMA auto_vacuum = INCREMENTAL;")?;
-    sql::execute_batch(conn, "PRAGMA journal_mode = WAL;")?;
-    // An entry may be lost with the power; the log stays whole (sqlite.org/pragma.html, WAL).
-    sql::execute_batch(conn, "PRAGMA synchronous = NORMAL;")?;
+    sql::execute_batch(conn, UNFLUSHED)?;
     sql::execute_batch(conn, "PRAGMA secure_delete = ON;")?;
     sql::execute_batch(conn, "PRAGMA wal_autocheckpoint = 32;")?;
     conn.busy_timeout(Duration::ZERO)?;
     match layout(conn)? {
         0 => {
+            // The file keeps these two. The first has no effect after the first write.
+            sql::execute_batch(conn, "PRAGMA auto_vacuum = INCREMENTAL;")?;
+            sql::execute_batch(conn, "PRAGMA journal_mode = WAL;")?;
             let tx = conn.unchecked_transaction()?;
             sql::execute_batch(&tx, CREATE_TABLE)?;
             tx.commit()
