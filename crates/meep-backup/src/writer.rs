@@ -8,11 +8,12 @@
 //! no file with a final name and the store unchanged (`BackupFailed`). After publishing, the
 //! backup counts as made whatever happens; what could not be done is reported in `diagnostics`.
 
-use crate::build_archive;
+use crate::archive::build_archive_within;
 use crate::codes;
 use crate::layout::BackupFileName;
 use crate::manifest::FORMAT_VERSION;
 use crate::readme::render_owner;
+use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
 use crate::verify::verify_file;
 use meep_core::clock::Clock;
@@ -42,7 +43,8 @@ pub struct BackupOutcome {
     pub record_count: u64,
     /// Records whose key alone was destroyed, skipped and not in the backup (D147).
     pub key_destroyed_skipped: u64,
-    /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, exactly when a
+    /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from half of a
+    /// size limit on, `backup-nearly-too-large` with `percent`; then, exactly when a
     /// change came after `as_of` or that could not be read, `backup-changes-after` with `time`
     /// and `backup-make-another`.
     pub messages: Vec<OwnerMessage>,
@@ -59,11 +61,48 @@ pub fn write_backup(
     clock: &dyn Clock,
     target_dir: &Path,
 ) -> Result<BackupOutcome, Error> {
+    write_within(
+        snapshot,
+        fragments,
+        ledger,
+        clock,
+        target_dir,
+        &SizeLimits::REAL,
+    )
+}
+
+/// `write_backup` under other size limits: the test seam for the size check, so no test needs gigabytes
+/// (FOUND-07: only with `failpoints`).
+#[cfg(feature = "failpoints")]
+pub fn write_backup_within(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+    ledger: &dyn BackupLedger,
+    clock: &dyn Clock,
+    target_dir: &Path,
+    limits: SizeLimits,
+) -> Result<BackupOutcome, Error> {
+    write_within(snapshot, fragments, ledger, clock, target_dir, &limits)
+}
+
+fn write_within(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+    ledger: &dyn BackupLedger,
+    clock: &dyn Clock,
+    target_dir: &Path,
+    limits: &SizeLimits,
+) -> Result<BackupOutcome, Error> {
     // Step 0 (D145-C): a snapshot that could not read every row is refused before anything else.
     if snapshot.left_out() > 0 {
         return Err(Error::BackupRecordsLeftOut {
             count: count_unreadable(snapshot, None),
         });
+    }
+    // FR-028: from a store opened read-only because of damage the only backup is the rescue backup,
+    // so an ordinary one is refused with the read-only refusal (#173).
+    if snapshot.opened_read_only_for_damage() {
+        return Err(Error::StoreReadOnly);
     }
     let mut diagnostics = Vec::new();
     // Step 1 (D103-A): stale partial files from an earlier crash, and nothing else.
@@ -82,13 +121,16 @@ pub fn write_backup(
         &sections,
     )?;
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
-    let bytes = build_archive(snapshot, fragments, &readme).map_err(|e| match classify(&e) {
-        Class::LeftOut => Error::BackupRecordsLeftOut {
-            count: count_unreadable(snapshot, unreadable_id(&e)),
-        },
-        Class::AsIs => e,
-        Class::Failed => Error::BackupFailed { cause: e.cause() },
+    let built = build_archive_within(snapshot, fragments, &readme, limits).map_err(|e| {
+        match classify(&e) {
+            Class::LeftOut => Error::BackupRecordsLeftOut {
+                count: count_unreadable(snapshot, unreadable_id(&e)),
+            },
+            Class::AsIs => e,
+            Class::Failed => Error::BackupFailed { cause: e.cause() },
+        }
     })?;
+    let bytes = built.bytes;
 
     // Steps 3 to 5: write, close, verify from disk, publish. Only the partial this call created is
     // ever removed: `PartialFile` owns it (D150).
@@ -134,6 +176,13 @@ pub fn write_backup(
         message(MessageId::BackupNotEncryptedWarning, None),
         message(MessageId::BackupMade, Some(&time)),
     ];
+    // Issue #177: from half of a size limit on, the backup is written and says how full it is.
+    if let Fullness::NearlyFull { percent } = built.fullness {
+        messages.push(OwnerMessage {
+            id: MessageId::BackupNearlyTooLarge,
+            args: vec![("percent", percent.to_string())],
+        });
+    }
     if changed {
         messages.push(message(MessageId::BackupChangesAfter, Some(&time)));
         messages.push(message(MessageId::BackupMakeAnother, None));
@@ -284,6 +333,7 @@ fn classify(e: &Error) -> Class {
     match e {
         Error::Unreadable { .. } => Class::LeftOut,
         Error::BackupBuildRefused
+        | Error::BackupTooLarge
         | Error::BackupRecordsLeftOut { .. }
         | Error::BackupRecordsUnclaimed { .. }
         | Error::BackupFailed { .. } => Class::AsIs,
@@ -294,6 +344,7 @@ fn classify(e: &Error) -> Class {
         | Error::NotFound
         | Error::AddressInvalid { .. }
         | Error::StoreReadOnly
+        | Error::RecordsMissing { .. }
         | Error::StoreFailed { .. }
         | Error::Stale
         | Error::KindExists
@@ -553,6 +604,9 @@ mod tests {
         }
         fn left_out(&self) -> u64 {
             self.left_out
+        }
+        fn opened_read_only_for_damage(&self) -> bool {
+            self.inner.opened_read_only_for_damage()
         }
         fn key_destroyed(&self) -> &[RecordId] {
             self.inner.key_destroyed()

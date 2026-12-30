@@ -6,6 +6,7 @@ pub mod keychain;
 pub mod keys;
 pub mod lock;
 pub mod log_store;
+pub mod missing_records;
 /// Test-only: editing a store outside Meep for the acceptance tests (D74-B, FOUND-07).
 #[cfg(feature = "in-memory-key-store")]
 pub mod outside_edit;

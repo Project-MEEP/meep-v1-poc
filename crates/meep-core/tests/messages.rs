@@ -65,8 +65,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (owner, 2026-12-28); 90 with a leftover work copy that cannot be removed, 95 with the five texts for
     // the check of a damaged store (T103; owner, 2026-12-29); 96 with `store-keychain-unreachable` (D167 C2 b),
     // 97 with `restore-other-account` (D167 C1 b), 99 with first-run confirmation, 100 with the missing store beside a copy
-    // (#175), 101 with `store-in-sync-folder` (#182, D163).
-    assert_eq!(MessageId::ALL.len(), 101);
+    // (#175), 101 with `store-in-sync-folder` (#182, D163), 103 with `backup-too-large` and `backup-nearly-too-large`
+    // (#177), 104 with `records-missing-readonly` (#173).
+    assert_eq!(MessageId::ALL.len(), 104);
 }
 
 #[test]
@@ -603,6 +604,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "backup-failed",
         "../meep-backup/src/writer.rs",
         "Class::Failed => Error::BackupFailed {",
+    ),
+    (
+        "backup-too-large",
+        "../meep-backup/src/archive.rs",
+        "limits.judge(part, whole).map_err(|_| Error::BackupTooLarge)",
     ),
     (
         "backup-records-unreadable",

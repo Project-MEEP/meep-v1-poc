@@ -31,11 +31,17 @@ store-unreadable = Meep cannot read your data file. It has not been changed. Res
 store-first-run-unproven = Meep found an unfinished first start beside your data, so it did not open or delete anything. Your data is unchanged.
 store-version-too-new = This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed.
 history-does-not-verify = Your history does not verify. The first entry that does not match is number { $seq }. The most likely causes are a software fault or the store being edited outside Meep.
+# Confirmed (#173; owner, 2026-12-29, word for word)
+records-missing-readonly = Records missing from your data file: { $count }. Your history shows no deletion for them. The most likely causes are a software fault or the store being edited outside Meep. You can view the rest, but you cannot make changes. Keep all your earlier backups: the missing records may be in them.
 backup-not-encrypted-warning = This backup is not encrypted. Anyone who has the file can read everything in it. Keep it somewhere safe.
 backup-made = Backup saved. It shows your data as of { $time }.
 backup-changes-after = Changes you made after { $time } aren't in this backup.
 backup-make-another = Make another backup
 backup-failed = The backup did not finish, so no backup file was made. Your data is unchanged. Try again.
+# Confirmed (#177; owner, 2026-12-29, word for word)
+backup-too-large = Your data is larger than a Meep backup can hold, so no backup file was made. Your data is unchanged. Trying again will not help. Keep your earlier backups, and report this code: { $code }
+# Confirmed (#177; owner, 2026-12-29, word for word)
+backup-nearly-too-large = Your backup was saved, but it has reached { $percent } percent of the most a Meep backup can hold. Past that, Meep cannot make new backups. Check for a newer version of Meep.
 backup-records-unreadable = { $count } of your records could not be read, so no backup file was made. Your data is unchanged. You can make a rescue backup of what can be read.
 backup-records-unreadable-interim = { $count } of your records could not be read, so no backup file was made. Your data is unchanged.
 last-successful-backup = Last successful backup: { $time }

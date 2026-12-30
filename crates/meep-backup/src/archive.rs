@@ -5,6 +5,7 @@
 use crate::fragment::{collect, json_bytes};
 use crate::layout;
 use crate::manifest::{FORMAT_VERSION, Feature, FileEntry, Head, Kind, Manifest};
+use crate::size::{Fullness, SizeLimits};
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Snapshot};
@@ -34,6 +35,23 @@ pub fn build_archive(
     fragments: &[&dyn BackupFragment],
     readme: &str,
 ) -> Result<Vec<u8>, Error> {
+    build_archive_within(snapshot, fragments, readme, &SizeLimits::REAL).map(|built| built.bytes)
+}
+
+/// An archive and how full it is against the size limits.
+pub(crate) struct Built {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) fullness: Fullness,
+}
+
+/// `build_archive` under `limits`: refused with `BackupTooLarge` before any entry is compressed, when the
+/// largest data part or the entries together are over their limit (issue #177).
+pub(crate) fn build_archive_within(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+    readme: &str,
+    limits: &SizeLimits,
+) -> Result<Built, Error> {
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
     let as_of = snapshot.as_of().to_offset(UtcOffset::UTC);
     let account_id = snapshot.account_id().to_string();
@@ -85,6 +103,7 @@ pub fn build_archive(
             .collect(),
     };
     entries.insert(1, (layout::MANIFEST.to_string(), json_bytes(&manifest)?));
+    let fullness = judge_size(&entries, limits)?;
 
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -97,7 +116,25 @@ pub fn build_archive(
             .map_err(|_| Error::BackupBuildRefused)?;
     }
     let cursor = zip.finish().map_err(|_| Error::BackupBuildRefused)?;
-    Ok(cursor.into_inner())
+    Ok(Built {
+        bytes: cursor.into_inner(),
+        fullness,
+    })
+}
+
+/// The largest data part and the whole, as the reader counts them (uncompressed), against `limits`.
+fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Fullness, Error> {
+    let size = |bytes: &Vec<u8>| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let part = entries
+        .iter()
+        .filter(|(path, _)| layout::is_data(path))
+        .map(|(_, bytes)| size(bytes))
+        .max()
+        .unwrap_or(0);
+    let whole = entries
+        .iter()
+        .fold(0u64, |sum, (_, bytes)| sum.saturating_add(size(bytes)));
+    limits.judge(part, whole).map_err(|_| Error::BackupTooLarge)
 }
 
 fn schema_of<T: JsonSchema>() -> serde_json::Value {

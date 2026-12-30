@@ -100,6 +100,12 @@ pub trait Snapshot {
     /// both, and `key_destroyed` is a subset of the listed records. A damaged record (its id or
     /// envelope does not read) is left out even if its key row is also gone.
     fn key_destroyed(&self) -> &[RecordId];
+
+    /// Whether the store this snapshot was taken from was opened read-only because its start-up
+    /// check found damage: unreadable data, a history that does not verify, or missing records
+    /// (FR-028, #173). From such a store the only backup is the rescue backup, so the writer
+    /// refuses an ordinary one. A store that is whole says `false`. Every implementer answers.
+    fn opened_read_only_for_damage(&self) -> bool;
 }
 
 /// A problem found in imported data. The restore refusal lists every problem (FR-017). A problem

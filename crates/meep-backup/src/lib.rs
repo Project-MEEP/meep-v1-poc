@@ -18,6 +18,7 @@ pub mod readme;
 pub mod restore_check;
 pub mod restore_compare;
 pub mod restore_import;
+mod size;
 mod source;
 pub mod time_text;
 pub mod verify;
@@ -26,6 +27,10 @@ pub mod writer;
 pub use archive::build_archive;
 pub use ledger::last_backup_message;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
+#[cfg(feature = "failpoints")]
+pub use size::SizeLimits;
+#[cfg(feature = "failpoints")]
+pub use writer::write_backup_within;
 pub use writer::{BackupOutcome, write_backup};
 
 /// The test-only marker the release check looks for (FOUND-07): present only with `failpoints`.

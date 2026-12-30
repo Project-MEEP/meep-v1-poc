@@ -80,6 +80,10 @@ fn ordinal(e: &Error) -> usize {
         Error::RestoreRecoveryFailed { .. } => 48,
         // #180: appended after the damaged-store check's 49 to 54.
         Error::RestoreOtherAccount => 55,
+        // #177: appended.
+        Error::BackupTooLarge => 57,
+        // #173: appended.
+        Error::RecordsMissing { .. } => 58,
     }
 }
 
@@ -124,6 +128,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::UnknownKind => "E-KIND-UNKNOWN",
         Error::DetailRefused { .. } => "E-DETAIL-REFUSED",
         Error::ChainBroken { .. } => "E-HISTORY-UNVERIFIED",
+        Error::RecordsMissing { .. } => "E-RECORDS-MISSING",
         Error::RecordKeyDestroyed => "E-RECORD-DELETED",
         Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
         Error::WorkCopyFolderRefused { .. } => "E-WORK-COPY-FOLDER-REFUSED",
@@ -143,6 +148,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupDamaged => "E-BACKUP-DAMAGED",
         Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
         Error::BackupFailed { .. } => "E-BACKUP-FAILED",
+        Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
         Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
@@ -201,6 +207,7 @@ fn every_error() -> Vec<Error> {
             key: DetailKey::Address,
         },
         Error::ChainBroken { first_seq: 17 },
+        Error::RecordsMissing { count: 3 },
         Error::RecordKeyDestroyed,
         Error::StoreKeyRejected,
         Error::StoreMissing,
@@ -224,6 +231,7 @@ fn every_error() -> Vec<Error> {
         Error::BackupFailed {
             cause: Cause::Io(std::io::ErrorKind::StorageFull),
         },
+        Error::BackupTooLarge,
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
         Error::BackupUnreadable,
@@ -364,6 +372,7 @@ fn backup_failures_map_to_their_messages() {
         Error::BackupTooNew,
         Error::BackupDamaged,
         Error::BackupBuildRefused,
+        Error::BackupTooLarge,
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
     ] {
@@ -534,6 +543,17 @@ fn a_broken_chain_names_the_first_broken_entry() {
     let m = Error::ChainBroken { first_seq: 17 }.message().unwrap();
     assert_eq!(m.id, MessageId::HistoryDoesNotVerify);
     assert_eq!(m.args, vec![("seq", "17".to_string())]);
+}
+
+/// #173: missing records have their own code and message, naming how many, and no cause.
+#[test]
+fn missing_records_name_how_many() {
+    let missing = Error::RecordsMissing { count: 3 };
+    let m = missing.message().unwrap();
+    assert_eq!(m.id, MessageId::RecordsMissingReadonly);
+    assert_eq!(m.args, vec![("count", "3".to_string())]);
+    assert_eq!(missing.diagnostic_code(), "E-RECORDS-MISSING");
+    assert_eq!(missing.cause(), Cause::None);
 }
 
 #[test]
