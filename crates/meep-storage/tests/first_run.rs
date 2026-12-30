@@ -1021,6 +1021,23 @@ fn staged_slots_block_replacing_an_unconfirmed_store() {
 }
 
 #[test]
+fn staged_slots_and_a_restored_marker_never_lock_a_confirmed_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let open = open_store(start(dir.path(), &keys, Recovery::NotGiven).unwrap());
+    let id = open.store().header().unwrap().store_id;
+    drop(open);
+    std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+    std::fs::write(dir.path().join("store.keys.new"), b"synthetic").unwrap();
+    let Started::Opened(same) = start(dir.path(), &keys, Recovery::NotGiven).unwrap() else {
+        panic!("a confirmed store was not opened")
+    };
+    assert_eq!(same.store().header().unwrap().store_id, id);
+    assert_eq!(keys.sets.get(), 1);
+    assert!(!dir.path().join(CREATING_FILE).exists());
+}
+
+#[test]
 fn a_marker_with_staged_slots_is_not_an_empty_setup() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();

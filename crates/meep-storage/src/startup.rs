@@ -674,7 +674,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | Evidence | Who answers | Cleanup allowed |
 /// | --- | --- | --- |
 /// | Invalid marker, or marker plus restore evidence or nonempty copy | Refuse competing evidence | None |
-/// | Marker and staged slots (store.keys.new) | StoreFirstRunUnproven | None |
+/// | Marker and staged slots (store.keys.new), setup not confirmed | StoreFirstRunUnproven | None |
 /// | Marker and no competing evidence | Verify setup after normal routing | Confirmed marker only, or proven empty unfinished files |
 /// | No marker, restore record or old/staging folder | Restore router first, even with safety copies | Its own recovery, no sweep without a live database |
 /// | Only temporary restore records, no live files | RestoreInconsistent before writing a marker | None |
@@ -742,12 +742,8 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
         }
         return Err(Error::StoreMissing);
     }
-    if entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
-        return Err(if marked {
-            Error::StoreFirstRunUnproven
-        } else {
-            Error::StoreMissing
-        });
+    if !marked && entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
+        return Err(Error::StoreMissing);
     }
     if candidate {
         for name in FIRST_RUN_FILES {
@@ -791,7 +787,10 @@ fn marked_setup(dir: &Path, key_store: &dyn KeyStore) -> Option<MarkedSetup> {
     let conn = store.conn();
     match sql::query_row(conn, "PRAGMA user_version", [], |row| row.get::<_, i64>(0)).ok()? {
         1 => Some(MarkedSetup::Confirmed(slots.store_id, data_key)),
-        0 if pristine(conn) => Some(MarkedSetup::Unfinished),
+        // Setup never stages slots, so a staged file came from elsewhere: nothing is replaced beside it.
+        0 if pristine(conn) && matches!(entry(&dir.join(slots::STAGED_SLOTS)), Ok(None)) => {
+            Some(MarkedSetup::Unfinished)
+        }
         _ => None,
     }
 }
