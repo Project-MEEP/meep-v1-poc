@@ -257,8 +257,8 @@ impl OpenStore {
     /// that did not pass the start-up check is read-only: every change is refused with
     /// `StoreReadOnly` (D72-A).
     ///
-    /// A store that takes writes gets its Diagnostic log here, and a boot log moves into it
-    /// (T133). Beside a store open for viewing only nothing is written, so its boot log waits.
+    /// The store gets its Diagnostic log here, and a boot log moves into it (T133). So does a store
+    /// open for viewing only: the log is a file beside it, and no file of the store changes (FR-029).
     pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
         let access = match self.health {
             // Z5: a restore with a step left opens read-only until the next start finishes it.
@@ -277,24 +277,16 @@ impl OpenStore {
             Some(self.lock),
         )?
         .with_failed_check(damaged);
-        let records = if access == Access::ReadWrite {
-            let diagnostics =
-                DiagnosticLog::open(&self.dir, self.diagnostic_key, self.diagnostic_cap, clock);
-            diagnostics.take_boot_log(&BootLog::in_folder(&self.dir));
-            if self.wal_reminder_skipped {
-                log::write_code(
-                    |entry| diagnostics.append(entry),
-                    DiagnosticCode::WAL_REMINDER_SKIPPED,
-                );
-            }
-            records.with_diagnostics(diagnostics)
-        } else {
-            if self.wal_reminder_skipped {
-                log::last_resort(DiagnosticCode::WAL_REMINDER_SKIPPED);
-            }
-            records
-        };
-        Ok(records.with_snapshot_source(&self.dir, self.db_key))
+        let diagnostics =
+            DiagnosticLog::open(&self.dir, self.diagnostic_key, self.diagnostic_cap, clock);
+        diagnostics.take_boot_log(&BootLog::in_folder(&self.dir));
+        let skipped = DiagnosticCode::WAL_REMINDER_SKIPPED;
+        if self.wal_reminder_skipped && !log::write_code(|entry| diagnostics.keep(entry), skipped) {
+            log::last_resort(skipped);
+        }
+        Ok(records
+            .with_diagnostics(diagnostics)
+            .with_snapshot_source(&self.dir, self.db_key))
     }
 }
 

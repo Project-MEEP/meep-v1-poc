@@ -11,7 +11,7 @@ use meep_core::errors::{Cause, CopyFolder, Error};
 use meep_core::log::{self, DiagnosticCode, Level};
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE, BootLog};
-use meep_storage::diagnostic::{DIAGNOSTIC_FILE, SizeCap};
+use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keychain::{KeyStore, KeychainKey};
 use meep_storage::keys::DataKey;
 use meep_storage::lock::{self, LockOutcome, StoreLock};
@@ -187,10 +187,10 @@ fn a_line_cut_short_is_gone_with_the_next_write() {
     assert_eq!(boot_text(dir.path()), whole.repeat(2));
 }
 
-/// FR-028, FR-029: nothing is made beside a store that is open for viewing only. Its entries are
-/// counted, and the boot log waits.
+/// FR-028, FR-029: the damage of a store that is open for viewing only is what the log is for. The
+/// log is a file beside the store, and the store's own files do not change.
 #[test]
-fn a_view_only_store_gets_no_log_and_keeps_its_boot_log() {
+fn a_view_only_store_keeps_a_log_and_its_own_files_do_not_change() {
     let root = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     let dir = made(root.path(), &keys);
@@ -198,8 +198,31 @@ fn a_view_only_store_gets_no_log_and_keeps_its_boot_log() {
     support::keyed(&dir, &support::startup_kit::DATA_KEY)
         .execute_batch("DROP TRIGGER change_log_no_update; UPDATE change_log SET actor = 'owner';")
         .unwrap();
-    let before = boot_text(&dir);
+    let store_files = || {
+        [support::STORE_FILE, slots::SLOTS_FILE].map(|name| std::fs::read(dir.join(name)).unwrap())
+    };
+    let before = store_files();
     let records = opened(&dir, &keys);
+    assert_eq!(
+        records.register_address(meep_core::address::Address::parse(NOTES).unwrap()),
+        Ok(())
+    );
+    assert_eq!(
+        records
+            .save(NOTES, b"synthetic".to_vec(), Provenance::Entered, vec![])
+            .err(),
+        Some(Error::StoreReadOnly)
+    );
+    write_stale(&records);
+    let kept = [("E-STORE-OPEN-FAILED", true), ("E-RECORD-STALE", false)];
+    assert_eq!(logged(&records), kept);
+    drop(records);
+    assert!(!dir.join(BOOT_FILE).exists());
+    assert_eq!(logged(&opened(&dir, &keys)), kept);
+    assert!(store_files() == before);
+}
+
+fn write_stale(records: &Records) {
     log::write(
         |entry| records.diagnostics().append(entry),
         Level::Error,
@@ -209,9 +232,99 @@ fn a_view_only_store_gets_no_log_and_keeps_its_boot_log() {
         None,
         None,
     );
+}
+
+/// The start gives the log the key of its own, and not the store's: a log opened with exactly that
+/// key holds what the start's log took.
+#[test]
+fn a_started_store_writes_its_log_under_the_logs_own_key() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let records = opened(&dir, &keys);
+    write_stale(&records);
+    drop(records);
+    let key = DataKey::from_bytes(support::startup_kit::DATA_KEY)
+        .diagnostic_key()
+        .unwrap();
+    let log = DiagnosticLog::open(&dir, key, SizeCap::default(), Arc::new(support::clock()));
+    let entries = log.read().unwrap().entries;
+    let codes: Vec<&str> = entries.iter().map(|l| l.entry.event().code()).collect();
+    assert_eq!(codes, ["E-RECORD-STALE"]);
+}
+
+/// T133's note: what could not be read is told once, as a number, when the store closes.
+#[test]
+fn rows_left_out_are_logged_as_one_count_at_the_close() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let records = opened(&dir, &keys);
+    support::keyed(&dir, &support::startup_kit::DATA_KEY)
+        .execute_batch("DROP TABLE record_keys; DROP TABLE records;")
+        .unwrap();
+    for _ in 0..3 {
+        assert!(records.list(None).is_empty());
+    }
+    assert_eq!(records.left_out(), 3);
+    drop(records);
+    let key = DataKey::from_bytes(support::startup_kit::DATA_KEY)
+        .diagnostic_key()
+        .unwrap();
+    let log = DiagnosticLog::open(&dir, key, SizeCap::default(), Arc::new(support::clock()));
+    let entries = log.read().unwrap().entries;
+    let told: Vec<_> = entries
+        .iter()
+        .map(|l| (l.entry.event().code(), l.entry.count()))
+        .collect();
+    assert_eq!(told, [("E-RECORD-UNREADABLE", Some(3))]);
+}
+
+const CHILD_ENV: &str = "MEEP_TEST_DIAGNOSTIC_CHILD_ROOT";
+
+/// A log that takes nothing: the codes still come out somewhere. Standard error belongs to a whole
+/// process, so the start runs in one of its own.
+#[test]
+fn a_code_the_log_cannot_take_goes_to_standard_error() {
+    let root = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["a_start_whose_log_takes_nothing", "--exact", "--ignored"])
+        .env(CHILD_ENV, root.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+    let errors = String::from_utf8_lossy(&child.stderr);
+    for code in ["W-WAL-REMINDER-SKIPPED", "E-LOG-ENTRIES-LOST"] {
+        assert_eq!(
+            errors.lines().filter(|line| *line == code).count(),
+            1,
+            "{code}"
+        );
+    }
+    assert!(!errors.contains(CANARY));
+}
+
+#[test]
+#[ignore = "run by a_code_the_log_cannot_take_goes_to_standard_error"]
+fn a_start_whose_log_takes_nothing() {
+    let Some(root) = std::env::var_os(CHILD_ENV) else {
+        return;
+    };
+    let keys = Keys::new();
+    let dir = made(Path::new(&root), &keys);
+    unchecked_copy(&dir);
+    std::fs::create_dir(dir.join(DIAGNOSTIC_FILE)).unwrap();
+    let records = opened(&dir, &keys);
     assert_eq!(records.diagnostics().lost(), 1);
-    assert_eq!(boot_text(&dir), before);
-    assert!(!dir.join(DIAGNOSTIC_FILE).exists());
+}
+
+/// A file where a kept copy's folder should be, so that the reminder about it is skipped.
+fn unchecked_copy(dir: &Path) {
+    let copies = dir.join(CopyFolder::Wal.name());
+    std::fs::create_dir(&copies).unwrap();
+    std::fs::write(copies.join(format!("pending-{}", "0".repeat(32))), b"").unwrap();
 }
 
 /// The owner's work goes on whatever becomes of the log.
@@ -343,10 +456,7 @@ fn a_skipped_reminder_about_a_kept_copy_is_logged() {
     let root = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     let dir = made(root.path(), &keys);
-    let copies = dir.join(CopyFolder::Wal.name());
-    std::fs::create_dir(&copies).unwrap();
-    // A file where a copy's folder should be.
-    std::fs::write(copies.join(format!("pending-{}", "0".repeat(32))), b"").unwrap();
+    unchecked_copy(&dir);
     let records = opened(&dir, &keys);
     assert_eq!(logged(&records), [("W-WAL-REMINDER-SKIPPED", false)]);
 }
