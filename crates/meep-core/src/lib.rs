@@ -16,6 +16,7 @@ pub mod log;
 pub mod messages;
 pub mod panic_hook;
 pub mod ports;
+pub mod rescue;
 pub mod restore;
 #[cfg(feature = "testing")]
 pub mod testing;

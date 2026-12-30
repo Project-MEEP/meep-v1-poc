@@ -2,9 +2,13 @@
 //! FOUND-05, FOUND-10, PLAN-21): one zip, entries in a fixed order, deflate, no encryption, no
 //! archive comment, every entry dated `as_of`. Writing it to disk is wave 7b's (FR-043).
 
+use crate::entry::Limits;
 use crate::fragment::{collect, json_bytes};
 use crate::layout;
-use crate::manifest::{FORMAT_VERSION, Feature, FileEntry, Head, Kind, Manifest};
+use crate::manifest::{
+    FORMAT_VERSION, Feature, FileEntry, Head, Kind, Manifest, RecordWarning, Rescue, UnreadRecord,
+    Warning,
+};
 use crate::size::{Fullness, SizeLimits};
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
@@ -42,6 +46,23 @@ pub fn build_archive(
 pub(crate) struct Built {
     pub(crate) bytes: Vec<u8>,
     pub(crate) fullness: Fullness,
+    pub(crate) manifest: Manifest,
+}
+
+/// What makes an archive an owner backup or a rescue backup.
+enum Nature {
+    /// The head of the history the backup belongs to (FOUND-10).
+    Owner(Head),
+    Rescue(RescueParts),
+}
+
+/// What only a rescue backup holds (FR-030, FR-031).
+pub(crate) struct RescueParts {
+    pub(crate) unread: Vec<UnreadRecord>,
+    pub(crate) record_warnings: Vec<RecordWarning>,
+    pub(crate) warning: Warning,
+    /// The bytes of `unverified-history/change-log.json`.
+    pub(crate) history: Vec<u8>,
 }
 
 /// `build_archive` under `limits`: refused with `BackupTooLarge` before any entry is compressed, when the
@@ -53,6 +74,32 @@ pub(crate) fn build_archive_within(
     limits: &SizeLimits,
 ) -> Result<Built, Error> {
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
+    let head = Head {
+        seq: head.seq,
+        hash: head.hash.to_hex(),
+    };
+    assemble(snapshot, fragments, readme, Nature::Owner(head), limits)
+}
+
+/// A rescue backup's archive: as `build_archive_within`, with no head, the manifest's `rescue` section, and
+/// the old history as its last entry.
+pub(crate) fn build_rescue_within(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+    readme: &str,
+    parts: RescueParts,
+    limits: &SizeLimits,
+) -> Result<Built, Error> {
+    assemble(snapshot, fragments, readme, Nature::Rescue(parts), limits)
+}
+
+fn assemble(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+    readme: &str,
+    nature: Nature,
+    limits: &SizeLimits,
+) -> Result<Built, Error> {
     let as_of = snapshot.as_of().to_offset(UtcOffset::UTC);
     let account_id = snapshot.account_id().to_string();
     let collected = collect(snapshot, fragments)?;
@@ -80,15 +127,26 @@ pub(crate) fn build_archive_within(
         entries.push((layout::schema_path(&fragment.id), fragment.schema.clone()));
     }
 
+    let (kind, change_log_head, rescue) = match nature {
+        Nature::Owner(head) => (Kind::OwnerBackup, Some(head), None),
+        Nature::Rescue(parts) => {
+            entries.push((layout::HISTORY.to_string(), parts.history));
+            let rescue = Rescue {
+                record_count: collected.iter().map(|f| f.record_count).sum(),
+                unread: parts.unread,
+                record_warnings: parts.record_warnings,
+                warning: parts.warning,
+            };
+            (Kind::RescueBackup, None, Some(rescue))
+        }
+    };
+
     let manifest = Manifest {
         format_version: FORMAT_VERSION.to_string(),
         as_of: to_rfc3339(as_of).map_err(|_| Error::BackupBuildRefused)?,
-        kind: Kind::OwnerBackup,
+        kind,
         account_id,
-        change_log_head: Some(Head {
-            seq: head.seq,
-            hash: head.hash.to_hex(),
-        }),
+        change_log_head,
         features: collected
             .iter()
             .map(|f| Feature {
@@ -101,6 +159,7 @@ pub(crate) fn build_archive_within(
             .iter()
             .map(|(path, bytes)| file_entry(path, bytes))
             .collect(),
+        rescue,
     };
     entries.insert(1, (layout::MANIFEST.to_string(), json_bytes(&manifest)?));
     let fullness = judge_size(&entries, limits)?;
@@ -119,21 +178,29 @@ pub(crate) fn build_archive_within(
     Ok(Built {
         bytes: cursor.into_inner(),
         fullness,
+        manifest,
     })
 }
 
-/// The largest data part and the whole, as the reader counts them (uncompressed), against `limits`.
+/// The largest data part and the whole, as the reader counts them (uncompressed), against `limits`; and
+/// every other entry against the reader's own limit for it, which a long list of unread records could pass.
 fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Fullness, Error> {
     let size = |bytes: &Vec<u8>| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let part = entries
         .iter()
-        .filter(|(path, _)| layout::is_data(path))
+        .filter(|(path, _)| layout::has_data_limit(path))
         .map(|(_, bytes)| size(bytes))
         .max()
         .unwrap_or(0);
     let whole = entries
         .iter()
         .fold(0u64, |sum, (_, bytes)| sum.saturating_add(size(bytes)));
+    let small_one_over = entries.iter().any(|(path, bytes)| {
+        !layout::has_data_limit(path) && size(bytes) > Limits::D159.for_path(path)
+    });
+    if small_one_over {
+        return Err(Error::BackupTooLarge);
+    }
     limits.judge(part, whole).map_err(|_| Error::BackupTooLarge)
 }
 

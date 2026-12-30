@@ -191,14 +191,67 @@ fn an_owner_backup_without_a_head_is_damaged() {
     );
 }
 
-/// A rescue backup's old history is not verified, so its manifest may carry no head (7e, D131).
-#[test]
-fn a_rescue_backup_manifest_may_have_no_head() {
+/// `manifest()` as a rescue backup's.
+fn rescue_manifest() -> Value {
     let mut rescue = manifest();
+    let held: u64 = rescue["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["record_count"].as_u64().unwrap())
+        .sum();
     rescue["kind"] = json!("rescue-backup");
     rescue.as_object_mut().unwrap().remove("change_log_head");
-    let read = read_manifest(rescue.to_string().as_bytes()).unwrap();
+    rescue["rescue"] = json!({
+        "record_count": held,
+        "unread": [{"reason": "a-reason-of-a-newer-minor"}],
+        "record_warnings": [],
+        "warning": {"message_id": "synthetic-warning", "unreadable": "synthetic"}
+    });
+    rescue
+}
+
+/// A rescue backup's old history is not verified, so its manifest carries no head (7e, D131). A reason this
+/// Meep does not know reads (FR-039).
+#[test]
+fn a_rescue_backup_manifest_has_no_head() {
+    let read = read_manifest(rescue_manifest().to_string().as_bytes()).unwrap();
     assert_eq!(read.change_log_head, None);
+    assert_eq!(
+        read.rescue.unwrap().unread[0].reason,
+        "a-reason-of-a-newer-minor"
+    );
+}
+
+/// FR-030, D91-B: a rescue backup that does not say what it left out, claims a head, or counts its records
+/// wrongly is damaged, and so is an owner backup with a rescue section.
+#[test]
+fn a_manifest_that_mixes_the_two_kinds_is_damaged() {
+    let head = manifest()["change_log_head"].clone();
+    let section = rescue_manifest()["rescue"].clone();
+    let without_section = |mut m: Value| {
+        m.as_object_mut().unwrap().remove("rescue");
+        m
+    };
+    let with = |mut m: Value, member: &str, value: &Value| {
+        m[member] = value.clone();
+        m
+    };
+    let mut wrong_count = rescue_manifest();
+    wrong_count["rescue"]["record_count"] = json!(9999);
+    let mixed = [
+        ("no section", without_section(rescue_manifest())),
+        ("a head", with(rescue_manifest(), "change_log_head", &head)),
+        ("a wrong count", wrong_count),
+        ("an owner backup's", with(manifest(), "rescue", &section)),
+    ];
+    for (what, m) in mixed {
+        assert_eq!(
+            read_manifest(m.to_string().as_bytes()),
+            Err(Error::BackupDamaged),
+            "{what}"
+        );
+    }
 }
 
 #[test]

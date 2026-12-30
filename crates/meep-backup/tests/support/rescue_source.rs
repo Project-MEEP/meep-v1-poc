@@ -1,0 +1,123 @@
+//! A fake damaged store for the rescue backup's tests: the fake store's snapshot with what could not be read,
+//! warnings and an old history set by the test. Synthetic values only.
+#![allow(dead_code)]
+
+use super::support;
+use meep_core::change_log::ChainHash;
+use meep_core::clock::FixedClock;
+use meep_core::errors::Error;
+use meep_core::fragment::{LogHead, Snapshot};
+use meep_core::ids::{AccountId, RecordId};
+use meep_core::ports::{Envelope, Record};
+use meep_core::rescue::{OldEntry, OldHistory, RescueSource, Unread};
+use meep_core::testing::{FakeSnapshot, FakeStore};
+use serde_json::json;
+use time::{Duration, OffsetDateTime};
+
+pub struct Damaged {
+    pub inner: FakeSnapshot,
+    pub clock: FixedClock,
+    pub as_of: OffsetDateTime,
+    pub damaged: bool,
+    pub unread: Vec<Unread>,
+    pub warnings: Vec<(RecordId, &'static str)>,
+    pub history: OldHistory,
+    /// Every read fails with this.
+    pub read_fails: Option<Error>,
+}
+
+impl Damaged {
+    /// `notes` readable notes and a history with a gap and a duplicate, as found.
+    pub fn with_notes(notes: usize) -> Damaged {
+        Damaged::of(support::store(notes).0)
+    }
+
+    pub fn of(store: FakeStore) -> Damaged {
+        Damaged {
+            inner: store.snapshot(),
+            clock: FixedClock::new(support::taken_at()),
+            as_of: support::taken_at(),
+            damaged: true,
+            unread: Vec::new(),
+            warnings: Vec::new(),
+            history: OldHistory {
+                read_to_end: true,
+                entries: vec![entry(0), entry(2), entry(2)],
+                earlier_archive: Vec::new(),
+            },
+            read_fails: None,
+        }
+    }
+
+    pub fn ids(&self) -> Vec<RecordId> {
+        self.inner.list(None).iter().map(|e| e.id).collect()
+    }
+
+    /// The same store, looked at `hours` after `support::taken_at()`.
+    pub fn taken_later(&mut self, hours: i64) {
+        self.as_of = support::taken_at() + Duration::hours(hours);
+    }
+}
+
+/// A synthetic old entry whose details do not read as JSON.
+pub fn entry(seq: i64) -> OldEntry {
+    OldEntry {
+        seq: json!(seq),
+        ts: json!("2026-11-20T08:00:00Z"),
+        record_id: json!(null),
+        kind: json!("synthetic-old-kind"),
+        details: json!("{unreadable"),
+        stored_prev_hash: json!("0".repeat(64)),
+        stored_hash: json!({"hex": "00ff"}),
+        actor: Some(json!("system")),
+        outcome: Some(json!("ok")),
+        source_as_of: None,
+        imported_at: None,
+    }
+}
+
+impl Snapshot for Damaged {
+    fn as_of(&self) -> OffsetDateTime {
+        self.as_of
+    }
+    fn list(&self, prefix: Option<&str>) -> Vec<Envelope> {
+        self.inner.list(prefix)
+    }
+    fn read(&self, id: RecordId) -> Result<Record, Error> {
+        match &self.read_fails {
+            Some(e) => Err(e.clone()),
+            None => self.inner.read(id),
+        }
+    }
+    fn account_id(&self) -> AccountId {
+        self.inner.account_id()
+    }
+    /// A head, so a test sees that the backup claims none.
+    fn log_head(&self) -> Option<LogHead> {
+        self.inner.log_head()
+    }
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+        self.inner.log_hash_at(seq)
+    }
+    fn left_out(&self) -> u64 {
+        self.unread.len() as u64
+    }
+    fn opened_read_only_for_damage(&self) -> bool {
+        self.damaged
+    }
+    fn key_destroyed(&self) -> &[RecordId] {
+        &[]
+    }
+}
+
+impl RescueSource for Damaged {
+    fn unread(&self) -> &[Unread] {
+        &self.unread
+    }
+    fn warnings(&self) -> &[(RecordId, &'static str)] {
+        &self.warnings
+    }
+    fn old_history(&self) -> &OldHistory {
+        &self.history
+    }
+}
