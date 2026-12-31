@@ -1,7 +1,8 @@
 //! #262, FOUND-16. A start that is stopped on either side of the writable open of a torn log
-//! keeps the pair. The test starts a child process, which holds a copy of every lock file open
-//! in this program between fork and exec, so no other test may share the program: another test's
-//! store would look open (`AlreadyOpen`) for that moment. This file holds this one test.
+//! keeps the pair. The test starts a child process and stands alone for that reason. On Linux a child
+//! shares every open lock file of this program between fork and exec, so another test's store may look
+//! open (`AlreadyOpen`) for that moment. That is the likely cause (a hypothesis) of one failure in
+//! `wal_warning.rs` on 2026-12-31, which did not come back when the same code ran again.
 #![cfg(all(feature = "failpoints", any(windows, target_os = "linux")))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "support/damage_kit.rs"]
