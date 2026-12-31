@@ -639,7 +639,7 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
 
 /// Whether a first run or a restore is unfinished in `dir`, or that cannot be told. Such a folder is
 /// evidence for the next start, so nothing is added to it (contracts/ports.md, start-up).
-fn is_unfinished(dir: &Path) -> bool {
+pub(crate) fn is_unfinished(dir: &Path) -> bool {
     let names: std::io::Result<Vec<_>> = std::fs::read_dir(dir).and_then(|items| {
         items
             .map(|item| item.map(|item| item.file_name()))
