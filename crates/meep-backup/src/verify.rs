@@ -111,7 +111,7 @@ pub(crate) struct Checked {
 /// handle decides, and only a regular file that still has the name afterwards passes, never a link
 /// (`named_file`).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    check_file(path, fragments).map_err(NotVerified::failed)
+    check_file(path, fragments, |_| true).map_err(NotVerified::failed)
 }
 
 /// Why a file does not pass as the backup it should be.
@@ -134,12 +134,14 @@ impl NotVerified {
     }
 }
 
-/// `verify_file`, saying whether what stopped it is known to be wrong with the file.
+/// `verify_file` of a file whose manifest is `wanted`, saying whether what stopped it is known to be wrong with
+/// the file.
 pub(crate) fn check_file(
     path: &Path,
     fragments: &[&dyn BackupFragment],
+    wanted: impl FnOnce(&Manifest) -> bool,
 ) -> Result<Manifest, NotVerified> {
-    let mut file = named_file::open(path).map_err(|e| {
+    let file = named_file::open(path).map_err(|e| {
         let cause = Cause::Io(e.kind());
         if named_file::names_no_file(path) {
             NotVerified::Refused(cause)
@@ -147,8 +149,27 @@ pub(crate) fn check_file(
             NotVerified::Unconfirmed(cause)
         }
     })?;
-    let read = verify_source(&mut file, fragments);
-    judge(read, named_file::is_still_at(&file, path))
+    check_open(file, fragments, wanted, |file| {
+        named_file::is_still_at(file, path)
+    })
+}
+
+/// `check_file` once the file is open. The manifest is compared before `still` counts, so another content is
+/// known to be wrong even when it cannot be told what has the name.
+fn check_open<S: ArchiveSource>(
+    mut source: S,
+    fragments: &[&dyn BackupFragment],
+    wanted: impl FnOnce(&Manifest) -> bool,
+    still: impl FnOnce(&S) -> io::Result<bool>,
+) -> Result<Manifest, NotVerified> {
+    let read = verify_source(&mut source, fragments).and_then(|manifest| {
+        if wanted(&manifest) {
+            Ok(manifest)
+        } else {
+            Err(NotVerified::Refused(Cause::None))
+        }
+    });
+    judge(read, still(&source))
 }
 
 /// The answer from what was read and, asked afterwards, whether the name still means that file.
@@ -619,7 +640,9 @@ mod tests {
     //! D159 and D168: each limit decides on its own. The limits are set one under a real archive's sizes, so
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
     use super::NotVerified::{Refused, Unconfirmed};
-    use super::{Discard, Fault, check_archive_within, judge, read_in_order, verify_source};
+    use super::{
+        Discard, Fault, check_archive_within, check_open, judge, read_in_order, verify_source,
+    };
     use crate::build_archive;
     use crate::entry::{self, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
@@ -688,6 +711,24 @@ mod tests {
         assert_eq!(judge(damaged(), Ok(true)), damaged());
         assert_eq!(judge(damaged(), Ok(false)), damaged());
         assert_eq!(judge(damaged(), no_answer()), damaged());
+    }
+
+    /// Break: the manifest compared only after the name was looked at, so a whole file of another content, at a name
+    /// that cannot be told, is one that "may still be" the backup.
+    #[test]
+    fn another_content_is_known_to_be_wrong_whatever_the_name_says() {
+        let (bytes, fragments) = archive();
+        let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
+        let check = |same: bool, still: fn() -> io::Result<bool>| {
+            let source = io::Cursor::new(bytes.as_slice());
+            check_open(source, &refs, |_| same, |_| still()).map(|_| ())
+        };
+        let no_answer = || -> io::Result<bool> { Err(io::ErrorKind::PermissionDenied.into()) };
+        let denied = Cause::Io(io::ErrorKind::PermissionDenied);
+        assert_eq!(check(true, || Ok(true)), Ok(()));
+        assert_eq!(check(true, no_answer), Err(Unconfirmed(denied)));
+        assert_eq!(check(false, || Ok(true)), Err(Refused(Cause::None)));
+        assert_eq!(check(false, no_answer), Err(Refused(Cause::None)));
     }
 
     fn archive() -> (Vec<u8>, [SampleFragment; 2]) {

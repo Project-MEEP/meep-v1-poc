@@ -187,7 +187,7 @@ fn write_within(
     )))
 }
 
-/// What the owner is told of a partial or finished file that did not verify. That no backup file was made is said
+/// What the owner is told of a partial or finished file that did not verify, or that may still be there unnamed. That no backup file was made is said
 /// only when it is known: a file that could not be read, for example because a scanner holds it, may be a good
 /// one, and it stays in the folder (owner, 2026-12-30).
 fn not_verified(e: NotVerified) -> Error {
@@ -783,6 +783,40 @@ mod tests {
             let unconfirmed = Err(Error::RescueBackupUnconfirmed { cause });
             assert_eq!(result, unconfirmed, "{point}");
             assert!(dir.path().join("moved").join(&name).is_file(), "{point}");
+        }
+    }
+
+    /// Break: a verified partial file told as "no backup file was made" when the drive goes before the naming, so
+    /// that it cannot be removed either.
+    #[test]
+    fn a_verified_file_that_goes_away_before_its_naming_is_not_confirmed() {
+        let name = format!("{NAME}.partial");
+        let (dir, result) = rescued_while("backup.publish", &name, |path| {
+            let folder = path.parent().unwrap();
+            fs::rename(folder, folder.with_file_name("moved")).unwrap();
+        });
+        let cause = Cause::Io(io::ErrorKind::NotFound);
+        assert_eq!(result, Err(Error::RescueBackupUnconfirmed { cause }));
+        assert!(dir.path().join("moved").join(&name).is_file());
+    }
+
+    /// Break: a failed naming told as "may still be in the folder" although the partial file is known to be gone:
+    /// removed by this rescue, or by another program before.
+    #[test]
+    fn a_failed_naming_whose_partial_file_is_gone_did_not_finish() {
+        let taken: fn(&Path) = |path| fs::write(path.with_file_name(NAME), b"synthetic").unwrap();
+        let removed: fn(&Path) = |path| fs::remove_file(path).unwrap();
+        for (act, kind, left) in [
+            (taken, io::ErrorKind::AlreadyExists, 1),
+            (removed, io::ErrorKind::NotFound, 0),
+        ] {
+            let name = format!("{NAME}.partial");
+            let (dir, result) = rescued_while("backup.publish", &name, act);
+            let cause = Cause::Io(kind);
+            assert_eq!(result, Err(Error::BackupFailed { cause }), "{kind}");
+            let folder = dir.path().join("folder");
+            assert!(!folder.join(&name).exists(), "{kind}");
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), left, "{kind}");
         }
     }
 

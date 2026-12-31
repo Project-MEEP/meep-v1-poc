@@ -12,6 +12,7 @@ use crate::archive::{Built, build_archive_within};
 use crate::codes;
 use crate::layout::BackupFileName;
 use crate::manifest::{FORMAT_VERSION, Manifest};
+use crate::named_file;
 use crate::readme::render_owner;
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
@@ -232,6 +233,12 @@ impl<'a> PartialFile<'a> {
     fn release(mut self) {
         self.armed = false;
     }
+
+    /// Remove the file now. Whether it is known to be gone: on a drive that was removed, it is not.
+    fn remove(mut self) -> bool {
+        self.armed = false;
+        fs::remove_file(self.path).is_ok() || named_file::names_no_file(self.path)
+    }
 }
 
 impl Drop for PartialFile<'_> {
@@ -245,7 +252,7 @@ impl Drop for PartialFile<'_> {
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
 /// close; verify on a fresh open; publish by `rename_no_replace`. Returns what the publish reported: whether the
 /// partial name was kept, and whether every flush succeeded. `told` is the error for a partial file that did not
-/// verify.
+/// verify, or that did and may still be there although the naming failed.
 pub(crate) fn write_verify_publish(
     built: &Built,
     fragments: &[&dyn BackupFragment],
@@ -275,20 +282,33 @@ pub(crate) fn write_verify_publish(
         owned.release();
         return Err(told(e));
     }
-    point("backup.verified")?;
+    match publish(partial, final_path) {
+        Ok(moved) => {
+            owned.release();
+            Ok(moved)
+        }
+        Err(e) => {
+            if owned.remove() {
+                Err(e)
+            } else {
+                Err(told(NotVerified::Unconfirmed(e.cause())))
+            }
+        }
+    }
+}
 
+/// Give the verified file at `partial` its final name. After an error it has no final name.
+fn publish(partial: &Path, final_path: &Path) -> Result<meep_durable::Moved, Error> {
+    point("backup.verified")?;
     point("backup.publish")?;
     // FR-043: the final name is never a replaced file. Where the folder has no hard links (a USB stick), the
     // name is checked and the file renamed (owner decision D158). A flush that fails after the name exists
     // leaves a verified file in place, so it is not an error.
     // `backup.published` fires while the file has both names, as before (T8 kills there).
-    let moved =
-        meep_durable::rename_no_replace_with(partial, final_path, NoLinks::CheckThenRename, || {
-            let _ = point("backup.published");
-        })
-        .map_err(|e| io_failed(e.kind()))?;
-    owned.release();
-    Ok(moved)
+    meep_durable::rename_no_replace_with(partial, final_path, NoLinks::CheckThenRename, || {
+        let _ = point("backup.published");
+    })
+    .map_err(|e| io_failed(e.kind()))
 }
 
 /// Verify the file at `path` and that it holds what this call built: the manifest has the SHA-256 of every other
@@ -298,11 +318,7 @@ pub(crate) fn verify_as_built(
     fragments: &[&dyn BackupFragment],
     built: &Manifest,
 ) -> Result<(), NotVerified> {
-    if check_file(path, fragments)? == *built {
-        Ok(())
-    } else {
-        Err(NotVerified::Refused(Cause::None))
-    }
+    check_file(path, fragments, |found| found == built).map(|_| ())
 }
 
 /// Report what the publish could not do, each code once.
@@ -591,25 +607,25 @@ mod tests {
         }
     }
 
-    /// T142, break: an ordinary backup told as the rescue is, when its partial file cannot be read back. Its text
-    /// is `backup-failed` for every failure (FR-043).
+    /// T142, break: an ordinary backup told as the rescue is, when its folder goes before its partial file is read
+    /// back or named. Its text is `backup-failed` for every failure (FR-043).
     #[test]
-    fn an_ordinary_backup_that_cannot_be_read_back_did_not_finish() {
-        let dir = tempfile::tempdir().unwrap();
-        let (folder, moved) = (dir.path().join("folder"), dir.path().join("moved"));
-        fs::create_dir(&folder).unwrap();
-        let (from, to) = (folder.clone(), moved.clone());
-        meanwhile::at("backup.partial.written", move || {
-            fs::rename(from, to).unwrap();
-        });
-        let (store, _) = stub_store();
-        let clock = FixedClock::new(parse_rfc3339("2026-12-08T10:00:00Z").unwrap());
-        let notes = SampleFragment::notes();
-        let result = write_backup(&store.snapshot(), &[&notes], &store, &clock, &folder);
-        let cause = Cause::Io(io::ErrorKind::NotFound);
-        assert_eq!(result, Err(Error::BackupFailed { cause }));
-        assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
-        assert_eq!(store.last_successful_backup().unwrap(), None);
+    fn an_ordinary_backup_whose_folder_goes_away_did_not_finish() {
+        for point in ["backup.partial.written", "backup.publish"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (folder, moved) = (dir.path().join("folder"), dir.path().join("moved"));
+            fs::create_dir(&folder).unwrap();
+            let (from, to) = (folder.clone(), moved.clone());
+            meanwhile::at(point, move || fs::rename(from, to).unwrap());
+            let (store, _) = stub_store();
+            let clock = FixedClock::new(parse_rfc3339("2026-12-08T10:00:00Z").unwrap());
+            let notes = SampleFragment::notes();
+            let result = write_backup(&store.snapshot(), &[&notes], &store, &clock, &folder);
+            let cause = Cause::Io(io::ErrorKind::NotFound);
+            assert_eq!(result, Err(Error::BackupFailed { cause }), "{point}");
+            assert_eq!(fs::read_dir(&moved).unwrap().count(), 1, "{point}");
+            assert_eq!(store.last_successful_backup().unwrap(), None, "{point}");
+        }
     }
 
     /// D103-A: exactly the names Meep makes, and no near miss.

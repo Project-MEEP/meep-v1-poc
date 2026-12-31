@@ -35,3 +35,7 @@ tempfile = "3"
 # The peak-heap tests of the streaming check (design S6, S7, S10): a stock counting allocator, so no unsafe is written
 # here (VZ-01; owner decision D184). Test-only.
 dhat = "0.3.3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Makes a Unix socket: a reparse point that is no link, for a test of `named_file`. meep-web has it already.
+socket2 = { version = "0.6.7", features = ["all"] }

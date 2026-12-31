@@ -137,6 +137,21 @@ mod tests {
         assert!(!super::is_plain(false, REPARSE_POINT).unwrap());
     }
 
+    /// Break: the attributes of the open file not looked at. A Unix socket is a reparse point of its own kind, no link
+    /// and no folder, that every account may make.
+    #[cfg(windows)]
+    #[test]
+    fn an_open_reparse_point_that_is_no_link_is_no_answer() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("socket");
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        socket.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        drop(socket);
+        let answer = is_still_at(&open(&path).unwrap(), &path);
+        assert_eq!(answer.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+    }
+
     /// Breaks: a folder at the name taken for a file; "not found" believed when the folder itself is away.
     #[test]
     fn only_something_else_or_nothing_at_the_name_is_known_to_be_no_file() {
