@@ -355,6 +355,8 @@ fn a_link_to_a_log_is_left_out_and_the_gap_is_said() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
+    // Until the child has ended: while it starts it can hold a copy of another test's store lock (#223).
+    let _serial = serial();
     if !support::in_own_process("a_pipe_in_the_logs_place_never_blocks_the_restore") {
         return;
     }
@@ -375,6 +377,8 @@ fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_a_start() {
+    // Until the child has ended: while it starts it can hold a copy of another test's store lock (#223).
+    let _serial = serial();
     if !support::in_own_process("a_pipe_in_the_logs_place_never_blocks_a_start") {
         return;
     }
