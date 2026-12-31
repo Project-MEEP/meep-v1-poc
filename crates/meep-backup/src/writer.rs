@@ -287,13 +287,11 @@ pub(crate) fn write_verify_publish(
         }
         Err(e) => {
             let partial_gone = owned.remove();
-            // A network drive can name the file and still report a failure. Only this call's content, or no
-            // answer, counts: another file at the name, or none, is no backup of this call.
-            let named = !matches!(
-                verify_as_built(final_path, fragments, &built.manifest),
-                Err(NotVerified::Refused(_))
-            );
-            Err(not_finished(e.cause(), partial_gone && !named))
+            // A network drive can name the file and still report a failure, even "the name is taken" when it
+            // repeats the request. So any file there may be this call's, also one that does not match: it may be
+            // damaged.
+            let none_left = partial_gone && named_file::names_no_file(final_path);
+            Err(not_finished(e.cause(), none_left))
         }
     }
 }
@@ -790,9 +788,28 @@ mod tests {
         assert!(!partial.exists());
     }
 
-    /// Break: another program's file at the final name, which stopped the naming, told as one of this backup.
+    /// Break: a file at the final name that does not match taken for another program's, so that "no backup file was
+    /// made" is said: it may be this backup's, damaged.
     #[test]
-    fn a_failed_naming_beside_another_programs_file_did_not_finish() {
+    fn a_failed_naming_that_left_a_damaged_file_is_not_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join(PARTIAL);
+        let named = partial.with_extension("");
+        let (from, to) = (partial.clone(), named.clone());
+        meanwhile::at("backup.publish", move || {
+            fs::hard_link(from, &to).unwrap();
+            cut(&to);
+        });
+        let cause = Cause::Io(io::ErrorKind::AlreadyExists);
+        assert_eq!(failed_into(dir.path()), Error::BackupUnconfirmed { cause });
+        assert!(named.is_file(), "the damaged file stays");
+        assert!(!partial.exists());
+    }
+
+    /// Break: "the name is taken" believed to prove that the file there is another program's. A network drive that
+    /// repeats a request gives the same answer about the file it has just named.
+    #[test]
+    fn a_failed_naming_beside_another_file_is_not_confirmed_and_the_file_stays() {
         let dir = tempfile::tempdir().unwrap();
         let named = dir.path().join(PARTIAL).with_extension("");
         let to = named.clone();
@@ -800,7 +817,7 @@ mod tests {
             fs::write(to, b"synthetic").unwrap();
         });
         let cause = Cause::Io(io::ErrorKind::AlreadyExists);
-        assert_eq!(failed_into(dir.path()), Error::BackupFailed { cause });
+        assert_eq!(failed_into(dir.path()), Error::BackupUnconfirmed { cause });
         assert_eq!(fs::read(named).unwrap(), b"synthetic");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }

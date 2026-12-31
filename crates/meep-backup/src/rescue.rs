@@ -892,14 +892,14 @@ mod tests {
         assert!(!folder.join(NAME).exists());
     }
 
-    /// Break: a failed naming told as "may still be in the folder" although the partial file is known to be gone:
-    /// removed by this rescue, or by another program before.
+    /// Break: a failed naming told as "may still be in the folder" although neither name has a file: the partial
+    /// file was removed, by this rescue or by another program before, and the final name has a folder or nothing.
     #[test]
-    fn a_failed_naming_whose_partial_file_is_gone_did_not_finish() {
-        let taken: fn(&Path) = |path| fs::write(path.with_file_name(NAME), b"synthetic").unwrap();
+    fn a_failed_naming_that_leaves_no_file_did_not_finish() {
+        let folder: fn(&Path) = |path| fs::create_dir(path.with_file_name(NAME)).unwrap();
         let removed: fn(&Path) = |path| fs::remove_file(path).unwrap();
         for (act, kind, left) in [
-            (taken, io::ErrorKind::AlreadyExists, 1),
+            (folder, io::ErrorKind::AlreadyExists, 1),
             (removed, io::ErrorKind::NotFound, 0),
         ] {
             let name = format!("{NAME}.partial");
@@ -909,6 +909,28 @@ mod tests {
             let folder = dir.path().join("folder");
             assert!(!folder.join(&name).exists(), "{kind}");
             assert_eq!(fs::read_dir(&folder).unwrap().count(), left, "{kind}");
+        }
+    }
+
+    /// Break: a file at the final name that does not match taken for another program's: it may be this rescue's,
+    /// damaged, and "the name is taken" is no proof either, since a network drive can say it of its own work.
+    #[test]
+    fn a_failed_naming_beside_a_file_that_does_not_match_is_not_confirmed() {
+        let damaged: fn(&Path) = |path| {
+            let named = path.with_file_name(NAME);
+            fs::hard_link(path, &named).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(named).unwrap();
+            file.set_len(10).unwrap();
+        };
+        let another: fn(&Path) = |path| fs::write(path.with_file_name(NAME), b"synthetic").unwrap();
+        for (case, act) in [("damaged", damaged), ("another", another)] {
+            let name = format!("{NAME}.partial");
+            let (dir, result) = rescued_while("backup.publish", &name, act);
+            let cause = Cause::Io(io::ErrorKind::AlreadyExists);
+            assert_eq!(result, Err(Error::BackupUnconfirmed { cause }), "{case}");
+            let folder = dir.path().join("folder");
+            assert!(folder.join(NAME).is_file(), "{case}: it stays");
+            assert!(!folder.join(&name).exists(), "{case}");
         }
     }
 
