@@ -140,6 +140,32 @@ fn the_local_date_is_used_when_it_differs_from_the_utc_date() {
     );
 }
 
+/// The last second of UTC has no local time ahead of UTC, so it is shown in UTC.
+#[test]
+fn a_time_with_no_local_time_is_shown_in_utc() {
+    let last = at("9999-12-31T23:59:59Z");
+    assert_eq!(on_screen(last, hours(1)), "31 December 9999, 23:59");
+    // The offset it was written with has no part in it.
+    let same = at("9999-12-31T22:59:59-01:00");
+    assert_eq!(on_screen(same, hours(1)), "31 December 9999, 23:59");
+    assert_eq!(on_screen(last, hours(-1)), "31 December 9999, 22:59");
+    let first = at("0000-01-01T00:00:00Z");
+    assert_eq!(on_screen(first, hours(-1)), "1 January 0, 00:00");
+}
+
+/// The read-me then names UTC as the zone, never the offset that it couldn't use.
+#[test]
+fn the_read_me_names_utc_when_there_is_no_local_time() {
+    assert_eq!(
+        read_me(at("9999-12-31T23:59:59Z"), hours(1)),
+        "31 December 9999, 23:59 (UTC); 23:59 UTC"
+    );
+    assert_eq!(
+        read_me(at("0000-01-01T00:00:00Z"), hours(-1)),
+        "1 January 0, 00:00 (UTC); 00:00 UTC"
+    );
+}
+
 /// The code the clock reports is the one the contract lists (review F6).
 #[test]
 fn the_clock_code_is_registered() {
