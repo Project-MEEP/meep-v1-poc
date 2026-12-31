@@ -608,3 +608,28 @@ fn a_line_with_another_text_for_a_place_does_not_read() {
         );
     }
 }
+
+/// The time reads, but UTC can't hold it. The line counts as damaged like any other, and a start or another
+/// failure beside it goes on.
+#[test]
+fn a_line_with_an_impossible_time_stops_nothing() {
+    for time in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {
+        for rest in ["x", "E-STORE-TOO-NEW"] {
+            let root = tempfile::tempdir().unwrap();
+            let keys = Keys::new();
+            let dir = made(root.path(), &keys);
+            let line = format!("{time} {rest}\n");
+            std::fs::write(dir.join(BOOT_FILE), &line).unwrap();
+            let records = opened(&dir, &keys);
+            assert_eq!(logged(&records), [("E-LOG-ENTRIES-LOST", false)], "{line}");
+            assert_eq!(records.diagnostics().lost(), 1, "{line}");
+            drop(records);
+
+            std::fs::write(dir.join(BOOT_FILE), &line).unwrap();
+            fail(&dir, "E-STORE-OPEN-FAILED");
+            let left = ["E-LOG-ENTRIES-LOST", "E-STORE-OPEN-FAILED"]
+                .map(|code| format!("{} {code}\n", support::CREATED_AT));
+            assert_eq!(boot_text(&dir), left.concat(), "{line}");
+        }
+    }
+}

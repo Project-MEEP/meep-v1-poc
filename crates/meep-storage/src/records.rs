@@ -849,8 +849,14 @@ impl Records {
         }
         let key = unwrap_key(&self.wrap_subkey, &id, &stored.wrapped)?;
         // Strictly later than before, so a clock that went back never puts it before
-        // `created_at`, and two updates in one instant still conflict (D50-A).
-        let updated_at = now.max(stored.envelope.updated_at + Duration::nanoseconds(1));
+        // `created_at`, and two updates in one instant still conflict (D50-A). After the last moment
+        // there is none, and only a time from outside Meep is that one.
+        let next = stored
+            .envelope
+            .updated_at
+            .checked_add(Duration::nanoseconds(1))
+            .ok_or(Error::StoreFailed { cause: Cause::None })?;
+        let updated_at = now.max(next);
         let address = stored.envelope.address.clone();
         let sealed = seal_content(&key, &id, &address, &content)?;
         sql::execute(
