@@ -9,12 +9,13 @@
 //! After publishing, the backup counts as made whatever happens; what could not be done is reported in
 //! `diagnostics`.
 
-use crate::archive::{Built, build_archive_within};
+use crate::archive::{Built, OwnerBuilt, build_archive_within};
 use crate::codes;
 use crate::layout::BackupFileName;
 use crate::manifest::{FORMAT_VERSION, Kind, Manifest};
 use crate::named_file;
 use crate::readme::render_owner;
+use crate::rescue::HistoryKept;
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
 use crate::verify::{NotVerified, check_file};
@@ -43,6 +44,10 @@ pub struct BackupOutcome {
     pub as_of: OffsetDateTime,
     /// The records in the backup, summed over its fragments as the manifest counts them.
     pub record_count: u64,
+    /// The old, unverified history the backup carries (FR-031); `None` when the store keeps none. With `Part`,
+    /// what the store knew of an import is gone: its entries are in the backup as from an unknown import, and the
+    /// owner has to be told (owner, 2026-12-31; its sentence is proposed in contracts/owner-messages.md).
+    pub old_history: Option<HistoryKept>,
     /// Records whose key alone was destroyed, skipped and not in the backup (D147).
     pub key_destroyed_skipped: u64,
     /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from half of a
@@ -123,14 +128,13 @@ fn write_within(
         &sections,
     )?;
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
-    let built = build_archive_within(snapshot, fragments, &readme, limits).map_err(|e| {
-        match classify(&e) {
-            Class::LeftOut => Error::BackupRecordsLeftOut {
-                count: count_unreadable(snapshot, unreadable_id(&e)),
-            },
-            Class::AsIs => e,
-            Class::Failed => Error::BackupFailed { cause: e.cause() },
-        }
+    let built = build_archive_within(snapshot, fragments, &readme, limits);
+    let OwnerBuilt { built, old_history } = built.map_err(|e| match classify(&e) {
+        Class::LeftOut => Error::BackupRecordsLeftOut {
+            count: count_unreadable(snapshot, unreadable_id(&e)),
+        },
+        Class::AsIs => e,
+        Class::Failed => Error::BackupFailed { cause: e.cause() },
     })?;
 
     // Steps 3 to 5: write, close, verify from disk, publish. Only the name of the partial this call created is
@@ -177,6 +181,7 @@ fn write_within(
         file_name,
         as_of,
         record_count,
+        old_history,
         key_destroyed_skipped: u64::try_from(snapshot.key_destroyed().len()).unwrap_or(u64::MAX),
         messages,
         diagnostics,
@@ -413,7 +418,7 @@ pub(crate) fn classify(e: &Error) -> Class {
     match e {
         Error::Unreadable { .. } => Class::LeftOut,
         Error::BackupBuildRefused
-        | Error::BackupTooLarge
+        | Error::BackupTooLarge { .. }
         | Error::BackupRecordsLeftOut { .. }
         | Error::BackupRecordsUnclaimed { .. }
         | Error::BackupUnconfirmed { .. }
@@ -1005,7 +1010,7 @@ mod tests {
         fn key_destroyed(&self) -> &[RecordId] {
             self.inner.key_destroyed()
         }
-        fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::OldArchive>, Error> {
+        fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
             self.inner.old_archive(limit)
         }
     }

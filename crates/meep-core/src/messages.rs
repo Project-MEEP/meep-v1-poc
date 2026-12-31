@@ -56,6 +56,7 @@ messages! {
     BackupMakeAnother => "backup-make-another",
     BackupFailed => "backup-failed",
     BackupTooLarge => "backup-too-large",
+    BackupTooLargeOldHistory => "backup-too-large-old-history",
     BackupNearlyTooLarge => "backup-nearly-too-large",
     BackupRecordsUnreadable => "backup-records-unreadable",
     BackupRecordsUnreadableInterim => "backup-records-unreadable-interim",

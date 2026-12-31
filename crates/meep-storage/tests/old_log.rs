@@ -14,14 +14,17 @@ mod support;
 
 use damaged::{Case, Fixture, session};
 use meep_backup::verify::verify_bytes;
-use meep_backup::{Import, old_archive_of, read_archive_manifest, write_backup, write_rescue};
+use meep_backup::{
+    BackupOutcome, HistoryKept, Import, old_archive_of, read_archive_manifest, write_backup,
+    write_rescue,
+};
 use meep_core::address::Address;
 use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
 use meep_core::fragment::{RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{Provenance, RecordStore};
-use meep_core::rescue::{OldArchive, OldEntry, OldImport};
+use meep_core::rescue::{KeptArchive, OldArchive, OldEntry, OldImport};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::{
@@ -429,29 +432,115 @@ fn entries_lost_since_the_import_are_told() {
     assert_eq!(told(&rescue(&f)), expected);
 }
 
-/// An owner backup of a store whose old history does not read, or lost a table, is refused: it is never made
-/// without it. (Breaks: a missing table taken for no old history; entries without their import passed on.)
+/// An ordinary backup of `f` as its owner makes one: what it says, and the file, which verifies.
+fn made(f: &Fixture) -> (Result<BackupOutcome, Error>, Option<Vec<u8>>) {
+    let records = f.kit.records();
+    let snapshot = records.snapshot().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (notes, tasks) = kit::fragments();
+    let clock = f.kit.clock.as_ref();
+    let made = write_backup(&snapshot, &[&notes, &tasks], &records, clock, out.path());
+    let file = std::fs::read_dir(out.path()).unwrap().next();
+    (
+        made,
+        file.map(|f| std::fs::read(f.unwrap().path()).unwrap()),
+    )
+}
+
+/// An owner backup of a store that lost a table of its old history is refused: it is never made without it.
+/// (Break: a missing table taken for no old history.)
 #[test]
 fn an_owner_backup_is_never_made_without_the_old_history() {
     for statement in [
         "DROP TABLE unverified_log_archive;",
+        "PRAGMA foreign_keys = OFF; DROP TABLE unverified_log_import;",
         "DROP TABLE unverified_log_archive; DROP TABLE unverified_log_import;",
-        "PRAGMA foreign_keys = OFF; DELETE FROM unverified_log_import WHERE id = 1;",
-        "UPDATE unverified_log_import SET entry_count = 1 WHERE id = 1;",
     ] {
         let f = restored(&wide(4));
         edit(&f, statement);
-        let records = f.kit.records();
-        let snapshot = records.snapshot().unwrap();
-        let out = tempfile::tempdir().unwrap();
-        let (notes, tasks) = kit::fragments();
-        let clock = f.kit.clock.as_ref();
-        let made = write_backup(&snapshot, &[&notes, &tasks], &records, clock, out.path());
+        let (made, file) = made(&f);
         assert!(
             matches!(made, Err(Error::BackupFailed { .. })),
             "{statement}: {made:?}"
         );
-        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+        assert!(file.is_none());
+    }
+}
+
+/// An import of a history that was too large: it brought no entry.
+fn empty_import() -> OldImport {
+    OldImport {
+        read_to_end: Some(false),
+        too_large: Some(true),
+        ..whole_import(0)
+    }
+}
+
+/// `wide(4)` after an import that brought nothing.
+fn after_an_empty_import() -> OldArchive {
+    let mut archive = wide(4);
+    archive.imports.insert(0, empty_import());
+    archive
+}
+
+/// Owner, 2026-12-31: "Back up and say so." What the store knew of an import is gone: the backup is made, with every
+/// entry, that import as unknown, and the outcome says it. The restored store then keeps the unknown import, so the
+/// loss is not forgotten. (Breaks: the backup refused; an entry left out; the outcome or the file silent; an import
+/// without entries passed over, so that nothing tells of it after a restore.)
+#[test]
+fn an_owner_backup_carries_entries_whose_import_is_gone_and_says_so() {
+    let known = whole_import(2);
+    let alone = OldArchive {
+        imports: vec![empty_import()],
+        entries: Vec::new(),
+    };
+    for (archive, statement, imports) in [
+        (
+            wide(4),
+            "PRAGMA foreign_keys = OFF; DELETE FROM unverified_log_import WHERE id = 1;",
+            vec![OldImport::unknown(2), known.clone()],
+        ),
+        (
+            wide(4),
+            "UPDATE unverified_log_import SET entry_count = 1 WHERE id = 2;",
+            vec![known.clone(), OldImport::unknown(2)],
+        ),
+        (
+            after_an_empty_import(),
+            "DELETE FROM unverified_log_import WHERE id = 1;",
+            vec![OldImport::unknown(0), known.clone(), known.clone()],
+        ),
+        (
+            alone,
+            "DELETE FROM unverified_log_import;",
+            vec![OldImport::unknown(0)],
+        ),
+    ] {
+        let f = restored(&archive);
+        let (whole, _) = made(&f);
+        assert_eq!(whole.unwrap().old_history, Some(HistoryKept::Whole));
+        edit(&f, statement);
+        let (outcome, file) = made(&f);
+        assert_eq!(outcome.unwrap().old_history, Some(HistoryKept::Part));
+        let file = file.unwrap();
+        let (notes, tasks) = kit::fragments();
+        verify_bytes(&file, &[&notes, &tasks]).unwrap();
+        let found = history(&file);
+        assert_eq!(found["read_to_end"], json!(false), "{statement}");
+        assert_eq!(found["imports"], json!(imports), "{statement}");
+        assert_eq!(found["earlier_archive"], json!(archive.entries));
+
+        let again = restored(&kept_of_owner(&file));
+        let last = history(&owner_backup(&again));
+        assert_eq!(last["imports"], json!(imports), "{statement}");
+        assert_eq!(last["earlier_archive"], json!(archive.entries));
+    }
+}
+
+fn whole(archive: OldArchive) -> KeptArchive {
+    KeptArchive {
+        archive,
+        read_to_end: true,
     }
 }
 
@@ -463,9 +552,9 @@ fn an_old_history_over_the_limit_is_too_large_for_a_backup() {
     let snapshot = records.snapshot().unwrap();
     assert!(matches!(
         snapshot.old_archive(9000),
-        Err(Error::BackupTooLarge)
+        Err(Error::BackupTooLarge { .. })
     ));
-    assert!(snapshot.old_archive(20_000).unwrap() == Some(wide(4)));
+    assert!(snapshot.old_archive(20_000).unwrap() == Some(whole(wide(4))));
 }
 
 /// The snapshot shows one moment, the old history included, though it never changes in use.
@@ -475,7 +564,7 @@ fn the_old_history_is_read_at_the_snapshots_moment() {
     let records = f.kit.records();
     let snapshot = records.snapshot().unwrap();
     edit(&f, "DELETE FROM unverified_log_archive;");
-    assert!(snapshot.old_archive(u64::MAX).unwrap() == Some(wide(4)));
+    assert!(snapshot.old_archive(u64::MAX).unwrap() == Some(whole(wide(4))));
 }
 
 /// `f`'s history and the reasons its rescue backup gives.
@@ -561,36 +650,26 @@ fn a_lost_import_leaves_its_entries_and_is_told() {
     }
 }
 
-/// An import without entries, as of a history that was too large, is missed by its number: no owner backup is made
-/// without it, and a rescue says that not all was read. (Breaks: only imports that entries name are missed; a table
-/// that lost its only row taken for whole.)
+/// An import without entries, as of a history that was too large, is missed by its number, and a rescue says that not
+/// all was read. (Breaks: only imports that entries name are missed; a table that lost its only row taken for whole.)
 #[test]
 fn a_lost_import_without_entries_is_told() {
-    let empty = OldImport {
-        read_to_end: Some(false),
-        too_large: Some(true),
-        ..whole_import(0)
-    };
-    let mut before_another = wide(2);
-    before_another.imports.insert(0, empty.clone());
     let alone = OldArchive {
-        imports: vec![empty],
+        imports: vec![empty_import()],
         entries: Vec::new(),
     };
-    for archive in [before_another, alone] {
+    let known = whole_import(2);
+    let gap = vec![OldImport::unknown(0), known.clone(), known];
+    for (archive, imports) in [(after_an_empty_import(), gap), (alone, Vec::new())] {
         let f = restored(&archive);
-        assert_eq!(history(&owner_backup(&f))["read_to_end"], json!(true));
         edit(&f, "DELETE FROM unverified_log_import WHERE id = 1;");
         let records = f.kit.records();
-        let snapshot = records.snapshot().unwrap();
-        let read = snapshot.old_archive(u64::MAX);
-        assert!(matches!(read, Err(Error::StoreFailed { .. })));
-        drop(snapshot);
         kit::save(&records, kit::NOTES, "synthetic", Provenance::Entered);
         drop(records);
         damage_kit::break_history(&f.kit.dir, &f.data_key);
         let (found, left_out) = rescued(&f);
         assert_eq!(found["read_to_end"], json!(false));
+        assert_eq!(found["imports"], json!(imports));
         assert!(left_out.contains("history-part"), "{left_out}");
         let kept = found["earlier_archive"].as_array().unwrap();
         assert_eq!(kept.len(), archive.entries.len());

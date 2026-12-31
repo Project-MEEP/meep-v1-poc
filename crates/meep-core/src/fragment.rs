@@ -7,7 +7,7 @@ use crate::change_log::ChainHash;
 use crate::errors::Error;
 use crate::ids::{AccountId, RecordId};
 use crate::ports::{Envelope, Provenance, Record};
-use crate::rescue::OldArchive;
+use crate::rescue::KeptArchive;
 use serde_json::Value;
 use std::fmt;
 use time::OffsetDateTime;
@@ -110,9 +110,9 @@ pub trait Snapshot {
 
     /// The old, unverified history the store keeps from a rescue restore, which every later owner backup carries
     /// along (FR-031); `None` when it keeps none. It is `BackupTooLarge` when it takes more than `limit` bytes as
-    /// JSON, and any other failure is an error too, never "none". Every implementer answers. For a damaged store
+    /// JSON (whether the records alone would fit is not known here), and any other failure is an error too, never "none". Every implementer answers. For a damaged store
     /// it is an error: there `RescueSource::old_history` has it.
-    fn old_archive(&self, limit: u64) -> Result<Option<OldArchive>, Error>;
+    fn old_archive(&self, limit: u64) -> Result<Option<KeptArchive>, Error>;
 }
 
 /// A problem found in imported data. The restore refusal lists every problem (FR-017). A problem

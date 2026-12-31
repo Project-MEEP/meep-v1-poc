@@ -3,13 +3,14 @@
 //! here checks, corrects or interprets an entry, and the live chain never links to one.
 //!
 //! Exactly the stores of `store::FORMAT_VERSION_WITH_OLD_LOG` have the two tables. Every later owner backup
-//! carries them along, so a table that does not read is an error, never an empty archive.
+//! carries them along, so a table that does not read is an error, never an empty archive. An import that is gone is
+//! told as unknown (owner, 2026-12-31).
 
 use crate::log_store::store_failed;
 use crate::sql;
 use data_encoding::HEXLOWER;
-use meep_core::errors::{Cause, Error};
-use meep_core::rescue::{OldArchive, OldEntry, OldImport};
+use meep_core::errors::Error;
+use meep_core::rescue::{KeptArchive, OldArchive, OldEntry, OldImport};
 use rusqlite::{Connection, Row, types::ValueRef};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -33,18 +34,22 @@ pub(crate) type ArchivedRow = (Option<i64>, OldEntry);
 
 /// Everything both tables hold, in one read; `BackupTooLarge` once it passes `limit` bytes as JSON, and it is
 /// not read past that.
-pub(crate) fn read(conn: &Connection, limit: u64) -> Result<OldArchive, Error> {
+pub(crate) fn read(conn: &Connection, limit: u64) -> Result<KeptArchive, Error> {
     let mut room = Room { left: limit };
     let imports = rows(conn, IMPORTS, import_in, &mut room)?;
     let entries = rows(conn, ENTRIES, archived_in, &mut room)?;
-    let gathered = gather(
+    let Gathered { mut archive, sound } = gather(
         imports.into_iter().collect(),
         entries.into_iter().map(|(_, row)| row),
     );
-    if !gathered.sound {
-        return Err(Error::StoreFailed { cause: Cause::None });
+    if archive.imports.is_empty() {
+        // There was at least one, and a store cannot be restored to keep none.
+        archive.imports.push(OldImport::unknown(0));
     }
-    Ok(gathered.archive)
+    Ok(KeptArchive {
+        archive,
+        read_to_end: sound,
+    })
 }
 
 /// Each row `statement` gives, with its id.
@@ -65,7 +70,7 @@ fn rows<T: Json>(
         Ok((row.get(0)?, found))
     });
     if out_of_room {
-        return Err(Error::BackupTooLarge);
+        return Err(Error::BackupTooLarge { records_fit: false });
     }
     rows.map_err(|e| store_failed(&e))
 }
@@ -73,8 +78,9 @@ fn rows<T: Json>(
 /// The rows of both tables, put together.
 pub(crate) struct Gathered {
     pub(crate) archive: OldArchive,
-    /// `false` when an import is not there, or says what cannot be. Its entries then stand under one of which
-    /// nothing is known. A lost last import that no entry names is not noticed.
+    /// `false` when an import is not there, or says what cannot be. One of which nothing is known then stands in
+    /// its place, with its entries; imports that are gone side by side and that no entry names have one together.
+    /// A lost last import that no entry names is not noticed.
     pub(crate) sound: bool,
 }
 
@@ -92,12 +98,14 @@ pub(crate) fn gather(
     }
     let mut archive = OldArchive::default();
     // `write` numbers at least one import, from 1 on.
-    let numbered = by_import
-        .keys()
-        .copied()
-        .eq((1..).map(Some).take(by_import.len()));
-    let mut sound = numbered && !by_import.is_empty();
-    for (import, entries) in by_import.into_values() {
+    let mut sound = !by_import.is_empty();
+    let mut next = Some(1);
+    for (id, (import, entries)) in by_import {
+        if id.is_some() && id != next {
+            sound = false;
+            archive.imports.push(OldImport::unknown(0));
+        }
+        next = id.map_or(next, |id| id.checked_add(1));
         let held = u64::try_from(entries.len()).unwrap_or(u64::MAX);
         let known = import
             .map(|import| OldImport { held, ..import })

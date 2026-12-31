@@ -44,7 +44,7 @@ use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Envelope, Record};
 use meep_core::rescue::{
-    Missing, OldArchive, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord,
+    KeptArchive, Missing, OldArchive, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -253,7 +253,7 @@ fn build(
     loop {
         match build_once(&readable, fragments, as_of, limits) {
             Err(Error::Unreadable { id }) if readable.drop_record(id) => {}
-            Err(Error::BackupTooLarge) if readable.drop_history() => {}
+            Err(Error::BackupTooLarge { .. }) if readable.drop_history() => {}
             Err(e) => {
                 return Err(match classify(&e) {
                     Class::AsIs => e,
@@ -568,7 +568,7 @@ impl Snapshot for Readable<'_> {
         self.source.key_destroyed()
     }
 
-    fn old_archive(&self, limit: u64) -> Result<Option<OldArchive>, Error> {
+    fn old_archive(&self, limit: u64) -> Result<Option<KeptArchive>, Error> {
         self.source.old_archive(limit)
     }
 }

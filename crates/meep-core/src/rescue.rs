@@ -103,6 +103,15 @@ impl OldArchive {
     }
 }
 
+/// An `OldArchive` as a sound store gives it for an owner backup.
+#[derive(Clone, PartialEq)]
+pub struct KeptArchive {
+    pub archive: OldArchive,
+    /// `false` when what the store knew of an import is gone or contradicts itself, as after an edit outside Meep.
+    /// That import is then given as `OldImport::unknown`, and the entries found are all there.
+    pub read_to_end: bool,
+}
+
 /// One import of an old history by a rescue restore, and what was known of that history then. `None` is
 /// unknown, and never means that it was whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

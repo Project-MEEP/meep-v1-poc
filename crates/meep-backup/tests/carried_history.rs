@@ -12,7 +12,7 @@ mod support;
 use meep_backup::restore_check::{Checked, RESCUE_UNSUPPORTED, check_backup};
 use meep_backup::{Import, build_archive, old_archive_of};
 use meep_core::errors::Error;
-use meep_core::rescue::{OldArchive, OldEntry, OldImport};
+use meep_core::rescue::{KeptArchive, OldArchive, OldEntry, OldImport};
 use meep_core::testing::FakeSnapshot;
 use rescue_source::{entry, import};
 use serde_json::{Value, json};
@@ -40,10 +40,17 @@ fn archive() -> OldArchive {
     }
 }
 
+fn whole(archive: OldArchive) -> KeptArchive {
+    KeptArchive {
+        archive,
+        read_to_end: true,
+    }
+}
+
 /// A sound store that keeps `archive()`.
 fn keeping() -> FakeSnapshot {
     let mut snapshot = support::store(2).0.snapshot();
-    snapshot.set_old_archive(archive());
+    snapshot.set_old_archive(whole(archive()));
     snapshot
 }
 
@@ -110,14 +117,14 @@ fn a_store_without_old_history_has_no_such_file() {
     assert_eq!(check(&bytes).unwrap(), Checked::Ready);
 }
 
-/// One break per case: an owner backup's history is only what the store keeps, all of it, with its imports.
+/// One break per case: an owner backup's history is only what the store keeps, with its imports. One that
+/// says an import is lost is sound (owner, 2026-12-31).
 #[test]
 fn an_owner_backup_with_another_history_is_damaged() {
     let bytes = backup(&keeping());
-    let cases: [Case<'_>; 9] = [
+    let cases: [Case<'_>; 8] = [
         ("entries of its own", &|h| h["entries"] = json!([entry(0)])),
         ("verified", &|h| h["verified"] = json!(true)),
-        ("not all of it", &|h| h["read_to_end"] = json!(false)),
         ("too large", &|h| {
             *h = json!({"verified": false, "too_large": true, "read_to_end": false,
                 "imports": [import(2, 0)], "entries": [], "earlier_archive": []});
@@ -140,6 +147,8 @@ fn an_owner_backup_with_another_history_is_damaged() {
         }),
     ];
     assert!(check(&changed(&bytes, "1.0", &|_| {})).is_ok());
+    let part = |h: &mut Value| h["read_to_end"] = json!(false);
+    assert!(check(&changed(&bytes, "1.0", &part)).is_ok());
     for (case, change) in cases {
         let changed = changed(&bytes, "1.0", change);
         assert_eq!(check(&changed), Err(Error::BackupDamaged), "{case}");
@@ -181,43 +190,99 @@ fn another_history_file_in_an_owner_backup_is_never_passed_over() {
     }
 }
 
-/// Owner, 2026-12-31: a history that makes the backup too large stops it, and it is never left out in silence. At
-/// the limit it is written, and its file verifies.
 #[cfg(feature = "failpoints")]
-#[test]
-fn a_history_too_large_for_an_owner_backup_refuses_it() {
+mod too_large {
+    use super::*;
     use meep_backup::{SizeLimits, write_backup_within};
-    let (store, clock) = support::store(2);
-    let mut snapshot = store.snapshot();
-    let entries: Vec<OldEntry> = (0..50).map(archived).collect();
-    snapshot.set_old_archive(OldArchive {
-        imports: vec![import(50, 50)],
-        entries,
-    });
-    let bytes = backup(&snapshot);
-    let part = support::entries(&bytes).last().unwrap().1.len() as u64;
-    let write = |data| {
+    use meep_core::messages::MessageId;
+
+    const HUGE: u64 = u64::MAX;
+
+    /// A backup under these limits: its result, and the file in the folder after it.
+    fn write(
+        snapshot: &FakeSnapshot,
+        data: u64,
+        total: u64,
+    ) -> (Result<(), Error>, Option<Vec<u8>>) {
+        let (store, clock) = support::store(0);
         let dir = tempfile::tempdir().unwrap();
-        let limits = SizeLimits {
-            data,
-            total: u64::MAX,
-        };
         let (notes, tasks) = support::fragments();
+        let limits = SizeLimits { data, total };
         let made = write_backup_within(
-            &snapshot,
+            snapshot,
             &[&notes, &tasks],
             &store,
             clock.as_ref(),
             dir.path(),
             limits,
         );
-        (
-            made.map(|_| ()),
-            std::fs::read_dir(dir.path()).unwrap().count(),
-        )
-    };
-    assert_eq!(write(part), (Ok(()), 1));
-    assert_eq!(write(part - 1), (Err(Error::BackupTooLarge), 0));
+        let file = std::fs::read_dir(dir.path()).unwrap().next();
+        let bytes = file.map(|file| std::fs::read(file.unwrap().path()).unwrap());
+        (made.map(|_| ()), bytes)
+    }
+
+    /// The largest data part and the whole of the backup of `snapshot`, uncompressed.
+    fn sizes(snapshot: &FakeSnapshot) -> (u64, u64) {
+        let (_, bytes) = write(snapshot, HUGE, HUGE);
+        let entries = support::entries(&bytes.unwrap());
+        let parts = entries
+            .iter()
+            .filter(|(path, _)| path.starts_with("data/") || path == HISTORY);
+        let part = parts.map(|(_, bytes)| bytes.len()).max().unwrap();
+        let whole: usize = entries.iter().map(|(_, bytes)| bytes.len()).sum();
+        (part as u64, whole as u64)
+    }
+
+    /// Owner, 2026-12-31: a history that makes the backup too large stops it, is never left out in silence, and the
+    /// text says that it is the history, but only when the records alone would fit, to the byte. (Breaks: always
+    /// the one text or the other; the records judged with the line the manifest has for the history; only one of
+    /// the two limits looked at.)
+    #[test]
+    fn the_text_says_whether_the_old_history_is_what_does_not_fit() {
+        let with_history = |entries| {
+            let mut snapshot = support::store(2).0.snapshot();
+            let entries: Vec<OldEntry> = (0..entries).map(archived).collect();
+            let count = entries.len() as u64;
+            snapshot.set_old_archive(whole(OldArchive {
+                imports: vec![import(count, count)],
+                entries,
+            }));
+            snapshot
+        };
+        let plain = support::store(2).0.snapshot();
+        let (records_part, records_whole) = sizes(&plain);
+        let snapshot = with_history(50);
+        let (part, all) = sizes(&snapshot);
+        assert!(part > records_part);
+        let refused = |records_fit| (Err(Error::BackupTooLarge { records_fit }), None);
+        assert_eq!(write(&snapshot, part, all).0, Ok(()));
+        for (data, total, records_fit) in [
+            (part - 1, HUGE, true),
+            (records_part, HUGE, true),
+            (records_part - 1, HUGE, false),
+            (HUGE, all - 1, true),
+            (HUGE, records_whole, true),
+            (HUGE, records_whole - 1, false),
+        ] {
+            let found = write(&snapshot, data, total);
+            assert_eq!(found, refused(records_fit), "{data}, {total}");
+        }
+        // Without old history the approved text stays.
+        assert_eq!(write(&plain, records_part - 1, HUGE), refused(false));
+    }
+
+    /// One code, two texts. (Break: the approved text for both.)
+    #[test]
+    fn each_refusal_has_its_own_text_and_the_same_code() {
+        for (records_fit, id) in [
+            (true, MessageId::BackupTooLargeOldHistory),
+            (false, MessageId::BackupTooLarge),
+        ] {
+            let message = Error::BackupTooLarge { records_fit }.message().unwrap();
+            assert_eq!(message.id, id);
+            assert_eq!(message.args, [("code", "E-BACKUP-TOO-LARGE".to_string())]);
+        }
+    }
 }
 
 fn import_now() -> Import {

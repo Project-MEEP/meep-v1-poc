@@ -143,7 +143,7 @@ impl Snapshot for Damaged {
     fn key_destroyed(&self) -> &[RecordId] {
         &[]
     }
-    fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::OldArchive>, Error> {
+    fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
         self.inner.old_archive(limit)
     }
 }

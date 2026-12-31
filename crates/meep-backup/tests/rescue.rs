@@ -753,7 +753,7 @@ fn records_over_the_limit_write_nothing() {
     };
     let fragments: [&dyn meep_core::fragment::BackupFragment; 2] = [&notes, &tasks];
     let result = write_rescue_within(&source, &fragments, &source.clock, dir.path(), limits);
-    assert_eq!(result, Err(Error::BackupTooLarge));
+    assert_eq!(result, Err(Error::BackupTooLarge { records_fit: false }));
     assert!(names(dir.path()).is_empty());
 }
 

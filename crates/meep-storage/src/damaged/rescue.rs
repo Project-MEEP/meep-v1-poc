@@ -16,7 +16,7 @@ use meep_core::{
     ids::{AccountId, RecordId},
     ports::{Envelope, Record},
     rescue::{
-        Missing, OLD_HISTORY_LIMIT, OldArchive, OldHistory, RescueSource, Unread, UnreadRecord,
+        KeptArchive, Missing, OLD_HISTORY_LIMIT, OldHistory, RescueSource, Unread, UnreadRecord,
     },
 };
 use std::collections::BTreeMap;
@@ -174,7 +174,7 @@ impl Snapshot for DamagedSnapshot<'_> {
     }
 
     /// An error, never "none": `old_history` has it.
-    fn old_archive(&self, _: u64) -> Result<Option<OldArchive>, Error> {
+    fn old_archive(&self, _: u64) -> Result<Option<KeptArchive>, Error> {
         Err(Error::StoreFailed { cause: Cause::None })
     }
 }

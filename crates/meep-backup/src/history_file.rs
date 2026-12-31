@@ -4,7 +4,7 @@
 use crate::fragment::json_bytes;
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
-use meep_core::rescue::{OldArchive, OldEntries, OldEntry, OldImport};
+use meep_core::rescue::{KeptArchive, OldArchive, OldEntries, OldEntry, OldImport};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -52,16 +52,16 @@ pub(crate) fn of_too_large(imports: &[OldImport]) -> Result<Vec<u8>, Error> {
     })
 }
 
-/// The file of a sound store that keeps `archive`. Its own change log is not in it: a backup of a sound store
+/// The file of a sound store that keeps `kept`. Its own change log is not in it: a backup of a sound store
 /// does not hold that.
-pub(crate) fn of_archive(archive: &OldArchive) -> Result<Vec<u8>, Error> {
+pub(crate) fn of_archive(kept: &KeptArchive) -> Result<Vec<u8>, Error> {
     json_bytes(&HistoryFile {
         verified: false,
         too_large: false,
-        read_to_end: true,
-        imports: &archive.imports,
+        read_to_end: kept.read_to_end,
+        imports: &kept.archive.imports,
         entries: &[],
-        earlier_archive: &archive.entries,
+        earlier_archive: &kept.archive.entries,
     })
 }
 

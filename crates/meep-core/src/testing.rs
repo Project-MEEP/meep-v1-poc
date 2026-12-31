@@ -21,7 +21,7 @@ use crate::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
     KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
-use crate::rescue::OldArchive;
+use crate::rescue::KeptArchive;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -501,7 +501,7 @@ pub struct FakeSnapshot {
     /// Listed records whose read fails, as for a damaged key or content.
     unreadable: BTreeSet<RecordId>,
     key_destroyed: Vec<RecordId>,
-    old_archive: Option<OldArchive>,
+    old_archive: Option<KeptArchive>,
     /// Damaged rows whose id does not even read, so they are in no listing: counted in `left_out`
     /// only (D51-C).
     unlisted_left_out: u64,
@@ -552,7 +552,7 @@ impl FakeSnapshot {
     }
 
     /// Keep `archive` from a rescue restore (FR-031).
-    pub fn set_old_archive(&mut self, archive: OldArchive) {
+    pub fn set_old_archive(&mut self, archive: KeptArchive) {
         self.old_archive = Some(archive);
     }
 
@@ -640,7 +640,7 @@ impl Snapshot for FakeSnapshot {
         &self.key_destroyed
     }
 
-    fn old_archive(&self, _: u64) -> Result<Option<OldArchive>, Error> {
+    fn old_archive(&self, _: u64) -> Result<Option<KeptArchive>, Error> {
         Ok(self.old_archive.clone())
     }
 }
