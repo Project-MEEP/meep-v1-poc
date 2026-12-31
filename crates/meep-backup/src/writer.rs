@@ -15,7 +15,7 @@ use crate::manifest::{FORMAT_VERSION, Manifest};
 use crate::readme::render_owner;
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
-use crate::verify::verify_file;
+use crate::verify::{NotVerified, check_file};
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, Snapshot};
@@ -137,7 +137,13 @@ fn write_within(
     let file_name = name.file_name();
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(name.partial_name());
-    let moved = write_verify_publish(&built, fragments, &partial, &final_path)?;
+    let moved = write_verify_publish(
+        &built,
+        fragments,
+        &partial,
+        &final_path,
+        NotVerified::failed,
+    )?;
     note_publish(&moved, &mut diagnostics);
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
@@ -238,12 +244,14 @@ impl Drop for PartialFile<'_> {
 
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
 /// close; verify on a fresh open; publish by `rename_no_replace`. Returns what the publish reported: whether the
-/// partial name was kept, and whether every flush succeeded.
+/// partial name was kept, and whether every flush succeeded. `told` is the error for a partial file that did not
+/// verify.
 pub(crate) fn write_verify_publish(
     built: &Built,
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
+    told: fn(NotVerified) -> Error,
 ) -> Result<meep_durable::Moved, Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
@@ -265,7 +273,7 @@ pub(crate) fn write_verify_publish(
     if let Err(e) = verify_as_built(partial, fragments, &built.manifest) {
         // What has the name now may be another program's file, so it stays.
         owned.release();
-        return Err(e);
+        return Err(told(e));
     }
     point("backup.verified")?;
 
@@ -284,16 +292,16 @@ pub(crate) fn write_verify_publish(
 }
 
 /// Verify the file at `path` and that it holds what this call built: the manifest has the SHA-256 of every other
-/// part, so an equal one is the same content. Any other file there, however whole, is a failure.
+/// part, so an equal one is the same content. Any other file there, however whole, is refused.
 pub(crate) fn verify_as_built(
     path: &Path,
     fragments: &[&dyn BackupFragment],
     built: &Manifest,
-) -> Result<(), Error> {
-    if verify_file(path, fragments)? == *built {
+) -> Result<(), NotVerified> {
+    if check_file(path, fragments)? == *built {
         Ok(())
     } else {
-        Err(Error::BackupFailed { cause: Cause::None })
+        Err(NotVerified::Refused(Cause::None))
     }
 }
 
@@ -369,6 +377,7 @@ pub(crate) fn classify(e: &Error) -> Class {
         | Error::BackupTooLarge
         | Error::BackupRecordsLeftOut { .. }
         | Error::BackupRecordsUnclaimed { .. }
+        | Error::RescueBackupUnconfirmed { .. }
         | Error::BackupFailed { .. } => Class::AsIs,
         // A destroyed key never reaches the writer through `read`: the snapshot leaves the record out
         // as damage (D152 B), and a read of it is `Unreadable`. If one did, it did not finish.
@@ -508,7 +517,7 @@ mod tests {
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{Class, classify, count_unreadable, is_stale_partial};
+    use super::{Class, classify, count_unreadable, is_stale_partial, meanwhile, write_backup};
     use meep_core::address::Address;
     use meep_core::change_log::ChainHash;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -516,8 +525,10 @@ mod tests {
     use meep_core::errors::{AddressReason, Cause, Error};
     use meep_core::fragment::{LogHead, Snapshot};
     use meep_core::ids::{AccountId, RecordId};
-    use meep_core::ports::{ChangeLog, Envelope, Provenance, Record, RecordStore};
-    use meep_core::testing::{FakeSnapshot, FakeStore};
+    use meep_core::ports::{BackupLedger, ChangeLog, Envelope, Provenance, Record, RecordStore};
+    use meep_core::testing::{FakeSnapshot, FakeStore, SampleFragment};
+    use std::fs;
+    use std::io;
     use std::sync::Arc;
 
     /// Review item 8: every error from building the archive has one place, and a new variant does
@@ -531,6 +542,7 @@ mod tests {
             Error::BackupBuildRefused,
             Error::BackupRecordsLeftOut { count: 1 },
             Error::BackupFailed { cause: Cause::None },
+            Error::RescueBackupUnconfirmed { cause: Cause::None },
         ];
         let failed = [
             Error::RecordKeyDestroyed,
@@ -577,6 +589,27 @@ mod tests {
         for e in failed {
             assert_eq!(classify(&e), Class::Failed, "{e}");
         }
+    }
+
+    /// T142, break: an ordinary backup told as the rescue is, when its partial file cannot be read back. Its text
+    /// is `backup-failed` for every failure (FR-043).
+    #[test]
+    fn an_ordinary_backup_that_cannot_be_read_back_did_not_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, moved) = (dir.path().join("folder"), dir.path().join("moved"));
+        fs::create_dir(&folder).unwrap();
+        let (from, to) = (folder.clone(), moved.clone());
+        meanwhile::at("backup.partial.written", move || {
+            fs::rename(from, to).unwrap();
+        });
+        let (store, _) = stub_store();
+        let clock = FixedClock::new(parse_rfc3339("2026-12-08T10:00:00Z").unwrap());
+        let notes = SampleFragment::notes();
+        let result = write_backup(&store.snapshot(), &[&notes], &store, &clock, &folder);
+        let cause = Cause::Io(io::ErrorKind::NotFound);
+        assert_eq!(result, Err(Error::BackupFailed { cause }));
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+        assert_eq!(store.last_successful_backup().unwrap(), None);
     }
 
     /// D103-A: exactly the names Meep makes, and no near miss.

@@ -85,6 +85,8 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupTooLarge => 57,
         // #173: appended.
         Error::RecordsMissing { .. } => 58,
+        // T142: appended after #262's 59.
+        Error::RescueBackupUnconfirmed { .. } => 60,
     }
 }
 
@@ -153,6 +155,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+        Error::RescueBackupUnconfirmed { .. } => "E-BACKUP-RESCUE-UNCONFIRMED",
         Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
         Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
         Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
@@ -237,6 +240,7 @@ fn every_error() -> Vec<Error> {
         Error::BackupTooLarge,
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
+        Error::RescueBackupUnconfirmed { cause: Cause::None },
         Error::BackupUnreadable,
         Error::RestoreRecordUnreadable,
         Error::RestoreTooNew,
@@ -419,6 +423,18 @@ fn writing_a_backup_maps_its_two_failures_to_their_messages() {
         id_of(&Error::BackupRecordsUnclaimed { count: 1 }),
         Some(MessageId::BackupFailed)
     );
+}
+
+/// T142 (owner, 2026-12-30): a rescue backup that was written but could not be confirmed has its own message,
+/// not the one that says no file was made, and keeps its content-free cause.
+#[test]
+fn a_rescue_backup_that_could_not_be_confirmed_has_its_own_message() {
+    let cause = Cause::Io(ErrorKind::PermissionDenied);
+    let unconfirmed = Error::RescueBackupUnconfirmed { cause };
+    let message = unconfirmed.message().unwrap();
+    assert_eq!(message.id, MessageId::RescueBackupUnconfirmed);
+    assert!(message.args.is_empty());
+    assert_eq!(unconfirmed.cause(), cause);
 }
 
 /// WDP-7c Revision 5 sections 1 and 3 (7c2b1): each start-up refusal of an interrupted restore has

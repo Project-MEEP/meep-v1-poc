@@ -260,6 +260,13 @@ pub enum Error {
     BackupRecordsUnclaimed {
         count: u64,
     },
+    /// A rescue backup was written, but what is in the folder could not be confirmed: the partial or the
+    /// finished file could not be opened or read back, or it could not be told what has its name. Nothing is
+    /// known against the file, and it stays (T142). A file known to be wrong or gone is `BackupFailed`. `cause`
+    /// is content-free.
+    RescueBackupUnconfirmed {
+        cause: Cause,
+    },
     /// A supplied backup could not be read to the end, for example because the drive holding it was
     /// removed: the source itself failed while the check read it, so nothing is restored and nothing read
     /// from it is kept (owner decision D170, batch 2 B3 option a; the streaming design, condition b). Also a
@@ -482,6 +489,9 @@ impl Error {
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
             Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
+            Error::RescueBackupUnconfirmed { .. } => {
+                (MessageId::RescueBackupUnconfirmed, Vec::new())
+            }
             Error::RestoreRecordUnreadable => (MessageId::RestoreRecordUnreadable, Vec::new()),
             Error::RestoreTooNew => (MessageId::RestorePlanTooNew, Vec::new()),
             Error::RestoreOtherComputer => (MessageId::RestoreOtherComputer, Vec::new()),
@@ -602,6 +612,7 @@ impl Error {
             Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+            Error::RescueBackupUnconfirmed { .. } => "E-BACKUP-RESCUE-UNCONFIRMED",
             Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
             Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
             Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
@@ -665,6 +676,7 @@ impl Error {
             | Error::BackupDamaged
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
+            | Error::RescueBackupUnconfirmed { .. }
             | Error::BackupTooLarge
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
@@ -711,6 +723,7 @@ impl Error {
             | Error::WorkCopyCleanupFailed { cause }
             | Error::StoreOpenFailed { cause }
             | Error::BackupFailed { cause }
+            | Error::RescueBackupUnconfirmed { cause }
             | Error::RestoreLeftoverRemoveFailed { cause, .. }
             | Error::RestoreRecoveryFailed { cause } => *cause,
             Error::AddressInvalid { .. }

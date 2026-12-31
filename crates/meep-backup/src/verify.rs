@@ -1,8 +1,9 @@
 //! Reading an owner backup back and checking it (spec 002 T091, T094, T097; FR-017, FR-039,
 //! FR-043, FOUND-06 item 3; the streaming design). One check, `check_archive`, serves two callers
 //! that report its faults differently:
-//! - the writer (`verify_file`, `verify_bytes`) calls every fault `BackupFailed`, because a file
-//!   it just wrote must be perfect;
+//! - the writer (`check_file`) takes no file with a fault, because a file it just wrote must be perfect. It is
+//!   `BackupFailed` (`verify_file`, `verify_bytes`), but a rescue tells a file that could not be read apart from
+//!   one known to be wrong (`NotVerified`);
 //! - a restore (`restore_check`) calls a broken archive `BackupDamaged`, a newer one `BackupTooNew`
 //!   (owner decision D91-B) and one whose source failed `BackupUnreadable` (D170 B3 a), and reports a
 //!   fragment this Meep does not know as a problem by name (FR-019) instead of failing.
@@ -110,45 +111,85 @@ pub(crate) struct Checked {
 /// handle decides, and only a regular file that still has the name afterwards passes, never a link
 /// (`named_file`).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    let mut file = named_file::open(path).map_err(|e| Error::BackupFailed {
-        cause: Cause::Io(e.kind()),
-    })?;
-    let manifest = verify_source(&mut file, fragments)?;
-    if !named_file::is_still_at(&file, path) {
-        return Err(Error::BackupFailed { cause: Cause::None });
+    check_file(path, fragments).map_err(NotVerified::failed)
+}
+
+/// Why a file does not pass as the backup it should be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotVerified {
+    /// This is known: the file is not whole, or something else or nothing has its name.
+    Refused(Cause),
+    /// Nothing is known against the file: it could not be opened or read, or it cannot be told what has its name.
+    Unconfirmed(Cause),
+}
+
+impl NotVerified {
+    /// Either way, a backup that did not finish.
+    pub(crate) fn failed(self) -> Error {
+        match self {
+            NotVerified::Refused(cause) | NotVerified::Unconfirmed(cause) => {
+                Error::BackupFailed { cause }
+            }
+        }
     }
-    Ok(manifest)
+}
+
+/// `verify_file`, saying whether what stopped it is known to be wrong with the file.
+pub(crate) fn check_file(
+    path: &Path,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Manifest, NotVerified> {
+    let mut file = named_file::open(path).map_err(|e| {
+        let cause = Cause::Io(e.kind());
+        if named_file::names_no_file(path) {
+            NotVerified::Refused(cause)
+        } else {
+            NotVerified::Unconfirmed(cause)
+        }
+    })?;
+    let read = verify_source(&mut file, fragments);
+    judge(read, named_file::is_still_at(&file, path))
+}
+
+/// The answer from what was read and, asked afterwards, whether the name still means that file.
+fn judge<T>(read: Result<T, NotVerified>, still: io::Result<bool>) -> Result<T, NotVerified> {
+    match (read, still) {
+        (Ok(whole), Ok(true)) => Ok(whole),
+        (Ok(_), Ok(false)) => Err(NotVerified::Refused(Cause::None)),
+        (Ok(_), Err(e)) => Err(NotVerified::Unconfirmed(Cause::Io(e.kind()))),
+        // It could not be read, but it is not at the name any more either.
+        (Err(NotVerified::Unconfirmed(cause)), Ok(false)) => Err(NotVerified::Refused(cause)),
+        (Err(e), _) => Err(e),
+    }
 }
 
 /// Verify an archive held in memory, as `verify_file` does a file (tests).
 pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    verify_source(&mut Cursor::new(bytes), fragments)
+    verify_source(&mut Cursor::new(bytes), fragments).map_err(NotVerified::failed)
 }
 
 /// Check an archive the writer made, as the writer must see it: any fault, an unknown fragment
-/// included, is `BackupFailed` (D91-B keeps `BackupDamaged` for a restore), with the kind of a source
-/// failure as its cause. Store data that a restore would refuse or warn about fails it too, so a writer
-/// bug that wrote a bad `data/store.json` never makes a backup (WDP-7c N1).
+/// included, refuses it (D91-B keeps `BackupDamaged` for a restore), but a source that failed leaves it
+/// unconfirmed, with the kind of that failure as its cause. Store data that a restore would refuse or warn
+/// about refuses it too, so a writer bug that wrote a bad `data/store.json` never makes a backup (WDP-7c N1).
 fn verify_source(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
-) -> Result<Manifest, Error> {
-    let failed = || Error::BackupFailed { cause: Cause::None };
+) -> Result<Manifest, NotVerified> {
+    let refused = NotVerified::Refused(Cause::None);
     let checked = check_archive(source, fragments, &mut Discard).map_err(|fault| match fault {
-        Fault::Unreadable(kind) => Error::BackupFailed {
-            cause: Cause::Io(kind),
-        },
-        Fault::Damaged | Fault::TooNew | Fault::Foreign => failed(),
+        Fault::Unreadable(kind) => NotVerified::Unconfirmed(Cause::Io(kind)),
+        Fault::Damaged | Fault::TooNew | Fault::Foreign => refused,
     })?;
     if checked
         .entries
         .iter()
         .any(|e| matches!(e, Entry::Unknown(_)))
     {
-        return Err(failed());
+        return Err(refused);
     }
     if checked.store.is_err() || !checked.warnings.is_empty() {
-        return Err(failed());
+        return Err(refused);
     }
     Ok(checked.manifest)
 }
@@ -577,18 +618,77 @@ fn problem(rule_id: &str, location: &str) -> Problem {
 mod tests {
     //! D159 and D168: each limit decides on its own. The limits are set one under a real archive's sizes, so
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
-    use super::{Discard, Fault, check_archive_within, read_in_order};
+    use super::NotVerified::{Refused, Unconfirmed};
+    use super::{Discard, Fault, check_archive_within, judge, read_in_order, verify_source};
     use crate::build_archive;
     use crate::entry::{self, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
     use crate::manifest::{read_archive_manifest, read_zip_manifest};
-    use crate::source::{Watch, Watched};
+    use crate::source::{ArchiveSource, Watch, Watched};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::errors::Cause;
     use meep_core::fragment::BackupFragment;
     use meep_core::ports::{ChangeLog, Provenance, RecordStore};
     use meep_core::testing::{FakeStore, SampleFragment};
+    use std::io::{self, Read, Seek, SeekFrom};
     use std::sync::Arc;
+
+    /// A drive that was removed: its length fails, or every read does.
+    struct Removed {
+        len: Option<u64>,
+    }
+
+    impl Read for Removed {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::NotConnected.into())
+        }
+    }
+
+    impl Seek for Removed {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    impl ArchiveSource for Removed {
+        fn byte_len(&self) -> io::Result<u64> {
+            self.len.ok_or(io::ErrorKind::NotConnected.into())
+        }
+    }
+
+    /// Break: a source that failed taken for a file with a fault. One read to its end with a fault is refused.
+    #[test]
+    fn a_source_that_failed_leaves_the_file_unconfirmed_and_a_fault_refuses_it() {
+        for len in [None, Some(4096)] {
+            let read = verify_source(&mut Removed { len }, &[]).unwrap_err();
+            let cause = Cause::Io(io::ErrorKind::NotConnected);
+            assert_eq!(read, Unconfirmed(cause), "{len:?}");
+        }
+        let read = verify_source(&mut io::Cursor::new(vec![0u8; 4096]), &[]).unwrap_err();
+        assert_eq!(read, Refused(Cause::None));
+    }
+
+    /// Every way two looks at a file end, one break each: what is known decides over what could not be told.
+    #[test]
+    fn what_is_known_decides_over_what_could_not_be_told() {
+        let (gone, denied) = (
+            Cause::Io(io::ErrorKind::NotConnected),
+            Cause::Io(io::ErrorKind::PermissionDenied),
+        );
+        let no_answer = || -> io::Result<bool> { Err(io::ErrorKind::PermissionDenied.into()) };
+        assert_eq!(judge(Ok(1), Ok(true)), Ok(1));
+        assert_eq!(judge(Ok(1), Ok(false)), Err(Refused(Cause::None)));
+        assert_eq!(judge(Ok(1), no_answer()), Err(Unconfirmed(denied)));
+        let unread = || Err::<u8, _>(Unconfirmed(gone));
+        assert_eq!(judge(unread(), Ok(true)), unread());
+        assert_eq!(judge(unread(), Ok(false)), Err(Refused(gone)));
+        assert_eq!(judge(unread(), no_answer()), unread());
+        let damaged = || Err::<u8, _>(Refused(Cause::None));
+        assert_eq!(judge(damaged(), Ok(true)), damaged());
+        assert_eq!(judge(damaged(), Ok(false)), damaged());
+        assert_eq!(judge(damaged(), no_answer()), damaged());
+    }
 
     fn archive() -> (Vec<u8>, [SampleFragment; 2]) {
         let clock = Arc::new(FixedClock::new(
