@@ -235,8 +235,8 @@ pub enum Error {
     /// (a duplicate or malformed fragment ID, data its own count cannot read, an empty change log).
     /// A programmer error, shown with `internal-error`.
     BackupBuildRefused,
-    /// An owner backup did not finish: writing, verifying, flushing or naming the file failed, so
-    /// no backup file was made and the store is unchanged (FR-043, T091). `cause` is content-free.
+    /// A backup did not finish: writing, verifying, flushing or naming the file failed. It is known that no
+    /// file of it is left, and the store is unchanged (FR-043, T091). `cause` is content-free.
     BackupFailed {
         cause: Cause,
     },
@@ -259,6 +259,13 @@ pub enum Error {
     /// `backup-failed` text until its own text is confirmed (D162).
     BackupRecordsUnclaimed {
         count: u64,
+    },
+    /// A backup of either kind did not finish, and a file of it may still be in the folder, not encrypted, under
+    /// its partial or its final name: it could not be removed, a rescue leaves what it did not write, or it
+    /// cannot be told (T142, BACKUP-01). When it is known that none is left it is `BackupFailed`. `cause` is
+    /// content-free.
+    BackupUnconfirmed {
+        cause: Cause,
     },
     /// A supplied backup could not be read to the end, for example because the drive holding it was
     /// removed: the source itself failed while the check read it, so nothing is restored and nothing read
@@ -482,6 +489,7 @@ impl Error {
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
             Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
+            Error::BackupUnconfirmed { .. } => (MessageId::BackupUnconfirmed, Vec::new()),
             Error::RestoreRecordUnreadable => (MessageId::RestoreRecordUnreadable, Vec::new()),
             Error::RestoreTooNew => (MessageId::RestorePlanTooNew, Vec::new()),
             Error::RestoreOtherComputer => (MessageId::RestoreOtherComputer, Vec::new()),
@@ -602,6 +610,7 @@ impl Error {
             Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
+            Error::BackupUnconfirmed { .. } => "E-BACKUP-UNCONFIRMED",
             Error::BackupUnreadable => "E-RESTORE-BACKUP-UNREADABLE",
             Error::RestoreRecordUnreadable => "E-RESTORE-RECORD-UNREADABLE",
             Error::RestoreTooNew => "E-RESTORE-TOO-NEW",
@@ -665,6 +674,7 @@ impl Error {
             | Error::BackupDamaged
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
+            | Error::BackupUnconfirmed { .. }
             | Error::BackupTooLarge
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
@@ -711,6 +721,7 @@ impl Error {
             | Error::WorkCopyCleanupFailed { cause }
             | Error::StoreOpenFailed { cause }
             | Error::BackupFailed { cause }
+            | Error::BackupUnconfirmed { cause }
             | Error::RestoreLeftoverRemoveFailed { cause, .. }
             | Error::RestoreRecoveryFailed { cause } => *cause,
             Error::AddressInvalid { .. }

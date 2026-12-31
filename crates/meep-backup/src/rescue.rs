@@ -5,7 +5,9 @@
 //! In order: the archive is built in memory and its size checked; an existing rescue backup with the same
 //! content ends it there; otherwise it is written, verified and published exactly as an ordinary backup is
 //! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that), then read
-//! back under its final name. Nothing is recorded, because a damaged store is never written to (FR-029).
+//! back under its final name. A failure that may have left a file in the folder, and one known to have left none,
+//! are told apart (`writer::not_finished`). Nothing is recorded, because a damaged store is never written to
+//! (FR-029).
 //!
 //! A rescue deletes nothing that it finds. What stopped backups left is reported and stays, whatever it is: when
 //! data is damaged, any file may be the last good copy, and a tidy folder is worth less than that. Its own
@@ -23,14 +25,15 @@ use crate::manifest::{
     self, FORMAT_VERSION, LeftOut, Manifest, RecordWarning, RecordWarnings, Warning,
     read_source_manifest,
 };
+use crate::named_file::names_no_file;
 use crate::readme::render_rescue;
 use crate::rescue_text::{self, Reason};
 use crate::size::SizeLimits;
 use crate::time_text;
 use crate::verify::verify_file;
 use crate::writer::{
-    Class, classify, io_failed, made_messages, note_kept, note_publish, verify_as_built,
-    write_verify_publish,
+    Class, classify, io_failed, made_messages, not_finished, note_kept, note_publish,
+    verify_as_built, write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
 use meep_core::clock::{Clock, parse_rfc3339};
@@ -160,14 +163,16 @@ fn write_within(
     let name = free_name(target_dir, as_of)?;
     let file = name.file_name();
     let in_place = target_dir.join(&file);
-    let moved = write_verify_publish(
-        &rescue.built,
-        fragments,
-        &target_dir.join(name.partial_name()),
-        &in_place,
-    )?;
+    let partial = target_dir.join(name.partial_name());
+    let moved = write_verify_publish(&rescue.built, fragments, &partial, &in_place)?;
     // Told only of a file that was read back under its final name. Anything else there stays.
-    verify_as_built(&in_place, fragments, &rescue.built.manifest)?;
+    verify_as_built(&in_place, fragments, &rescue.built.manifest).map_err(|e| {
+        // The naming may have kept the partial name too.
+        not_finished(
+            e.cause(),
+            names_no_file(&in_place) && names_no_file(&partial),
+        )
+    })?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(
         MessageId::RescueBackupMade,
@@ -589,12 +594,12 @@ mod support;
 
 #[cfg(test)]
 mod tests {
-    //! A file that another program replaces between two looks at it. Synthetic values only.
+    //! What another program does to a file between two looks at it. Synthetic values only.
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::rescue_source::Damaged;
     use super::support;
-    use super::{content_hash, whole_with, whole_with_after, write_rescue};
+    use super::{RescueOutcome, content_hash, whole_with, whole_with_after, write_rescue};
     use crate::writer::meanwhile;
     use crate::{build_archive, read_archive_manifest};
     use meep_core::address::Address;
@@ -607,6 +612,7 @@ mod tests {
     use std::io;
     use std::path::Path;
     use std::sync::Arc;
+    use tempfile::TempDir;
 
     const NAME: &str = "meep-rescue-backup-20261122T080000Z.zip";
     const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
@@ -677,6 +683,12 @@ mod tests {
         std::os::windows::fs::symlink_file(to, at)
     }
 
+    fn rescue_into(folder: &Path) -> Result<RescueOutcome, Error> {
+        let source = Damaged::with_notes(2);
+        let (notes, tasks) = support::fragments();
+        write_rescue(&source, &[&notes, &tasks], &source.clock, folder)
+    }
+
     /// Rescue two notes while another program puts `other` in the partial file's place at `point`: the rescue
     /// has to fail. What is in the folder then, by name.
     fn swapped_at(point: &'static str, other: &[u8]) -> Vec<(String, Vec<u8>)> {
@@ -687,11 +699,9 @@ mod tests {
             fs::write(&incoming, sent).unwrap();
             fs::rename(incoming, partial).unwrap();
         });
-        let source = Damaged::with_notes(2);
-        let (notes, tasks) = support::fragments();
-        let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
-        let refused = Err(Error::BackupFailed { cause: Cause::None });
-        assert_eq!(result, refused, "{point}");
+        let result = rescue_into(dir.path());
+        let kept = Err(Error::BackupUnconfirmed { cause: Cause::None });
+        assert_eq!(result, kept, "{point}");
         fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap())
@@ -712,7 +722,7 @@ mod tests {
     }
 
     /// Breaks: whatever verifies at the partial name published and told with this rescue's time and count; the
-    /// file that is not this rescue's removed.
+    /// file that is not this rescue's removed, or told as "no backup file was made" although it stays.
     #[test]
     fn a_file_put_in_the_partials_place_is_not_published_and_stays() {
         for other in [another(), b"synthetic".to_vec()] {
@@ -722,7 +732,7 @@ mod tests {
     }
 
     /// Break: the partial file of a rescue removed, as an ordinary backup removes its own, because it was changed
-    /// or cannot be read.
+    /// or cannot be read; "no backup file was made" said of it.
     #[test]
     fn a_partial_file_that_does_not_read_back_stays() {
         for act in spoilings() {
@@ -736,7 +746,10 @@ mod tests {
             let source = Damaged::with_notes(2);
             let (notes, tasks) = support::fragments();
             let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
-            assert!(result.is_err(), "{result:?}");
+            assert!(
+                matches!(result, Err(Error::BackupUnconfirmed { .. })),
+                "{result:?}"
+            );
             assert!(held.take().is_some(), "the file was spoiled");
             assert!(partial.is_file());
         }
@@ -766,5 +779,278 @@ mod tests {
         let other = another();
         let left = swapped_at("backup.verified", &other);
         assert!(left == [(NAME.to_string(), other)]);
+    }
+
+    /// The two times a rescue reads its file back: the last point before each, and the name it reads.
+    fn read_backs() -> [(&'static str, String); 2] {
+        [
+            ("backup.partial.written", format!("{NAME}.partial")),
+            ("backup.published", NAME.to_string()),
+        ]
+    }
+
+    /// Rescue into `folder` in a new temporary folder while another program does `act` to the path of the file
+    /// that is read back after `point`.
+    fn rescued_while(
+        point: &'static str,
+        name: &str,
+        act: impl FnOnce(&Path) + 'static,
+    ) -> (TempDir, Result<RescueOutcome, Error>) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join(name);
+        meanwhile::at(point, move || act(&path));
+        let result = rescue_into(&folder);
+        (dir, result)
+    }
+
+    /// Breaks: "not found" believed although the folder itself is away, as on a drive that was removed; the partial
+    /// file's or the finished file's read-back told as "no backup file was made".
+    #[test]
+    fn a_file_whose_folder_is_away_is_not_confirmed() {
+        for (point, name) in read_backs() {
+            let (dir, result) = rescued_while(point, &name, |path| {
+                let folder = path.parent().unwrap();
+                fs::rename(folder, folder.with_file_name("moved")).unwrap();
+            });
+            let cause = Cause::Io(io::ErrorKind::NotFound);
+            let unconfirmed = Err(Error::BackupUnconfirmed { cause });
+            assert_eq!(result, unconfirmed, "{point}");
+            assert!(dir.path().join("moved").join(&name).is_file(), "{point}");
+        }
+    }
+
+    /// Break: a verified partial file told as "no backup file was made" when the drive goes before the naming, so
+    /// that it cannot be removed either.
+    #[test]
+    fn a_verified_file_that_goes_away_before_its_naming_is_not_confirmed() {
+        let name = format!("{NAME}.partial");
+        let (dir, result) = rescued_while("backup.publish", &name, |path| {
+            let folder = path.parent().unwrap();
+            fs::rename(folder, folder.with_file_name("moved")).unwrap();
+        });
+        let cause = Cause::Io(io::ErrorKind::NotFound);
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
+        assert!(dir.path().join("moved").join(&name).is_file());
+    }
+
+    /// Break: "no backup file was made" said although the partial file could not be removed, whichever step failed.
+    #[test]
+    fn a_failure_whose_partial_file_cannot_be_removed_is_not_confirmed() {
+        for step in meanwhile::STEPS {
+            let dir = tempfile::tempdir().unwrap();
+            let partial = dir.path().join(format!("{NAME}.partial"));
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (path, keep) = (partial.clone(), std::rc::Rc::clone(&held));
+            meanwhile::failing_at(step, io::ErrorKind::StorageFull, move || {
+                *keep.borrow_mut() = Some(meanwhile::held(&path));
+            });
+            let result = rescue_into(dir.path());
+            assert!(held.take().is_some(), "{step}: held until now");
+            if cfg!(unix) && !partial.exists() {
+                return; // root
+            }
+            let cause = Cause::Io(io::ErrorKind::StorageFull);
+            assert_eq!(result, Err(Error::BackupUnconfirmed { cause }), "{step}");
+            assert!(partial.is_file(), "{step}");
+        }
+    }
+
+    /// Break: a failure told as "may still be in the folder" although the partial file was removed.
+    #[test]
+    fn a_failure_that_leaves_nothing_did_not_finish() {
+        for step in meanwhile::STEPS {
+            let dir = tempfile::tempdir().unwrap();
+            meanwhile::failing_at(step, io::ErrorKind::StorageFull, || ());
+            let cause = Cause::Io(io::ErrorKind::StorageFull);
+            let result = rescue_into(dir.path());
+            assert_eq!(result, Err(Error::BackupFailed { cause }), "{step}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{step}");
+        }
+    }
+
+    /// Break: only the finished name looked at after the naming, so a partial file that could not be removed is
+    /// told as "no backup file was made".
+    #[test]
+    fn a_finished_file_that_goes_while_the_partial_file_stays_is_not_confirmed() {
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = std::rc::Rc::clone(&held);
+        let (dir, result) = rescued_while("backup.published", NAME, move |path| {
+            fs::remove_file(path).unwrap();
+            let partial = path.with_file_name(format!("{NAME}.partial"));
+            *keep.borrow_mut() = Some(meanwhile::held(&partial));
+        });
+        assert!(held.take().is_some(), "held until now");
+        let folder = dir.path().join("folder");
+        if cfg!(unix) && fs::read_dir(&folder).unwrap().count() == 0 {
+            return; // root
+        }
+        let cause = Cause::Io(io::ErrorKind::NotFound);
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
+        assert!(folder.join(format!("{NAME}.partial")).is_file());
+        assert!(!folder.join(NAME).exists());
+    }
+
+    /// Break: a failed naming told as "may still be in the folder" although neither name has a file: the partial
+    /// file was removed, by this rescue or by another program before, and the final name has a folder or nothing.
+    #[test]
+    fn a_failed_naming_that_leaves_no_file_did_not_finish() {
+        let folder: fn(&Path) = |path| fs::create_dir(path.with_file_name(NAME)).unwrap();
+        let removed: fn(&Path) = |path| fs::remove_file(path).unwrap();
+        for (act, kind, left) in [
+            (folder, io::ErrorKind::AlreadyExists, 1),
+            (removed, io::ErrorKind::NotFound, 0),
+        ] {
+            let name = format!("{NAME}.partial");
+            let (dir, result) = rescued_while("backup.publish", &name, act);
+            let cause = Cause::Io(kind);
+            assert_eq!(result, Err(Error::BackupFailed { cause }), "{kind}");
+            let folder = dir.path().join("folder");
+            assert!(!folder.join(&name).exists(), "{kind}");
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), left, "{kind}");
+        }
+    }
+
+    /// Break: a file at the final name that does not match taken for another program's: it may be this rescue's,
+    /// damaged, and "the name is taken" is no proof either, since a network drive can say it of its own work.
+    #[test]
+    fn a_failed_naming_beside_a_file_that_does_not_match_is_not_confirmed() {
+        let damaged: fn(&Path) = |path| {
+            let named = path.with_file_name(NAME);
+            fs::hard_link(path, &named).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(named).unwrap();
+            file.set_len(10).unwrap();
+        };
+        let another: fn(&Path) = |path| fs::write(path.with_file_name(NAME), b"synthetic").unwrap();
+        for (case, act) in [("damaged", damaged), ("another", another)] {
+            let name = format!("{NAME}.partial");
+            let (dir, result) = rescued_while("backup.publish", &name, act);
+            let cause = Cause::Io(io::ErrorKind::AlreadyExists);
+            assert_eq!(result, Err(Error::BackupUnconfirmed { cause }), "{case}");
+            let folder = dir.path().join("folder");
+            assert!(folder.join(NAME).is_file(), "{case}: it stays");
+            assert!(!folder.join(&name).exists(), "{case}");
+        }
+    }
+
+    /// Break: "no backup file was made" said although the drive named the file and still reported a failure, as a
+    /// network drive can when it repeats a request. Here the name is made just before, so the naming fails.
+    #[test]
+    fn a_failed_naming_that_did_name_the_file_is_not_confirmed() {
+        let name = format!("{NAME}.partial");
+        let (dir, result) = rescued_while("backup.publish", &name, |path| {
+            fs::hard_link(path, path.with_file_name(NAME)).unwrap();
+        });
+        let cause = Cause::Io(io::ErrorKind::AlreadyExists);
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
+        let folder = dir.path().join("folder");
+        assert!(folder.join(NAME).is_file(), "the backup stays");
+        assert!(!folder.join(&name).exists());
+    }
+
+    /// Break: a file that may not be opened told as "no backup file was made". Root may open any file, so then
+    /// there is nothing to see.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_may_not_be_opened_is_not_confirmed_and_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        for (point, name) in read_backs() {
+            let (dir, result) = rescued_while(point, &name, |path| {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            });
+            let path = dir.path().join("folder").join(&name);
+            if fs::File::open(&path).is_ok() {
+                return;
+            }
+            let cause = Cause::Io(io::ErrorKind::PermissionDenied);
+            let unconfirmed = Err(Error::BackupUnconfirmed { cause });
+            assert_eq!(result, unconfirmed, "{point}");
+            assert!(path.is_file(), "{point}");
+        }
+    }
+
+    /// Another program that holds the file while the rescue runs, by what `hold` opens.
+    #[cfg(windows)]
+    fn not_confirmed_while_held(hold: fn(&Path) -> fs::File) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        for (point, name) in read_backs() {
+            let held = Rc::new(RefCell::new(None));
+            let keep = Rc::clone(&held);
+            let (dir, result) = rescued_while(point, &name, move |path| {
+                *keep.borrow_mut() = Some(hold(path));
+            });
+            assert!(held.take().is_some(), "{point}: held until now");
+            // Which kind Windows gives here is the standard library's choice.
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::BackupUnconfirmed {
+                        cause: Cause::Io(_)
+                    })
+                ),
+                "{point}: {result:?}"
+            );
+            let path = dir.path().join("folder").join(&name);
+            assert!(path.is_file(), "{point}");
+        }
+    }
+
+    /// Break: a file that a scanner holds told as "no backup file was made".
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_holds_is_not_confirmed_and_stays() {
+        use std::os::windows::fs::OpenOptionsExt;
+        not_confirmed_while_held(|path| {
+            let mut alone = fs::OpenOptions::new();
+            alone.read(true).share_mode(0).open(path).unwrap()
+        });
+    }
+
+    /// Break: a file that opens but cannot be read told as "no backup file was made".
+    #[cfg(windows)]
+    #[test]
+    fn a_file_whose_bytes_another_program_locks_is_not_confirmed_and_stays() {
+        not_confirmed_while_held(|path| {
+            let file = fs::File::open(path).unwrap();
+            file.lock().unwrap();
+            file
+        });
+    }
+
+    /// Break: a file known to be gone, or a name known to be something else's, told as "may still be in the
+    /// folder". A folder and a link that leads nowhere fail to open or to be read, as a held file does.
+    #[test]
+    fn a_name_known_to_have_no_file_is_a_backup_that_did_not_finish() {
+        let acts: [fn(&Path); 3] = [
+            |path| fs::remove_file(path).unwrap(),
+            |path| {
+                fs::remove_file(path).unwrap();
+                fs::create_dir(path).unwrap();
+            },
+            |path| {
+                fs::remove_file(path).unwrap();
+                link(&path.with_extension("nowhere"), path).unwrap();
+            },
+        ];
+        for (point, name) in read_backs() {
+            for (index, act) in acts.into_iter().enumerate() {
+                let (_dir, result) = rescued_while(point, &name, act);
+                assert!(
+                    matches!(result, Err(Error::BackupFailed { .. })),
+                    "{point}, {index}: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// Break: a folder that is away before anything was written told as "may still be in the folder".
+    #[test]
+    fn a_folder_that_is_not_there_is_a_backup_that_did_not_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let cause = Cause::Io(io::ErrorKind::NotFound);
+        let result = rescue_into(&dir.path().join("away"));
+        assert_eq!(result, Err(Error::BackupFailed { cause }));
     }
 }

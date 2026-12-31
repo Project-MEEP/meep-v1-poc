@@ -67,8 +67,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // 97 with `restore-other-account` (D167 C1 b), 99 with first-run confirmation, 100 with the missing store beside a copy
     // (#175), 101 with `store-in-sync-folder` (#182, D163), 103 with `backup-too-large` and `backup-nearly-too-large`
     // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262), 108 with
-    // `rescue-backup-made` and `rescue-backup-already-there` (T105).
-    assert_eq!(MessageId::ALL.len(), 108);
+    // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142).
+    assert_eq!(MessageId::ALL.len(), 109);
 }
 
 #[test]
@@ -627,6 +627,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "backup-failed",
         "../meep-backup/src/writer.rs",
         "Class::Failed => Error::BackupFailed {",
+    ),
+    (
+        "backup-unconfirmed",
+        "../meep-backup/src/writer.rs",
+        "return Err(not_finished(e.cause(), none_left));",
     ),
     (
         "backup-too-large",
