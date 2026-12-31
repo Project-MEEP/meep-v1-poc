@@ -31,6 +31,9 @@ const TASKS_DATA: &str = "data/sample-tasks.json";
 
 type Entries = Vec<(String, Vec<u8>)>;
 
+/// A named change to a `T`, one case of a test.
+type Case<'a, T> = (&'a str, &'a dyn Fn(&mut T));
+
 /// The rescue backup the product's own writer makes of `source`.
 fn rescue_file(source: &Damaged) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
@@ -257,8 +260,7 @@ fn a_section_that_contradicts_the_file_is_damaged() {
     let bytes = rescue_file(&source);
     let held = source.ids()[1].to_string();
     let stranger = RecordId::new().to_string();
-    type Change<'a> = (&'a str, &'a dyn Fn(&mut Value));
-    let cases: [Change<'_>; 20] = [
+    let cases: [Case<'_, Value>; 20] = [
         ("another message", &|r| {
             r["warning"]["message_id"] = json!("backup-made");
         }),
@@ -336,7 +338,7 @@ fn a_history_file_in_another_shape_is_damaged() {
     let mut source = Damaged::with_notes(1);
     source.old().earlier_archive = vec![archived(7)];
     let bytes = rescue_file(&source);
-    let cases: [(&str, &dyn Fn(&mut Value)); 14] = [
+    let cases: [Case<'_, Value>; 14] = [
         ("verified", &|h| h["verified"] = json!(true)),
         ("no word on verified", &|h| {
             h.as_object_mut().unwrap().remove("verified");
@@ -593,7 +595,7 @@ fn additions_of_a_newer_minor_version_are_said() {
 #[test]
 fn additions_to_the_old_history_are_too_new() {
     let bytes = rescue_file(&partial());
-    let additions: [(&str, &dyn Fn(&mut Entries)); 3] = [
+    let additions: [Case<'_, Entries>; 3] = [
         ("another history", &|e| {
             e.push(("unverified-history/more.json".to_string(), b"{}".to_vec()));
         }),
