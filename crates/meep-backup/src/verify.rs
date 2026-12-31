@@ -55,7 +55,8 @@ pub(crate) enum Fault {
     /// size or SHA-256 that does not match, an empty read-me, data a fragment cannot count, or a
     /// file that is not in the shape and order Meep writes.
     Damaged,
-    /// The format, or one of the fragments, has a greater major version (FR-039).
+    /// The format, or one of the fragments, has a greater major version (FR-039), or a newer Meep added to a
+    /// rescue backup's old history (`rescue_check`).
     TooNew,
     /// A whole archive, but not in the shape and order Meep writes: another program saved it again. A
     /// restore names it with the unreadable outcome, whose text says to restore the original (D185).
@@ -241,7 +242,7 @@ fn check_watched(
     };
     let entries = entries(&manifest, fragments, &read.visited)?;
     let rescue = match read.rescue {
-        Some(found) => Some(found.report(&manifest, &entries).ok_or(Fault::Damaged)?),
+        Some(found) => Some(found.report(&manifest, &entries)?),
         None => None,
     };
     let (store, warnings) = read
@@ -368,12 +369,13 @@ impl RescueFound {
         ids.into_iter().all(|id| self.ids.insert(id)).then_some(())
     }
 
-    fn report(self, manifest: &Manifest, entries: &[Entry]) -> Option<RescueReport> {
+    fn report(self, manifest: &Manifest, entries: &[Entry]) -> Result<RescueReport, Fault> {
         let held = HeldRecords {
             ids: self.ids,
             complete: entries.iter().all(|e| matches!(e, Entry::Known { .. })),
         };
-        rescue_check::report(manifest, &held, &self.history?)
+        let history = self.history.ok_or(Fault::Damaged)?;
+        rescue_check::report(manifest, &held, &history)
     }
 }
 

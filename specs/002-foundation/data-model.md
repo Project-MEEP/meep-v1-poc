@@ -105,6 +105,7 @@ Holds the old change log carried inside a rescue backup. It is read-only (trigge
 | `kind` | The kind of event, as found | Not checked against the registry |
 | `details` | The details as found | Kept as text; never interpreted |
 | `stored_prev_hash`, `stored_hash` | The links as found | Never recomputed or trusted |
+| `actor`, `outcome` | Who, and how it ended, as found | Both null when the backup did not have them (T105) |
 | `source_as_of` | The as-of time of the rescue backup it came from | UTC |
 | `imported_at` | When it was imported | UTC |
 

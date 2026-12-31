@@ -336,7 +336,7 @@ fn a_history_file_in_another_shape_is_damaged() {
     let mut source = Damaged::with_notes(1);
     source.old().earlier_archive = vec![archived(7)];
     let bytes = rescue_file(&source);
-    let cases: [(&str, &dyn Fn(&mut Value)); 13] = [
+    let cases: [(&str, &dyn Fn(&mut Value)); 14] = [
         ("verified", &|h| h["verified"] = json!(true)),
         ("no word on verified", &|h| {
             h.as_object_mut().unwrap().remove("verified");
@@ -368,6 +368,9 @@ fn a_history_file_in_another_shape_is_damaged() {
         ("an archived entry without its source", &|h| {
             let entry = h["earlier_archive"][0].as_object_mut().unwrap();
             entry.remove("source_as_of");
+        }),
+        ("an archived entry with who, but not how it ended", &|h| {
+            h["earlier_archive"][0]["actor"] = json!("owner");
         }),
         ("a member of the other list", &|h| {
             h["entries"][0]["imported_at"] = json!("2026-11-21T08:00:00Z");
@@ -429,7 +432,12 @@ fn a_history_is_taken_as_it_was_found() {
     odd.details = json!({"hex": ""});
     odd.record_id = json!(12);
     source.old().entries = vec![entry(9), entry(2), entry(2), odd];
-    source.old().earlier_archive = vec![archived(0), archived(0)];
+    let with_who = meep_core::rescue::OldEntry {
+        actor: Some(json!("owner")),
+        outcome: Some(json!(null)),
+        ..archived(1)
+    };
+    source.old().earlier_archive = vec![archived(0), archived(0), with_who];
     let preview = preview(&rescue_file(&source)).unwrap();
     assert_only_unsupported(&preview);
     assert_eq!(
@@ -437,9 +445,37 @@ fn a_history_is_taken_as_it_was_found() {
         HistoryFound {
             kept: HistoryKept::Whole,
             entries: 4,
-            earlier_archive: 2,
+            earlier_archive: 3,
         }
     );
+}
+
+/// FR-031: a whole number that no store can hold is damage, before anything can round it; the largest that one
+/// can hold, and a real number of any size, are as found. (Break: the parser's own reading trusted.)
+#[test]
+fn a_whole_number_no_store_can_hold_is_damaged() {
+    let bytes = rescue_file(&Damaged::with_notes(1));
+    // A `Value` cannot hold every one of these numbers, so each goes into the text.
+    let with_seq = |number: &str| {
+        let marked = edited(&bytes, HISTORY, |h| {
+            h["entries"][0]["seq"] = json!("the number")
+        });
+        let text = String::from_utf8(entry_of(&marked, HISTORY)).unwrap();
+        let text = text.replacen("\"the number\"", number, 1);
+        resealed(&marked, |entries| {
+            entries.last_mut().unwrap().1 = text.into_bytes();
+        })
+    };
+    for number in ["9223372036854775807", "-9223372036854775808", "1e300"] {
+        assert_only_unsupported(&preview(&with_seq(number)).unwrap());
+    }
+    for number in [
+        "9223372036854775808",
+        "-9223372036854775809",
+        "18446744073709551616",
+    ] {
+        assert_damaged(&with_seq(number), number);
+    }
 }
 
 /// A record id twice, in one feature or across two, is damage (directive 7c2a Q7). (Breaks: each feature
@@ -545,9 +581,21 @@ fn additions_of_a_newer_minor_version_are_said() {
     let bytes = rescue_file(&partial());
     let plain = preview(&as_version(&bytes, "1.1", &|_| {})).unwrap();
     assert!(!plain.rescue.unwrap().unknown_parts);
+    let entry = |e: &mut Entries| e.push(("extra.txt".to_string(), b"synthetic".to_vec()));
+    let newer = preview(&as_version(&bytes, "1.1", &entry)).unwrap();
+    assert!(newer.rescue.unwrap().unknown_parts);
+    assert_damaged(&as_version(&bytes, "1.0", &entry), "this version");
+}
+
+/// FR-031, FR-039: a table of this version has no place for what a newer minor version added to the old history,
+/// so such a backup is refused as too new before anything is written. The same in a file of this version is
+/// damage. (Break: read, with the addition only noted, so a restore would drop it.)
+#[test]
+fn additions_to_the_old_history_are_too_new() {
+    let bytes = rescue_file(&partial());
     let additions: [(&str, &dyn Fn(&mut Entries)); 3] = [
-        ("an entry", &|e| {
-            e.push(("extra.txt".to_string(), b"synthetic".to_vec()));
+        ("another history", &|e| {
+            e.push(("unverified-history/more.json".to_string(), b"{}".to_vec()));
         }),
         ("a member of the history", &|e| {
             edit(e, HISTORY, |h| h["synthetic"] = json!({"deep": [1, true]}));
@@ -557,8 +605,8 @@ fn additions_of_a_newer_minor_version_are_said() {
         }),
     ];
     for (case, change) in additions {
-        let newer = preview(&as_version(&bytes, "1.1", change)).unwrap();
-        assert!(newer.rescue.unwrap().unknown_parts, "{case}");
+        let newer = preview(&as_version(&bytes, "1.1", change));
+        assert_eq!(newer.err(), Some(Error::BackupTooNew), "{case}");
         assert_damaged(&as_version(&bytes, "1.0", change), case);
     }
 }

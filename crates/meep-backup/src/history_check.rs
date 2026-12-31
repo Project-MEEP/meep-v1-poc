@@ -9,34 +9,47 @@ use crate::rescue::HistoryKept;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::fmt;
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read};
 
-/// The members of an entry of the store's own change log.
-const LIVE: [&str; 9] = [
-    "seq",
-    "ts",
-    "record_id",
-    "kind",
-    "details",
-    "stored_prev_hash",
-    "stored_hash",
-    "actor",
-    "outcome",
-];
+/// The members an entry of one list has.
+struct Members {
+    always: [&'static str; 9],
+    /// Both or neither.
+    together: Option<[&'static str; 2]>,
+}
 
-/// The members of an entry that an earlier rescue restore had archived (data-model.md
-/// `unverified_log_archive`).
-const ARCHIVED: [&str; 9] = [
-    "seq",
-    "ts",
-    "record_id",
-    "kind",
-    "details",
-    "stored_prev_hash",
-    "stored_hash",
-    "source_as_of",
-    "imported_at",
-];
+/// An entry of the store's own change log.
+const LIVE: Members = Members {
+    always: [
+        "seq",
+        "ts",
+        "record_id",
+        "kind",
+        "details",
+        "stored_prev_hash",
+        "stored_hash",
+        "actor",
+        "outcome",
+    ],
+    together: None,
+};
+
+/// An entry that an earlier rescue restore had archived (data-model.md `unverified_log_archive`). An archive that
+/// did not keep who and how it ended gives neither.
+const ARCHIVED: Members = Members {
+    always: [
+        "seq",
+        "ts",
+        "record_id",
+        "kind",
+        "details",
+        "stored_prev_hash",
+        "stored_hash",
+        "source_as_of",
+        "imported_at",
+    ],
+    together: Some(["actor", "outcome"]),
+};
 
 /// The old history a rescue backup holds, counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,9 +69,9 @@ pub(crate) struct HistoryFile {
 }
 
 /// The history file in `reader`, or `None` when it is not in the shape Meep writes: a member that is missing or
-/// there twice, a value no stored value has, a claim that it is verified, or flags that contradict the lists.
+/// there twice, a value no stored value has (`WholeNumbers` too), a claim that it is verified, or flags that contradict the lists.
 pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
-    let mut json = serde_json::Deserializer::from_reader(BufReader::new(reader));
+    let mut json = serde_json::Deserializer::from_reader(BufReader::new(WholeNumbers::of(reader)));
     let file = json.deserialize_map(FileVisitor).ok()?;
     json.end().ok()?;
     if file.verified {
@@ -152,7 +165,7 @@ fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
 }
 
 /// A list of entries, each with exactly these members, and perhaps some this Meep does not know.
-struct EntryList(&'static [&'static str; 9]);
+struct EntryList(&'static Members);
 
 impl<'de> DeserializeSeed<'de> for EntryList {
     type Value = Tally;
@@ -180,7 +193,7 @@ impl<'de> Visitor<'de> for EntryList {
 }
 
 /// One entry; its value says whether it has members this Meep does not know.
-struct Entry(&'static [&'static str; 9]);
+struct Entry(&'static Members);
 
 impl<'de> DeserializeSeed<'de> for Entry {
     type Value = bool;
@@ -198,11 +211,12 @@ impl<'de> Visitor<'de> for Entry {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
-        let mut seen = [None::<()>; 9];
+        let (mut always, mut together) = ([None::<()>; 9], [None::<()>; 2]);
         let mut unknown_members = false;
         while let Some(member) = map.next_key::<String>()? {
-            let known = self.0.iter().zip(&mut seen).find(|(m, _)| **m == member);
-            if let Some((_, slot)) = known {
+            let paired = self.0.together.iter().flatten().zip(&mut together);
+            let mut members = self.0.always.iter().zip(&mut always).chain(paired);
+            if let Some((_, slot)) = members.find(|(m, _)| **m == member) {
                 map.next_value::<Stored>()?;
                 set_once::<_, A::Error>(slot, ())?;
             } else {
@@ -210,7 +224,8 @@ impl<'de> Visitor<'de> for Entry {
                 unknown_members = true;
             }
         }
-        if seen.contains(&None) {
+        let one_of_two = together[0] != together[1];
+        if always.contains(&None) || one_of_two {
             return Err(de::Error::custom("an entry lacks a member"));
         }
         Ok(unknown_members)
@@ -273,4 +288,112 @@ fn is_hex(text: &str) -> bool {
         && text
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// Passes JSON on and fails at a whole number outside what a store can hold (`i64`). Meep writes none, and the
+/// parser would give one past 64 bits as a rounded real number, so it is looked for in the text itself. A real
+/// number has a `.` or an exponent. A number's text is kept only as far as it takes to know.
+struct WholeNumbers<R> {
+    inner: R,
+    in_text: bool,
+    escaped: bool,
+    real: bool,
+    number: String,
+}
+
+/// One more than the longest `i64` has, so a longer number stays too long.
+const TOO_LONG: usize = "-9223372036854775808".len() + 1;
+
+impl<R> WholeNumbers<R> {
+    fn of(inner: R) -> WholeNumbers<R> {
+        WholeNumbers {
+            inner,
+            in_text: false,
+            escaped: false,
+            real: false,
+            number: String::new(),
+        }
+    }
+
+    /// Take the next byte; `false` when it ends a whole number that no store can hold. Every number in the file
+    /// is followed by another byte, because the file is an object.
+    fn take(&mut self, byte: u8) -> bool {
+        if self.in_text {
+            self.in_text = self.escaped || byte != b'"';
+            self.escaped = !self.escaped && byte == b'\\';
+            return true;
+        }
+        match byte {
+            b'0'..=b'9' | b'-' if self.number.len() < TOO_LONG => self.number.push(byte.into()),
+            b'0'..=b'9' | b'-' => {}
+            // The `e` of `true` too, which is no number.
+            b'.' | b'e' | b'E' | b'+' => self.real = true,
+            _ => {
+                let fits =
+                    self.real || self.number.is_empty() || self.number.parse::<i64>().is_ok();
+                self.number.clear();
+                self.real = false;
+                self.in_text = byte == b'"';
+                return fits;
+            }
+        }
+        true
+    }
+}
+
+impl<R: Read> Read for WholeNumbers<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        if buf[..read].iter().all(|byte| self.take(*byte)) {
+            Ok(read)
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    /// Whether `json` passes, read `at_once` bytes at a time.
+    fn passes(json: &str, at_once: usize) -> bool {
+        let mut reader = WholeNumbers::of(json.as_bytes());
+        let mut buf = vec![0; at_once];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// (Breaks: digits in a text judged; an escaped quote taken for the end of a text; a real number refused; a
+    /// number cut by the end of a read judged in halves; a very long one cut to one that fits.)
+    #[test]
+    fn only_a_whole_number_that_no_store_can_hold_is_refused() {
+        let held = [
+            "{\"n\": -9223372036854775808}",
+            "{\"n\":[9223372036854775807,0,-7]}",
+            "{\"n\": 1e300, \"m\": 9223372036854775808.0, \"o\": true}",
+            "{\"9223372036854775808\": \"\\\" 99999999999999999999 \\\\\", \"n\": null}",
+        ];
+        let not_held = [
+            "{\"n\": 9223372036854775808}",
+            "{\"n\":[-9223372036854775809]}",
+            "{\"n\":\"\\\\\",\"m\":18446744073709551616}",
+            "{\"n\": 1.5, \"m\": 100000000000000000000000000000000000000000}",
+        ];
+        for at_once in [1, 7, 1024] {
+            for json in held {
+                assert!(passes(json, at_once), "{json}");
+            }
+            for json in not_held {
+                assert!(!passes(json, at_once), "{json}");
+            }
+        }
+    }
 }

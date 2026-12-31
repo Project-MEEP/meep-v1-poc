@@ -90,7 +90,8 @@ pub enum Checked {
 /// Check a backup for a restore, reading everything from `source` once and writing nothing:
 /// - a damaged or incomplete archive is `Err(BackupDamaged)` (D91-B), and so is a rescue backup whose section,
 ///   records and old history do not agree (`rescue_check`);
-/// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039);
+/// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039), and so is a rescue backup to
+///   whose old history a newer minor version added, because a restore would lose that part (FR-031);
 /// - a source that fails while it is read, for example a removed drive, is `Err(BackupUnreadable)`
 ///   (D170 B3 a), and so is an archive another program saved again, not in the shape Meep writes (D185);
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);

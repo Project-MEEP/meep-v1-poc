@@ -454,6 +454,37 @@ fn an_earlier_archive_is_carried_along_as_found() {
     assert!(own.iter().all(|e| e.get("source_as_of").is_none()));
 }
 
+/// FR-031: an archive that keeps who and how it ended gives both again, as found. (Break: only the nine older
+/// columns read, so a second rescue drops them.)
+#[test]
+fn an_earlier_archive_keeps_who_and_how_it_ended() {
+    let f = Fixture::new(Case::History);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch(
+            "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details, stored_prev_hash,
+                stored_hash, source_as_of, imported_at, actor, outcome);
+             INSERT INTO unverified_log_archive VALUES
+                (7, 'then', 'r1', 'old', NULL, 'aa', 'bb', 'source', 'import', 'owner', 'refused'),
+                (7, 'then', 'r1', 'old', NULL, 'aa', 'bb', 'source', 'import', NULL, x'00ff');",
+        )
+        .unwrap();
+    let history = rescued_from(&f).json(HISTORY);
+    let row = |actor: Value, outcome: Value| {
+        json!({
+            "seq": 7, "ts": "then", "record_id": "r1", "kind": "old", "details": null,
+            "stored_prev_hash": "aa", "stored_hash": "bb", "source_as_of": "source",
+            "imported_at": "import", "actor": actor, "outcome": outcome
+        })
+    };
+    assert_eq!(
+        history["earlier_archive"],
+        json!([
+            row(json!("owner"), json!("refused")),
+            row(json!(null), json!({"hex": "00ff"})),
+        ])
+    );
+}
+
 /// Damage in the earlier archive alone is told as well. (Break: only the store's own history asked.)
 #[test]
 fn a_damaged_earlier_archive_is_not_told_as_whole() {

@@ -46,7 +46,7 @@ pub struct OldEntry {
     pub details: Value,
     pub stored_prev_hash: Value,
     pub stored_hash: Value,
-    /// Only the live log keeps who and how it ended.
+    /// Who, and how it ended: both or neither. An archive that did not keep them has neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

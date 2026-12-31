@@ -10,6 +10,7 @@ use crate::layout;
 use crate::manifest::{self, FORMAT_VERSION, LeftOut, Manifest, RecordWarnings, Rescue};
 use crate::rescue::HistoryKept;
 use crate::rescue_text::{self, Omission};
+use crate::verify::Fault;
 use meep_core::address::Address;
 use meep_core::clock::parse_rfc3339;
 use meep_core::fragment::FormatVersion;
@@ -34,9 +35,9 @@ pub struct RescueReport {
     /// How many warnings its records have (FR-053).
     pub record_warnings: u64,
     pub history: HistoryFound,
-    /// It holds an entry, or a member of the old history, that this Meep does not know, from a newer version.
-    /// A restore would leave that out, so it must be told before one can start; no text says it yet. A member
-    /// of the manifest that this Meep does not know is not noticed yet.
+    /// It holds an entry that this Meep does not know, from a newer version. A restore would leave that out, so
+    /// it must be told before one can start; no text says it yet. A member of the manifest that this Meep does
+    /// not know is not noticed yet.
     pub unknown_parts: bool,
 }
 
@@ -58,19 +59,29 @@ pub(crate) struct HeldRecords {
     pub(crate) complete: bool,
 }
 
-/// The report of a rescue backup whose entries match its manifest, or `None` when it contradicts itself.
+/// The report of a rescue backup whose entries match its manifest. `Damaged` when it contradicts itself; `TooNew`
+/// when a newer Meep added to the old history: a restore would lose that part, and the history is kept as it was
+/// found or the backup is not restored (FR-031).
 pub(crate) fn report(
     manifest: &Manifest,
     held: &HeldRecords,
     history: &HistoryFile,
-) -> Option<RescueReport> {
+) -> Result<RescueReport, Fault> {
+    if is_newer(manifest) && (history.unknown_members || lists_more_history(manifest)) {
+        return Err(Fault::TooNew);
+    }
+    agreed(manifest, held, history).ok_or(Fault::Damaged)
+}
+
+fn agreed(manifest: &Manifest, held: &HeldRecords, history: &HistoryFile) -> Option<RescueReport> {
     let rescue = manifest.rescue.as_ref()?;
     if rescue.warning.message_id != MessageId::RestoreRescueWarning.as_str() {
         return None;
     }
-    let unknown_parts = history.unknown_members || lists_an_unknown_path(manifest);
+    let unknown_parts = lists_an_unknown_path(manifest);
     let reasons = reasons(rescue, held)?;
-    if (unknown_parts || reasons.unknown) && !is_newer(manifest) {
+    let unknown = history.unknown_members || unknown_parts || reasons.unknown;
+    if unknown && !is_newer(manifest) {
         return None;
     }
     if !agrees_with(&reasons.known, history.found.kept) {
@@ -91,6 +102,12 @@ pub(crate) fn report(
 /// Whether a newer Meep wrote the backup, one whose format this Meep still reads (FR-039).
 fn is_newer(manifest: &Manifest) -> bool {
     FormatVersion::parse(&manifest.format_version).is_some_and(|v| v > FORMAT_VERSION)
+}
+
+/// Whether the manifest lists old history beside the one file this Meep knows.
+fn lists_more_history(manifest: &Manifest) -> bool {
+    let mut paths = manifest.files.iter().map(|f| f.path.as_str());
+    paths.any(|path| layout::is_history(path) && path != layout::HISTORY)
 }
 
 /// Whether the manifest lists an entry that a rescue backup of its features does not have.

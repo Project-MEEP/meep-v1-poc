@@ -14,10 +14,15 @@ use std::collections::BTreeMap;
 const TABLE_EXISTS: &str =
     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)";
 
-/// One table of old entries. Both statements give the row id, the seven members every entry has, and the two
-/// only this table has; the second walks from the other end, for the rows past a damaged page.
+/// One table of old entries, in each shape it may have. The first whose columns are all there is read.
 struct Table {
     name: &'static str,
+    shapes: &'static [Shape],
+}
+
+/// Both statements give the row id, the seven members every entry has, and those only this shape has; the second
+/// walks from the other end, for the rows past a damaged page.
+struct Shape {
     columns: &'static [&'static str],
     forward: &'static str,
     backward: &'static str,
@@ -26,33 +31,71 @@ struct Table {
 
 const LIVE: Table = Table {
     name: "change_log",
-    columns: &[
-        "seq",
-        "ts",
-        "record_alias",
-        "kind",
-        "details",
-        "prev_hash",
-        "hash",
-        "actor",
-        "outcome",
-    ],
-    forward: "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
-        FROM change_log NOT INDEXED ORDER BY rowid",
-    backward: "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
-        FROM change_log NOT INDEXED ORDER BY rowid DESC",
-    entry: |row| {
-        Ok(OldEntry {
-            actor: Some(found(row, 8)?),
-            outcome: Some(found(row, 9)?),
-            ..common(row)?
-        })
-    },
+    shapes: &[Shape {
+        columns: &[
+            "seq",
+            "ts",
+            "record_alias",
+            "kind",
+            "details",
+            "prev_hash",
+            "hash",
+            "actor",
+            "outcome",
+        ],
+        forward:
+            "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
+            FROM change_log NOT INDEXED ORDER BY rowid",
+        backward:
+            "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
+            FROM change_log NOT INDEXED ORDER BY rowid DESC",
+        entry: |row| {
+            Ok(OldEntry {
+                actor: Some(found(row, 8)?),
+                outcome: Some(found(row, 9)?),
+                ..common(row)?
+            })
+        },
+    }],
 };
 
 /// data-model.md `unverified_log_archive`; absent unless a rescue restore happened.
 const ARCHIVED: Table = Table {
     name: "unverified_log_archive",
+    shapes: &[ARCHIVED_WITH_WHO, ARCHIVED_WITHOUT_WHO],
+};
+
+const ARCHIVED_WITH_WHO: Shape = Shape {
+    columns: &[
+        "seq",
+        "ts",
+        "record_id",
+        "kind",
+        "details",
+        "stored_prev_hash",
+        "stored_hash",
+        "source_as_of",
+        "imported_at",
+        "actor",
+        "outcome",
+    ],
+    forward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
+        source_as_of, imported_at, actor, outcome
+        FROM unverified_log_archive NOT INDEXED ORDER BY rowid",
+    backward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
+        source_as_of, imported_at, actor, outcome
+        FROM unverified_log_archive NOT INDEXED ORDER BY rowid DESC",
+    entry: |row| {
+        Ok(OldEntry {
+            actor: Some(found(row, 10)?),
+            outcome: Some(found(row, 11)?),
+            ..(ARCHIVED_WITHOUT_WHO.entry)(row)?
+        })
+    },
+};
+
+/// An archive that keeps neither who nor how it ended: both are left out, never guessed.
+const ARCHIVED_WITHOUT_WHO: Shape = Shape {
     columns: &[
         "seq",
         "ts",
@@ -160,16 +203,16 @@ fn read_table(
         None => return Ok(Found::LOST),
     }
     // Asked first, so a changed table is damage and not an SQL error.
-    if copy_result(store::has_columns(copy.conn(), table.name, table.columns))? != Some(true) {
+    let Some(shape) = shape_of(copy.conn(), table)? else {
         return Ok(Found::LOST);
-    }
+    };
     let mut rows = BTreeMap::new();
-    let mut walked = walk(copy.conn(), table.forward, table.entry, &mut rows, room)?;
+    let mut walked = walk(copy.conn(), shape.forward, shape.entry, &mut rows, room)?;
     let whole = walked == Walk::End;
     if walked == Walk::Damage
         && let Some(copy) = copy_result(open())?
     {
-        walked = walk(copy.conn(), table.backward, table.entry, &mut rows, room)?;
+        walked = walk(copy.conn(), shape.backward, shape.entry, &mut rows, room)?;
     }
     if walked == Walk::OutOfRoom {
         return Ok(Found::TooLarge);
@@ -178,6 +221,18 @@ fn read_table(
         entries: rows.into_values().collect(),
         whole,
     })
+}
+
+/// The shape `table` has in the copy; `None` when it is none that Meep makes, or its columns do not read.
+fn shape_of(conn: &Connection, table: &Table) -> Result<Option<&'static Shape>, Error> {
+    for shape in table.shapes {
+        match copy_result(store::has_columns(conn, table.name, shape.columns))? {
+            Some(true) => return Ok(Some(shape)),
+            Some(false) => {}
+            None => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 /// Keep each row as it comes, so a page that fails later loses none before it. A row the walk from the other end
@@ -256,6 +311,15 @@ mod tests {
 
     const EVERY_TYPE: &str = "SELECT NULL, -7, 'text', x'00ff', CAST(x'41ff' AS TEXT)";
 
+    const NINE_COLUMNS: &str =
+        "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details,
+            stored_prev_hash, stored_hash, source_as_of, imported_at);
+        INSERT INTO unverified_log_archive VALUES (7, 't', 'r', 'k', 'd', 'p', 'h', 's', 'i');";
+
+    const ELEVEN_COLUMNS: &str = "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details,
+            stored_prev_hash, stored_hash, source_as_of, imported_at, actor, outcome);
+        INSERT INTO unverified_log_archive VALUES (7, 't', 'r', 'k', 'd', 'p', 'h', 's', 'i', 'a', 'o');";
+
     /// Break: text that is no UTF-8 or a blob turned into an empty or a replaced text.
     #[test]
     fn a_stored_value_of_any_type_is_kept() {
@@ -268,6 +332,33 @@ mod tests {
             json!(values),
             json!([null, -7, "text", {"hex": "00ff"}, {"hex": "41ff"}])
         );
+    }
+
+    /// Each archived column comes back under its own name from both ends, and an archive without who and how it
+    /// ended gives neither. (Breaks: a column read as another; the two dropped from one of the walks; a value
+    /// made up for them.)
+    #[test]
+    fn an_archive_of_either_shape_gives_every_column_from_both_ends() {
+        let nine = json!({
+            "seq": 7, "ts": "t", "record_id": "r", "kind": "k", "details": "d", "stored_prev_hash": "p",
+            "stored_hash": "h", "source_as_of": "s", "imported_at": "i"
+        });
+        let mut eleven = nine.clone();
+        eleven["actor"] = json!("a");
+        eleven["outcome"] = json!("o");
+        let old = Connection::open_in_memory().unwrap();
+        sql::execute_batch(&old, NINE_COLUMNS).unwrap();
+        let new = Connection::open_in_memory().unwrap();
+        sql::execute_batch(&new, ELEVEN_COLUMNS).unwrap();
+        for (db, expected) in [(old, nine), (new, eleven)] {
+            let shape = shape_of(&db, &ARCHIVED).unwrap().unwrap();
+            for statement in [shape.forward, shape.backward] {
+                let (mut rows, mut room) = (BTreeMap::new(), Room { left: 10_000 });
+                let walked = walk(&db, statement, shape.entry, &mut rows, &mut room);
+                assert_eq!(walked, Ok(Walk::End));
+                assert_eq!(json!(rows[&1]), expected);
+            }
+        }
     }
 
     /// A walk that stops part way keeps what came before and says it did not finish; the walk from the other
