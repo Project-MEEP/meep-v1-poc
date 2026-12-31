@@ -131,6 +131,24 @@ pub fn damage_root(dir: &Path, data_key: &[u8; 32], name: &str) {
         .expect("synthetic root page");
     assert!(page > 1);
     drop(db);
+    flip_in_page(dir, page);
+}
+
+/// Damage the leaf page of the table `name` that has `before` leaf pages in front of it.
+pub fn damage_leaf(dir: &Path, data_key: &[u8; 32], name: &str, before: u32) {
+    let db = super::support::keyed(dir, data_key);
+    let page: u32 = db
+        .query_row(
+            "SELECT pageno FROM dbstat WHERE name=?1 AND pagetype='leaf' ORDER BY path LIMIT 1 OFFSET ?2",
+            (name, before),
+            |r| r.get(0),
+        )
+        .expect("synthetic leaf page");
+    drop(db);
+    flip_in_page(dir, page);
+}
+
+fn flip_in_page(dir: &Path, page: u32) {
     let path = dir.join(DB);
     let mut bytes = std::fs::read(&path).expect("closed synthetic store");
     bytes[(page as usize - 1) * PAGE + 200] ^= 0xff;

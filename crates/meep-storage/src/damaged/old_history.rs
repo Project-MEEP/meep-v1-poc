@@ -24,6 +24,8 @@ struct Table {
 /// walks from the other end, for the rows past a damaged page.
 struct Shape {
     columns: &'static [&'static str],
+    /// Columns this shape does not read. A table that has one of them is not read whole.
+    leaves_out: &'static [&'static str],
     forward: &'static str,
     backward: &'static str,
     entry: fn(&Row<'_>) -> rusqlite::Result<OldEntry>,
@@ -43,6 +45,7 @@ const LIVE: Table = Table {
             "actor",
             "outcome",
         ],
+        leaves_out: &[],
         forward:
             "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
             FROM change_log NOT INDEXED ORDER BY rowid",
@@ -79,6 +82,7 @@ const ARCHIVED_WITH_WHO: Shape = Shape {
         "actor",
         "outcome",
     ],
+    leaves_out: &[],
     forward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
         source_as_of, imported_at, actor, outcome
         FROM unverified_log_archive NOT INDEXED ORDER BY rowid",
@@ -107,6 +111,7 @@ const ARCHIVED_WITHOUT_WHO: Shape = Shape {
         "source_as_of",
         "imported_at",
     ],
+    leaves_out: &["actor", "outcome"],
     forward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
         source_as_of, imported_at FROM unverified_log_archive NOT INDEXED ORDER BY rowid",
     backward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
@@ -206,9 +211,10 @@ fn read_table(
     let Some(shape) = shape_of(copy.conn(), table)? else {
         return Ok(Found::LOST);
     };
+    let all_columns = !leaves_out(copy.conn(), table, shape)?;
     let mut rows = BTreeMap::new();
     let mut walked = walk(copy.conn(), shape.forward, shape.entry, &mut rows, room)?;
-    let whole = walked == Walk::End;
+    let whole = all_columns && walked == Walk::End;
     if walked == Walk::Damage
         && let Some(copy) = copy_result(open())?
     {
@@ -233,6 +239,17 @@ fn shape_of(conn: &Connection, table: &Table) -> Result<Option<&'static Shape>, 
         }
     }
     Ok(None)
+}
+
+/// Whether `table` has a column that `shape` leaves out: an archive with only one of who and how it ended, which
+/// Meep never makes.
+fn leaves_out(conn: &Connection, table: &Table, shape: &Shape) -> Result<bool, Error> {
+    for column in shape.leaves_out {
+        if copy_result(store::has_columns(conn, table.name, &[*column]))? != Some(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Keep each row as it comes, so a page that fails later loses none before it. A row the walk from the other end
@@ -286,11 +303,13 @@ fn common(row: &Row<'_>) -> rusqlite::Result<OldEntry> {
     })
 }
 
-/// A stored value as JSON, with nothing lost: bytes that are no text are given in hexadecimal.
+/// A stored value as JSON, with nothing lost: bytes that are no text are given in hexadecimal, and an infinite
+/// number, which JSON lacks, by its name. SQLite itself gives a real number that is none as null.
 fn found(row: &Row<'_>, column: usize) -> rusqlite::Result<Value> {
     Ok(match row.get_ref(column)? {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(n) => Value::from(n),
+        ValueRef::Real(n) if n.is_infinite() => json!({ "real": n.to_string() }),
         ValueRef::Real(n) => Value::from(n),
         ValueRef::Text(bytes) => {
             std::str::from_utf8(bytes).map_or_else(|_| hex(bytes), Value::from)
@@ -309,7 +328,8 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
-    const EVERY_TYPE: &str = "SELECT NULL, -7, 'text', x'00ff', CAST(x'41ff' AS TEXT)";
+    const EVERY_TYPE: &str =
+        "SELECT NULL, -7, 'text', x'00ff', CAST(x'41ff' AS TEXT), 1.5, 9e999, -9e999";
 
     const NINE_COLUMNS: &str =
         "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details,
@@ -320,17 +340,18 @@ mod tests {
             stored_prev_hash, stored_hash, source_as_of, imported_at, actor, outcome);
         INSERT INTO unverified_log_archive VALUES (7, 't', 'r', 'k', 'd', 'p', 'h', 's', 'i', 'a', 'o');";
 
-    /// Break: text that is no UTF-8 or a blob turned into an empty or a replaced text.
+    /// Breaks: text that is no UTF-8 or a blob turned into an empty or a replaced text; an infinite number turned
+    /// into null.
     #[test]
     fn a_stored_value_of_any_type_is_kept() {
         let db = Connection::open_in_memory().unwrap();
         let values = sql::query_row(&db, EVERY_TYPE, [], |r| {
-            (0..5).map(|column| found(r, column)).collect()
+            (0..8).map(|column| found(r, column)).collect()
         });
         let values: Vec<Value> = values.unwrap();
         assert_eq!(
             json!(values),
-            json!([null, -7, "text", {"hex": "00ff"}, {"hex": "41ff"}])
+            json!([null, -7, "text", {"hex": "00ff"}, {"hex": "41ff"}, 1.5, {"real": "inf"}, {"real": "-inf"}])
         );
     }
 

@@ -338,7 +338,7 @@ fn a_history_file_in_another_shape_is_damaged() {
     let mut source = Damaged::with_notes(1);
     source.old().earlier_archive = vec![archived(7)];
     let bytes = rescue_file(&source);
-    let cases: [Case<'_, Value>; 14] = [
+    let cases: [Case<'_, Value>; 16] = [
         ("verified", &|h| h["verified"] = json!(true)),
         ("no word on verified", &|h| {
             h.as_object_mut().unwrap().remove("verified");
@@ -382,6 +382,12 @@ fn a_history_file_in_another_shape_is_damaged() {
         }),
         ("true for a value", &|h| {
             h["entries"][0]["seq"] = json!(true)
+        }),
+        ("a real number JSON has", &|h| {
+            h["entries"][0]["details"] = json!({"real": "1.5"});
+        }),
+        ("a real number that is none", &|h| {
+            h["entries"][0]["details"] = json!({"real": "NaN"});
         }),
         ("bytes that are none", &|h| {
             h["entries"][0]["details"] = json!({"hex": "0g"});
@@ -433,6 +439,8 @@ fn a_history_is_taken_as_it_was_found() {
     odd.kind = json!({"hex": "41ff"});
     odd.details = json!({"hex": ""});
     odd.record_id = json!(12);
+    odd.stored_prev_hash = json!({"real": "inf"});
+    odd.stored_hash = json!({"real": "-inf"});
     source.old().entries = vec![entry(9), entry(2), entry(2), odd];
     let with_who = meep_core::rescue::OldEntry {
         actor: Some(json!("owner")),

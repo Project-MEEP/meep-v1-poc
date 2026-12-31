@@ -485,6 +485,57 @@ fn an_earlier_archive_keeps_who_and_how_it_ended() {
     );
 }
 
+/// FR-031: an archive with only one of who and how it ended, which Meep never makes, keeps its rows, and the file
+/// says that not all of it was read. (Break: the one column passed over in silence.)
+#[test]
+fn an_earlier_archive_with_half_of_the_two_is_not_told_as_whole() {
+    for column in ["actor", "outcome"] {
+        let f = Fixture::new(Case::History);
+        support::keyed(&f.kit.dir, &f.data_key)
+            .execute_batch(&format!(
+                "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details, stored_prev_hash,
+                    stored_hash, source_as_of, imported_at, {column});
+                 INSERT INTO unverified_log_archive VALUES
+                    (7, 'then', 'r1', 'old', NULL, 'aa', 'bb', 'source', 'import', 'synthetic');"
+            ))
+            .unwrap();
+        let backup = rescued_from(&f);
+        let history = backup.json(HISTORY);
+        assert_eq!(history["earlier_archive"][0]["seq"], json!(7), "{column}");
+        assert_eq!(history["read_to_end"], json!(false), "{column}");
+        let left_out = backup.rescue()["left_out"].to_string();
+        assert!(left_out.contains("history-part"), "{column}: {left_out}");
+    }
+}
+
+/// FR-031: past a damaged page the archive is read from its other end, and those rows keep who and how it ended
+/// too. Each row fills a page of its own, and the third page is damaged. (Breaks: the rows after it lost; the two
+/// left out of the walk back.)
+#[test]
+fn rows_past_a_damaged_page_keep_who_and_how_it_ended() {
+    let f = Fixture::new(Case::Healthy);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch(
+            "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details, stored_prev_hash,
+                stored_hash, source_as_of, imported_at, actor, outcome);
+             WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 5)
+             INSERT INTO unverified_log_archive
+                SELECT i, 'then', NULL, 'old', hex(zeroblob(1500)), 'aa', 'bb', 'source', 'import',
+                    'actor ' || i, 'outcome ' || i FROM n ORDER BY i;",
+        )
+        .unwrap();
+    damage_kit::damage_leaf(&f.kit.dir, &f.data_key, "unverified_log_archive", 2);
+    let history = rescued_from(&f).json(HISTORY);
+    let rows = history["earlier_archive"].as_array().unwrap();
+    let found: Vec<Value> = rows
+        .iter()
+        .map(|row| json!([row["seq"], row["actor"], row["outcome"]]))
+        .collect();
+    let expected = [1, 2, 4, 5].map(|i| json!([i, format!("actor {i}"), format!("outcome {i}")]));
+    assert_eq!(found, expected);
+    assert_eq!(history["read_to_end"], json!(false));
+}
+
 /// Damage in the earlier archive alone is told as well. (Break: only the store's own history asked.)
 #[test]
 fn a_damaged_earlier_archive_is_not_told_as_whole() {

@@ -232,7 +232,8 @@ impl<'de> Visitor<'de> for Entry {
     }
 }
 
-/// A stored value as a rescue gives it: text, a number, null, or `{"hex": "..."}` for anything else.
+/// A stored value as a rescue gives it: text, a number, null, `{"real": "inf"}` or `{"real": "-inf"}` for an
+/// infinite number, or `{"hex": "..."}` for anything else.
 struct Stored;
 
 impl<'de> de::Deserialize<'de> for Stored {
@@ -247,7 +248,7 @@ impl<'de> Visitor<'de> for StoredVisitor {
     type Value = Stored;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("text, a number, null or hexadecimal bytes")
+        f.write_str("text, a number, null, an infinite number or hexadecimal bytes")
     }
 
     fn visit_unit<E>(self) -> Result<Stored, E> {
@@ -271,12 +272,13 @@ impl<'de> Visitor<'de> for StoredVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Stored, A::Error> {
-        let bytes = match map.next_entry::<String, String>()? {
-            Some((member, bytes)) if member == "hex" => bytes,
-            _ => return Err(de::Error::custom("not a stored value")),
+        let known = match map.next_entry::<String, String>()? {
+            Some((member, bytes)) if member == "hex" => is_hex(&bytes),
+            Some((member, number)) if member == "real" => number == "inf" || number == "-inf",
+            _ => false,
         };
-        if !is_hex(&bytes) || map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(de::Error::custom("not hexadecimal bytes"));
+        if !known || map.next_key::<IgnoredAny>()?.is_some() {
+            return Err(de::Error::custom("not a stored value"));
         }
         Ok(Stored)
     }

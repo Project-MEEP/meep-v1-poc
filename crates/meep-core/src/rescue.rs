@@ -35,7 +35,8 @@ pub enum Missing {
 }
 
 /// One old change-log entry as found: nothing is checked, corrected or interpreted (data-model.md
-/// `unverified_log_archive`). A stored value that is no JSON value is `{"hex": "..."}`.
+/// `unverified_log_archive`). A stored value that is no JSON value is `{"hex": "..."}`, or
+/// `{"real": "inf"}` or `{"real": "-inf"}` for an infinite number.
 #[derive(Clone, PartialEq, Serialize)]
 pub struct OldEntry {
     pub seq: Value,
