@@ -45,7 +45,7 @@ A rescue backup without this section, one that names a `change_log_head`, an own
 | Member | Meaning |
 |---|---|
 | `record_count` | How many records the backup holds |
-| `left_out` | Everything that is not in it or could not be checked, one item a reason: `{reason, count?, records?}`. Empty only when Meep knows of nothing. The reasons are below; a reader keeps one it does not know |
+| `left_out` | Everything that is not in it or could not be checked, one item a reason: `{reason, count?, records?}`. Empty only when Meep knows of nothing. The reasons are below; a reader keeps one it does not know from a newer minor version, so a new reason raises that version |
 | `record_warnings` | `{count, records}`: records in the backup that break a rule their feature checks now, each `{record_id, rule_id}`; the records are kept as they were stored (FR-053) |
 | `warning` | `{message_id, unreadable}`: the owner message an import must repeat, `restore-rescue-warning`, and what fills its `unreadable`. The wording itself is the catalog's alone (R10) |
 
@@ -84,7 +84,9 @@ The one archive check also decides whether a rescue backup agrees with itself, b
 - **Entries:** only those of the layout above, for the features the manifest lists.
 - **Warning:** `message_id` is `restore-rescue-warning`.
 
-The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason this Meep does not know is kept, and told with a phrase of its own (**Proposed**: "something this version of Meep does not know about"). An entry, or a member of the history file, that a newer minor version added is no damage either; the report notes it (`unknown_parts`), and no text says it yet.
+The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason that a newer minor version added is kept, and told with a phrase of its own (**Proposed**: "something this version of Meep does not know about"). An entry, or a member of the history file, that such a version added is no damage either; the report notes it (`unknown_parts`), and no text says it yet. In a file of this version each of the three is damage. A member of `manifest.json` that this Meep does not know is ignored in any file, and the report does not note it yet.
+
+A member that stands twice in one object of `manifest.json` or of a data file is not refused: the last one counts, for an owner backup too. Only the history file refuses it.
 
 ### When a rescue backup already exists (CHK024)
 

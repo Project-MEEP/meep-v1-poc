@@ -89,6 +89,16 @@ fn edited(bytes: &[u8], path: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> 
     resealed(bytes, |entries| edit(entries, path, change))
 }
 
+/// `bytes` as a file of format `version`, with `change` made too.
+fn as_version(bytes: &[u8], version: &str, change: &dyn Fn(&mut Entries)) -> Vec<u8> {
+    resealed(bytes, |entries| {
+        for path in [MANIFEST, "data/store.json"] {
+            edit(entries, path, |v| v["format_version"] = json!(version));
+        }
+        change(entries);
+    })
+}
+
 fn assert_damaged(bytes: &[u8], case: &str) {
     assert_eq!(preview(bytes).err(), Some(Error::BackupDamaged), "{case}");
 }
@@ -533,23 +543,8 @@ fn a_newer_major_version_is_too_new() {
 #[test]
 fn additions_of_a_newer_minor_version_are_said() {
     let bytes = rescue_file(&partial());
-    let as_version = |version: &str, change: &dyn Fn(&mut Entries)| {
-        let changed = resealed(&bytes, |entries| {
-            edit(entries, MANIFEST, |m| m["format_version"] = json!(version));
-            edit(entries, "data/store.json", |s| {
-                s["format_version"] = json!(version);
-            });
-            change(entries);
-        });
-        preview(&changed)
-    };
-    assert!(
-        !as_version("1.1", &|_| {})
-            .unwrap()
-            .rescue
-            .unwrap()
-            .unknown_parts
-    );
+    let plain = preview(&as_version(&bytes, "1.1", &|_| {})).unwrap();
+    assert!(!plain.rescue.unwrap().unknown_parts);
     let additions: [(&str, &dyn Fn(&mut Entries)); 3] = [
         ("an entry", &|e| {
             e.push(("extra.txt".to_string(), b"synthetic".to_vec()));
@@ -562,24 +557,29 @@ fn additions_of_a_newer_minor_version_are_said() {
         }),
     ];
     for (case, change) in additions {
-        let newer = as_version("1.1", change).unwrap();
+        let newer = preview(&as_version(&bytes, "1.1", change)).unwrap();
         assert!(newer.rescue.unwrap().unknown_parts, "{case}");
-        assert_eq!(as_version("1.0", change).err(), Some(Error::BackupDamaged));
+        assert_damaged(&as_version(&bytes, "1.0", change), case);
     }
 }
 
-/// The contract keeps a reason this Meep does not know. It is said, in Meep's own words and never by the file's
-/// text. (Breaks: refused; dropped, so the warning is shorter than it should be.)
+/// The contract keeps a reason that a newer minor version added. It is said, in Meep's own words and never by the
+/// file's text. In a file of this version it is damage. (Breaks: refused; dropped, so the warning is shorter than
+/// it should be; told as a newer version's in a file that is not newer.)
 #[test]
-fn an_unknown_reason_is_kept_and_said() {
-    let unknown = json!({"reason": "zebra-quartz", "count": 3});
+fn an_unknown_reason_of_a_newer_minor_version_is_kept_and_said() {
     let mut source = Damaged::with_notes(1);
     source.unread.missing = Missing::Counted(1);
-    let bytes = edited(&rescue_file(&source), MANIFEST, |m| {
-        let left_out = m["rescue"]["left_out"].as_array_mut().unwrap();
-        left_out.push(unknown.clone());
-    });
-    let report = preview(&bytes).unwrap().rescue.unwrap();
+    let bytes = rescue_file(&source);
+    let add_reason = |entries: &mut Entries| {
+        edit(entries, MANIFEST, |m| {
+            let left_out = m["rescue"]["left_out"].as_array_mut().unwrap();
+            left_out.push(json!({"reason": "zebra-quartz", "count": 3}));
+        });
+    };
+    assert_damaged(&as_version(&bytes, "1.0", &add_reason), "this version");
+    let newer = preview(&as_version(&bytes, "1.1", &add_reason)).unwrap();
+    let report = newer.rescue.unwrap();
     assert!(report.unknown_left_out);
     assert_eq!(report.left_out, [Omission::Missing(1)]);
     let phrase = "records missing from the data file (1), something this version of Meep does not know about";

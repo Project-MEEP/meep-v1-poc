@@ -35,7 +35,8 @@ pub struct RescueReport {
     pub record_warnings: u64,
     pub history: HistoryFound,
     /// It holds an entry, or a member of the old history, that this Meep does not know, from a newer version.
-    /// A restore would leave that out, so it must be told before one can start; no text says it yet.
+    /// A restore would leave that out, so it must be told before one can start; no text says it yet. A member
+    /// of the manifest that this Meep does not know is not noticed yet.
     pub unknown_parts: bool,
 }
 
@@ -68,10 +69,10 @@ pub(crate) fn report(
         return None;
     }
     let unknown_parts = history.unknown_members || lists_an_unknown_path(manifest);
-    if unknown_parts && !is_newer(manifest) {
+    let reasons = reasons(rescue, held)?;
+    if (unknown_parts || reasons.unknown) && !is_newer(manifest) {
         return None;
     }
-    let reasons = reasons(rescue, held)?;
     if !agrees_with(&reasons.known, history.found.kept) {
         return None;
     }
