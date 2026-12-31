@@ -11,12 +11,14 @@ mod archive;
 pub mod codes;
 mod entry;
 mod fragment;
+mod history_check;
 mod layout;
 mod ledger;
 pub mod manifest;
 mod named_file;
 pub mod readme;
 pub mod rescue;
+mod rescue_check;
 mod rescue_text;
 pub mod restore_check;
 pub mod restore_compare;
@@ -28,11 +30,14 @@ pub mod verify;
 pub mod writer;
 
 pub use archive::build_archive;
+pub use history_check::HistoryFound;
 pub use ledger::last_backup_message;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
 #[cfg(feature = "failpoints")]
 pub use rescue::write_rescue_within;
 pub use rescue::{HistoryKept, RescueOutcome, Rescued, write_rescue};
+pub use rescue_check::RescueReport;
+pub use rescue_text::Omission;
 #[cfg(feature = "failpoints")]
 pub use size::SizeLimits;
 #[cfg(feature = "failpoints")]

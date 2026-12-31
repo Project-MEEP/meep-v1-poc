@@ -320,8 +320,8 @@ fn left_out(reason: Reason<'_>) -> Result<LeftOut, Error> {
         _ => Vec::new(),
     };
     Ok(LeftOut {
-        reason: reason.code().to_string(),
-        count: reason.count(),
+        reason: reason.omission().code().to_string(),
+        count: reason.omission().count(),
         records: as_many_as_fit(records)?,
     })
 }

@@ -10,12 +10,14 @@
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/rescue_source.rs"]
+mod rescue_source;
 mod support;
 
-use meep_backup::build_archive;
 use meep_backup::restore_check::{Checked, restore_preview};
 use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_file;
+use meep_backup::{build_archive, write_rescue};
 use meep_core::clock::FixedClock;
 use meep_core::fragment::BackupFragment;
 use meep_core::restore::RestoreImport;
@@ -217,6 +219,34 @@ fn an_unknown_fragment_is_drained_not_kept() {
     };
     let named: Vec<&str> = report.groups.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(named, ["sample-notes", "sample-tasks"]);
+    assert!(peak < FIXED, "peak {peak}");
+}
+
+/// T105 (break: the old history parsed whole): a rescue backup's history may be as large as a data file, and its
+/// check keeps nothing of it, so a history of about 8 MiB adds nothing to the fixed terms.
+#[test]
+fn an_old_history_is_checked_without_being_held() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = rescue_source::Damaged::with_notes(1);
+    source.old().entries = (0..RECORDS)
+        .map(|i| meep_core::rescue::OldEntry {
+            details: serde_json::Value::from(hex_text(i)),
+            ..rescue_source::entry(0)
+        })
+        .collect();
+    let (notes, tasks) = support::fragments();
+    let _ = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+    let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let path = file.unwrap().path();
+    assert!(std::fs::metadata(&path).unwrap().len() as usize > 3 * MIB);
+    let (empty, _) = support::store(0);
+    let (preview, peak) = peak_of(|| {
+        let mut file = std::fs::File::open(&path).unwrap();
+        restore_preview(&empty.snapshot(), &mut file, &[&notes, &tasks]).unwrap()
+    });
+    eprintln!("old history: peak {peak}");
+    assert_eq!(preview.rescue.unwrap().history.entries, RECORDS as u64);
     assert!(peak < FIXED, "peak {peak}");
 }
 

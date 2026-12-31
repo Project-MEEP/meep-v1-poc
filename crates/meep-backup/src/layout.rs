@@ -46,6 +46,15 @@ const ENVELOPE: [&str; 5] = [
     STORE_SCHEMA,
 ];
 
+/// What a rescue backup has beside each feature's data and schema and the manifest, which does not list itself.
+pub(crate) const RESCUE_ENTRIES: [&str; 5] = [
+    README,
+    STORE_DATA_PATH,
+    MANIFEST_SCHEMA,
+    STORE_SCHEMA,
+    HISTORY,
+];
+
 /// `data/<id>.json`, the data of fragment `id`.
 pub(crate) fn data_path(id: &str) -> String {
     format!("{DATA_DIR}{id}.json")
