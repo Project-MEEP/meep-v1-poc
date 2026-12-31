@@ -477,8 +477,8 @@ impl LogFile {
         Ok(())
     }
 
-    /// A full boot log takes more room at once than the cap leaves for one transaction: fold the write-ahead log
-    /// in, and give back the pages that the oldest rows left.
+    /// A full boot log takes more room at once than the cap leaves for one transaction. The pages that the oldest
+    /// rows left are given back also when the write-ahead log is not long.
     fn back_under_the_cap(&mut self) -> Result<(), Unusable> {
         self.fold_in_if_long()?;
         let pages = self.cap.pages();
@@ -486,14 +486,19 @@ impl LogFile {
     }
 
     /// Fold in a write-ahead log that is over its length, without waiting. SQLite says nothing when its own
-    /// folding fails, such as while another connection reads, and the file would grow with every entry.
+    /// folding fails, such as while another connection reads, and the file would grow with every entry. What made
+    /// it long, such as a boot log's move, may have left free pages in the log too, so they are given back.
     fn fold_in_if_long(&mut self) -> Result<(), Unusable> {
         match self.dir.join(WAL_FILE).symlink_metadata() {
-            Ok(found) if found.len() > MOST_WAL_BYTES => fold_in(self.connection()?),
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(Unusable::Now),
+            Ok(found) if found.len() > MOST_WAL_BYTES => {}
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Unusable::Now),
         }
+        let pages = self.cap.pages();
+        let conn = self.connection()?;
+        fold_in(conn)?;
+        prepare(conn, pages).map_err(|e| unusable(&e))
     }
 
     /// The time and code of each row whose boot line may still be there.

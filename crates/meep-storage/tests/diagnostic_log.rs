@@ -394,6 +394,35 @@ fn a_full_log_loses_no_entry_to_its_write_ahead_log() {
     assert!(!codes(&log).contains(&"E-LOG-ENTRIES-LOST"));
 }
 
+/// A full boot log that moves in while another connection reads leaves the log over its cap. The first entry after
+/// the reader is done brings all its files back under it, not only the write-ahead log.
+#[test]
+fn a_boot_log_moved_in_beside_a_reader_leaves_the_cap_only_until_the_next_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open_with(dir.path(), DATA_KEY, SizeCap::new(0));
+    for _ in 0..3000 {
+        write(&log, &Error::Stale);
+    }
+    let reader = raw_connection(dir.path());
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM diagnostic_log;")
+        .unwrap();
+    let boot = boot_line().repeat(meep_storage::boot_log::BOOT_CAP_BYTES / boot_line().len());
+    std::fs::write(dir.path().join(BOOT_FILE), boot).unwrap();
+    log.take_boot_log(&BootLog::in_folder(dir.path()));
+    assert!(!dir.path().join(BOOT_FILE).exists(), "the boot log moved");
+    assert!(size(dir.path()) > SizeCap::MIN_BYTES, "the reader holds it");
+
+    reader.execute_batch("COMMIT;").unwrap();
+    // The free pages left in the file showed only as the write-ahead log grew beside it again.
+    for entry in 0..200 {
+        write(&log, &Error::NotFound);
+        let bytes = size(dir.path());
+        assert!(bytes <= SizeCap::MIN_BYTES, "{bytes} after entry {entry}");
+    }
+    assert_eq!(log.lost(), 0);
+}
+
 /// The cap is a setting: lowering it shrinks the file at the next start.
 #[test]
 fn a_lowered_cap_shrinks_the_log() {
