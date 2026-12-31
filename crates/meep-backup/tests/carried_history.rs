@@ -88,6 +88,9 @@ fn an_owner_backup_carries_the_old_history_along() {
             "imports": imports, "entries": [], "earlier_archive": entries
         })
     );
+    let schema = support::json(&bytes, "schema/manifest.schema.json");
+    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    assert!(validator.is_valid(&support::json(&bytes, "manifest.json")));
     let Checked::Refused(report) = check(&bytes).unwrap() else {
         panic!("refused")
     };
@@ -276,7 +279,7 @@ fn an_archive_without_imports_is_one_of_which_nothing_is_known() {
 }
 
 /// FR-031: a real number is read back to its last bit; a fast parser gives another number for this one. (Break: the
-/// parser's default.)
+/// parser's default, which needs `float_roundtrip` off in every crate, `serde_json_canonicalizer` too.)
 #[test]
 fn a_real_number_is_read_back_exactly() {
     const HARD: f64 = 0.215_481_169_224_732_26;

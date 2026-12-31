@@ -263,11 +263,11 @@ fn whole_import(count: u64) -> OldImport {
 }
 
 /// Group 2: entries that never said who and how it ended import, and both are null; and an archive that did not
-/// say what was imported when keeps saying nothing of it.
+/// say what was imported when keeps saying nothing of it. A zero below nothing keeps its sign.
 #[test]
 fn entries_without_who_and_how_it_ended_import_as_null() {
     let entry = json!({
-        "seq": 1, "ts": "then", "record_id": null, "kind": "old", "details": null,
+        "seq": 1, "ts": "then", "record_id": null, "kind": "old", "details": -0.0,
         "stored_prev_hash": "aa", "stored_hash": "bb", "source_as_of": "s", "imported_at": "i"
     });
     let file = json!({
@@ -276,7 +276,11 @@ fn entries_without_who_and_how_it_ended_import_as_null() {
     });
     let archive = old_archive_of(&serde_json::to_vec(&file).unwrap(), None).unwrap();
     let f = restored(&archive);
-    let found = history(&owner_backup(&f));
+    let bytes = owner_backup(&f);
+    let found = history(&bytes);
+    let zeros = found["earlier_archive"].as_array().unwrap().iter();
+    let zeros: Vec<_> = zeros.map(|e| e["details"].to_string()).collect();
+    assert_eq!(zeros, ["-0.0", "-0.0"]);
     let mut expected = entry;
     expected["actor"] = json!(null);
     expected["outcome"] = json!(null);
