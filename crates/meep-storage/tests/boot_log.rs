@@ -347,8 +347,8 @@ fn a_code_the_log_cannot_take_goes_to_standard_error() {
     assert!(child.status.success(), "{said}");
     assert!(said.contains("1 passed"), "the child ran no test: {said}");
     let errors = String::from_utf8_lossy(&child.stderr);
-    // One gap from each of the three logs.
-    for (code, times) in [("W-WAL-REMINDER-SKIPPED", 1), ("E-LOG-ENTRIES-LOST", 3)] {
+    // One gap from each of the four logs.
+    for (code, times) in [("W-WAL-REMINDER-SKIPPED", 1), ("E-LOG-ENTRIES-LOST", 4)] {
         assert_eq!(
             errors.lines().filter(|line| *line == code).count(),
             times,
@@ -385,6 +385,16 @@ fn a_start_whose_log_takes_nothing() {
     assert!(panicked.is_err());
     log::write_code(|entry| shut.append(entry), skipped);
     assert_eq!(shut.lost(), 1);
+
+    // Nor can it take the mark for a boot log that can't be read.
+    let folder = Path::new(&root).join("both");
+    for name in [BOOT_FILE, DIAGNOSTIC_FILE] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
+    let clock = Arc::new(support::clock());
+    let away = DiagnosticLog::open(&folder, key, SizeCap::default(), clock);
+    away.take_boot_log(&BootLog::in_folder(&folder));
 }
 
 struct NoClock;
@@ -445,6 +455,33 @@ fn a_boot_log_that_cannot_be_read_stops_no_start() {
     save(&records);
     assert_eq!(records.diagnostics().lost(), 1);
     assert!(dir.join(BOOT_FILE).is_dir());
+}
+
+/// What a boot log that can't be read holds is missing from the Diagnostic log, so the log says so, once for
+/// each opened store: before the next entry, or as the store closes. A later start that can read it says nothing.
+#[test]
+fn a_boot_log_that_cannot_be_read_is_marked_as_a_gap() {
+    for with_entry in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let dir = made(root.path(), &keys);
+        std::fs::create_dir(dir.join(BOOT_FILE)).unwrap();
+        let records = opened(&dir, &keys);
+        let mut left = vec![("E-LOG-ENTRIES-LOST", false)];
+        if with_entry {
+            write_stale(&records);
+            left.push(("E-RECORD-STALE", false));
+            assert_eq!(logged(&records), left, "before the entry");
+        }
+        drop(records);
+
+        std::fs::remove_dir(dir.join(BOOT_FILE)).unwrap();
+        for start in ["the next", "a healthy one"] {
+            let records = opened(&dir, &keys);
+            assert_eq!(logged(&records), left, "{start}, {with_entry}");
+            assert_eq!(records.diagnostics().lost(), 0);
+        }
+    }
 }
 
 /// The least that can be kept: with nothing to log there is no log.

@@ -484,6 +484,38 @@ fn raw_connection(dir: &Path) -> rusqlite::Connection {
     conn
 }
 
+/// A folder under the boot log's name stays, so every start marks the gap again. In a full log each mark takes the
+/// place of one old entry of its size, and the log stays inside its limit.
+#[test]
+fn a_boot_log_that_is_never_readable_costs_one_row_for_each_start() {
+    const STARTS: usize = 300;
+    let dir = tempfile::tempdir().unwrap();
+    let log = open_with(dir.path(), DATA_KEY, SizeCap::new(0));
+    for _ in 0..6000 {
+        write(&log, &Error::Stale);
+    }
+    let full = codes(&log).len();
+    drop(log);
+    let boot = dir.path().join(BOOT_FILE);
+    std::fs::create_dir(&boot).unwrap();
+    std::fs::write(boot.join("inside.txt"), b"synthetic").unwrap();
+    for start in 0..STARTS {
+        let log = open_with(dir.path(), DATA_KEY, SizeCap::new(0));
+        log.take_boot_log(&BootLog::in_folder(dir.path()));
+        drop(log);
+        let bytes = size(dir.path());
+        assert!(bytes <= SizeCap::MIN_BYTES, "{bytes} bytes after {start}");
+    }
+    let codes = codes(&open_with(dir.path(), DATA_KEY, SizeCap::new(0)));
+    let (entries, marks) = codes.split_at(codes.len() - STARTS);
+    assert!(marks.iter().all(|code| *code == "E-LOG-ENTRIES-LOST"));
+    assert!(entries.iter().all(|code| *code == "E-RECORD-STALE"));
+    let pushed_out = full - entries.len();
+    // A mark is a few bytes longer than such an entry, and rows go until whole pages are free.
+    assert!(pushed_out <= STARTS * 5 / 4, "{pushed_out}");
+    assert!(boot.join("inside.txt").exists());
+}
+
 /// A record store that start-up did not give out has no log, and that is counted.
 #[test]
 fn a_log_that_is_not_kept_counts_what_it_drops() {
