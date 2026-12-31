@@ -203,10 +203,17 @@ impl DiagnosticLog {
     }
 
     /// Move what `boot` holds into this log, then empty it. When that cannot be done now, the boot
-    /// log stays for the next start and nothing is lost.
+    /// log stays for the next start and nothing is lost. A boot log that cannot be read stays too, but
+    /// nobody knows what it holds, so it is a gap like any other.
     pub fn take_boot_log(&self, boot: &BootLog) {
         let Ok(found) = boot.read() else {
-            return self.count_lost(1);
+            self.count_lost(1);
+            // `None`, no file or a poisoned lock, is said when this log is dropped.
+            let _ = self.with_file(|file| {
+                file.gap = true;
+                Ok(())
+            });
+            return;
         };
         let taken = self.with_file(|file| {
             if file.is_paused() {
