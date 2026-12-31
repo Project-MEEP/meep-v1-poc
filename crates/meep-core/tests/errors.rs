@@ -85,7 +85,7 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupTooLarge => 57,
         // #173: appended.
         Error::RecordsMissing { .. } => 58,
-        // T142: appended after #262's 59.
+        // T142: appended after 59.
         Error::RescueBackupUnconfirmed { .. } => 60,
     }
 }
