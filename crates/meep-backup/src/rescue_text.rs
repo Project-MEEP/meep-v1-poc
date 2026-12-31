@@ -1,7 +1,8 @@
 //! What a rescue backup does not hold, or could not check, and Meep's words for it (FR-030, FR-038): one
-//! `Reason` for each, with its code for the manifest, its line for the read-me, and its phrase for the owner
-//! messages that take `unreadable`. The project's owner confirmed the phrases and the read-me's own lines, which
-//! stand inside the approved block (D104-A), on 2026-12-30. Counts, record ids and addresses only, never content.
+//! `Reason` for each, with its line for the read-me, and one `Omission`, with its code for the manifest and its
+//! phrase for the owner messages that take `unreadable`. The project's owner confirmed the phrases and the
+//! read-me's own lines, which stand inside the approved block (D104-A), on 2026-12-30, and `UNKNOWN` and the
+//! read-me's line for an empty list on 2026-12-31. Counts, record ids and addresses only, never content.
 //!
 //! Nothing here says that a backup is complete: where Meep could not check, that is a reason of its own.
 
@@ -45,28 +46,85 @@ pub(crate) fn reasons(unread: &Unread, history: HistoryKept) -> Vec<Reason<'_>> 
         .collect()
 }
 
-impl Reason<'_> {
-    /// The code in the manifest (contracts/backup-archive-format.md).
+/// The same without the records' names: what the owner messages say, and what a reader makes of the manifest's
+/// `left_out`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Omission {
+    /// So many records are there but do not read.
+    Unreadable(u64),
+    /// So many records are gone.
+    Missing(u64),
+    MissingNotChecked,
+    DamagedPart,
+    HistoryPart,
+    HistoryTooLarge,
+}
+
+impl Omission {
+    /// The omission the manifest calls `code`, with `count` where it has one; `None` for a code this Meep does
+    /// not know.
+    pub(crate) fn of_code(code: &str, count: u64) -> Option<Omission> {
+        [
+            Omission::Unreadable(count),
+            Omission::Missing(count),
+            Omission::MissingNotChecked,
+            Omission::DamagedPart,
+            Omission::HistoryPart,
+            Omission::HistoryTooLarge,
+        ]
+        .into_iter()
+        .find(|omission| omission.code() == code)
+    }
+
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Reason::Unreadable(_) => "unreadable",
-            Reason::Missing(_) => "missing",
-            Reason::MissingNotChecked => "missing-not-checked",
-            Reason::DamagedPart => "damaged-part",
-            Reason::HistoryPart => "history-part",
-            Reason::HistoryTooLarge => "history-too-large",
+            Omission::Unreadable(_) => "unreadable",
+            Omission::Missing(_) => "missing",
+            Omission::MissingNotChecked => "missing-not-checked",
+            Omission::DamagedPart => "damaged-part",
+            Omission::HistoryPart => "history-part",
+            Omission::HistoryTooLarge => "history-too-large",
         }
     }
 
     /// How many records, where that is known.
     pub(crate) fn count(self) -> Option<u64> {
         match self {
-            Reason::Unreadable(records) => Some(count(records)),
-            Reason::Missing(count) => Some(count),
-            Reason::MissingNotChecked
-            | Reason::DamagedPart
-            | Reason::HistoryPart
-            | Reason::HistoryTooLarge => None,
+            Omission::Unreadable(count) | Omission::Missing(count) => Some(count),
+            Omission::MissingNotChecked
+            | Omission::DamagedPart
+            | Omission::HistoryPart
+            | Omission::HistoryTooLarge => None,
+        }
+    }
+
+    fn phrase(self) -> String {
+        match self {
+            Omission::Unreadable(count) => format!("records that could not be read ({count})"),
+            Omission::Missing(count) => format!("records missing from the data file ({count})"),
+            Omission::MissingNotChecked => {
+                "any other missing records, which Meep could not check".to_string()
+            }
+            Omission::DamagedPart => {
+                "any records in the damaged parts, which Meep could not find".to_string()
+            }
+            Omission::HistoryPart => "part of the old history".to_string(),
+            Omission::HistoryTooLarge => {
+                "the old history, which is too large for a backup".to_string()
+            }
+        }
+    }
+}
+
+impl Reason<'_> {
+    pub(crate) fn omission(self) -> Omission {
+        match self {
+            Reason::Unreadable(records) => Omission::Unreadable(count(records)),
+            Reason::Missing(count) => Omission::Missing(count),
+            Reason::MissingNotChecked => Omission::MissingNotChecked,
+            Reason::DamagedPart => Omission::DamagedPart,
+            Reason::HistoryPart => Omission::HistoryPart,
+            Reason::HistoryTooLarge => Omission::HistoryTooLarge,
         }
     }
 
@@ -92,42 +150,33 @@ impl Reason<'_> {
             }
         }
     }
-
-    fn phrase(self) -> String {
-        match self {
-            Reason::Unreadable(records) => {
-                format!("records that could not be read ({})", count(records))
-            }
-            Reason::Missing(count) => format!("records missing from the data file ({count})"),
-            Reason::MissingNotChecked => {
-                "any other missing records, which Meep could not check".to_string()
-            }
-            Reason::DamagedPart => {
-                "any records in the damaged parts, which Meep could not find".to_string()
-            }
-            Reason::HistoryPart => "part of the old history".to_string(),
-            Reason::HistoryTooLarge => {
-                "the old history, which is too large for a backup".to_string()
-            }
-        }
-    }
 }
 
 /// The read-me's list, one item a reason.
 pub(crate) fn read_me_items(reasons: &[Reason<'_>]) -> String {
     if reasons.is_empty() {
-        return "- Nothing that Meep knows of.".to_string();
+        return "- Meep found nothing missing.".to_string();
     }
     let lines: Vec<String> = reasons.iter().map(|r| r.read_me()).collect();
     lines.join("\n")
 }
 
+/// The phrase for a reason that only a newer Meep knows (confirmed by the project's owner, 2026-12-31).
+const UNKNOWN: &str = "something this version of Meep does not know about";
+
 /// The one phrase that fills `unreadable`.
 pub(crate) fn phrase(reasons: &[Reason<'_>]) -> String {
-    if reasons.is_empty() {
+    let omissions: Vec<Omission> = reasons.iter().map(|r| r.omission()).collect();
+    phrase_with_unknown(&omissions, false)
+}
+
+/// The same for a backup that was read, with `UNKNOWN` at the end when it gives a reason this Meep does not know.
+pub(crate) fn phrase_with_unknown(omissions: &[Omission], unknown: bool) -> String {
+    let mut phrases: Vec<String> = omissions.iter().map(|o| o.phrase()).collect();
+    phrases.extend(unknown.then(|| UNKNOWN.to_string()));
+    if phrases.is_empty() {
         return "nothing that Meep knows of".to_string();
     }
-    let phrases: Vec<String> = reasons.iter().map(|r| r.phrase()).collect();
     phrases.join(", ")
 }
 

@@ -11,6 +11,7 @@
 use crate::fragment::refuse_unwritable_ids;
 use crate::layout::{self, STORE_DATA};
 use crate::manifest::{Kind, Manifest};
+use crate::rescue_check::RescueReport;
 pub use crate::source::ArchiveSource;
 use crate::verify::{Entry, Fault, FragmentVisitor, StoreData, check_archive};
 use meep_core::errors::Error;
@@ -87,8 +88,10 @@ pub enum Checked {
 }
 
 /// Check a backup for a restore, reading everything from `source` once and writing nothing:
-/// - a damaged or incomplete archive is `Err(BackupDamaged)` (D91-B);
-/// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039);
+/// - a damaged or incomplete archive is `Err(BackupDamaged)` (D91-B), and so is a rescue backup whose section,
+///   records and old history do not agree (`rescue_check`);
+/// - a newer format or fragment major version is `Err(BackupTooNew)` (FR-039), and so is a rescue backup to
+///   whose old history a newer minor version added, because a restore would lose that part (FR-031);
 /// - a source that fails while it is read, for example a removed drive, is `Err(BackupUnreadable)`
 ///   (D170 B3 a), and so is an archive another program saved again, not in the shape Meep writes (D185);
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
@@ -111,6 +114,7 @@ struct Found {
     manifest: Manifest,
     store: Option<StoreData>,
     warnings: Vec<Problem>,
+    rescue: Option<RescueReport>,
     file_sha256: String,
 }
 
@@ -188,6 +192,7 @@ fn check_once(
         manifest: checked.manifest,
         store: checked.store.ok(),
         warnings,
+        rescue: checked.rescue,
         file_sha256: checked.file_sha256,
     })
 }
@@ -335,6 +340,9 @@ pub struct Preview {
     /// WDP-7c N1f). They do not refuse the restore, which still needs the typed confirmation; empty
     /// when there are none.
     pub warnings: Vec<Problem>,
+    /// What a rescue backup holds and what it does not (FR-030), also when `checked` refuses it: its
+    /// `message` is the warning every import repeats. `None` for an owner backup.
+    pub rescue: Option<RescueReport>,
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
     pub file_sha256: String,
@@ -376,6 +384,7 @@ pub fn restore_preview<'a>(
         needs_replace_everything: live.account().holds_data(),
         history: compared.map(|(history, _)| history),
         warnings: found.warnings,
+        rescue: found.rescue,
         file_sha256: found.file_sha256,
         pin,
     })

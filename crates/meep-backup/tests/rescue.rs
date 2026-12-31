@@ -27,8 +27,7 @@ use meep_core::restore::RestoreImport;
 use meep_core::testing::{FakeRestoreSink, FakeSnapshot};
 use rescue_source::{Damaged, entry};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 use std::path::Path;
 
 const HISTORY: &str = "unverified-history/change-log.json";
@@ -71,33 +70,6 @@ fn rescued(outcome: RescueOutcome) -> Rescued {
     match outcome {
         RescueOutcome::Made(rescued) | RescueOutcome::AlreadyThere(rescued) => rescued,
     }
-}
-
-/// The archive `entries`, with the manifest's `files` made to match them.
-fn rezip(mut entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
-    let files: Vec<Value> = entries
-        .iter()
-        .filter(|(name, _)| name != "manifest.json")
-        .map(|(name, content)| {
-            let sha: String = Sha256::digest(content)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            json!({"path": name, "size": content.len(), "sha256": sha})
-        })
-        .collect();
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, content) in &mut entries {
-        if name == "manifest.json" {
-            let mut manifest: Value = serde_json::from_slice(content).unwrap();
-            manifest["files"] = json!(files);
-            *content = serde_json::to_vec(&manifest).unwrap();
-        }
-        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(content).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
 }
 
 /// An ordinary backup of two synthetic notes.
@@ -171,7 +143,7 @@ fn damage_in_the_history_alone_lists_nothing() {
         rescue["warning"],
         json!({"message_id": "restore-rescue-warning", "unreadable": "nothing that Meep knows of"})
     );
-    assert!(readme(&bytes).contains("\n- Nothing that Meep knows of.\n"));
+    assert!(readme(&bytes).contains("\n- Meep found nothing missing.\n"));
 }
 
 /// H1: where nothing could say whether records are missing, that is told everywhere, with no count, and
@@ -200,7 +172,7 @@ fn records_that_could_not_be_checked_for_are_told() {
         text.contains("\n- Perhaps more records: Meep could not check whether any are missing.\n"),
         "{text}"
     );
-    assert!(!text.contains("Nothing that Meep knows of"));
+    assert!(!text.contains("Meep found nothing missing"));
 }
 
 /// FR-030, FR-038: each thing left out is in the manifest by reason and address, in the read-me, and in what
@@ -691,7 +663,8 @@ fn old_history_in_an_ordinary_backup_is_refused_by_name() {
     let mut entries = support::entries(&ordinary());
     entries.push((HISTORY.to_string(), b"{}".to_vec()));
     let (notes, tasks) = support::fragments();
-    let checked = check_backup(&mut Cursor::new(rezip(entries)), &[&notes, &tasks]).unwrap();
+    let checked =
+        check_backup(&mut Cursor::new(support::rezip(entries)), &[&notes, &tasks]).unwrap();
     let Checked::Refused(report) = checked else {
         panic!("refused")
     };
@@ -711,7 +684,8 @@ fn a_rescue_backup_without_its_history_file_is_damaged() {
     let dir = tempfile::tempdir().unwrap();
     let (_, bytes) = made(&Damaged::with_notes(1), dir.path());
     let (notes, tasks) = support::fragments();
-    let check = |entries| check_backup(&mut Cursor::new(rezip(entries)), &[&notes, &tasks]);
+    let check =
+        |entries| check_backup(&mut Cursor::new(support::rezip(entries)), &[&notes, &tasks]);
     let mut entries = support::entries(&bytes);
     assert!(matches!(check(entries.clone()), Ok(Checked::Refused(_))));
     entries.retain(|(name, _)| name != HISTORY);

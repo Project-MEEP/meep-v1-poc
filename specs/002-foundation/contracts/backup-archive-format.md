@@ -45,7 +45,7 @@ A rescue backup without this section, one that names a `change_log_head`, an own
 | Member | Meaning |
 |---|---|
 | `record_count` | How many records the backup holds |
-| `left_out` | Everything that is not in it or could not be checked, one item a reason: `{reason, count?, records?}`. Empty only when Meep knows of nothing. The reasons are below; a reader keeps one it does not know |
+| `left_out` | Everything that is not in it or could not be checked, one item a reason: `{reason, count?, records?}`. Empty only when Meep knows of nothing. The reasons are below; a reader keeps one it does not know from a newer minor version, so a new reason raises that version |
 | `record_warnings` | `{count, records}`: records in the backup that break a rule their feature checks now, each `{record_id, rule_id}`; the records are kept as they were stored (FR-053) |
 | `warning` | `{message_id, unreadable}`: the owner message an import must repeat, `restore-rescue-warning`, and what fills its `unreadable`. The wording itself is the catalog's alone (R10) |
 
@@ -66,12 +66,27 @@ A `count` is always the true total. The two lists of records name as many as fit
 
 `{verified, too_large, read_to_end, entries, earlier_archive}`. `verified` is always `false`. The file is always there. When the history does not fit the size limits beside the records, the records come first: `too_large` is `true` and both lists are empty. `read_to_end` is `false` when part of the history could not be read. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
 
-- Every value is as found: gaps, duplicates and details that do not read are kept. A stored value that is no text, number or null is `{"hex": "..."}`.
+- Every value is as found: gaps, duplicates and details that do not read are kept. A stored value that is no text, number or null is `{"hex": "..."}`. An infinite number, which JSON lacks, is `{"real": "inf"}` or `{"real": "-inf"}`; a real number that is none is null, because SQLite gives it as null. When a table has a column Meep does not know, only one of `actor` and `outcome`, or a row id twice, the rest is given and `read_to_end` is `false`.
 - `record_id` is what the source has. The change log names a record by its alias (FR-048), so in `entries` it is the alias.
 - `entries` also have `actor` and `outcome`, which the change log stores.
-- `earlier_archive` entries also have their own `source_as_of` and `imported_at`. For `entries` the source's moment is the manifest's `as_of`; it is not repeated here, so that two rescue backups of the same damage hold the same file (CHK024).
+- `earlier_archive` entries also have their own `source_as_of` and `imported_at`, and `actor` and `outcome` when that archive kept them: both or neither, never a made-up value. For `entries` the source's moment is the manifest's `as_of`; it is not repeated here, so that two rescue backups of the same damage hold the same file (CHK024).
 
 Its size limit is that of a data file. A reader checks it as its own kind of entry. Until the import exists (T105), a restore refuses a rescue backup, and any backup with an entry under `unverified-history/`, as a named problem, `RESTORE-RESCUE-UNSUPPORTED`, under `manifest`.
+
+### Checking a rescue backup (T105)
+
+The one archive check also decides whether a rescue backup agrees with itself, before anything is written. The writer's own verification runs the same rules. A file that breaks one is damaged (D91-B) and refused whole:
+
+- **Records:** no record id is held twice, in one feature or across two.
+- **Reasons:** each stands once. `unreadable` and `missing` have a count of 1 or more, the others none; only `unreadable` names records. `missing` and `missing-not-checked` exclude each other.
+- **Lists:** a list is never longer than its count, and empty only when the count is 0. An unreadable record is named once and is not in the backup; a warning is about a record that is.
+- **History:** the file has exactly the members above, each once, and `verified` is `false`. `history-part` stands in the section exactly when `read_to_end` is `false` and `too_large` is not `true`; `history-too-large` exactly when `too_large` is `true`, and then both lists are empty. A whole number outside -9223372036854775808 to 9223372036854775807 is one no store can hold, so it is damage, found before anything can round it. Otherwise what an entry says is never judged: gaps, repeated numbers and odd values are as found.
+- **Entries:** only those of the layout above, for the features the manifest lists.
+- **Warning:** `message_id` is `restore-rescue-warning`.
+
+The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason that a newer minor version added is kept, and told with a phrase of its own (**Confirmed**, owner, 2026-12-31: "something this version of Meep does not know about"). An entry that such a version added is no damage either; the report notes it (`unknown_parts`), and no text says it yet. A member of the history file, or another file under `unverified-history/`, that such a version added is `BackupTooNew` (**Confirmed**, owner, 2026-12-31): a restore would lose it, and the old history is kept as found (FR-031) or not restored. In a file of this version each of these is damage. A member of `manifest.json` that this Meep does not know is ignored in any file, and the report does not note it yet.
+
+A member that stands twice in one object of `manifest.json` or of a data file is not refused: the last one counts, for an owner backup too. Only the history file refuses it.
 
 ### When a rescue backup already exists (CHK024)
 
