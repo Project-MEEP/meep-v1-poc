@@ -686,7 +686,7 @@ fn second_crash(
                 let case = [case, " / second crash after ", &n.to_string()].concat();
                 holds_at_every_crash_point(&again, &left, &case);
                 final_start(&again, &left, expect, damaged, false, &case);
-                checked += 1;
+                one_more(&mut checked);
             }
         }
     }
@@ -728,7 +728,7 @@ fn model_check_full_restore_cancel_and_refused_prepare() {
                         runs += second_crash(&state, &list, expect, damaged, &case);
                     }
                     final_start(&state.clone(), &entries, expect, damaged, true, &case);
-                    runs += 1;
+                    one_more(&mut runs);
                 }
             }
         }
@@ -736,7 +736,6 @@ fn model_check_full_restore_cancel_and_refused_prepare() {
     let seconds = started.elapsed().as_secs_f64();
     println!("model check: {runs} final starts in {seconds:.1} s");
     assert!(runs > 1000, "{runs} runs");
-    assert!(runs <= MOST_DISKS, "{runs} runs");
 }
 
 /// A restore with no crash moves the Diagnostic log: it is in the safety copy and nowhere else, whatever
