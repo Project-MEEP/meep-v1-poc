@@ -125,6 +125,11 @@ fn rendered_text_is_exact_and_values_are_isolated() {
         render(&already).unwrap(),
         "Meep made no new rescue backup, because this folder already has one with the same content: \u{2068}meep-rescue-backup-20261122T080000Z.zip\u{2069}. It does not include: \u{2068}2 records\u{2069}."
     );
+    // Confirmed word for word by the owner on 2026-12-30 (T142).
+    assert_eq!(
+        render(&none(MessageId::RescueBackupUnconfirmed)).unwrap(),
+        "Meep could not confirm the backup. A file may still be in the folder. Your data is unchanged. Try again."
+    );
     let c = catalog();
     for id in MessageId::ALL {
         let text = render(&with_values(*id)).unwrap();
