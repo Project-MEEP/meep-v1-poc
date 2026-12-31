@@ -43,7 +43,7 @@ D29, updated 2026-12-29 for #262):
 - the shape of the value: how many characters and bytes it had, its script (for example Latin or Arabic), and whether its text form was normalized;
 - the error's code and the time.
 
-It never holds the content, the address or the key. These rows go when the log reaches its size limit (oldest first), or when the log is replaced.
+It never holds the content, the address or the key. These rows go when the log reaches its size limit (oldest first), or when the log is replaced. After a restore, the earlier store's log is kept in the safety copy with that store's files, and goes when that copy goes (the owner, 2026-12-30).
 
 ## What the change log keeps after a deletion
 

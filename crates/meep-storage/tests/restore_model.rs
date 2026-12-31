@@ -28,8 +28,12 @@
 //! - M13: when the new store is live, the safety copy holds the old files, byte-identical, the log
 //!   included, and a copy that did not verify has its mark; at no crash point does an old log stand beside
 //!   the new store;
-//! - M14: an earlier safety copy is never touched;
-//! - M15: the verify finds only the store's two files in `restore.old/` and changes nothing.
+//! - M14: an earlier safety copy, here one without a Diagnostic log, is never touched;
+//! - M15: the verify finds only the store's two files in `restore.old/` and changes nothing;
+//! - the earlier store's Diagnostic log (the owner, 2026-12-30) is at every point beside its store or in the
+//!   safety copy, whole, and after a rollback beside its store only. A start here cannot open it (the model
+//!   has no database), so it leaves the log where a crash did; `diagnostic_restore.rs` and the kill rows
+//!   finish the move on real files.
 //!
 //! Needs the test-only `failpoints` feature, so it runs where the `unit` job already runs
 //! `cargo test -p meep-storage --features failpoints` (addendum Q5). Synthetic values only.
@@ -82,6 +86,9 @@ const DECOY_BYTES: &[u8] = b"synthetic decoy beside the store";
 const NEW_DB: &[u8] = b"synthetic new store.db";
 /// A damaged live store's pending write-ahead log (D197).
 const OLD_LOG: &[u8] = b"synthetic old store.db-wal";
+const DIAGNOSTIC: &str = meep_storage::diagnostic::DIAGNOSTIC_FILE;
+/// The live store's Diagnostic log.
+const OLD_DIAGNOSTIC: &[u8] = b"synthetic old diagnostic.db";
 
 /// The stores of every run: the live (old) one, an earlier safety copy, and the template of the new
 /// store's slot file, whose store id each run's prepare chooses; and the store id of another Meep folder
@@ -230,6 +237,19 @@ impl SafetyVerify for ModelVerify<'_> {
         assert_eq!(self.0.steps(), steps, "M15: the verify writes nothing");
         opens
     }
+
+    fn log_is_whole(
+        &self,
+        dir: &Path,
+        slots_in: &Path,
+        old: &StoreId,
+        keys: &dyn KeyStore,
+    ) -> bool {
+        let read = |folder: &Path, name: &str| self.0.read(&folder.join(name)).ok();
+        keys.get(old).is_ok_and(|key| key.is_some())
+            && read(slots_in, "store.keys").as_ref() == Some(&fixture().old.keys)
+            && read(dir, DIAGNOSTIC).as_deref() == Some(OLD_DIAGNOSTIC)
+    }
 }
 
 /// The live store's head, as the preview and prepare read it.
@@ -259,8 +279,8 @@ fn pin(damaged: bool) -> PreviewPin {
     }
 }
 
-/// The store folder before the restore: the live store, with its pending log when it is `damaged`, an
-/// earlier safety copy, and a decoy.
+/// The store folder before the restore: the live store, with its pending log when it is `damaged`, and its
+/// Diagnostic log, an earlier safety copy, and a decoy.
 fn start_folder(damaged: bool) -> ModelFs {
     let f = fixture();
     let fs = ModelFs::new(root());
@@ -269,6 +289,7 @@ fn start_folder(damaged: bool) -> ModelFs {
     if damaged {
         fs.put("store.db-wal", OLD_LOG);
     }
+    fs.put(DIAGNOSTIC, OLD_DIAGNOSTIC);
     fs.put(DECOY, DECOY_BYTES);
     fs.put_dir("safety");
     fs.put_dir(EARLIER);
@@ -367,10 +388,23 @@ fn copy_path(name: &str) -> String {
     ["safety/", STAMP, "/", name].concat()
 }
 
+/// The earlier store's Diagnostic log is beside its store or in the safety copy, or, in the middle of its
+/// move, both; whole wherever it is; and never in a folder of the restore's own.
+fn the_diagnostic_log_is_kept(tree: &BTreeMap<String, Vec<u8>>, case: &str) {
+    let places = [DIAGNOSTIC.to_string(), copy_path(DIAGNOSTIC)];
+    let found: Vec<&String> = tree.keys().filter(|n| n.ends_with(DIAGNOSTIC)).collect();
+    assert!(!found.is_empty(), "{case}: the Diagnostic log is lost");
+    for name in found {
+        assert!(places.contains(name), "{case}: {name}");
+        assert_eq!(tree[name], OLD_DIAGNOSTIC, "{case}: {name}");
+    }
+}
+
 /// M13 and D198, on every disk a crash may leave, before any start: an old log never stands beside the new
 /// store, and both stores are in `restored-keys/` whenever an entry the restore made exists.
 fn holds_at_every_crash_point(fs: &ModelFs, entries: &BTreeSet<StoreId>, case: &str) {
     let tree = fs.tree();
+    the_diagnostic_log_is_kept(&tree, case);
     if tree.get("store.db").map(Vec::as_slice) == Some(NEW_DB) {
         assert!(
             !tree.contains_key("store.db-wal"),
@@ -481,6 +515,11 @@ fn settled(
         );
     }
     log_is_with_its_store(&tree, is_new, damaged, case);
+    the_diagnostic_log_is_kept(&tree, case);
+    if is_old {
+        assert!(tree.contains_key(DIAGNOSTIC), "{case}: beside its store");
+        assert!(!tree.contains_key(&copy_path(DIAGNOSTIC)), "{case}");
+    }
     assert!(
         entries.contains(&f.elsewhere),
         "D198: {case}: another folder's entry is gone"
@@ -699,6 +738,20 @@ fn model_check_full_restore_cancel_and_refused_prepare() {
     assert!(runs > 1000, "{runs} runs");
 }
 
+/// A restore with no crash moves the Diagnostic log: it is in the safety copy and nowhere else, whatever
+/// state the data is in.
+#[test]
+fn a_finished_restore_has_moved_the_diagnostic_log() {
+    for flow in [Flow::Full, Flow::FullOverDamaged] {
+        let fs = start_folder(flow.damaged());
+        let keys = ModelKeys::new(Some(&fs), Some(THIS), &start_entries());
+        run(flow, &fs, &keys);
+        let tree = fs.tree();
+        the_diagnostic_log_is_kept(&tree, "no crash");
+        assert!(!tree.contains_key(DIAGNOSTIC), "{flow:?}");
+    }
+}
+
 /// MC4, Z1, M2 (break MC4: the guard for kept stores' entries removed): a Done record that names the
 /// live store's id, or the old store's (a tampered or synced-back record), never has that entry
 /// deleted; only the other ids it lists go.
@@ -743,6 +796,23 @@ fn staged(fs: &ModelFs, keys: &ModelKeys<'_>, damaged: bool) -> RestoreRecord {
         .record
 }
 
+/// Steps of a commit in which nothing fails.
+fn commit_steps(damaged: bool) -> usize {
+    let fs = start_folder(damaged);
+    let keys = ModelKeys::new(None, Some(THIS), &start_entries());
+    let staged = staged(&fs, &keys, damaged);
+    fs.crash_after(usize::MAX);
+    let verify = ModelVerify(&fs);
+    let ports = CommitPorts {
+        fs: &fs,
+        keys: &keys,
+        verify: &verify,
+    };
+    let told = commit_staged(&ports, root(), &staged, STAMP);
+    assert!(matches!(told, Ok(Committed::Done(_))), "{told:?}");
+    fs.steps()
+}
+
 /// How the steps of a commit fail in `what_the_owner_is_told_agrees_with_every_later_start`.
 #[derive(Debug, Clone, Copy)]
 enum Failing {
@@ -765,6 +835,7 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
     let f = fixture();
     let mut either = 0;
     for damaged in [false, true] {
+        let total = commit_steps(damaged);
         for failing in [Failing::Once, Failing::FromThenOn] {
             for unread in [None, Some(Phase::Swapping), Some(Phase::Committed)] {
                 for step in 0.. {
@@ -807,18 +878,22 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                     either += usize::from(expect == Expect::Either);
                     let entries: Vec<StoreId> = keys.entries().into_iter().collect();
                     let mut folders = fs.crash_states();
-                    for cut in 0..20 {
+                    for cut in 0.. {
                         let again = fs.clone();
                         let keys = ModelKeys::new(None, Some(THIS), &entries);
                         again.crash_after(cut);
                         let _ = at_start(&again, root(), &keys);
                         folders.extend(again.crash_states());
+                        if !again.crashed() {
+                            break;
+                        }
                     }
                     folders.push(fs);
                     for folder in folders {
                         let keys = ModelKeys::new(None, Some(THIS), &entries);
                         let next = at_start(&folder, root(), &keys);
                         assert!(next.is_ok(), "{case}: {next:?}");
+                        the_diagnostic_log_is_kept(&folder.tree(), &case);
                         let live = &folder.tree()["store.db"];
                         let is = if live == NEW_DB {
                             Expect::New
@@ -830,7 +905,7 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                         let copy = folder.tree().contains_key(&copy_path("store.db"));
                         assert!(is == Expect::Old || copy, "{case}: no safety copy");
                     }
-                    if matches!(told, Ok(Committed::Done(_))) && step > 60 {
+                    if matches!(told, Ok(Committed::Done(_))) && step >= total {
                         break;
                     }
                 }
@@ -845,8 +920,8 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
 /// start: the Committed record is never there without the files it relies on.
 #[test]
 fn a_failed_step_and_then_a_power_loss_leave_a_store_that_opens() {
-    for step in 0..60 {
-        for lost_at in step..70 {
+    for step in 0..commit_steps(false) {
+        for lost_at in step.. {
             let fs = start_folder(false);
             let keys = ModelKeys::new(None, Some(THIS), &start_entries());
             let staged = staged(&fs, &keys, false);

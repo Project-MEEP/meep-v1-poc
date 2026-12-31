@@ -15,8 +15,10 @@
 //!   set aside must still have its recorded hash, or the restore rolls back.
 //! - **Committed**, the commit point, naming the safety copy `safety/<UTC>` (Q7), its hashes and whether it
 //!   verified. The old store's keychain entry stays while the copy is kept (D161), so it is never pending.
-//! - **F-s1** `safety/` and `safety/<UTC>/` made if absent, each parent flushed; **F-s2** the old files
-//!   moved into it (identified by fixed name and, where both names exist, by hash), and the mark
+//! - **F-s1** `safety/` and `safety/<UTC>/` made if absent, each parent flushed; the earlier store's
+//!   Diagnostic log moved into it from the store folder, where it stays until then (`take_log_along`; the
+//!   owner, 2026-12-30), a step that never fails the restore; **F-s2** the old files moved into it
+//!   (identified by fixed name and, where both names exist, by hash), and the mark
 //!   `did-not-verify` beside a copy that did not verify; **F-s3**
 //!   `restore.old/` and `restore.staging/` emptied of their fixed names only (Z9) and removed when empty;
 //!   a name outside them stays, with its folder, which the next restore names (V3 b).
@@ -35,10 +37,12 @@ use super::prepare::{Failed, RestoreRefusal, Undo};
 use super::record::{self, Hashes, Phase, RecordRead, RestoreRecord, SafetyCopy};
 use super::rollback;
 use super::safety::{SafetyVerify, SqliteSafety};
+use crate::diagnostic::DIAGNOSTIC_FILE;
 use crate::keychain::KeyStore;
 use crate::shred;
 use crate::startup::{self, OpenStore, Refusal};
 use meep_core::errors::{Cause, Error, RestoreFolder};
+use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -220,14 +224,14 @@ pub fn commit_staged(
         });
     }
     match swap(ports, dir, staged, stamp) {
-        Ok(committed) => Ok(finish(ports.fs, dir, committed)),
+        Ok(committed) => Ok(finish(ports, dir, committed)),
         Err(reason) => after_failure(ports, dir, staged, reason),
     }
 }
 
 /// The steps after the commit point, for a durable Committed record.
-fn finish(fs: &dyn RestoreFs, dir: &Path, committed: RestoreRecord) -> Committed {
-    match roll_forward(fs, dir, &committed) {
+fn finish(ports: &CommitPorts<'_>, dir: &Path, committed: RestoreRecord) -> Committed {
+    match roll_forward(ports, dir, &committed) {
         Ok(done) => Committed::Done(done),
         Err((step, reason)) => Committed::CleanupPending {
             record: committed,
@@ -372,10 +376,11 @@ fn prove_exact(fs: &dyn RestoreFs, folder: &Path, recorded: &Hashes) -> Result<(
 /// `RollForward`, Z7, V9). Every step is by presence and fixed name, so it can be run again after a
 /// crash at any point. On failure, the step and why.
 pub fn roll_forward(
-    fs: &dyn RestoreFs,
+    ports: &CommitPorts<'_>,
     dir: &Path,
     committed: &RestoreRecord,
 ) -> Result<RestoreRecord, (CleanupStep, Error)> {
+    let fs = ports.fs;
     let Some(safety) = committed
         .safety
         .as_ref()
@@ -390,10 +395,14 @@ pub fn roll_forward(
     ensure_dir(fs, dir, &root).map_err(at(CleanupStep::SafetyFolder))?;
     ensure_dir(fs, &root, &copy).map_err(at(CleanupStep::SafetyFolder))?;
     failpoint("restore.safety.created").map_err(at(CleanupStep::SafetyFolder))?;
-    // F-s2.
+    // Before F-s2: when a later step fails, the new store opens, and its first start replaces this log. A log
+    // that cannot come along stays where it is, and that start says the gap; the restore goes on.
     let old = folder_path(dir, RestoreFolder::Old);
+    let _ = take_log_along(ports, dir, &old, &copy, &safety.old_store_id);
+    // F-s2.
     for (name, hash) in safety.hashes.files() {
         move_into_safety(fs, &old, &copy, name, hash).map_err(at(CleanupStep::SafetyMove))?;
+        failpoint("restore.safety.moved").map_err(at(CleanupStep::SafetyMove))?;
     }
     if !safety.verified {
         mark_unverified(fs, &copy).map_err(at(CleanupStep::SafetyMove))?;
@@ -421,11 +430,41 @@ pub(super) fn ensure_dir(fs: &dyn RestoreFs, parent: &Path, path: &Path) -> Resu
     fs.flush_dir(parent).map_err(|e| io_failed(&e))
 }
 
-/// F-s2 for one file (V9): moved from `restore.old/` into the copy's folder by its fixed name. Where
-/// both names hold it (a move cut short after its link), the name in `restore.old/` goes, once both are
-/// proven by the record's hash and the copy's folder is flushed: the move may have been cut short before
-/// that flush, and then the name that goes is the only one a power loss keeps (#226). A file in neither
-/// place is not a safety copy: refused, never guessed.
+/// Move the earlier store's Diagnostic log from the store folder `dir` into the copy's folder. The record
+/// names no hash of it, and by now the log there may be the new store's, from a start that could not finish
+/// the restore; so only a log that the earlier store's own key opens goes. Its `store.keys` is in
+/// `restore.old/` until F-s2 has moved it.
+fn take_log_along(
+    ports: &CommitPorts<'_>,
+    dir: &Path,
+    old: &Path,
+    copy: &Path,
+    old_store_id: &StoreId,
+) -> Result<(), Error> {
+    let fs = ports.fs;
+    let Some(hash) = hash_of(fs, &dir.join(DIAGNOSTIC_FILE))? else {
+        return Ok(());
+    };
+    let slots_in = if fs.len(&old.join(KEYS_FILE)).is_ok() {
+        old
+    } else {
+        copy
+    };
+    if !ports
+        .verify
+        .log_is_whole(dir, slots_in, old_store_id, ports.keys)
+    {
+        return Ok(());
+    }
+    move_into_safety(fs, dir, copy, DIAGNOSTIC_FILE, hash)?;
+    failpoint("restore.log.moved")
+}
+
+/// One file moved from the folder `old` into the copy's folder by its fixed name (F-s2, V9). Where
+/// both names hold it (a move cut short after its link), the name in `old` goes, once both are
+/// proven by `hash` (in F-s2 the record's) and the copy's folder is flushed: the move may have been cut
+/// short before that flush, and then the name that goes is the only one a power loss keeps (#226). A file
+/// in neither place is not a safety copy: refused, never guessed.
 fn move_into_safety(
     fs: &dyn RestoreFs,
     old: &Path,
@@ -436,10 +475,7 @@ fn move_into_safety(
     let from = old.join(name);
     let to = copy.join(name);
     match (hash_of(fs, &from)?, hash_of(fs, &to)?) {
-        (Some(_), None) => {
-            move_whole(fs, &from, &to).map_err(|e| move_failed(&e))?;
-            failpoint("restore.safety.moved")
-        }
+        (Some(_), None) => move_whole(fs, &from, &to).map_err(|e| move_failed(&e)),
         (Some(a), Some(b)) if a == hash && b == hash => {
             fs.flush_dir(copy).map_err(|e| io_failed(&e))?;
             fs.remove_file(&from).map_err(|e| io_failed(&e))?;
@@ -494,7 +530,7 @@ fn after_failure(
         Ok(RecordRead::Valid(r)) if r.new_store_id == ours.new_store_id => {
             if r.phase == Phase::Committed {
                 return Ok(match record::remove_below(ports.fs, dir, r.generation) {
-                    Ok(()) => finish(ports.fs, dir, r),
+                    Ok(()) => finish(ports, dir, r),
                     Err(reason) => Committed::CleanupPending {
                         record: r,
                         step: CleanupStep::Record,

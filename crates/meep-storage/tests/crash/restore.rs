@@ -6,7 +6,8 @@
 //! The next start in this process must roll the restore back: the live store opens with its records, no
 //! record or restore folder is left, and the keychain holds the live store's entry only. The rows over a
 //! damaged live store with a pending log (owner decision D197) hold the same for its files, the log
-//! included. Synthetic values only.
+//! included. The live store's Diagnostic log has one entry: it stays with its store, or goes into the safety
+//! copy (the owner, 2026-12-30), at every kill. Synthetic values only.
 #![allow(clippy::panic)]
 
 use super::damage_kit;
@@ -17,9 +18,11 @@ use meep_core::clock::SystemClock;
 use meep_core::errors::Error;
 use meep_core::fragment::BackupFragment;
 use meep_core::ids::StoreId;
+use meep_core::log::{self, DiagnosticCode};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Provenance, Record, RecordStore};
 use meep_core::testing::SampleFragment;
+use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey, StoreIds};
 use meep_storage::restore::fs::StdFs;
 use meep_storage::restore::record::{Phase, RecordRead, read_highest};
@@ -32,6 +35,8 @@ use std::sync::Arc;
 
 const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
 const TASKS: &str = "Alpha.Meep.Sample.Tasks.Item";
+/// The live store's one log entry.
+const LOGGED: &str = "E-BACKUP-FLUSH-UNCONFIRMED";
 
 struct Row {
     _tmp: tempfile::TempDir,
@@ -71,7 +76,25 @@ fn all(records: &meep_storage::records::Records) -> Vec<Record> {
     out
 }
 
-/// A store made by using the product, a backup of it in a file, and one note saved after the backup.
+fn codes(log: &DiagnosticLog) -> Vec<&'static str> {
+    let entries = log.read().unwrap().entries;
+    entries.iter().map(|l| l.entry.event().code()).collect()
+}
+
+/// The codes in the log of the safety copy in `copy`, read with the earlier store's own key.
+fn logged_in_copy(copy: &Path, keys: &dyn KeyStore) -> Vec<&'static str> {
+    assert!(
+        copy.join(DIAGNOSTIC_FILE).exists(),
+        "the log is in the copy"
+    );
+    let data_key = slots::unwrap_with_keychain(copy, keys).unwrap().unwrap();
+    let key = data_key.diagnostic_key().unwrap();
+    let log = DiagnosticLog::open(copy, key, SizeCap::default(), Arc::new(SystemClock));
+    codes(&log)
+}
+
+/// A store made by using the product, a backup of it in a file, one note saved after the backup, and one
+/// log entry.
 fn row() -> Row {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("store");
@@ -119,6 +142,8 @@ fn row() -> Row {
         )
         .unwrap();
     let live = all(&records);
+    let logged = DiagnosticCode::find(LOGGED).unwrap();
+    log::write_code(|entry| records.diagnostics().append(entry), logged);
     drop(records);
     let old = slots::read(&dir).unwrap().store_id;
     let old_files = [sha(&dir.join("store.db")), sha(&dir.join("store.keys"))];
@@ -173,12 +198,16 @@ fn left(row: &Row) -> (Option<Phase>, bool) {
     (phase, row.dir.join("restore.staging").exists())
 }
 
-/// The next start rolls back: the live store opens with its records, nothing of the restore is left,
-/// and the keychain holds the live store's entry only.
+/// The next start rolls back: the live store opens with its records and its log, nothing of the restore is
+/// left, and the keychain holds the live store's entry only.
 fn next_start_rolls_back(row: &Row) {
     let keys = FileKeyStore::at(&row.keychain);
     match support::start(&row.dir, &keys, &SystemClock) {
-        Ok(Started::Opened(open)) => assert_eq!(all(&records_of(open)), row.live),
+        Ok(Started::Opened(open)) => {
+            let records = records_of(open);
+            assert_eq!(all(&records), row.live);
+            assert_eq!(codes(records.diagnostics()), [LOGGED]);
+        }
         Ok(_) => panic!("the live store opens with its own key"),
         Err(refusal) => panic!("start refused: {refusal:?}"),
     }
@@ -256,13 +285,16 @@ fn a_prepared_restore_dropped_by_the_child_leaves_nothing() {
 }
 
 /// The next start rolls the restore forward: the new store opens with the backup's records, nothing of
-/// the restore is left but the safety copy, which holds the earlier store's files, byte for byte, and
-/// the keychain holds the new store's entry and the safety copy's (D161).
+/// the restore is left but the safety copy, which holds the earlier store's files, byte for byte, and its
+/// log, so the new store's log claims no gap; and the keychain holds the new store's entry and the safety
+/// copy's (D161).
 fn next_start_rolls_forward(row: &Row) {
     let keys = FileKeyStore::at(&row.keychain);
     let new = match support::start(&row.dir, &keys, &SystemClock) {
         Ok(Started::Opened(open)) => {
-            assert_eq!(all(&records_of(open)), row.in_backup);
+            let records = records_of(open);
+            assert_eq!(all(&records), row.in_backup);
+            assert!(codes(records.diagnostics()).is_empty(), "no gap claimed");
             slots::read(&row.dir).unwrap().store_id
         }
         Ok(_) => panic!("the new store opens with its own key"),
@@ -285,6 +317,7 @@ fn next_start_rolls_forward(row: &Row) {
         ],
         row.old_files
     );
+    assert_eq!(logged_in_copy(&copies[0], &keys), [LOGGED]);
     let mut ids = keys.store_ids().unwrap();
     ids.sort();
     let mut both = vec![row.old, new];
@@ -388,6 +421,24 @@ fn a_kill_after_the_safety_folder_is_made_rolls_forward() {
     );
 }
 
+/// Kill rows: after the Diagnostic log moves into the safety copy, in the commit and in the start that
+/// finishes it.
+#[test]
+fn a_kill_after_the_logs_move_rolls_forward() {
+    let moved = "restore.log.moved=terminate";
+    commit_row(moved, Some(Phase::Committed), true);
+    let row = row();
+    let committed = "restore.record.committed=terminate";
+    let code = child_op(&row, "restore-commit", committed);
+    assert_eq!(code, child_exit::TERMINATED);
+    assert!(row.dir.join(DIAGNOSTIC_FILE).exists(), "not moved yet");
+    let code = child_op(&row, "restore-start", moved);
+    assert_eq!(code, child_exit::TERMINATED);
+    assert!(!row.dir.join(DIAGNOSTIC_FILE).exists());
+    assert_eq!(phase(&row), Some(Phase::Committed));
+    next_start_rolls_forward(&row);
+}
+
 /// Kill rows: after each old file moves into the safety copy (F-s2).
 #[test]
 fn a_kill_after_each_safety_move_rolls_forward() {
@@ -489,6 +540,7 @@ fn next_start_rolls_the_damaged_store_back(row: &Row, files: &BTreeMap<String, V
         ]
     );
     assert_eq!(&damage_kit::store_bytes(&row.dir), files);
+    assert!(row.dir.join(DIAGNOSTIC_FILE).exists(), "the log stays");
     assert!(
         restore_names(&row.dir).is_empty(),
         "{:?}",
@@ -518,6 +570,9 @@ fn next_start_keeps_the_damaged_store(row: &Row, files: &BTreeMap<String, Vec<u8
     assert_eq!(&damage_kit::store_bytes(&copy), files);
     assert_eq!(std::fs::read(copy.join("did-not-verify")).unwrap(), b"");
     assert!(!row.dir.join(damage_kit::LOG).exists());
+    // Damage in the data is none in the log.
+    assert!(copy.join(DIAGNOSTIC_FILE).exists());
+    assert!(!row.dir.join(DIAGNOSTIC_FILE).exists());
     assert!(restore_names(&row.dir).is_empty());
     // The new store opens sound, with the backup's records.
     match support::start(&row.dir, &keys, &SystemClock) {

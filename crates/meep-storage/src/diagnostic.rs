@@ -1,7 +1,8 @@
 //! The Diagnostic log (spec 002 T133; LOG-01, PLAN-28, FR-027, FR-046, FR-047): a second encrypted
 //! database beside `store.db`, under an HKDF subkey of the store key with its own label. One row
 //! per entry of the typed log API (`meep_core::log`), fixed columns, the oldest rows dropped at a
-//! size cap. It is kept on this computer only: no backup, restore or safety copy holds it.
+//! size cap. It is kept on this computer only, and no backup holds it. When a restore replaces the
+//! store, its log goes into the safety copy with it (`restore::commit`), if `is_whole` says it can.
 //!
 //! **It never fails the owner's action.** `append` gives nothing back. It never waits for SQLite's
 //! lock on the file, and after a failure it does not try again until a pause is over. It does wait
@@ -11,8 +12,8 @@
 //! Only what a power loss or a kill takes, the newest entries and a gap not yet marked, goes unsaid.
 //!
 //! **A log this key cannot read, or a damaged one, is replaced by a new one**, whichever step finds
-//! it. The key comes from a data key that has just opened the store, so such a file belongs to an
-//! earlier store (a restore makes a new data key) or is broken. The new log says that entries are
+//! it. The key comes from a data key that has just opened the store, so such a file is broken or
+//! belongs to an earlier store whose log a restore had to leave behind. The new log says that entries are
 //! missing before it takes the old one's name, so no stop can hide the loss. A log with no table, such
 //! as one cut to zero bytes, counts as damaged too: every new log is finished under another name
 //! first, so a stop while one is made leaves no such file, and is not called a loss. A log with a newer
@@ -41,6 +42,8 @@ use time::{Duration, OffsetDateTime};
 pub const DIAGNOSTIC_FILE: &str = "diagnostic.db";
 /// The log's write-ahead log, beside it while it is open or after a stop.
 const WAL_FILE: &str = "diagnostic.db-wal";
+/// What SQLite adds to a log's name for the files beside it.
+const SIDE_FILES: [&str; 2] = ["-wal", "-shm"];
 /// A new log, until it is whole and takes the name.
 const STAGED_FILE: &str = "diagnostic.db.new";
 
@@ -238,6 +241,23 @@ impl Drop for DiagnosticLog {
     }
 }
 
+/// Whether the log in `dir` is `key`'s, sound on every page, and all in its one file, so that moving the
+/// file moves the log. With a side file beside it, another program has it open or a stop left entries
+/// there: then the answer is no. Any failure is no too. Writes nothing.
+pub(crate) fn is_whole(dir: &Path, key: &DbKey) -> bool {
+    let log = dir.join(DIAGNOSTIC_FILE);
+    let alone = SIDE_FILES.iter().all(|side| {
+        let beside = dir.join([DIAGNOSTIC_FILE, side].concat());
+        matches!(beside.try_exists(), Ok(false))
+    });
+    alone
+        && store::connect_keyed_immutable(&log, key).is_ok_and(|conn| {
+            // A log with no table lost it (`open_or_create`); a newer Meep's is whole.
+            layout(&conn).is_ok_and(|found| found >= LAYOUT)
+                && every_page_reads(&conn).unwrap_or(false)
+        })
+}
+
 /// UTC in whole seconds: a time says when, and need not say more.
 pub(crate) fn stamp(at: OffsetDateTime) -> Option<String> {
     to_rfc3339(at.replace_nanosecond(0).ok()?).ok()
@@ -416,11 +436,7 @@ impl LogFile {
     /// Read every page once, so that damage no entry would meet is found at a start and not only
     /// when someone needs the log. A lowered cap takes effect here too.
     fn check(&mut self) -> Result<(), Unusable> {
-        let found: String = sql::query_row(self.connection()?, "PRAGMA quick_check(1)", [], |r| {
-            r.get(0)
-        })
-        .map_err(|e| unusable(&e))?;
-        if found == "ok" {
+        if every_page_reads(self.connection()?).map_err(|e| unusable(&e))? {
             Ok(())
         } else {
             Err(Unusable::Unreadable)
@@ -541,7 +557,7 @@ impl LogFile {
     }
 
     fn remove_side_files(&self, name: &str) -> Result<(), Unusable> {
-        for side in ["-wal", "-shm"] {
+        for side in SIDE_FILES {
             self.remove(&[name, side].concat())?;
         }
         Ok(())
@@ -579,6 +595,11 @@ const UNFLUSHED: &str = "PRAGMA synchronous = NORMAL;";
 
 fn layout(conn: &Connection) -> rusqlite::Result<i64> {
     sql::query_row(conn, "PRAGMA user_version", [], |r| r.get(0))
+}
+
+fn every_page_reads(conn: &Connection) -> rusqlite::Result<bool> {
+    let found: String = sql::query_row(conn, "PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    Ok(found == "ok")
 }
 
 /// Give a new, empty file the settings it keeps and its table, on the disk at once.
