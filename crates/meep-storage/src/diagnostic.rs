@@ -292,6 +292,19 @@ fn is_plain_and_small(path: &Path) -> bool {
     found.len() <= MOST_WHOLE
 }
 
+/// A folder, or on Windows a link to one, such as a junction: no file takes its name, and it is not removed as a
+/// file is.
+fn stands_like_a_folder(found: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if found.file_type().is_symlink_dir() {
+            return true;
+        }
+    }
+    found.is_dir()
+}
+
 /// UTC in whole seconds: a time says when, and need not say more.
 pub(crate) fn stamp(at: OffsetDateTime) -> Option<String> {
     to_rfc3339(at.replace_nanosecond(0).ok()?).ok()
@@ -487,11 +500,11 @@ impl LogFile {
 
     /// Whether a plain file stands at `name`, without opening or following it. Anything else is never given
     /// to SQLite, because opening a pipe can wait for ever: it makes the log unreadable, and a new log takes
-    /// its place. Only a folder cannot be replaced by a file, so the log is tried again later.
+    /// its place. Only what stands like a folder cannot be replaced, so the log is tried again later.
     fn is_there(&self, name: &str) -> Result<bool, Unusable> {
         match self.dir.join(name).symlink_metadata() {
             Ok(found) if found.is_file() => Ok(true),
-            Ok(found) if found.is_dir() => Err(Unusable::Now),
+            Ok(found) if stands_like_a_folder(&found) => Err(Unusable::Now),
             Ok(_) => Err(Unusable::Unreadable),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(_) => Err(Unusable::Now),
@@ -532,12 +545,21 @@ impl LogFile {
 
     /// Open the log, made when there is none.
     fn open_or_create(&self) -> Result<Connection, Unusable> {
-        let has_log = self.is_there(DIAGNOSTIC_FILE)?;
+        let has_log = self.is_there(DIAGNOSTIC_FILE);
         // SQLite opens these by itself, so all are looked at first.
-        for side in SIDE_FILES {
-            self.is_there(&[DIAGNOSTIC_FILE, side].concat())?;
+        let beside = SIDE_FILES.map(|side| self.is_there(&[DIAGNOSTIC_FILE, side].concat()));
+        // Before any `Unreadable`: while one name cannot be replaced, a new log would only cost the entries.
+        if [&has_log]
+            .into_iter()
+            .chain(&beside)
+            .any(|name| matches!(name, Err(Unusable::Now)))
+        {
+            return Err(Unusable::Now);
         }
-        if !has_log {
+        for side in beside {
+            side?;
+        }
+        if !has_log? {
             // Nothing here removes a log and leaves this beside it, so a log was taken away.
             if self.is_there(WAL_FILE)? {
                 return Err(Unusable::Unreadable);

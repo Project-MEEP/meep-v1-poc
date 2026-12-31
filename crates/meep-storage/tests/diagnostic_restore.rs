@@ -355,38 +355,37 @@ fn a_link_to_a_log_is_left_out_and_the_gap_is_said() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
-    let _serial = serial();
-    support::in_a_minute("a restore with a pipe in the log's place", || {
-        let kit = Kit::new();
-        let prepared = prepared_over(&kit, &StdFs, false);
-        support::make_pipe(&kit.dir.join(DIAGNOSTIC_FILE), "400");
-        let folder = finished(prepared).safety_folder;
-        assert_eq!(names_in_copy(&kit, &folder), STORE_ONLY);
-    });
-    support::in_a_minute("a start with a pipe in the safety copy", || {
-        let kit = Kit::new();
-        let copy = stuck_at(&kit, "restore.safety.created", CleanupStep::SafetyFolder);
-        support::make_pipe(&copy.join(DIAGNOSTIC_FILE), "400");
-        assert_eq!(logged(&kit.records()), [LOST]);
-        assert!(kit.restore_names().is_empty(), "finished");
-    });
+    if !support::alone("a_pipe_in_the_logs_place_never_blocks_the_restore") {
+        return;
+    }
+    let kit = Kit::new();
+    let prepared = prepared_over(&kit, &StdFs, false);
+    support::make_pipe(&kit.dir.join(DIAGNOSTIC_FILE), "400");
+    let folder = finished(prepared).safety_folder;
+    assert_eq!(names_in_copy(&kit, &folder), STORE_ONLY);
+
+    let kit = Kit::new();
+    let copy = stuck_at(&kit, "restore.safety.created", CleanupStep::SafetyFolder);
+    support::make_pipe(&copy.join(DIAGNOSTIC_FILE), "400");
+    assert_eq!(logged(&kit.records()), [LOST]);
+    assert!(kit.restore_names().is_empty(), "finished");
 }
 
 /// An ordinary start with a pipe in the log's place goes on, with a new log that says the gap.
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_a_start() {
-    let _serial = serial();
+    if !support::alone("a_pipe_in_the_logs_place_never_blocks_a_start") {
+        return;
+    }
     for mode in ["600", "400"] {
-        support::in_a_minute("a start with a pipe in the log's place", move || {
-            let kit = Kit::new();
-            support::make_pipe(&kit.dir.join(DIAGNOSTIC_FILE), mode);
-            let records = kit.records();
-            log_flush(&records);
-            assert_eq!(records.diagnostics().lost(), 0, "{mode}");
-            drop(records);
-            assert_eq!(logged(&kit.records()), [LOST, FLUSH], "{mode}");
-        });
+        let kit = Kit::new();
+        support::make_pipe(&kit.dir.join(DIAGNOSTIC_FILE), mode);
+        let records = kit.records();
+        log_flush(&records);
+        assert_eq!(records.diagnostics().lost(), 0, "{mode}");
+        drop(records);
+        assert_eq!(logged(&kit.records()), [LOST, FLUSH], "{mode}");
     }
 }
 

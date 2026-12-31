@@ -6,10 +6,9 @@ use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_storage::keychain::KeyStore;
 use meep_storage::startup::{self, Recovery, Refusal, Started};
 use meep_storage::store::{DbKey, Store};
-use std::process::{Child, Command};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod scan;
 #[cfg(feature = "in-memory-key-store")]
@@ -40,22 +39,30 @@ pub fn temp_store(fill: u8) -> tempfile::TempDir {
     dir
 }
 
-/// The answer of `work`, which runs in a thread of its own. After 60 seconds the test fails and the thread is
-/// left behind: opening a named pipe can wait for ever, and that must not hold up the other tests.
-pub fn in_a_minute<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
-    let (done, answer) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let _ = done.send(work());
-    });
-    let found = answer.recv_timeout(Duration::from_secs(60));
-    assert!(
-        !matches!(found, Err(RecvTimeoutError::Timeout)),
-        "{what}: still waiting after 60 seconds"
-    );
-    if let Err(panicked) = worker.join() {
-        std::panic::resume_unwind(panicked);
+/// Runs the test `name` of this program again in a process of its own, where this gives `true`, and ends that
+/// process after 60 seconds. Opening a named pipe can wait for ever, and SQLite may then hold a lock of the
+/// whole process, so a thread left behind could hold up the other tests.
+pub fn alone(name: &str) -> bool {
+    const ALONE: &str = "MEEP_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
     }
-    found.expect("the thread ended with an answer")
+    let mut child = Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", name])
+        .env(ALONE, "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start this program again");
+    let end = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("its state").is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().expect("its output");
+    let told = String::from_utf8_lossy(&output.stdout);
+    // A name that is no test runs nothing, and that is no pass.
+    assert!(told.contains("1 passed"), "{name}: {told}");
+    false
 }
 
 /// A named pipe at `at` that nobody writes to. Its owner may read and write it (mode `600`), or only read it

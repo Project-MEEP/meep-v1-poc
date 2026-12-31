@@ -538,6 +538,9 @@ fn a_kill_before_the_old_write_ahead_log_is_gone_still_says_the_loss() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_under_a_name_of_the_log_is_never_opened() {
+    if !support::alone("a_pipe_under_a_name_of_the_log_is_never_opened") {
+        return;
+    }
     let (gap, stale, new) = ("E-LOG-ENTRIES-LOST", "E-RECORD-STALE", "E-RECORD-NOT-FOUND");
     for (name, with_log, expected) in [
         (DIAGNOSTIC_FILE, false, vec![gap, new]),
@@ -549,19 +552,16 @@ fn a_pipe_under_a_name_of_the_log_is_never_opened() {
         (STAGED_FILE, true, vec![stale, new]),
     ] {
         for mode in ["600", "400"] {
-            let found = support::in_a_minute(name, move || {
-                let dir = tempfile::tempdir().unwrap();
-                if with_log {
-                    write(&open(dir.path()), &Error::Stale);
-                }
-                support::make_pipe(&dir.path().join(name), mode);
-                let log = open(dir.path());
-                write(&log, &Error::NotFound);
-                assert_eq!(log.lost(), 0, "{name} {mode}");
-                drop(log);
-                codes(&open(dir.path()))
-            });
-            assert_eq!(found, expected, "{name} {mode}");
+            let dir = tempfile::tempdir().unwrap();
+            if with_log {
+                write(&open(dir.path()), &Error::Stale);
+            }
+            support::make_pipe(&dir.path().join(name), mode);
+            let log = open(dir.path());
+            write(&log, &Error::NotFound);
+            assert_eq!(log.lost(), 0, "{name} {mode}");
+            drop(log);
+            assert_eq!(codes(&open(dir.path())), expected, "{name} {mode}");
         }
     }
 }
@@ -589,32 +589,83 @@ fn a_link_in_the_logs_place_is_not_followed() {
     }
 }
 
+/// The log's codes at the end, when `put` makes something that no file can replace under `name`, one entry is
+/// written then, and one more after it is gone. With `with_log` there is a log with an entry before.
+fn codes_after(name: &str, with_log: bool, put: impl Fn(&Path)) -> Vec<&'static str> {
+    let dir = tempfile::tempdir().unwrap();
+    if with_log {
+        write(&open(dir.path()), &Error::Stale);
+    }
+    let there = dir.path().join(name);
+    put(&there);
+    let clock = Arc::new(support::clock());
+    let log = open_at(dir.path(), &clock);
+    write(&log, &Error::Stale);
+    assert_eq!(log.lost(), 1, "{name}");
+    std::fs::remove_dir(&there).unwrap();
+    pass(&clock, 60);
+    write(&log, &Error::NotFound);
+    codes(&log)
+}
+
+const GAP_THEN_NEW: [&str; 2] = ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"];
+const KEPT_THEN_GAP: [&str; 3] = ["E-RECORD-STALE", "E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"];
+
 /// A folder under a name of the log cannot be replaced by a file. It costs the entries while it is there, and
-/// the log beside it keeps what it has.
+/// the log beside it keeps what it has. SQLite cannot open a folder either, so this held before Meep looked at
+/// the names itself; it proves that the look does not take a folder for a log to replace.
 #[test]
 fn a_folder_under_a_name_of_the_log_costs_only_the_entries_meanwhile() {
-    let (gap, stale, new) = ("E-LOG-ENTRIES-LOST", "E-RECORD-STALE", "E-RECORD-NOT-FOUND");
-    for (name, with_log, expected) in [
-        (DIAGNOSTIC_FILE, false, vec![gap, new]),
-        (WAL_FILE, true, vec![stale, gap, new]),
-        (SHM_FILE, true, vec![stale, gap, new]),
-        (JOURNAL_FILE, true, vec![stale, gap, new]),
-        (STAGED_FILE, false, vec![gap, new]),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        if with_log {
-            write(&open(dir.path()), &Error::Stale);
-        }
-        let folder = dir.path().join(name);
-        std::fs::create_dir(&folder).unwrap();
-        let clock = Arc::new(support::clock());
-        let log = open_at(dir.path(), &clock);
-        write(&log, &Error::Stale);
-        assert_eq!(log.lost(), 1, "{name}");
-        std::fs::remove_dir(&folder).unwrap();
-        pass(&clock, 60);
-        write(&log, &Error::NotFound);
-        assert_eq!(codes(&log), expected, "{name}");
+    let folder = |at: &Path| std::fs::create_dir(at).unwrap();
+    for name in [DIAGNOSTIC_FILE, STAGED_FILE] {
+        assert_eq!(codes_after(name, false, folder), GAP_THEN_NEW, "{name}");
+    }
+    for name in [WAL_FILE, SHM_FILE, JOURNAL_FILE] {
+        assert_eq!(codes_after(name, true, folder), KEPT_THEN_GAP, "{name}");
+    }
+}
+
+/// On Windows a link to a folder is removed as a folder is, not as a file. Taken for something to replace, it
+/// would cost a sound log its entries at every try.
+#[cfg(windows)]
+#[test]
+fn a_junction_under_a_name_of_the_log_costs_only_the_entries_meanwhile() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    // A junction needs no elevated token.
+    let junction = |at: &Path| {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([at, elsewhere.path()])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J failed");
+    };
+    for name in [DIAGNOSTIC_FILE, STAGED_FILE] {
+        assert_eq!(codes_after(name, false, junction), GAP_THEN_NEW, "{name}");
+    }
+    for name in [WAL_FILE, SHM_FILE, JOURNAL_FILE] {
+        assert_eq!(codes_after(name, true, junction), KEPT_THEN_GAP, "{name}");
+    }
+}
+
+/// With a pipe under one name and a folder under another, no new log can take over yet, so the log stays.
+#[cfg(unix)]
+#[test]
+fn a_folder_beside_the_log_counts_before_a_pipe() {
+    if !support::alone("a_folder_beside_the_log_counts_before_a_pipe") {
+        return;
+    }
+    for (pipe, folder) in [(WAL_FILE, SHM_FILE), (SHM_FILE, WAL_FILE)] {
+        let found = codes_after(folder, true, |at| {
+            support::make_pipe(&at.with_file_name(pipe), "600");
+            std::fs::create_dir(at).unwrap();
+            let log = open(at.parent().unwrap());
+            write(&log, &Error::Stale);
+            assert_eq!(log.lost(), 1, "{folder}");
+            drop(log);
+            std::fs::remove_file(at.with_file_name(pipe)).unwrap();
+        });
+        assert_eq!(found, KEPT_THEN_GAP, "{folder}");
     }
 }
 
