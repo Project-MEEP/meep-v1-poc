@@ -106,6 +106,14 @@ fn rendered_text_is_exact_and_values_are_isolated() {
         render(&with_old_history).unwrap(),
         "Your data and its old, unverified history are together larger than a Meep backup can hold, so no backup file was made. Your data is unchanged. Trying again will not help. Keep your earlier backups, and report this code: \u{2068}E-BACKUP-TOO-LARGE\u{2069}"
     );
+    let unknown_import = OwnerMessage {
+        id: MessageId::BackupOldHistoryUnknown,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&unknown_import).unwrap(),
+        "Meep can no longer tell where part of your old, unverified history came from, so this backup marks that part as from an unknown import. Your current records are in the backup and are not affected."
+    );
     let nearly = OwnerMessage {
         id: MessageId::BackupNearlyTooLarge,
         args: vec![("percent", "63".to_string())],

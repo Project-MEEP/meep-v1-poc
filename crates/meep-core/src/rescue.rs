@@ -147,6 +147,11 @@ impl OldImport {
         }
     }
 
+    /// Whether nothing is known of it but how many entries it holds.
+    pub fn is_unknown(&self) -> bool {
+        *self == OldImport::unknown(self.held)
+    }
+
     /// Whether what it says agrees: it holds no more than came with it, and nothing came with a history that was
     /// too large.
     pub fn is_sound(&self) -> bool {

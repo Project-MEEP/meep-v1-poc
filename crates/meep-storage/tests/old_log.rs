@@ -15,7 +15,7 @@ mod support;
 use damaged::{Case, Fixture, session};
 use meep_backup::verify::verify_bytes;
 use meep_backup::{
-    BackupOutcome, HistoryKept, Import, old_archive_of, read_archive_manifest, write_backup,
+    BackupOutcome, CarriedHistory, Import, old_archive_of, read_archive_manifest, write_backup,
     write_rescue,
 };
 use meep_core::address::Address;
@@ -23,6 +23,7 @@ use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
 use meep_core::fragment::{RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
+use meep_core::messages::MessageId;
 use meep_core::ports::{Provenance, RecordStore};
 use meep_core::rescue::{KeptArchive, OldArchive, OldEntry, OldImport};
 use meep_storage::keys::DataKey;
@@ -467,6 +468,39 @@ fn an_owner_backup_is_never_made_without_the_old_history() {
     }
 }
 
+/// What a backup says that carries everything as it was imported.
+const AS_IMPORTED: CarriedHistory = CarriedHistory {
+    import_lost: false,
+    entries_of_unknown: 0,
+    entries_missing: 0,
+};
+
+/// What the outcome says of the old history, and whether the owner is told of an unknown import.
+fn told(outcome: &BackupOutcome) -> (CarriedHistory, bool) {
+    let mut ids = outcome.messages.iter().map(|message| message.id);
+    let shown = ids.any(|id| id == MessageId::BackupOldHistoryUnknown);
+    (outcome.old_history.unwrap(), shown)
+}
+
+/// Entries that are gone while their import stayed are counted, all of them or one, and the unknown import, which is
+/// there, is not blamed. (Break: taken for as imported.)
+#[test]
+fn an_owner_backup_says_that_old_entries_are_missing() {
+    for (statement, missing) in [
+        ("DELETE FROM unverified_log_archive;", 4),
+        ("DELETE FROM unverified_log_archive WHERE id = 3;", 1),
+    ] {
+        let f = restored(&wide(4));
+        assert_eq!(told(&made(&f).0.unwrap()), (AS_IMPORTED, false));
+        edit(&f, statement);
+        let expected = CarriedHistory {
+            entries_missing: missing,
+            ..AS_IMPORTED
+        };
+        assert_eq!(told(&made(&f).0.unwrap()), (expected, false), "{statement}");
+    }
+}
+
 /// An import of a history that was too large: it brought no entry.
 fn empty_import() -> OldImport {
     OldImport {
@@ -517,11 +551,18 @@ fn an_owner_backup_carries_entries_whose_import_is_gone_and_says_so() {
         ),
     ] {
         let f = restored(&archive);
-        let (whole, _) = made(&f);
-        assert_eq!(whole.unwrap().old_history, Some(HistoryKept::Whole));
+        assert_eq!(told(&made(&f).0.unwrap()), (AS_IMPORTED, false));
         edit(&f, statement);
         let (outcome, file) = made(&f);
-        assert_eq!(outcome.unwrap().old_history, Some(HistoryKept::Part));
+        let unknown = imports.iter().filter(|import| import.is_unknown());
+        let lost = CarriedHistory {
+            import_lost: true,
+            entries_of_unknown: unknown.map(|import| import.held).sum(),
+            ..AS_IMPORTED
+        };
+        // The sentence speaks of a part that is marked: without entries there is none.
+        let shown = lost.entries_of_unknown > 0;
+        assert_eq!(told(&outcome.unwrap()), (lost, shown), "{statement}");
         let file = file.unwrap();
         let (notes, tasks) = kit::fragments();
         verify_bytes(&file, &[&notes, &tasks]).unwrap();
@@ -536,10 +577,11 @@ fn an_owner_backup_carries_entries_whose_import_is_gone_and_says_so() {
         assert_eq!(last["earlier_archive"], json!(archive.entries));
         // The restored store has lost nothing itself; its unknown import tells of the earlier loss.
         assert_eq!(last["read_to_end"], json!(true), "{statement}");
-        assert_eq!(
-            made(&again).0.unwrap().old_history,
-            Some(HistoryKept::Whole)
-        );
+        let kept = CarriedHistory {
+            import_lost: false,
+            ..lost
+        };
+        assert_eq!(told(&made(&again).0.unwrap()), (kept, false));
     }
 }
 

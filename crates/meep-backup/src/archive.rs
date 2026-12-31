@@ -4,13 +4,12 @@
 
 use crate::entry::Limits;
 use crate::fragment::{collect, json_bytes};
-use crate::history_file;
+use crate::history_file::{self, CarriedHistory};
 use crate::layout;
 use crate::manifest::{
     FORMAT_VERSION, Feature, FileEntry, Head, Kind, LeftOut, Manifest, RecordWarnings, Rescue,
     Warning, manifest_schema, rescue_manifest_schema, schema_of,
 };
-use crate::rescue::HistoryKept;
 use crate::size::{Fullness, SizeLimits};
 use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
@@ -52,10 +51,10 @@ pub(crate) struct Built {
     pub(crate) manifest: Manifest,
 }
 
-/// An owner backup's archive, and how much of the old history its store keeps is in it.
+/// An owner backup's archive, and what it carries of an old history, when its store keeps one.
 pub(crate) struct OwnerBuilt {
     pub(crate) built: Built,
-    pub(crate) old_history: Option<HistoryKept>,
+    pub(crate) old_history: Option<CarriedHistory>,
 }
 
 /// What makes an archive an owner backup or a rescue backup.
@@ -111,11 +110,7 @@ pub(crate) fn build_archive_within(
             .and_then(|history| pack(planned(Some(history))?, limits))
             .map(|built| OwnerBuilt {
                 built,
-                old_history: Some(if kept.read_to_end {
-                    HistoryKept::Whole
-                } else {
-                    HistoryKept::Part
-                }),
+                old_history: Some(CarriedHistory::of(&kept)),
             }),
         Err(e) => Err(e),
     };

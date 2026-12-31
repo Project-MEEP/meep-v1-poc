@@ -22,6 +22,40 @@ struct HistoryFile<'a> {
     earlier_archive: &'a [OldEntry],
 }
 
+/// What of the old, unverified history an owner backup carries is no longer as it was imported (FR-031). It is
+/// all told in the file too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarriedHistory {
+    /// What the store knew of an import is gone or contradicts itself.
+    pub import_lost: bool,
+    /// The entries that the backup marks as from an unknown import.
+    pub entries_of_unknown: u64,
+    /// The entries that came with an import and are no longer there. Of an unknown import nobody can tell.
+    pub entries_missing: u64,
+}
+
+impl CarriedHistory {
+    pub(crate) fn of(kept: &KeptArchive) -> CarriedHistory {
+        let imports = &kept.archive.imports;
+        let unknown = imports.iter().filter(|import| import.is_unknown());
+        let missing = imports
+            .iter()
+            .filter_map(|import| import.entry_count?.checked_sub(import.held));
+        CarriedHistory {
+            import_lost: !kept.read_to_end,
+            entries_of_unknown: unknown
+                .map(|import| import.held)
+                .fold(0, u64::saturating_add),
+            entries_missing: missing.fold(0, u64::saturating_add),
+        }
+    }
+
+    /// Whether `backup-old-history-unknown` is true: an import is lost, and the backup marks entries for it.
+    pub(crate) fn marks_a_part_as_unknown(&self) -> bool {
+        self.import_lost && self.entries_of_unknown > 0
+    }
+}
+
 /// The file of a damaged store's history.
 pub(crate) fn of_damaged(history: &OldEntries) -> Result<Vec<u8>, Error> {
     json_bytes(&HistoryFile {
