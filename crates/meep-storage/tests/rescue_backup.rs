@@ -485,27 +485,49 @@ fn an_earlier_archive_keeps_who_and_how_it_ended() {
     );
 }
 
-/// FR-031: an archive with only one of who and how it ended, which Meep never makes, keeps its rows, and the file
-/// says that not all of it was read. (Break: the one column passed over in silence.)
+/// FR-031: an archive with a column Meep does not know, or only one of who and how it ended, keeps its rows, and
+/// the file says that not all of it was read. (Break: the column passed over in silence.)
 #[test]
-fn an_earlier_archive_with_half_of_the_two_is_not_told_as_whole() {
-    for column in ["actor", "outcome"] {
+fn an_earlier_archive_with_another_column_is_not_told_as_whole() {
+    let alone = "'synthetic'";
+    for (columns, values) in [
+        ("actor", alone),
+        ("outcome", alone),
+        ("note TEXT", alone),
+        ("actor, outcome, note TEXT", "'owner', 'ok', 'x'"),
+        ("actor, outcome, note TEXT AS (kind)", "'owner', 'ok'"),
+    ] {
         let f = Fixture::new(Case::History);
         support::keyed(&f.kit.dir, &f.data_key)
             .execute_batch(&format!(
                 "CREATE TABLE unverified_log_archive (seq, ts, record_id, kind, details, stored_prev_hash,
-                    stored_hash, source_as_of, imported_at, {column});
+                    stored_hash, source_as_of, imported_at, {columns});
                  INSERT INTO unverified_log_archive VALUES
-                    (7, 'then', 'r1', 'old', NULL, 'aa', 'bb', 'source', 'import', 'synthetic');"
+                    (7, 'then', 'r1', 'old', NULL, 'aa', 'bb', 'source', 'import', {values});"
             ))
             .unwrap();
         let backup = rescued_from(&f);
         let history = backup.json(HISTORY);
-        assert_eq!(history["earlier_archive"][0]["seq"], json!(7), "{column}");
-        assert_eq!(history["read_to_end"], json!(false), "{column}");
+        assert_eq!(history["earlier_archive"][0]["seq"], json!(7), "{columns}");
+        assert_eq!(history["read_to_end"], json!(false), "{columns}");
         let left_out = backup.rescue()["left_out"].to_string();
-        assert!(left_out.contains("history-part"), "{column}: {left_out}");
+        assert!(left_out.contains("history-part"), "{columns}: {left_out}");
     }
+}
+
+/// The same for the store's own change log. (Break: only the archive's columns looked at.)
+#[test]
+fn a_change_log_with_another_column_is_not_told_as_whole() {
+    let f = Fixture::new(Case::History);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch("ALTER TABLE change_log ADD COLUMN note TEXT DEFAULT 'x';")
+        .unwrap();
+    let backup = rescued_from(&f);
+    let history = backup.json(HISTORY);
+    assert!(!history["entries"].as_array().unwrap().is_empty());
+    assert_eq!(history["read_to_end"], json!(false));
+    let left_out = backup.rescue()["left_out"].to_string();
+    assert!(left_out.contains("history-part"), "{left_out}");
 }
 
 /// FR-031: past a damaged page the archive is read from its other end, and those rows keep who and how it ended

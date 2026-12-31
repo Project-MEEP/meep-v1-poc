@@ -66,14 +66,21 @@ pub(crate) struct HistoryFile {
     pub(crate) found: HistoryFound,
     /// Whether it has members this Meep does not know. Their names and values are not kept.
     pub(crate) unknown_members: bool,
+    /// Whether it has a whole number that no store can hold, in any member (`WholeNumbers`).
+    pub(crate) unfit_number: bool,
 }
 
 /// The history file in `reader`, or `None` when it is not in the shape Meep writes: a member that is missing or
-/// there twice, a value no stored value has (`WholeNumbers` too), a claim that it is verified, or flags that contradict the lists.
+/// there twice, a value no stored value has, a claim that it is verified, or flags that
+/// contradict the lists.
 pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
-    let mut json = serde_json::Deserializer::from_reader(BufReader::new(WholeNumbers::of(reader)));
-    let file = json.deserialize_map(FileVisitor).ok()?;
-    json.end().ok()?;
+    let mut numbers = WholeNumbers::of(reader);
+    let file = {
+        let mut json = serde_json::Deserializer::from_reader(BufReader::new(&mut numbers));
+        let file = json.deserialize_map(FileVisitor).ok()?;
+        json.end().ok()?;
+        file
+    };
     if file.verified {
         return None;
     }
@@ -93,6 +100,7 @@ pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
         unknown_members: file.unknown_members
             || file.entries.unknown_members
             || file.earlier_archive.unknown_members,
+        unfit_number: numbers.unfit,
     })
 }
 
@@ -292,7 +300,7 @@ fn is_hex(text: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// Passes JSON on and fails at a whole number outside what a store can hold (`i64`). Meep writes none, and the
+/// Passes JSON on and notes a whole number outside what a store can hold (`i64`). Meep writes none, and the
 /// parser would give one past 64 bits as a rounded real number, so it is looked for in the text itself. A real
 /// number has a `.` or an exponent. A number's text is kept only as far as it takes to know.
 struct WholeNumbers<R> {
@@ -301,6 +309,7 @@ struct WholeNumbers<R> {
     escaped: bool,
     real: bool,
     number: String,
+    unfit: bool,
 }
 
 /// One more than the longest `i64` has, so a longer number stays too long.
@@ -314,16 +323,16 @@ impl<R> WholeNumbers<R> {
             escaped: false,
             real: false,
             number: String::new(),
+            unfit: false,
         }
     }
 
-    /// Take the next byte; `false` when it ends a whole number that no store can hold. Every number in the file
-    /// is followed by another byte, because the file is an object.
-    fn take(&mut self, byte: u8) -> bool {
+    /// Look at the next byte. Every number in the file is followed by another byte, because the file is an object.
+    fn take(&mut self, byte: u8) {
         if self.in_text {
             self.in_text = self.escaped || byte != b'"';
             self.escaped = !self.escaped && byte == b'\\';
-            return true;
+            return;
         }
         match byte {
             b'0'..=b'9' | b'-' if self.number.len() < TOO_LONG => self.number.push(byte.into()),
@@ -333,24 +342,20 @@ impl<R> WholeNumbers<R> {
             _ => {
                 let fits =
                     self.real || self.number.is_empty() || self.number.parse::<i64>().is_ok();
+                self.unfit |= !fits;
                 self.number.clear();
                 self.real = false;
                 self.in_text = byte == b'"';
-                return fits;
             }
         }
-        true
     }
 }
 
 impl<R: Read> Read for WholeNumbers<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.read(buf)?;
-        if buf[..read].iter().all(|byte| self.take(*byte)) {
-            Ok(read)
-        } else {
-            Err(io::ErrorKind::InvalidData.into())
-        }
+        buf[..read].iter().for_each(|byte| self.take(*byte));
+        Ok(read)
     }
 }
 
@@ -364,19 +369,14 @@ mod tests {
     fn passes(json: &str, at_once: usize) -> bool {
         let mut reader = WholeNumbers::of(json.as_bytes());
         let mut buf = vec![0; at_once];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => return true,
-                Ok(_) => {}
-                Err(_) => return false,
-            }
-        }
+        while reader.read(&mut buf).unwrap() > 0 {}
+        !reader.unfit
     }
 
     /// (Breaks: digits in a text judged; an escaped quote taken for the end of a text; a real number refused; a
     /// number cut by the end of a read judged in halves; a very long one cut to one that fits.)
     #[test]
-    fn only_a_whole_number_that_no_store_can_hold_is_refused() {
+    fn only_a_whole_number_that_no_store_can_hold_is_noted() {
         let held = [
             "{\"n\": -9223372036854775808}",
             "{\"n\":[9223372036854775807,0,-7]}",

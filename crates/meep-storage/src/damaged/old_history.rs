@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 const TABLE_EXISTS: &str =
     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)";
 
+/// Every column, the generated ones too, which `table_info` keeps to itself.
+const COLUMNS: &str = "SELECT name FROM pragma_table_xinfo(?1)";
+
 /// One table of old entries, in each shape it may have. The first whose columns are all there is read.
 struct Table {
     name: &'static str,
@@ -24,8 +27,6 @@ struct Table {
 /// walks from the other end, for the rows past a damaged page.
 struct Shape {
     columns: &'static [&'static str],
-    /// Columns this shape does not read. A table that has one of them is not read whole.
-    leaves_out: &'static [&'static str],
     forward: &'static str,
     backward: &'static str,
     entry: fn(&Row<'_>) -> rusqlite::Result<OldEntry>,
@@ -45,7 +46,6 @@ const LIVE: Table = Table {
             "actor",
             "outcome",
         ],
-        leaves_out: &[],
         forward:
             "SELECT rowid, seq, ts, record_alias, kind, details, prev_hash, hash, actor, outcome
             FROM change_log NOT INDEXED ORDER BY rowid",
@@ -82,7 +82,6 @@ const ARCHIVED_WITH_WHO: Shape = Shape {
         "actor",
         "outcome",
     ],
-    leaves_out: &[],
     forward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
         source_as_of, imported_at, actor, outcome
         FROM unverified_log_archive NOT INDEXED ORDER BY rowid",
@@ -111,7 +110,6 @@ const ARCHIVED_WITHOUT_WHO: Shape = Shape {
         "source_as_of",
         "imported_at",
     ],
-    leaves_out: &["actor", "outcome"],
     forward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
         source_as_of, imported_at FROM unverified_log_archive NOT INDEXED ORDER BY rowid",
     backward: "SELECT rowid, seq, ts, record_id, kind, details, stored_prev_hash, stored_hash,
@@ -186,6 +184,8 @@ impl Room {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Walk {
     End,
+    /// At the end, but a row id came twice, as a corrupt tree gives it, and only its first row is kept.
+    Repeated,
     /// At damage; the rows before it are kept.
     Damage,
     OutOfRoom,
@@ -208,10 +208,9 @@ fn read_table(
         None => return Ok(Found::LOST),
     }
     // Asked first, so a changed table is damage and not an SQL error.
-    let Some(shape) = shape_of(copy.conn(), table)? else {
+    let Some((shape, all_columns)) = shape_of(copy.conn(), table)? else {
         return Ok(Found::LOST);
     };
-    let all_columns = !leaves_out(copy.conn(), table, shape)?;
     let mut rows = BTreeMap::new();
     let mut walked = walk(copy.conn(), shape.forward, shape.entry, &mut rows, room)?;
     let whole = all_columns && walked == Walk::End;
@@ -229,31 +228,24 @@ fn read_table(
     })
 }
 
-/// The shape `table` has in the copy; `None` when it is none that Meep makes, or its columns do not read.
-fn shape_of(conn: &Connection, table: &Table) -> Result<Option<&'static Shape>, Error> {
-    for shape in table.shapes {
-        match copy_result(store::has_columns(conn, table.name, shape.columns))? {
-            Some(true) => return Ok(Some(shape)),
-            Some(false) => {}
-            None => return Ok(None),
-        }
-    }
-    Ok(None)
-}
-
-/// Whether `table` has a column that `shape` leaves out: an archive with only one of who and how it ended, which
-/// Meep never makes.
-fn leaves_out(conn: &Connection, table: &Table, shape: &Shape) -> Result<bool, Error> {
-    for column in shape.leaves_out {
-        if copy_result(store::has_columns(conn, table.name, &[*column]))? != Some(false) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// The shape `table` has in the copy, and whether that is all of its columns: one that Meep does not know is not
+/// read. `None` when it is no shape that Meep makes, or its columns do not read.
+fn shape_of(conn: &Connection, table: &Table) -> Result<Option<(&'static Shape, bool)>, Error> {
+    let names = sql::query_rows(conn, COLUMNS, [table.name], |r| r.get::<_, String>(0));
+    let Some(names) = copy_result(names.map_err(|e| store_failed(&e)))? else {
+        return Ok(None);
+    };
+    let has_all = |shape: &&Shape| {
+        let mut columns = shape.columns.iter();
+        columns.all(|column| names.iter().any(|name| name == column))
+    };
+    let shape = table.shapes.iter().find(has_all);
+    Ok(shape.map(|shape| (shape, names.len() == shape.columns.len())))
 }
 
 /// Keep each row as it comes, so a page that fails later loses none before it. A row the walk from the other end
-/// already gave is passed over: it has taken its room once.
+/// already gave is passed over: it has taken its room once. In the first walk nothing was given before, so there it
+/// is a repeat.
 fn walk(
     conn: &Connection,
     statement: &'static str,
@@ -261,10 +253,12 @@ fn walk(
     rows: &mut BTreeMap<i64, OldEntry>,
     room: &mut Room,
 ) -> Result<Walk, Error> {
-    let mut out_of_room = false;
+    let first_walk = rows.is_empty();
+    let (mut out_of_room, mut repeated) = (false, false);
     let walked = sql::query_rows(conn, statement, [], |row| {
         let rowid: i64 = row.get(0)?;
         if rows.contains_key(&rowid) {
+            repeated = first_walk;
             return Ok(());
         }
         let found = entry(row)?;
@@ -280,10 +274,10 @@ fn walk(
         return Ok(Walk::OutOfRoom);
     }
     let end = copy_result(walked.map_err(|e| store_failed(&e)))?;
-    Ok(if end.is_some() {
-        Walk::End
-    } else {
-        Walk::Damage
+    Ok(match end {
+        None => Walk::Damage,
+        Some(_) if repeated => Walk::Repeated,
+        Some(_) => Walk::End,
     })
 }
 
@@ -355,11 +349,20 @@ mod tests {
         );
     }
 
-    /// Each archived column comes back under its own name from both ends, and an archive without who and how it
-    /// ended gives neither. (Breaks: a column read as another; the two dropped from one of the walks; a value
+    const LIVE_COLUMNS: &str =
+        "CREATE TABLE change_log (seq, ts, record_alias, kind, details, prev_hash, hash,
+            actor, outcome);
+        INSERT INTO change_log VALUES (7, 't', 'r', 'k', 'd', 'p', 'h', 'a', 'o');";
+
+    /// Each column comes back under its own name from both ends, and an archive without who and how it ended gives
+    /// neither. (Breaks: a column read as another; the two dropped from one of the walks; a value
     /// made up for them.)
     #[test]
-    fn an_archive_of_either_shape_gives_every_column_from_both_ends() {
+    fn each_shape_gives_every_column_from_both_ends() {
+        let live = json!({
+            "seq": 7, "ts": "t", "record_id": "r", "kind": "k", "details": "d", "stored_prev_hash": "p",
+            "stored_hash": "h", "actor": "a", "outcome": "o"
+        });
         let nine = json!({
             "seq": 7, "ts": "t", "record_id": "r", "kind": "k", "details": "d", "stored_prev_hash": "p",
             "stored_hash": "h", "source_as_of": "s", "imported_at": "i"
@@ -367,12 +370,19 @@ mod tests {
         let mut eleven = nine.clone();
         eleven["actor"] = json!("a");
         eleven["outcome"] = json!("o");
+        let log = Connection::open_in_memory().unwrap();
+        sql::execute_batch(&log, LIVE_COLUMNS).unwrap();
         let old = Connection::open_in_memory().unwrap();
         sql::execute_batch(&old, NINE_COLUMNS).unwrap();
         let new = Connection::open_in_memory().unwrap();
         sql::execute_batch(&new, ELEVEN_COLUMNS).unwrap();
-        for (db, expected) in [(old, nine), (new, eleven)] {
-            let shape = shape_of(&db, &ARCHIVED).unwrap().unwrap();
+        for (db, table, expected) in [
+            (log, LIVE, live),
+            (old, ARCHIVED, nine),
+            (new, ARCHIVED, eleven),
+        ] {
+            let (shape, all_columns) = shape_of(&db, &table).unwrap().unwrap();
+            assert!(all_columns);
             for statement in [shape.forward, shape.backward] {
                 let (mut rows, mut room) = (BTreeMap::new(), Room { left: 10_000 });
                 let walked = walk(&db, statement, shape.entry, &mut rows, &mut room);
@@ -380,6 +390,23 @@ mod tests {
                 assert_eq!(json!(rows[&1]), expected);
             }
         }
+    }
+
+    /// A corrupt tree can give a row id twice. The row passed over is not told as read. (Break: skipped in silence.)
+    #[test]
+    fn a_row_id_that_comes_twice_is_not_the_end() {
+        let db = Connection::open_in_memory().unwrap();
+        sql::execute_batch(
+            &db,
+            "CREATE TABLE sample (v); INSERT INTO sample VALUES (1), (2), (3);",
+        )
+        .unwrap();
+        let twice = "SELECT max(rowid, 2), v, v, v, v, v, v, v FROM sample ORDER BY rowid";
+        let (mut rows, mut room) = (BTreeMap::new(), Room { left: 10_000 });
+        let walked = walk(&db, twice, common, &mut rows, &mut room);
+        assert_eq!(walked, Ok(Walk::Repeated));
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(rows[&2].seq, json!(1));
     }
 
     /// A walk that stops part way keeps what came before and says it did not finish; the walk from the other

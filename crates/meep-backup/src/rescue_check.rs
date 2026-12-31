@@ -74,6 +74,9 @@ pub(crate) fn report(
 }
 
 fn agreed(manifest: &Manifest, held: &HeldRecords, history: &HistoryFile) -> Option<RescueReport> {
+    if history.unfit_number {
+        return None;
+    }
     let rescue = manifest.rescue.as_ref()?;
     if rescue.warning.message_id != MessageId::RestoreRescueWarning.as_str() {
         return None;

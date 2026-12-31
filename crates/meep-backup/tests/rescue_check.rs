@@ -603,7 +603,12 @@ fn additions_of_a_newer_minor_version_are_said() {
 #[test]
 fn additions_to_the_old_history_are_too_new() {
     let bytes = rescue_file(&partial());
-    let additions: [Case<'_, Entries>; 3] = [
+    let additions: [Case<'_, Entries>; 4] = [
+        ("a number no store can hold", &|e| {
+            edit(e, HISTORY, |h| {
+                h["synthetic"] = json!(9_223_372_036_854_775_808_u64)
+            });
+        }),
         ("another history", &|e| {
             e.push(("unverified-history/more.json".to_string(), b"{}".to_vec()));
         }),
