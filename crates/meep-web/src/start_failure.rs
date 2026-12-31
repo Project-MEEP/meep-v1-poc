@@ -237,10 +237,16 @@ fn tell_after(
 /// Tells the owner that this start waits for another Meep to close: on `err`, and as a page. It is no
 /// failure, so it gives no exit code. The browser may take a few seconds, in which nobody tries the lock.
 pub fn tell_waiting(launch_folder: &Path, err: &mut dyn Write) {
+    tell_waiting_with(err, |message| {
+        // The text is on `err` already, and there is no other place to show it.
+        let _ = message_page::show(launch_folder, message);
+    });
+}
+
+fn tell_waiting_with(err: &mut dyn Write, show: impl FnOnce(&OwnerMessage)) {
     let message = waiting_message();
     write_text(&message, err);
-    // The text is on `err` already, and there is no other place to show it.
-    let _ = message_page::show(launch_folder, &message);
+    show(&message);
 }
 
 fn waiting_message() -> OwnerMessage {
@@ -442,19 +448,17 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
-    /// The folder cannot be made, so no browser opens here.
     #[test]
-    fn a_wait_is_told_in_one_line() {
-        let root = tempfile::tempdir().unwrap();
-        let nowhere = root.path().join("no-such-folder").join("launch");
-        let mut err = Vec::new();
-        tell_waiting(&nowhere, &mut err);
+    fn a_wait_is_told_in_one_line_and_as_a_page() {
+        let (mut err, mut shown) = (Vec::new(), None);
+        tell_waiting_with(&mut err, |message| shown = Some(message.clone()));
         let text = crate::i18n::render(&waiting_message()).unwrap();
         assert_eq!(String::from_utf8(err).unwrap(), text + "\n");
+        assert_eq!(shown, Some(waiting_message()));
     }
 
-    /// The whole of it on this computer. The store is held, so nothing is shown; and the launch folder
-    /// could not be made, so a fault in this could not open a browser either.
+    /// The whole of it on this computer. The store is held, so nothing is shown. A fault in this opens no
+    /// browser either: the opener of a test build panics.
     #[test]
     fn the_look_comes_3_seconds_after_the_text() {
         let root = tempfile::tempdir().unwrap();
