@@ -534,6 +534,12 @@ fn an_owner_backup_carries_entries_whose_import_is_gone_and_says_so() {
         let last = history(&owner_backup(&again));
         assert_eq!(last["imports"], json!(imports), "{statement}");
         assert_eq!(last["earlier_archive"], json!(archive.entries));
+        // The restored store has lost nothing itself; its unknown import tells of the earlier loss.
+        assert_eq!(last["read_to_end"], json!(true), "{statement}");
+        assert_eq!(
+            made(&again).0.unwrap().old_history,
+            Some(HistoryKept::Whole)
+        );
     }
 }
 
