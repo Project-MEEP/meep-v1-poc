@@ -22,7 +22,10 @@ fn a_first_run_whose_undo_failed_leaves_its_marker_and_no_boot_line() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     keys.refuse_set.set(true);
-    let _armed = armed("first.undo.entry", Action::Error(ErrorKind::PermissionDenied));
+    let _armed = armed(
+        "first.undo.entry",
+        Action::Error(ErrorKind::PermissionDenied),
+    );
     let refused = start(dir.path(), &keys, Recovery::NotGiven).err();
     assert_eq!(
         refused,
