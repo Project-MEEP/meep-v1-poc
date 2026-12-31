@@ -5,8 +5,9 @@
 //! In order: the archive is built in memory and its size checked; an existing rescue backup with the same
 //! content ends it there; otherwise it is written, verified and published exactly as an ordinary backup is
 //! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that), then read
-//! back under its final name. A file that could not be confirmed, and one known to be wrong or gone, are told
-//! apart (`NotVerified::told`). Nothing is recorded, because a damaged store is never written to (FR-029).
+//! back under its final name. A failure that may have left a file in the folder, and one known to have left none,
+//! are told apart (`writer::not_finished`). Nothing is recorded, because a damaged store is never written to
+//! (FR-029).
 //!
 //! A rescue deletes nothing that it finds. What stopped backups left is reported and stays, whatever it is: when
 //! data is damaged, any file may be the last good copy, and a tidy folder is worth less than that. Its own
@@ -24,14 +25,15 @@ use crate::manifest::{
     self, FORMAT_VERSION, LeftOut, Manifest, RecordWarning, RecordWarnings, Warning,
     read_source_manifest,
 };
+use crate::named_file::names_no_file;
 use crate::readme::render_rescue;
 use crate::rescue_text::{self, Reason};
 use crate::size::SizeLimits;
 use crate::time_text;
 use crate::verify::verify_file;
 use crate::writer::{
-    Class, classify, io_failed, made_messages, note_kept, note_publish, verify_as_built,
-    write_verify_publish,
+    Class, classify, io_failed, made_messages, not_finished, note_kept, note_publish,
+    verify_as_built, write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
 use meep_core::clock::{Clock, parse_rfc3339};
@@ -161,15 +163,16 @@ fn write_within(
     let name = free_name(target_dir, as_of)?;
     let file = name.file_name();
     let in_place = target_dir.join(&file);
-    let moved = write_verify_publish(
-        &rescue.built,
-        fragments,
-        &target_dir.join(name.partial_name()),
-        &in_place,
-    )?;
+    let partial = target_dir.join(name.partial_name());
+    let moved = write_verify_publish(&rescue.built, fragments, &partial, &in_place)?;
     // Told only of a file that was read back under its final name. Anything else there stays.
-    verify_as_built(&in_place, fragments, &rescue.built.manifest)
-        .map_err(|e| e.told(rescue.built.manifest.kind))?;
+    verify_as_built(&in_place, fragments, &rescue.built.manifest).map_err(|e| {
+        // The naming may have kept the partial name too.
+        not_finished(
+            e.cause(),
+            names_no_file(&in_place) && names_no_file(&partial),
+        )
+    })?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(
         MessageId::RescueBackupMade,
@@ -697,8 +700,8 @@ mod tests {
             fs::rename(incoming, partial).unwrap();
         });
         let result = rescue_into(dir.path());
-        let refused = Err(Error::BackupFailed { cause: Cause::None });
-        assert_eq!(result, refused, "{point}");
+        let kept = Err(Error::BackupUnconfirmed { cause: Cause::None });
+        assert_eq!(result, kept, "{point}");
         fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap())
@@ -719,7 +722,7 @@ mod tests {
     }
 
     /// Breaks: whatever verifies at the partial name published and told with this rescue's time and count; the
-    /// file that is not this rescue's removed.
+    /// file that is not this rescue's removed, or told as "no backup file was made" although it stays.
     #[test]
     fn a_file_put_in_the_partials_place_is_not_published_and_stays() {
         for other in [another(), b"synthetic".to_vec()] {
@@ -729,7 +732,7 @@ mod tests {
     }
 
     /// Break: the partial file of a rescue removed, as an ordinary backup removes its own, because it was changed
-    /// or cannot be read.
+    /// or cannot be read; "no backup file was made" said of it.
     #[test]
     fn a_partial_file_that_does_not_read_back_stays() {
         for act in spoilings() {
@@ -743,7 +746,10 @@ mod tests {
             let source = Damaged::with_notes(2);
             let (notes, tasks) = support::fragments();
             let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
-            assert!(result.is_err(), "{result:?}");
+            assert!(
+                matches!(result, Err(Error::BackupUnconfirmed { .. })),
+                "{result:?}"
+            );
             assert!(held.take().is_some(), "the file was spoiled");
             assert!(partial.is_file());
         }
@@ -809,7 +815,7 @@ mod tests {
                 fs::rename(folder, folder.with_file_name("moved")).unwrap();
             });
             let cause = Cause::Io(io::ErrorKind::NotFound);
-            let unconfirmed = Err(Error::RescueBackupUnconfirmed { cause });
+            let unconfirmed = Err(Error::BackupUnconfirmed { cause });
             assert_eq!(result, unconfirmed, "{point}");
             assert!(dir.path().join("moved").join(&name).is_file(), "{point}");
         }
@@ -825,8 +831,65 @@ mod tests {
             fs::rename(folder, folder.with_file_name("moved")).unwrap();
         });
         let cause = Cause::Io(io::ErrorKind::NotFound);
-        assert_eq!(result, Err(Error::RescueBackupUnconfirmed { cause }));
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
         assert!(dir.path().join("moved").join(&name).is_file());
+    }
+
+    /// Break: "no backup file was made" said although the partial file could not be removed, whichever step failed.
+    #[test]
+    fn a_failure_whose_partial_file_cannot_be_removed_is_not_confirmed() {
+        for step in meanwhile::STEPS {
+            let dir = tempfile::tempdir().unwrap();
+            let partial = dir.path().join(format!("{NAME}.partial"));
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (path, keep) = (partial.clone(), std::rc::Rc::clone(&held));
+            meanwhile::failing_at(step, io::ErrorKind::StorageFull, move || {
+                *keep.borrow_mut() = Some(meanwhile::held(&path));
+            });
+            let result = rescue_into(dir.path());
+            assert!(held.take().is_some(), "{step}: held until now");
+            if cfg!(unix) && !partial.exists() {
+                return; // root
+            }
+            let cause = Cause::Io(io::ErrorKind::StorageFull);
+            assert_eq!(result, Err(Error::BackupUnconfirmed { cause }), "{step}");
+            assert!(partial.is_file(), "{step}");
+        }
+    }
+
+    /// Break: a failure told as "may still be in the folder" although the partial file was removed.
+    #[test]
+    fn a_failure_that_leaves_nothing_did_not_finish() {
+        for step in meanwhile::STEPS {
+            let dir = tempfile::tempdir().unwrap();
+            meanwhile::failing_at(step, io::ErrorKind::StorageFull, || ());
+            let cause = Cause::Io(io::ErrorKind::StorageFull);
+            let result = rescue_into(dir.path());
+            assert_eq!(result, Err(Error::BackupFailed { cause }), "{step}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{step}");
+        }
+    }
+
+    /// Break: only the finished name looked at after the naming, so a partial file that could not be removed is
+    /// told as "no backup file was made".
+    #[test]
+    fn a_finished_file_that_goes_while_the_partial_file_stays_is_not_confirmed() {
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = std::rc::Rc::clone(&held);
+        let (dir, result) = rescued_while("backup.published", NAME, move |path| {
+            fs::remove_file(path).unwrap();
+            let partial = path.with_file_name(format!("{NAME}.partial"));
+            *keep.borrow_mut() = Some(meanwhile::held(&partial));
+        });
+        assert!(held.take().is_some(), "held until now");
+        let folder = dir.path().join("folder");
+        if cfg!(unix) && fs::read_dir(&folder).unwrap().count() == 0 {
+            return; // root
+        }
+        let cause = Cause::Io(io::ErrorKind::NotFound);
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
+        assert!(folder.join(format!("{NAME}.partial")).is_file());
+        assert!(!folder.join(NAME).exists());
     }
 
     /// Break: a failed naming told as "may still be in the folder" although the partial file is known to be gone:
@@ -858,7 +921,7 @@ mod tests {
             fs::hard_link(path, path.with_file_name(NAME)).unwrap();
         });
         let cause = Cause::Io(io::ErrorKind::AlreadyExists);
-        assert_eq!(result, Err(Error::RescueBackupUnconfirmed { cause }));
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
         let folder = dir.path().join("folder");
         assert!(folder.join(NAME).is_file(), "the backup stays");
         assert!(!folder.join(&name).exists());
@@ -879,7 +942,7 @@ mod tests {
                 return;
             }
             let cause = Cause::Io(io::ErrorKind::PermissionDenied);
-            let unconfirmed = Err(Error::RescueBackupUnconfirmed { cause });
+            let unconfirmed = Err(Error::BackupUnconfirmed { cause });
             assert_eq!(result, unconfirmed, "{point}");
             assert!(path.is_file(), "{point}");
         }
@@ -901,7 +964,7 @@ mod tests {
             assert!(
                 matches!(
                     result,
-                    Err(Error::RescueBackupUnconfirmed {
+                    Err(Error::BackupUnconfirmed {
                         cause: Cause::Io(_)
                     })
                 ),
