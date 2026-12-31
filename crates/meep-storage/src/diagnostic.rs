@@ -32,7 +32,7 @@ use crate::sql;
 use crate::store::{self, DbKey};
 use meep_core::clock::{Clock, to_rfc3339};
 use meep_core::errors::{Cause, Error};
-use meep_core::log::{self, DiagnosticCode, Entry, StoredEntry};
+use meep_core::log::{self, DiagnosticCode, Entry, Place, StoredEntry};
 use rusqlite::{Connection, Row, params};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,24 +69,26 @@ const CREATE_TABLE: &str = "CREATE TABLE diagnostic_log (
     byte_count INTEGER,
     script TEXT,
     nfc_changed INTEGER,
-    count INTEGER
+    count INTEGER,
+    place TEXT
 ) STRICT;
 CREATE INDEX diagnostic_log_moving ON diagnostic_log (seq) WHERE boot = 1;
 PRAGMA user_version = 1;";
 
 const INSERT: &str = "INSERT INTO diagnostic_log (at, boot, level, code, cause, detail_key, field,
-    record_alias, rule, grapheme_count, byte_count, script, nfc_changed, count)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+    record_alias, rule, grapheme_count, byte_count, script, nfc_changed, count, place)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 
 const SELECT: &str = "SELECT at, boot, level, code, cause, detail_key, field, record_alias, rule,
-    grapheme_count, byte_count, script, nfc_changed, count FROM diagnostic_log ORDER BY seq";
+    grapheme_count, byte_count, script, nfc_changed, count, place FROM diagnostic_log ORDER BY seq";
 
 /// A few rows at a time, so an ordinary entry at the cap costs about what it adds.
 const DROP_OLDEST: &str = "DELETE FROM diagnostic_log WHERE seq IN
     (SELECT seq FROM diagnostic_log ORDER BY seq LIMIT 16)";
 
 /// 1 is `Boot::Moving`; 2 is a line the boot log no longer holds.
-const SELECT_MOVING: &str = "SELECT at, code FROM diagnostic_log WHERE boot = 1 ORDER BY seq";
+const SELECT_MOVING: &str =
+    "SELECT at, code, place FROM diagnostic_log WHERE boot = 1 ORDER BY seq";
 const SETTLE_MOVING: &str = "UPDATE diagnostic_log SET boot = 2 WHERE boot = 1";
 
 const PAGE_BYTES: u64 = 4096;
@@ -464,7 +466,7 @@ impl LogFile {
             .filter(|line| !take_one(&mut moving, line))
             .map(|line| NewRow {
                 at: line.at.clone(),
-                entry: log::write_code(|entry| entry.to_stored(), line.code),
+                entry: line.entry().to_stored(),
             })
             .collect();
         self.write(&rows, Boot::Moving, found.left_out > 0)?;
@@ -501,10 +503,10 @@ impl LogFile {
         prepare(conn, pages).map_err(|e| unusable(&e))
     }
 
-    /// The time and code of each row whose boot line may still be there.
-    fn moving(&mut self) -> Result<Vec<(String, String)>, Unusable> {
+    /// Each row whose boot line may still be there.
+    fn moving(&mut self) -> Result<Vec<MovingRow>, Unusable> {
         sql::query_rows(self.connection()?, SELECT_MOVING, [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(|e| unusable(&e))
     }
@@ -677,9 +679,15 @@ impl Drop for LogFile {
     }
 }
 
-/// Take one row with `line`'s time and code out of `moving`; `false` when there is none.
-fn take_one(moving: &mut Vec<(String, String)>, line: &BootLine) -> bool {
-    let same = |(at, code): &(String, String)| *at == line.at && code == line.code.as_str();
+/// A row's time, code and place: what a line of the boot log holds.
+type MovingRow = (String, String, Option<String>);
+
+/// Take one row that holds what `line` does out of `moving`; `false` when there is none.
+fn take_one(moving: &mut Vec<MovingRow>, line: &BootLine) -> bool {
+    let line_place = line.place.as_ref().map(Place::as_str);
+    let same = |(at, code, place): &MovingRow| {
+        *at == line.at && code == line.code.as_str() && place.as_deref() == line_place
+    };
     match moving.iter().position(same) {
         Some(found) => {
             moving.remove(found);
@@ -785,6 +793,7 @@ fn insert(conn: &Connection, at: &str, boot: Boot, entry: &StoredEntry) -> Resul
             entry.script,
             entry.nfc_changed,
             entry.count,
+            entry.place,
         ],
     )
     .map(drop)
@@ -809,6 +818,7 @@ fn stored_row(row: &Row<'_>) -> rusqlite::Result<(String, bool, StoredEntry)> {
             script: row.get(11)?,
             nfc_changed: row.get(12)?,
             count: row.get(13)?,
+            place: row.get(14)?,
         },
     ))
 }

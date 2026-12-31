@@ -27,6 +27,9 @@ impl DiagnosticCode {
     /// The Diagnostic log has a gap before the entry with this code. Proposed.
     pub const LOG_ENTRIES_LOST: DiagnosticCode = DiagnosticCode("E-LOG-ENTRIES-LOST");
 
+    /// A panic, with its place. Written by [`super::write_panic`].
+    pub const PANIC: DiagnosticCode = DiagnosticCode("E-PANIC");
+
     /// With a count: rows that lists and log reads left out because they could not be read (D51-C,
     /// D54-A). The code of one unreadable record, because D54-A adds none.
     pub const ROWS_LEFT_OUT: DiagnosticCode = DiagnosticCode("E-RECORD-UNREADABLE");

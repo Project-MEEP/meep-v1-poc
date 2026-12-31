@@ -4,6 +4,7 @@
 //! owner has to be guessed. Meep never reads, writes or removes anything in the file.
 //! Wiring the outcomes into start-up is T051 and T052 (`startup.rs`).
 
+use crate::crash_line::CrashFolder;
 use meep_core::errors::Cause;
 use meep_core::messages::MessageId;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -15,6 +16,8 @@ pub const LOCK_FILE: &str = "store.lock";
 /// The held lock. Keep it for the life of the process; dropping it, or the process ending,
 /// releases the store.
 pub struct StoreLock {
+    /// Before the file, so that it ends before the lock does: fields drop in this order.
+    _crash_folder: CrashFolder,
     _file: File,
     #[cfg(windows)]
     pub(crate) _guards: Option<[meep_durable::JudgedFolder; 3]>,
@@ -64,6 +67,7 @@ pub fn acquire(dir: &Path) -> LockOutcome {
     };
     match file.try_lock() {
         Ok(()) => LockOutcome::Acquired(StoreLock {
+            _crash_folder: CrashFolder::of(dir),
             _file: file,
             #[cfg(windows)]
             _guards: None,
