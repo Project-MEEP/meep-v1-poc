@@ -43,6 +43,7 @@ meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe
 meep-web = { path = ".", version = "0.0.0", features = ["testing"] }
 
 [features]
-# Test-only: lets this crate's server tests read a session's secrets. Never default, never in a release build
+# Test-only: lets this crate's server tests read a session's secrets, and stops `opener::open_file`, so that
+# no test opens a window. Never default, never in a release build
 # (FOUND-07).
 testing = []

@@ -107,9 +107,9 @@ impl SizeCap {
     /// The smallest cap: under it the side files would leave no room for entries.
     pub const MIN_BYTES: u64 = 2 * SIDE_BYTES;
 
-    /// A cap of `bytes`, or `MIN_BYTES` when that is more.
+    /// A cap of `bytes`, not under `MIN_BYTES` nor over `MOST_WHOLE`, so no log outgrows what a restore moves.
     pub fn new(bytes: u64) -> SizeCap {
-        SizeCap(bytes.max(SizeCap::MIN_BYTES))
+        SizeCap(bytes.clamp(SizeCap::MIN_BYTES, MOST_WHOLE))
     }
 
     fn pages(self) -> i64 {

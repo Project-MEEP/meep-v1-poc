@@ -448,7 +448,7 @@ fn a_log_is_kept_when_the_datas_move_has_to_wait() {
             "restore.safety.moved",
             Action::Error(ErrorKind::StorageFull),
         );
-        let restored = commit(prepared).ok().expect("committed");
+        let restored = commit(prepared).expect("committed");
         assert_eq!(restored.cleanup_pending, Some(CleanupStep::SafetyMove));
         let records = kit.records_of(restored.open.unwrap());
         assert!(logged(&records).is_empty());
@@ -457,6 +457,29 @@ fn a_log_is_kept_when_the_datas_move_has_to_wait() {
     }
     assert_eq!(logged(&kit.records()), [FLUSH, FLUSH], "its own log stays");
     assert_eq!(logged_in_copy(&kit, &folder), [FLUSH]);
+}
+
+/// The log could not be moved, both store files then were, and a failure stopped the steps there. The start
+/// that opens the store at the end of the call goes on with them. It finds the earlier store's `store.keys` in
+/// the copy, so it can still tell whose log it is and take it along.
+#[test]
+fn a_log_left_behind_is_taken_along_after_the_store_files() {
+    let _serial = serial();
+    let kit = Kit::new();
+    let denied = Fault::MoveFails(ErrorKind::PermissionDenied);
+    let fs = FaultyFs::waiting("store/diagnostic.db", denied);
+    fs.begin();
+    let prepared = prepared_over(&kit, &fs, true);
+    let restored = {
+        let second = Action::ErrorAt(ErrorKind::StorageFull, 2);
+        let _full = armed("restore.safety.moved", second);
+        finished(prepared)
+    };
+    assert!(fs.fired());
+    assert_eq!(names_in_copy(&kit, &restored.safety_folder), STORE_AND_LOG);
+    assert_eq!(logged_in_copy(&kit, &restored.safety_folder), [FLUSH]);
+    let records = kit.records_of(restored.open.unwrap());
+    assert!(logged(&records).is_empty(), "no gap claimed");
 }
 
 /// The new store opened before the restore could be finished, and has a log of its own by then. The start
@@ -472,7 +495,7 @@ fn the_new_stores_log_is_never_taken_for_the_earlier_one() {
             "restore.safety.created",
             Action::Error(ErrorKind::StorageFull),
         );
-        let restored = commit(prepared).ok().expect("committed");
+        let restored = commit(prepared).expect("committed");
         assert_eq!(restored.cleanup_pending, Some(CleanupStep::SafetyFolder));
         let records = kit.records_of(restored.open.unwrap());
         log_flush(&records);
