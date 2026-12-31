@@ -43,6 +43,8 @@ use time::{Duration, OffsetDateTime};
 pub const DIAGNOSTIC_FILE: &str = "diagnostic.db";
 /// The log's write-ahead log, beside it while it is open or after a stop.
 const WAL_FILE: &str = "diagnostic.db-wal";
+/// Its shared-memory file, there at the same times.
+const SHM_FILE: &str = "diagnostic.db-shm";
 /// What SQLite adds to a log's name for the files beside it.
 const SIDE_FILES: [&str; 2] = ["-wal", "-shm"];
 /// A new log, until it is whole and takes the name.
@@ -481,7 +483,20 @@ impl LogFile {
     fn exists(&self) -> bool {
         [DIAGNOSTIC_FILE, WAL_FILE]
             .iter()
-            .any(|name| self.dir.join(name).try_exists().unwrap_or(true))
+            .any(|name| !matches!(self.is_there(name), Ok(false)))
+    }
+
+    /// Whether a plain file stands at `name`, without opening or following it. Anything else is never given
+    /// to SQLite, because opening a pipe can wait for ever: it makes the log unreadable, and a new log takes
+    /// its place. Only a folder cannot be replaced by a file, so the log is tried again later.
+    fn is_there(&self, name: &str) -> Result<bool, Unusable> {
+        match self.dir.join(name).symlink_metadata() {
+            Ok(found) if found.is_file() => Ok(true),
+            Ok(found) if found.is_dir() => Err(Unusable::Now),
+            Ok(_) => Err(Unusable::Unreadable),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(Unusable::Now),
+        }
     }
 
     fn read(&mut self) -> Result<Reading, Unusable> {
@@ -518,13 +533,13 @@ impl LogFile {
 
     /// Open the log, made when there is none.
     fn open_or_create(&self) -> Result<Connection, Unusable> {
-        let is_there = |name: &str| {
-            let path = self.dir.join(name);
-            path.try_exists().map_err(|_| Unusable::Now)
-        };
-        if !is_there(DIAGNOSTIC_FILE)? {
+        // All three before SQLite opens any of them.
+        let has_log = self.is_there(DIAGNOSTIC_FILE)?;
+        let has_wal = self.is_there(WAL_FILE)?;
+        self.is_there(SHM_FILE)?;
+        if !has_log {
             // Nothing here removes a log and leaves this beside it, so a log was taken away.
-            if is_there(WAL_FILE)? {
+            if has_wal {
                 return Err(Unusable::Unreadable);
             }
             self.put_new(None)?;
@@ -562,6 +577,7 @@ impl LogFile {
     /// mark of a gap found at that time. A stop before the rename leaves only the staged file, which
     /// proves no loss and is made anew.
     fn put_new(&self, gap_at: Option<&str>) -> Result<(), Unusable> {
+        // Whatever has the staged name goes unopened, a pipe or a link too.
         self.remove(STAGED_FILE)?;
         self.remove_side_files(STAGED_FILE)?;
         // Owner-only from its first byte, as the store is (FR-003).

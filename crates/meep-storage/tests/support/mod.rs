@@ -7,7 +7,9 @@ use meep_storage::keychain::KeyStore;
 use meep_storage::startup::{self, Recovery, Refusal, Started};
 use meep_storage::store::{DbKey, Store};
 use std::process::{Child, Command};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 pub mod scan;
 #[cfg(feature = "in-memory-key-store")]
@@ -36,6 +38,32 @@ pub fn temp_store(fill: u8) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temporary directory");
     drop(Store::create(dir.path(), &key(fill), &clock()).expect("create the store"));
     dir
+}
+
+/// The answer of `work`, which runs in a thread of its own. After 60 seconds the test fails and the thread is
+/// left behind: opening a named pipe can wait for ever, and that must not hold up the other tests.
+pub fn in_a_minute<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, answer) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    let found = answer.recv_timeout(Duration::from_secs(60));
+    assert!(
+        !matches!(found, Err(RecvTimeoutError::Timeout)),
+        "{what}: still waiting after 60 seconds"
+    );
+    if let Err(panicked) = worker.join() {
+        std::panic::resume_unwind(panicked);
+    }
+    found.expect("the thread ended with an answer")
+}
+
+/// A named pipe at `at` that nobody writes to. Its owner may read and write it (mode `600`), or only read it
+/// (`400`): then SQLite opens it for reading, which waits for ever.
+#[cfg(unix)]
+pub fn make_pipe(at: &std::path::Path, mode: &str) {
+    let made = Command::new("mkfifo").args(["-m", mode]).arg(at).status();
+    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
 }
 
 /// True when `needle` occurs anywhere in `haystack`.
