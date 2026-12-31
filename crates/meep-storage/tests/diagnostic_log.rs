@@ -264,7 +264,9 @@ fn a_new_log_claims_no_gap() {
 
 /// Bytes the log takes on disk, side files included.
 fn size(dir: &Path) -> u64 {
-    u64::try_from(raw(dir).len()).unwrap()
+    let names = [DIAGNOSTIC_FILE, WAL_FILE, SHM_FILE, JOURNAL_FILE];
+    let files = names.map(|name| std::fs::metadata(dir.join(name)));
+    files.into_iter().flatten().map(|file| file.len()).sum()
 }
 
 /// PLAN-28: the oldest rows go first, and the files stay under the cap at every entry.
@@ -302,6 +304,123 @@ fn the_oldest_entries_go_first_at_the_cap() {
         kept, newest,
         "what is left is the newest, whole and in order"
     );
+}
+
+/// PLAN-28: while another connection reads, SQLite cannot use the write-ahead log again and says nothing about it.
+/// The files stay under the cap all the same: entries are refused at once and count as lost, until the reader is
+/// done. Then the log goes on, with the gap marked.
+#[test]
+fn a_reader_does_not_make_the_log_outgrow_its_cap() {
+    const ENTRIES: u64 = 500;
+    for entries_before in [1, 3000] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(support::clock());
+        let key = DataKey::from_bytes(DATA_KEY).diagnostic_key().unwrap();
+        let log = DiagnosticLog::open(dir.path(), key, SizeCap::new(0), clock.clone());
+        for _ in 0..entries_before {
+            write(&log, &Error::Stale);
+        }
+        assert_eq!(log.lost(), 0, "{entries_before}");
+        let reader = raw_connection(dir.path());
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM diagnostic_log;")
+            .unwrap();
+
+        let started = Instant::now();
+        for _ in 0..ENTRIES {
+            // Each entry is tried: the longest pause is over.
+            pass(&clock, 60);
+            write(&log, &Error::Stale);
+            let bytes = size(dir.path());
+            assert!(bytes <= SizeCap::MIN_BYTES, "{entries_before}: {bytes}");
+        }
+        let took = started.elapsed();
+        // The driver's own wait is five seconds for each try.
+        assert!(took.as_secs() < 10, "{took:?}");
+        let lost = log.lost();
+        assert!(0 < lost && lost < ENTRIES, "{entries_before}: {lost}");
+
+        reader.execute_batch("COMMIT;").unwrap();
+        pass(&clock, 60);
+        write(&log, &Error::NotFound);
+        assert_eq!(log.lost(), lost, "{entries_before}: kept again");
+        let codes = codes(&log);
+        let gap_and_after = ["E-LOG-ENTRIES-LOST", "E-RECORD-NOT-FOUND"];
+        assert!(codes.ends_with(&gap_and_after), "{entries_before}");
+        let gaps = codes.iter().filter(|code| **code == gap_and_after[0]);
+        assert_eq!(gaps.count(), 1, "{entries_before}");
+    }
+}
+
+/// With nobody else at the log, its write-ahead log is always folded in, so a full log loses no entry: not at the
+/// largest entries, and not after a full boot log has moved in, which leaves that file longer than entries may.
+#[test]
+fn a_full_log_loses_no_entry_to_its_write_ahead_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open_with(dir.path(), DATA_KEY, SizeCap::new(0));
+    let largest = |count: u32| {
+        for _ in 0..count {
+            log::write(
+                |entry| log.append(entry),
+                Level::Error,
+                &Error::StoreFailed {
+                    cause: Cause::Sqlite(i32::MAX),
+                },
+                Some(FieldRef::NamePart {
+                    index: 1,
+                    role: PartRole::Family,
+                }),
+                Some(Alias::new()),
+                Some(RuleId::NameVal03),
+                Some(Shape {
+                    grapheme_count: 1_000_000,
+                    byte_count: 4_000_000,
+                    script: ScriptClass::Common,
+                    nfc_changed: true,
+                }),
+            );
+            let bytes = size(dir.path());
+            assert!(bytes <= SizeCap::MIN_BYTES, "{bytes}");
+        }
+    };
+    largest(2000);
+    let boot = boot_line().repeat(meep_storage::boot_log::BOOT_CAP_BYTES / boot_line().len());
+    std::fs::write(dir.path().join(BOOT_FILE), boot).unwrap();
+    log.take_boot_log(&BootLog::in_folder(dir.path()));
+    assert!(!dir.path().join(BOOT_FILE).exists(), "the boot log moved");
+    assert!(size(dir.path()) <= SizeCap::MIN_BYTES, "at once");
+    largest(200);
+    assert_eq!(log.lost(), 0);
+    assert!(!codes(&log).contains(&"E-LOG-ENTRIES-LOST"));
+}
+
+/// A full boot log that moves in while another connection reads leaves the log over its cap. The first entry after
+/// the reader is done brings all its files back under it, not only the write-ahead log.
+#[test]
+fn a_boot_log_moved_in_beside_a_reader_leaves_the_cap_only_until_the_next_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open_with(dir.path(), DATA_KEY, SizeCap::new(0));
+    for _ in 0..3000 {
+        write(&log, &Error::Stale);
+    }
+    let reader = raw_connection(dir.path());
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM diagnostic_log;")
+        .unwrap();
+    let boot = boot_line().repeat(meep_storage::boot_log::BOOT_CAP_BYTES / boot_line().len());
+    std::fs::write(dir.path().join(BOOT_FILE), boot).unwrap();
+    log.take_boot_log(&BootLog::in_folder(dir.path()));
+    assert!(!dir.path().join(BOOT_FILE).exists(), "the boot log moved");
+    assert!(size(dir.path()) > SizeCap::MIN_BYTES, "the reader holds it");
+
+    reader.execute_batch("COMMIT;").unwrap();
+    // The free pages left in the file showed only as the write-ahead log grew beside it again.
+    for entry in 0..200 {
+        write(&log, &Error::NotFound);
+        let bytes = size(dir.path());
+        assert!(bytes <= SizeCap::MIN_BYTES, "{bytes} after entry {entry}");
+    }
+    assert_eq!(log.lost(), 0);
 }
 
 /// The cap is a setting: lowering it shrinks the file at the next start.
