@@ -4,6 +4,7 @@
 
 use crate::entry::Limits;
 use crate::fragment::{collect, json_bytes};
+use crate::history_file;
 use crate::layout;
 use crate::manifest::{
     FORMAT_VERSION, Feature, FileEntry, Head, Kind, LeftOut, Manifest, RecordWarnings, Rescue,
@@ -32,7 +33,8 @@ struct StoreData {
 /// Build the archive for `snapshot` with every fragment and the read-me text, all read from the
 /// one snapshot (FR-041). Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`,
 /// `data/<fragment_id>.json` by fragment ID, `schema/manifest.schema.json`,
-/// `schema/store.schema.json`, `schema/<fragment_id>.schema.json` by fragment ID.
+/// `schema/store.schema.json`, `schema/<fragment_id>.schema.json` by fragment ID, and the old history the store
+/// keeps from a rescue restore, when it does (FR-031).
 pub fn build_archive(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
@@ -50,9 +52,16 @@ pub(crate) struct Built {
 
 /// What makes an archive an owner backup or a rescue backup.
 enum Nature {
-    /// The head of the history the backup belongs to (FOUND-10).
-    Owner(Head),
+    Owner(OwnerParts),
     Rescue(RescueParts),
+}
+
+/// What only an owner backup holds.
+struct OwnerParts {
+    /// The head of the history the backup belongs to (FOUND-10).
+    head: Head,
+    /// The bytes of `unverified-history/change-log.json`, when the store keeps an old history.
+    history: Option<Vec<u8>>,
 }
 
 /// What only a rescue backup holds (FR-030, FR-031).
@@ -77,7 +86,10 @@ pub(crate) fn build_archive_within(
         seq: head.seq,
         hash: head.hash.to_hex(),
     };
-    assemble(snapshot, fragments, readme, Nature::Owner(head), limits)
+    let archive = snapshot.old_archive(limits.data)?;
+    let history = archive.as_ref().map(history_file::of_archive).transpose()?;
+    let parts = OwnerParts { head, history };
+    assemble(snapshot, fragments, readme, Nature::Owner(parts), limits)
 }
 
 /// A rescue backup's archive: as `build_archive_within`, with no head, the manifest's `rescue` section, and
@@ -130,7 +142,11 @@ fn assemble(
     }
 
     let (kind, change_log_head, rescue) = match nature {
-        Nature::Owner(head) => (Kind::OwnerBackup, Some(head), None),
+        Nature::Owner(parts) => {
+            let history = parts.history;
+            entries.extend(history.map(|bytes| (layout::HISTORY.to_string(), bytes)));
+            (Kind::OwnerBackup, Some(parts.head), None)
+        }
         Nature::Rescue(parts) => {
             entries.push((layout::HISTORY.to_string(), parts.history));
             let rescue = Rescue {

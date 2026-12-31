@@ -1005,5 +1005,8 @@ mod tests {
         fn key_destroyed(&self) -> &[RecordId] {
             self.inner.key_destroyed()
         }
+        fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::OldArchive>, Error> {
+            self.inner.old_archive(limit)
+        }
     }
 }

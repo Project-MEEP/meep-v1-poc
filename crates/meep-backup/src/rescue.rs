@@ -20,6 +20,7 @@
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
 use crate::fragment::json_bytes;
+use crate::history_file;
 use crate::layout::{self, BackupFileName};
 use crate::manifest::{
     self, FORMAT_VERSION, LeftOut, Manifest, RecordWarning, RecordWarnings, Warning,
@@ -42,7 +43,9 @@ use meep_core::fragment::{BackupFragment, LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Envelope, Record};
-use meep_core::rescue::{Missing, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord};
+use meep_core::rescue::{
+    Missing, OldArchive, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord,
+};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, File};
@@ -347,23 +350,6 @@ fn total<T>(items: &[T]) -> u64 {
     u64::try_from(items.len()).unwrap_or(u64::MAX)
 }
 
-/// `unverified-history/change-log.json`. It says itself that nothing vouches for it (FR-031), also when the
-/// history was the part that did verify.
-#[derive(Serialize)]
-struct HistoryFile<'a> {
-    verified: bool,
-    /// `true` when the history was too large, so the file holds none of it.
-    too_large: bool,
-    #[serde(flatten)]
-    entries: &'a OldEntries,
-}
-
-static NO_ENTRIES: OldEntries = OldEntries {
-    read_to_end: false,
-    entries: Vec::new(),
-    earlier_archive: Vec::new(),
-};
-
 fn entries_of(folder: &Path) -> Result<Vec<DirEntry>, Error> {
     fs::read_dir(folder)
         .and_then(Iterator::collect)
@@ -483,33 +469,31 @@ impl<'a> Readable<'a> {
 
     /// Leave the history out; `false` when it is out already.
     fn drop_history(&mut self) -> bool {
-        let held = self.entries().is_some();
+        let held = matches!(self.source.old_history(), OldHistory::Read(_));
+        let dropped = held && !self.history_dropped;
         self.history_dropped = true;
-        held
-    }
-
-    /// The old entries, unless they are too large.
-    fn entries(&self) -> Option<&'a OldEntries> {
-        match self.source.old_history() {
-            OldHistory::Read(entries) if !self.history_dropped => Some(entries),
-            OldHistory::Read(_) | OldHistory::TooLarge => None,
-        }
+        dropped
     }
 
     /// How much of the history is kept, and its file.
     fn history(&self) -> Result<(HistoryKept, Vec<u8>), Error> {
-        let entries = self.entries();
-        let kept = match entries {
-            None => HistoryKept::TooLarge,
-            Some(entries) if entries.read_to_end => HistoryKept::Whole,
-            Some(_) => HistoryKept::Part,
-        };
-        let file = json_bytes(&HistoryFile {
-            verified: false,
-            too_large: entries.is_none(),
-            entries: entries.unwrap_or(&NO_ENTRIES),
-        })?;
-        Ok((kept, file))
+        match self.source.old_history() {
+            OldHistory::Read(history) if !self.history_dropped => {
+                let kept = if history.read_to_end {
+                    HistoryKept::Whole
+                } else {
+                    HistoryKept::Part
+                };
+                Ok((kept, history_file::of_damaged(history)?))
+            }
+            OldHistory::Read(OldEntries {
+                earlier: OldArchive { imports, .. },
+                ..
+            })
+            | OldHistory::TooLarge { imports } => {
+                Ok((HistoryKept::TooLarge, history_file::of_too_large(imports)?))
+            }
+        }
     }
 
     /// What the source could not read and what was dropped since, in a fixed order, so the same damage always
@@ -582,6 +566,10 @@ impl Snapshot for Readable<'_> {
 
     fn key_destroyed(&self) -> &[RecordId] {
         self.source.key_destroyed()
+    }
+
+    fn old_archive(&self, limit: u64) -> Result<Option<OldArchive>, Error> {
+        self.source.old_archive(limit)
     }
 }
 

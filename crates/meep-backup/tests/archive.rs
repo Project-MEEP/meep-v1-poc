@@ -258,6 +258,9 @@ impl Snapshot for NoHead<'_> {
     fn key_destroyed(&self) -> &[meep_core::ids::RecordId] {
         self.0.key_destroyed()
     }
+    fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::OldArchive>, Error> {
+        self.0.old_archive(limit)
+    }
 }
 
 /// A real store always has its first log entry; a snapshot with no head cannot be backed up.

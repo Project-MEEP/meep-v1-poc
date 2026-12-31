@@ -14,14 +14,16 @@
 
 use crate::keys::Subkey;
 use crate::log_store::store_failed;
+use crate::old_log;
 use crate::records::{Records, list_in, read_in};
 use crate::sql;
-use crate::store::Store;
+use crate::store::{FORMAT_VERSION_WITH_OLD_LOG, Store};
 use meep_core::change_log::ChainHash;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{Envelope, Record};
+use meep_core::rescue::OldArchive;
 use rusqlite::OptionalExtension;
 use std::sync::atomic::AtomicU64;
 use time::OffsetDateTime;
@@ -137,6 +139,16 @@ impl Snapshot for StoreSnapshot<'_> {
 
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
+    }
+
+    /// Read in the snapshot's own transaction. The header says whether there is one, so a store that lost its
+    /// tables gives an error, not "none".
+    fn old_archive(&self, limit: u64) -> Result<Option<OldArchive>, Error> {
+        let store = self.store()?;
+        if store.header()?.format_version < FORMAT_VERSION_WITH_OLD_LOG {
+            return Ok(None);
+        }
+        old_log::read(store.conn(), limit).map(Some)
     }
 }
 

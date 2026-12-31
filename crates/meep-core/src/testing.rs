@@ -21,6 +21,7 @@ use crate::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
     KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
+use crate::rescue::OldArchive;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -139,6 +140,7 @@ impl FakeStore {
                 .copied()
                 .collect(),
             unreadable: BTreeSet::new(),
+            old_archive: None,
             key_destroyed: Vec::new(),
             unlisted_left_out: 0,
             other_account: BTreeMap::new(),
@@ -499,6 +501,7 @@ pub struct FakeSnapshot {
     /// Listed records whose read fails, as for a damaged key or content.
     unreadable: BTreeSet<RecordId>,
     key_destroyed: Vec<RecordId>,
+    old_archive: Option<OldArchive>,
     /// Damaged rows whose id does not even read, so they are in no listing: counted in `left_out`
     /// only (D51-C).
     unlisted_left_out: u64,
@@ -546,6 +549,11 @@ impl FakeSnapshot {
     /// Make record `id`'s envelope report `account` instead of the store's (R7's V9).
     pub fn set_account_of(&mut self, id: RecordId, account: AccountId) {
         self.other_account.insert(id, account);
+    }
+
+    /// Keep `archive` from a rescue restore (FR-031).
+    pub fn set_old_archive(&mut self, archive: OldArchive) {
+        self.old_archive = Some(archive);
     }
 
     fn envelope_of(&self, stored: &Stored) -> Envelope {
@@ -630,6 +638,10 @@ impl Snapshot for FakeSnapshot {
 
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
+    }
+
+    fn old_archive(&self, _: u64) -> Result<Option<OldArchive>, Error> {
+        Ok(self.old_archive.clone())
     }
 }
 

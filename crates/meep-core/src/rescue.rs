@@ -5,7 +5,7 @@
 use crate::address::Address;
 use crate::fragment::Snapshot;
 use crate::ids::RecordId;
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// What a rescue backup could not hold, as far as it is known. Never anything of a record's content.
@@ -37,7 +37,7 @@ pub enum Missing {
 /// One old change-log entry as found: nothing is checked, corrected or interpreted (data-model.md
 /// `unverified_log_archive`). A stored value that is no JSON value is `{"hex": "..."}`, or
 /// `{"real": "inf"}` or `{"real": "-inf"}` for an infinite number.
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct OldEntry {
     pub seq: Value,
     pub ts: Value,
@@ -68,17 +68,89 @@ pub const OLD_HISTORY_LIMIT: u64 = 1024 * 1024 * 1024;
 #[derive(Clone, PartialEq)]
 pub enum OldHistory {
     Read(OldEntries),
-    /// Over the limit, so none of it is given: the records come first.
-    TooLarge,
+    /// Over the limit, so no entry is given: the records come first. What was imported before is still told, as
+    /// far as it reads.
+    TooLarge {
+        imports: Vec<OldImport>,
+    },
 }
 
 /// The old change log, and what an earlier rescue restore had archived.
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq)]
 pub struct OldEntries {
     /// `false` when part of the history could not be read, so entries are missing here.
     pub read_to_end: bool,
     pub entries: Vec<OldEntry>,
-    pub earlier_archive: Vec<OldEntry>,
+    pub earlier: OldArchive,
+}
+
+/// The old entries a store keeps from rescue restores (data-model.md `unverified_log_archive` and
+/// `unverified_log_import`): never vouched for, and never part of the store's own change log.
+#[derive(Clone, Default, PartialEq)]
+pub struct OldArchive {
+    /// Oldest first. Each is followed by as many of `entries` as it holds.
+    pub imports: Vec<OldImport>,
+    pub entries: Vec<OldEntry>,
+}
+
+impl OldArchive {
+    /// Whether the imports divide the entries, with none left over.
+    pub fn is_sound(&self) -> bool {
+        let mut held = self.imports.iter().map(|import| import.held);
+        let total = held.try_fold(0u64, u64::checked_add);
+        total == u64::try_from(self.entries.len()).ok()
+            && self.imports.iter().all(OldImport::is_sound)
+    }
+}
+
+/// One import of an old history by a rescue restore, and what was known of that history then. `None` is
+/// unknown, and never means that it was whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldImport {
+    /// The moment the damaged store was read.
+    #[serde(deserialize_with = "given")]
+    pub source_as_of: Option<String>,
+    #[serde(deserialize_with = "given")]
+    pub imported_at: Option<String>,
+    /// As in `OldEntries`.
+    #[serde(deserialize_with = "given")]
+    pub read_to_end: Option<bool>,
+    /// The history did not fit in the rescue backup, so none of it was imported.
+    #[serde(deserialize_with = "given")]
+    pub too_large: Option<bool>,
+    /// How many entries were imported.
+    #[serde(deserialize_with = "given")]
+    pub entry_count: Option<u64>,
+    /// How many of them are here. Fewer than `entry_count` when some were lost since.
+    pub held: u64,
+}
+
+impl OldImport {
+    /// An import nothing is known of but `held` of its entries.
+    pub fn unknown(held: u64) -> OldImport {
+        OldImport {
+            source_as_of: None,
+            imported_at: None,
+            read_to_end: None,
+            too_large: None,
+            entry_count: None,
+            held,
+        }
+    }
+
+    /// Whether what it says agrees: it holds no more than came with it, nothing came with a history that was too
+    /// large, and a store can keep the count.
+    pub fn is_sound(&self) -> bool {
+        let too_large = self.too_large == Some(true);
+        let possible = |count| self.held <= count && i64::try_from(count).is_ok();
+        self.entry_count.is_none_or(possible)
+            && (!too_large || (self.read_to_end, self.entry_count) == (Some(false), Some(0)))
+    }
+}
+
+/// A member that may be null but has to be there.
+fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(value: D) -> Result<Option<T>, D::Error> {
+    Option::deserialize(value)
 }
 
 /// A damaged store, read for a rescue backup. As a `Snapshot` it lists only records that decrypt and pass

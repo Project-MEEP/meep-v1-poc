@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// D9: the layout version a new store starts at, and the newest one this Meep opens (T051). Its
+/// D9: the layout version a new store starts at; meep-storage knows the newest one this Meep opens (T051). Its
 /// genesis entry `store_created` carries it as `format_version` (contracts/change-log-entry.md).
 /// The one source for the real store and the test fake, so the two cannot drift (WDP-7c N2).
 pub const STORE_FORMAT_VERSION: u32 = 1;

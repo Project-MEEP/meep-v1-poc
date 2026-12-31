@@ -9,7 +9,9 @@ use meep_core::errors::Error;
 use meep_core::fragment::{LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{Envelope, Record};
-use meep_core::rescue::{Missing, OldEntries, OldEntry, OldHistory, RescueSource, Unread};
+use meep_core::rescue::{
+    Missing, OldArchive, OldEntries, OldEntry, OldHistory, OldImport, RescueSource, Unread,
+};
 use meep_core::testing::{FakeSnapshot, FakeStore};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
@@ -47,7 +49,7 @@ impl Damaged {
             history: OldHistory::Read(OldEntries {
                 read_to_end: true,
                 entries: vec![entry(0), entry(2), entry(2)],
-                earlier_archive: Vec::new(),
+                earlier: OldArchive::default(),
             }),
             read_fails: None,
         }
@@ -61,8 +63,17 @@ impl Damaged {
     pub fn old(&mut self) -> &mut OldEntries {
         match &mut self.history {
             OldHistory::Read(entries) => entries,
-            OldHistory::TooLarge => panic!("this history was not read"),
+            OldHistory::TooLarge { .. } => panic!("this history was not read"),
         }
+    }
+
+    /// Have the store keep `entries` that an earlier rescue restore had imported.
+    pub fn keep(&mut self, entries: Vec<OldEntry>) {
+        let count = entries.len() as u64;
+        self.old().earlier = OldArchive {
+            imports: vec![import(count, count)],
+            entries,
+        };
     }
 
     /// The same store, looked at `hours` after `support::taken_at()`.
@@ -85,6 +96,18 @@ pub fn entry(seq: i64) -> OldEntry {
         outcome: Some(json!("ok")),
         source_as_of: None,
         imported_at: None,
+    }
+}
+
+/// An import of a whole history of `count` entries, `held` of them still there.
+pub fn import(count: u64, held: u64) -> OldImport {
+    OldImport {
+        source_as_of: Some("2026-11-01T08:00:00Z".to_string()),
+        imported_at: Some("2026-11-02T08:00:00Z".to_string()),
+        read_to_end: Some(true),
+        too_large: Some(false),
+        entry_count: Some(count),
+        held,
     }
 }
 
@@ -119,6 +142,9 @@ impl Snapshot for Damaged {
     }
     fn key_destroyed(&self) -> &[RecordId] {
         &[]
+    }
+    fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::OldArchive>, Error> {
+        self.inner.old_archive(limit)
     }
 }
 
