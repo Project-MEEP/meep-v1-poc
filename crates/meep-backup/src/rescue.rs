@@ -721,6 +721,45 @@ mod tests {
         }
     }
 
+    /// Break: the partial file of a rescue removed, as an ordinary backup removes its own, because it was changed
+    /// or cannot be read.
+    #[test]
+    fn a_partial_file_that_does_not_read_back_stays() {
+        for act in spoilings() {
+            let dir = tempfile::tempdir().unwrap();
+            let partial = dir.path().join(format!("{NAME}.partial"));
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (path, keep) = (partial.clone(), std::rc::Rc::clone(&held));
+            meanwhile::at("backup.partial.written", move || {
+                *keep.borrow_mut() = Some(act(&path));
+            });
+            let source = Damaged::with_notes(2);
+            let (notes, tasks) = support::fragments();
+            let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
+            assert!(result.is_err(), "{result:?}");
+            assert!(held.take().is_some(), "the file was spoiled");
+            assert!(partial.is_file());
+        }
+    }
+
+    /// What another program does to a file, by the handle it keeps: cut it or, on Windows, not share its reading.
+    fn spoilings() -> Vec<fn(&Path) -> fs::File> {
+        vec![
+            |path| {
+                let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                file.set_len(10).unwrap();
+                file
+            },
+            #[cfg(windows)]
+            |path| {
+                use std::os::windows::fs::OpenOptionsExt;
+                // winnt.h: FILE_SHARE_WRITE and FILE_SHARE_DELETE, so that it could be removed.
+                let mut options = fs::OpenOptions::new();
+                options.read(true).share_mode(0x2 | 0x4).open(path).unwrap()
+            },
+        ]
+    }
+
     /// Break: the finished file not read back, so the other backup is told with this rescue's time and count.
     #[test]
     fn a_file_that_took_the_final_name_is_not_told_as_this_one_and_stays() {
