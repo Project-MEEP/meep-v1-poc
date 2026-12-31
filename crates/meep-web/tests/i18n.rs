@@ -127,7 +127,7 @@ fn rendered_text_is_exact_and_values_are_isolated() {
     );
     // Confirmed word for word by the owner on 2026-12-30 (T142).
     assert_eq!(
-        render(&none(MessageId::RescueBackupUnconfirmed)).unwrap(),
+        render(&none(MessageId::BackupUnconfirmed)).unwrap(),
         "Meep could not confirm the backup. A file may still be in the folder. Your data is unchanged. Try again."
     );
     let c = catalog();
