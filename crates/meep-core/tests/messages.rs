@@ -630,8 +630,8 @@ const PROVEN: &[(&str, &str, &str)] = &[
     ),
     (
         "rescue-backup-unconfirmed",
-        "../meep-backup/src/rescue.rs",
-        "NotVerified::Unconfirmed(cause) => Error::RescueBackupUnconfirmed { cause },",
+        "../meep-backup/src/verify.rs",
+        "(BackupKind::RescueBackup, NotVerified::Unconfirmed(cause)) => {",
     ),
     (
         "backup-too-large",
