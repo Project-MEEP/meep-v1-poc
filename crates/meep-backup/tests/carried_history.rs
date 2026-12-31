@@ -20,6 +20,9 @@ use std::io::Cursor;
 
 const HISTORY: &str = "unverified-history/change-log.json";
 
+/// A name, and a change to the history file.
+type Case<'a> = (&'a str, &'a dyn Fn(&mut Value));
+
 /// An entry of the archive.
 fn archived(seq: i64) -> OldEntry {
     OldEntry {
@@ -108,7 +111,7 @@ fn a_store_without_old_history_has_no_such_file() {
 #[test]
 fn an_owner_backup_with_another_history_is_damaged() {
     let bytes = backup(&keeping());
-    let cases: [(&str, &dyn Fn(&mut Value)); 9] = [
+    let cases: [Case<'_>; 9] = [
         ("entries of its own", &|h| h["entries"] = json!([entry(0)])),
         ("verified", &|h| h["verified"] = json!(true)),
         ("not all of it", &|h| h["read_to_end"] = json!(false)),

@@ -24,7 +24,9 @@ use meep_core::ports::{Provenance, RecordStore};
 use meep_core::rescue::{OldArchive, OldEntry, OldImport};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
-use meep_storage::store::{FORMAT_VERSION, FORMAT_VERSION_WITH_OLD_LOG, Store};
+use meep_storage::store::{
+    FORMAT_VERSION, FORMAT_VERSION_WITH_OLD_LOG, NEWEST_FORMAT_VERSION, Store,
+};
 use serde_json::{Value, json};
 use std::io::{Cursor, Read};
 
@@ -328,14 +330,14 @@ fn tables(f: &Fixture) -> Vec<String> {
 }
 
 /// Group 3: a restore that fails midway keeps nothing of the old history, and no record either. (Breaks: the
-/// tables made outside the restore's transaction; a value no store gave taken for another.)
+/// tables made outside the restore's transaction; two empty tables, which no backup can carry; a value no store gave taken for another.)
 #[test]
 fn a_failure_midway_leaves_neither_table() {
     let mut bad_value = wide(4);
     bad_value.entries[3].details = json!(true);
     let mut bad_count = wide(4);
     bad_count.imports[1].held = 1;
-    for archive in [bad_value, bad_count] {
+    for archive in [bad_value, bad_count, OldArchive::default()] {
         let f = Fixture::new(Case::Empty);
         let records = staged(&f);
         let result = records.restore_records_with_old_log(&archive, one_note);
@@ -363,7 +365,7 @@ fn only_a_store_with_old_history_has_the_newer_version() {
     };
     let f = restored(&wide(2));
     let version = FORMAT_VERSION_WITH_OLD_LOG;
-    assert_eq!(version, 2);
+    assert_eq!((version, NEWEST_FORMAT_VERSION), (2, 2));
     assert_eq!(
         versions(&f),
         (version, format!("[FormatVersion({version})]"))

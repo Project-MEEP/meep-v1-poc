@@ -72,11 +72,11 @@ const INSERT_ENTRY: &str = "INSERT INTO unverified_log_archive
     source_as_of, imported_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 
-/// Make both tables in `tx`, fill them with `archive` and close them to every later change. An archive that
-/// contradicts itself, or a value that is no stored value, is `BackupDamaged`; nothing is kept unless the caller
+/// Make both tables in `tx`, fill them with `archive` and close them to every later change. An archive of no
+/// import, or one that contradicts itself, or a value that is no stored value, is `BackupDamaged`; nothing is kept unless the caller
 /// commits.
 pub(crate) fn write(tx: &Transaction<'_>, archive: &OldArchive) -> Result<(), Error> {
-    if !archive.is_sound() {
+    if archive.imports.is_empty() || !archive.is_sound() {
         return Err(Error::BackupDamaged);
     }
     sql::execute_batch(tx, CREATE_TABLES).map_err(|e| store_failed(&e))?;
