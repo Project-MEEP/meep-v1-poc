@@ -138,12 +138,11 @@ impl OldImport {
         }
     }
 
-    /// Whether what it says agrees: it holds no more than came with it, nothing came with a history that was too
-    /// large, and a store can keep the count.
+    /// Whether what it says agrees: it holds no more than came with it, and nothing came with a history that was
+    /// too large.
     pub fn is_sound(&self) -> bool {
         let too_large = self.too_large == Some(true);
-        let possible = |count| self.held <= count && i64::try_from(count).is_ok();
-        self.entry_count.is_none_or(possible)
+        self.entry_count.is_none_or(|count| self.held <= count)
             && (!too_large || (self.read_to_end, self.entry_count) == (Some(false), Some(0)))
     }
 }
