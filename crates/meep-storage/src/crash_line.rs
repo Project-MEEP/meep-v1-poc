@@ -11,19 +11,20 @@
 
 use crate::boot_log::BootLog;
 use crate::startup::is_unfinished;
-use meep_core::clock::{Clock, SystemClock};
 use meep_core::log::{self, Place};
 use meep_core::panic_hook;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use time::OffsetDateTime;
 
 /// The store folder whose lock this program holds.
 type Held = Mutex<Option<PathBuf>>;
 
 static HELD: Held = Mutex::new(None);
 
-/// How often, and how far apart, a crash line tries for `HELD`: one second in all.
+/// How often, and how far apart, a crash line tries for `HELD`: one second in all. It limits only this wait;
+/// a disk or a standard error that does not answer can take longer.
 const TRIES: u32 = 100;
 const BETWEEN_TRIES: Duration = Duration::from_millis(10);
 
@@ -31,23 +32,32 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(10);
 /// message, is gone. The program calls it before anything else.
 pub fn install() {
     panic_hook::install(|place| {
-        if !write_line(&HELD, place) {
+        if !write_line(&HELD, utc(SystemTime::now()), place) {
             log::last_resort_panic(place);
         }
     });
 }
 
 /// This runs in the panic hook, so nothing in it may panic: that would end the process and print a message.
-fn write_line(held: &Held, place: &Place) -> bool {
-    let Some(held) = try_for_a_while(held) else {
+/// With no time there is no line.
+fn write_line(held: &Held, at: Option<OffsetDateTime>, place: &Place) -> bool {
+    let (Some(at), Some(held)) = (at, try_for_a_while(held)) else {
         return false;
     };
     held.as_deref().is_some_and(|dir| {
         !is_unfinished(dir)
             && BootLog::in_folder(dir)
-                .append_panic(SystemClock.now(), place.clone())
+                .append_panic(at, place.clone())
                 .is_ok()
     })
+}
+
+/// The computer's clock in whole seconds of UTC, `None` before 1970 and after the year 9999, where
+/// `SystemClock` panics.
+fn utc(clock: SystemTime) -> Option<OffsetDateTime> {
+    let since_1970 = clock.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let seconds = i64::try_from(since_1970.as_secs()).ok()?;
+    OffsetDateTime::from_unix_timestamp(seconds).ok()
 }
 
 /// Never waits for ever: nothing says that the thread which holds it can still go on.
@@ -100,7 +110,8 @@ mod tests {
     fn write_in_thread(held: &Arc<Held>) -> Receiver<bool> {
         let (sender, written) = channel();
         let held = Arc::clone(held);
-        std::thread::spawn(move || sender.send(write_line(&held, &Place::of(None))));
+        let now = utc(SystemTime::now());
+        std::thread::spawn(move || sender.send(write_line(&held, now, &Place::of(None))));
         written
     }
 
@@ -129,5 +140,24 @@ mod tests {
         drop(kept);
         assert_eq!(written.recv_timeout(Duration::from_secs(30)), Ok(true));
         assert!(dir.path().join(BOOT_FILE).exists());
+    }
+
+    /// The last second of the year 9999. The `time` crate's own conversion panics after it.
+    const LAST_SECOND: u64 = 253_402_300_799;
+
+    #[test]
+    fn a_clock_that_is_far_off_costs_the_line_and_not_the_program() {
+        let after = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        assert_eq!(utc(after(0)), Some(OffsetDateTime::UNIX_EPOCH));
+        assert!(utc(after(LAST_SECOND)).is_some());
+        for off in [
+            after(LAST_SECOND + 1),
+            SystemTime::UNIX_EPOCH - Duration::from_secs(1),
+        ] {
+            assert_eq!(utc(off), None);
+        }
+        let (dir, held) = held_folder();
+        assert!(!write_line(&held, None, &Place::of(None)));
+        assert!(!dir.path().join(BOOT_FILE).exists());
     }
 }

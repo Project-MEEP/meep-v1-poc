@@ -110,7 +110,7 @@ Holds the old change log carried inside a rescue backup. It is read-only (trigge
 
 ### `diagnostic_log` (in `diagnostic.db`, not in the store)
 
-One row per entry of the typed log API (contracts/logging.md); the oldest rows go first at the size cap (default 5 MiB, side files included). `PRAGMA user_version` is its layout, 1.
+One row per entry of the typed log API (contracts/logging.md); the oldest rows go first at the size cap (default 5 MiB, side files included). `PRAGMA user_version` is its layout, 2. Layout 1 had no `place`; Meep can't use such a log, so a new one takes its place and says that entries are missing (`E-LOG-ENTRIES-LOST`).
 
 | Field | Meaning | Rule |
 |---|---|---|

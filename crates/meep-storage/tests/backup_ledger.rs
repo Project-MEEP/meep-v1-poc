@@ -155,31 +155,39 @@ fn a_read_only_store_refuses_to_record_a_backup() {
     );
 }
 
-/// An unreadable stored time is an error, never a silent "no backup yet" (WDP-7b revision 2).
+/// An unreadable stored time is an error, never a silent "no backup yet" (WDP-7b revision 2). A time that
+/// UTC can't hold is one too.
 #[test]
 fn an_unreadable_last_backup_time_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let raw: [u8; 32] = rand::random();
-    let data_key = DataKey::from_bytes(raw);
-    let clock = Arc::new(support::clock());
-    drop(Store::create(dir.path(), &data_key.db_key().unwrap(), clock.as_ref()).unwrap());
-    let conn = support::keyed(dir.path(), &raw);
-    conn.execute(
-        "UPDATE store_header SET last_successful_backup_at = 'not a time' WHERE id = 1",
-        [],
-    )
-    .unwrap();
-    drop(conn);
-    let store = Store::open(dir.path(), &data_key.db_key().unwrap()).unwrap();
-    let records = Records::new(
-        store,
-        data_key.record_wrap_subkey().unwrap(),
-        clock,
-        Access::ReadWrite,
-    )
-    .unwrap();
-    assert_eq!(
-        records.last_successful_backup(),
-        Err(Error::StoreFailed { cause: Cause::None })
-    );
+    for stored in [
+        "not a time",
+        "9999-12-31T23:59:59-01:00",
+        "0000-01-01T00:00:00+01:00",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let raw: [u8; 32] = rand::random();
+        let data_key = DataKey::from_bytes(raw);
+        let clock = Arc::new(support::clock());
+        drop(Store::create(dir.path(), &data_key.db_key().unwrap(), clock.as_ref()).unwrap());
+        let conn = support::keyed(dir.path(), &raw);
+        let changed = conn.execute(
+            "UPDATE store_header SET last_successful_backup_at = ?1 WHERE id = 1",
+            [stored],
+        );
+        assert_eq!(changed, Ok(1));
+        drop(conn);
+        let store = Store::open(dir.path(), &data_key.db_key().unwrap()).unwrap();
+        let records = Records::new(
+            store,
+            data_key.record_wrap_subkey().unwrap(),
+            clock,
+            Access::ReadWrite,
+        )
+        .unwrap();
+        assert_eq!(
+            records.last_successful_backup(),
+            Err(Error::StoreFailed { cause: Cause::None }),
+            "{stored}"
+        );
+    }
 }
