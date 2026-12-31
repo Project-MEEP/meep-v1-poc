@@ -252,7 +252,7 @@ impl Drop for PartialFile<'_> {
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
 /// close; verify on a fresh open; publish by `rename_no_replace`. Returns what the publish reported: whether the
 /// partial name was kept, and whether every flush succeeded. `told` is the error for a partial file that did not
-/// verify, or that did and may still be there although the naming failed.
+/// verify, or that did and may still be there, under either name, although the naming failed.
 pub(crate) fn write_verify_publish(
     built: &Built,
     fragments: &[&dyn BackupFragment],
@@ -288,7 +288,14 @@ pub(crate) fn write_verify_publish(
             Ok(moved)
         }
         Err(e) => {
-            if owned.remove() {
+            let partial_gone = owned.remove();
+            // A network drive can name the file and still report a failure. Only this call's content, or no
+            // answer, counts: another file at the name, or none, is no backup of this call.
+            let named = !matches!(
+                verify_as_built(final_path, fragments, &built.manifest),
+                Err(NotVerified::Refused(_))
+            );
+            if partial_gone && !named {
                 Err(e)
             } else {
                 Err(told(NotVerified::Unconfirmed(e.cause())))
@@ -297,7 +304,7 @@ pub(crate) fn write_verify_publish(
     }
 }
 
-/// Give the verified file at `partial` its final name. After an error it has no final name.
+/// Give the verified file at `partial` its final name. After an error it has none, as far as the drive says.
 fn publish(partial: &Path, final_path: &Path) -> Result<meep_durable::Moved, Error> {
     point("backup.verified")?;
     point("backup.publish")?;

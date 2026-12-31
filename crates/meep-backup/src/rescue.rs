@@ -820,6 +820,21 @@ mod tests {
         }
     }
 
+    /// Break: "no backup file was made" said although the drive named the file and still reported a failure, as a
+    /// network drive can when it repeats a request. Here the name is made just before, so the naming fails.
+    #[test]
+    fn a_failed_naming_that_did_name_the_file_is_not_confirmed() {
+        let name = format!("{NAME}.partial");
+        let (dir, result) = rescued_while("backup.publish", &name, |path| {
+            fs::hard_link(path, path.with_file_name(NAME)).unwrap();
+        });
+        let cause = Cause::Io(io::ErrorKind::AlreadyExists);
+        assert_eq!(result, Err(Error::RescueBackupUnconfirmed { cause }));
+        let folder = dir.path().join("folder");
+        assert!(folder.join(NAME).is_file(), "the backup stays");
+        assert!(!folder.join(&name).exists());
+    }
+
     /// Break: a file that may not be opened told as "no backup file was made". Root may open any file, so then
     /// there is nothing to see.
     #[cfg(unix)]
