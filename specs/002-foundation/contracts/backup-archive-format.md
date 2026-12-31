@@ -4,7 +4,7 @@ FR-016 to FR-019, FR-036 to FR-044, FOUND-02, FOUND-03, FOUND-05, FOUND-06, PLAN
 
 ## Layout
 
-An owner backup is **one zip archive**. The file name is `meep-backup-<as-of UTC, compact>.zip` (for example `meep-backup-20261119T223000Z.zip`); a rescue backup uses `meep-rescue-backup-...zip`.
+An owner backup is **one zip archive**. The file name is `meep-backup-<as-of UTC, compact>.zip` (for example `meep-backup-20261119T223000Z.zip`); a rescue backup uses `meep-rescue-backup-<as-of UTC, compact>.zip`. When that name, or its `.partial` name, is taken in the folder, the rescue backup takes the first free one of `...Z-2.zip`, `...Z-3.zip` and on.
 
 ```text
 meep-backup-20261119T223000Z.zip
@@ -32,11 +32,60 @@ meep-backup-20261119T223000Z.zip
 | `change_log_head` | `{seq, hash}`: the last change-log entry at `as_of`, its number and full hash (FOUND-10); required in an owner backup; absent in a rescue backup (7e, D131) |
 | `features` | List of `{fragment_id, fragment_version, record_count}`, sorted by `fragment_id`. A fragment version follows the same rule as `format_version`: a reader refuses a greater major and reads an older version or a greater minor (CHK042, owner decision D127-A) |
 | `files` | For every entry except `manifest.json` itself, in archive order: its path, size in bytes and the SHA-256 of its content |
-| `rescue` | Only for a rescue backup: what could not be read, as a list of `{record_id?, address?, reason}`, and the warning text that must be shown on import (FR-030) |
+| `rescue` | Required in a rescue backup and only there (FR-030): `{record_count, unread, record_warnings, warning}`, see "The rescue section" |
 
 Every hash, here and in `change_log_head`, is 64 lowercase hexadecimal characters. A manifest that is missing, is not JSON, or has a member that does not read as this version writes it is damaged, and the owner sees `restore-backup-damaged` (owner decision D91-B).
 
-Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
+Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID, then, in a rescue backup, `unverified-history/change-log.json`. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
+
+### The rescue section (T105)
+
+A rescue backup without this section, one that names a `change_log_head`, an owner backup with this section, and a `record_count` that is not the sum of the features' counts are all damaged.
+
+| Member | Meaning |
+|---|---|
+| `record_count` | How many records the backup holds |
+| `left_out` | Everything that is not in it or could not be checked, one item a reason: `{reason, count?, records?}`. Empty only when Meep knows of nothing. The reasons are below; a reader keeps one it does not know |
+| `record_warnings` | `{count, records}`: records in the backup that break a rule their feature checks now, each `{record_id, rule_id}`; the records are kept as they were stored (FR-053) |
+| `warning` | `{message_id, unreadable}`: the owner message an import must repeat, `restore-rescue-warning`, and what fills its `unreadable`. The wording itself is the catalog's alone (R10) |
+
+| Reason in `left_out` | Meaning |
+|---|---|
+| `unreadable` | These records do not decrypt or fail their integrity checks: `count`, and `records` as `{record_id, address?}`. The address says the feature; it is absent when the row does not say it |
+| `missing` | The history, which verified, says records should exist whose rows are gone: `count` alone, because nothing names them |
+| `missing-not-checked` | The history or the data file is damaged, so nothing can say whether records are missing |
+| `damaged-part` | Part of the data file failed its checks, so records may be lost that nothing names |
+| `history-part` | Part of the old history could not be read (`read_to_end` is `false`) |
+| `history-too-large` | The old history is over the size limit, so the archive holds none of it (`too_large` is `true`) |
+
+A `count` is always the true total. The two lists of records name as many as fit in 4 MiB each, so the manifest stays inside the reader's limit; a list shorter than its `count` was cut. None of it holds anything of a record's content.
+
+`schema/manifest.schema.json` in a rescue backup requires this section. The one in an owner backup does not mention it.
+
+### `unverified-history/change-log.json` (FR-031)
+
+`{verified, too_large, read_to_end, entries, earlier_archive}`. `verified` is always `false`. The file is always there. When the history does not fit the size limits beside the records, the records come first: `too_large` is `true` and both lists are empty. `read_to_end` is `false` when part of the history could not be read. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
+
+- Every value is as found: gaps, duplicates and details that do not read are kept. A stored value that is no text, number or null is `{"hex": "..."}`.
+- `record_id` is what the source has. The change log names a record by its alias (FR-048), so in `entries` it is the alias.
+- `entries` also have `actor` and `outcome`, which the change log stores.
+- `earlier_archive` entries also have their own `source_as_of` and `imported_at`. For `entries` the source's moment is the manifest's `as_of`; it is not repeated here, so that two rescue backups of the same damage hold the same file (CHK024).
+
+Its size limit is that of a data file. A reader checks it as its own kind of entry. Until the import exists (T105), a restore refuses a rescue backup, and any backup with an entry under `unverified-history/`, as a named problem, `RESTORE-RESCUE-UNSUPPORTED`, under `manifest`.
+
+### When a rescue backup already exists (CHK024)
+
+No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only regular files count: symbolic links and Windows reparse points are excluded, hard links can count. That, and what the file holds, is decided from one open file that must still have the name afterwards. Only the target folder is searched (known issue RESCUE-05).
+
+A rescue backup tells its time and counts only after the finished file was read back under its final name and its manifest was equal to the one just built. Anything else found there is a refusal (`E-BACKUP-FAILED`), and it stays. What another program, such as a folder synchroniser, can still do in that folder (known issue RESCUE-06):
+
+- What it changes after the last check is not seen, and a change to bytes that were read already may go unnoticed.
+- After a failed write, flush or naming, after a successful naming and, for an ordinary backup, after a failed check, the partial file is removed by its name, so a file that was put there in that moment goes with it. This clean-up is best effort, and a failed flush of the folder can leave both names.
+- Where the folder has no hard links (D158), the final name is checked and then taken by a rename, so a file that gets that name in between is replaced; so is one whose name could not be checked.
+- A file put at the partial name between the check and the naming gets the final name. The rescue then refuses, unless the file verifies with the expected manifest, and the file stays there. An ordinary backup does not read its file back after the naming, so it does not notice.
+- When the finished file cannot be read back, for example because a scanner holds it, the rescue refuses although the file may be good. It stays, not encrypted, and the owner message `backup-failed`, which says that no backup file was made, is then not true. The next rescue recognizes it only if it can then verify it and the content still matches.
+- Two rescues into one folder at the same time can both write the same content; the search holds only for one after the other.
+- On Windows, a file that is a reparse point does not count as already there, so Meep may try to make another. A reparse point on the new partial or finished file can itself prevent verification. A folder synchroniser such as OneDrive may make the files it has synced reparse points, so in a synced folder each rescue may make a new file.
 
 ### Checking `data/store.json` (WDP-7c N1, DL21)
 
@@ -74,7 +123,7 @@ The same full description is published at `docs/format/` (see PLAN-22); a check 
 1. Take one consistent snapshot (a read transaction on the store) and record `as_of`.
 2. Write every entry into `meep-backup-<...>.zip.partial` in the target folder.
 3. Re-open the partial file and verify: the archive is readable, `manifest.json` parses, every file listed exists with the recorded SHA-256, every record counted is present, and `READ-ME-FIRST.txt` is present and non-empty.
-4. Flush to disk and rename to the final name. A failure at any step deletes the partial file and reports "backup-failed"; no file with a final name exists unless step 3 passed.
+4. Rename to the final name; the file was flushed to disk before step 3. A failure reports "backup-failed", and no file with a final name exists unless step 3 passed. On a failure before the final name, Meep tries to remove the partial file that this call created. Only a rescue backup whose step 3 fails, or finds another content than was written, leaves it, because it may be another program's and a rescue deletes nothing it finds. An ordinary backup removes it then too: its next one into that folder would remove that name anyway (D103-A). When it cannot be removed, it stays, not encrypted (known issue BACKUP-01).
 5. Only after the rename, record `last_successful_backup_at` and append `backup_made` to the log.
 
 Changes saved during steps 1 to 4 are written to the store normally and are not held up (FR-041); after the rename, if any change is newer than `as_of`, the owner is told which time the backup reflects (FR-042).

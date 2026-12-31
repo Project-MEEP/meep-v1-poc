@@ -15,7 +15,10 @@
 
 use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
-use crate::manifest::{Feature, FileEntry, Manifest, check_fragment_versions, read_zip_manifest};
+use crate::manifest::{
+    Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions, read_zip_manifest,
+};
+use crate::named_file;
 use crate::source::{ArchiveSource, Watch, Watched, WholeFile};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
@@ -96,16 +99,25 @@ pub(crate) struct Checked {
     /// The store data's members this Meep does not know, as one named warning (`STOREVAL-06`, N1f);
     /// empty when there are none.
     pub(crate) warnings: Vec<Problem>,
+    /// The old, unverified history files it holds (FR-031), read and checked against the manifest: never
+    /// passed over in silence, since nothing here imports them yet.
+    pub(crate) old_history: Vec<String>,
     /// The SHA-256 of the whole file, in `layout`'s hex form.
     pub(crate) file_sha256: String,
 }
 
-/// Verify the file at `path`, read from disk as a stream, never whole (the streaming design, 4.1 step 8).
+/// Verify the file at `path`, read from disk as a stream, never whole (the streaming design, 4.1 step 8). One open
+/// handle decides, and only a regular file that still has the name afterwards passes, never a link
+/// (`named_file`).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    let mut file = std::fs::File::open(path).map_err(|e| Error::BackupFailed {
+    let mut file = named_file::open(path).map_err(|e| Error::BackupFailed {
         cause: Cause::Io(e.kind()),
     })?;
-    verify_source(&mut file, fragments)
+    let manifest = verify_source(&mut file, fragments)?;
+    if !named_file::is_still_at(&file, path) {
+        return Err(Error::BackupFailed { cause: Cause::None });
+    }
+    Ok(manifest)
 }
 
 /// Verify an archive held in memory, as `verify_file` does a file (tests).
@@ -147,7 +159,7 @@ fn verify_source(
 /// - its manifest reads (`read_zip_manifest`), with no newer format, and no known fragment has a newer
 ///   major version (`check_fragment_versions`);
 /// - every entry the manifest lists is there, once; no entry is unlisted, except `manifest.json` itself;
-/// - `READ-ME-FIRST.txt` is listed and not empty;
+/// - `READ-ME-FIRST.txt` is listed and not empty, and a rescue backup lists its old history (FR-031);
 /// - each fragment is listed once in `features`, and every fragment data file (`data/<id>.json`, other than the
 ///   store's own `data/store.json`) belongs to a listed fragment, so no data is carried that nothing checks;
 /// - then every entry is read once, in file order, with the recorded size and SHA-256 (`read_in_order`); each
@@ -231,6 +243,7 @@ fn check_watched(
         entries,
         store,
         warnings,
+        old_history: read.old_history,
         file_sha256,
     })
 }
@@ -290,6 +303,10 @@ fn plan(
     if !listed.contains(layout::README) {
         return Err(Fault::Damaged);
     }
+    // A rescue backup always carries the old history, however little of it could be read (FR-031).
+    if manifest.kind == BackupKind::RescueBackup && !listed.contains(layout::HISTORY) {
+        return Err(Fault::Damaged);
+    }
     // A repeated fragment would be read and checked again for each listing, and a data file with no fragment
     // listed would be carried but never checked (review of #139).
     let mut ids = BTreeSet::new();
@@ -319,6 +336,8 @@ struct InOrder {
     store: Option<StoreChecked>,
     /// The known fragments whose data was read, checked and handed to the visitor.
     visited: BTreeSet<String>,
+    /// The old history files read and checked, by path.
+    old_history: Vec<String>,
 }
 
 /// What an entry is, for reading it.
@@ -329,6 +348,8 @@ enum Kind<'f> {
     Store(&'f Manifest),
     /// A known fragment's data, and its listing.
     Fragment(&'f dyn BackupFragment, &'f Feature),
+    /// Old, unverified history (FR-031), by its path.
+    History(String),
     /// A schema, or a fragment's data this Meep does not know: read, checked and kept nowhere.
     Other,
 }
@@ -342,6 +363,7 @@ fn kind_of<'f>(
         layout::README => Kind::ReadMe,
         layout::MANIFEST => Kind::Manifest,
         STORE_DATA_PATH => Kind::Store(manifest),
+        p if layout::is_history(p) => Kind::History(p.to_string()),
         _ => {
             let known = layout::data_id(path).and_then(|id| {
                 let feature = manifest.features.iter().find(|f| f.fragment_id == id)?;
@@ -372,6 +394,7 @@ fn read_in_order(
     let mut found = InOrder {
         store: None,
         visited: BTreeSet::new(),
+        old_history: Vec::new(),
     };
     for index in 0..zip.len() {
         let path = match zip.name_for_index(index) {
@@ -408,6 +431,12 @@ fn read_entry(
             if empty_readme || !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
             }
+        }
+        Kind::History(path) => {
+            if !reader.matches(size, sha256) {
+                return Err(Fault::Damaged);
+            }
+            found.old_history.push(path);
         }
         Kind::Store(manifest) => {
             let parsed = parse(&mut reader).ok();

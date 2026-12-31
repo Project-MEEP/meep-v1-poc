@@ -12,7 +12,7 @@
 
 use crate::fragment::refuse_unwritable_ids;
 use crate::layout;
-use crate::restore_check::restore_error;
+use crate::restore_check::{rescue_problems, restore_error};
 use crate::restore_compare::{PrintingSink, Prints, compare_staged};
 use crate::source::ArchiveSource;
 use crate::verify::{Entry, FragmentVisitor, check_archive};
@@ -90,13 +90,14 @@ impl RestoreImport for StreamingImport<'_> {
         if let Some(e) = apply.failed {
             return Err(e);
         }
-        // The preview refused an unknown fragment or bad store data; meeting them here means this is
-        // not the archive it checked.
-        if checked
+        // The preview refused an unknown fragment, bad store data or a rescue backup; meeting them here
+        // means this is not the archive it checked.
+        let refused_before = checked
             .entries
             .iter()
             .any(|e| matches!(e, Entry::Unknown(_)))
-        {
+            || !rescue_problems(&checked.manifest, &checked.old_history).is_empty();
+        if refused_before {
             return Err(Error::BackupDamaged);
         }
         let store = checked.store.map_err(|_| Error::BackupDamaged)?;

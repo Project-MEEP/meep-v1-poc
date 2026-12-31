@@ -14,7 +14,10 @@ mod fragment;
 mod layout;
 mod ledger;
 pub mod manifest;
+mod named_file;
 pub mod readme;
+pub mod rescue;
+mod rescue_text;
 pub mod restore_check;
 pub mod restore_compare;
 pub mod restore_import;
@@ -27,6 +30,9 @@ pub mod writer;
 pub use archive::build_archive;
 pub use ledger::last_backup_message;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
+#[cfg(feature = "failpoints")]
+pub use rescue::write_rescue_within;
+pub use rescue::{HistoryKept, RescueOutcome, Rescued, write_rescue};
 #[cfg(feature = "failpoints")]
 pub use size::SizeLimits;
 #[cfg(feature = "failpoints")]

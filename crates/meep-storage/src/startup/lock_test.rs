@@ -73,7 +73,7 @@ fn store_lock_is_held_through_retention_and_writable_open() {
         dir: dir.to_owned(),
         seen: Vec::new(),
     }));
-    let opened = checked_open(dir, &key, &id, held).unwrap();
+    let opened = checked_open(dir, &key, &id, &held).unwrap().holding(held);
     let seen = PROBE.take().unwrap().seen;
 
     // Initial read-only connection, then the proof and the writable connection.

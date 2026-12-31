@@ -14,6 +14,7 @@
 //! `delete.*` (T067), `save.*` (T058), `update.*` and `apply.*` (T057) failpoints fire. `save`
 //! saves one record at the fixture address; `apply` runs one batch that updates the first record,
 //! deletes the second and saves a new one. `restore` (7c2b2's kill rows) is described at `fn restore`;
+//! `rescue` (T101) at `fn rescue`;
 //! `restore-commit` and `restore-start` (7c2b3's) at `fn restore` and `fn restore_start`.
 
 #![forbid(unsafe_code)]
@@ -99,6 +100,17 @@ fn main() -> ExitCode {
             };
             let with_save = args.get(6).is_some_and(|a| a == "save");
             return backup(dir, fill, Path::new(target), as_of, with_save);
+        }
+        "rescue" => {
+            let (Some(target), Some(as_of), Some(keychain)) =
+                (args.get(4), args.get(5), args.get(6))
+            else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            let Ok(as_of) = meep_core::clock::parse_rfc3339(as_of) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            return rescue(dir, Path::new(target), as_of, Path::new(keychain));
         }
         "apply" => {
             let (Some(update), Some(delete)) = (id(4), id(5)) else {
@@ -217,6 +229,40 @@ fn backup(
             cause: Cause::Io(_),
         }) => ExitCode::from(EXIT_INJECTED),
         Err(Error::BackupRecordsLeftOut { .. }) => ExitCode::from(EXIT_REFUSED),
+        Err(_) => ExitCode::from(EXIT_STORE_ERROR),
+    }
+}
+
+/// T101: a rescue backup of the damaged store in `dir` into `target` at a fixed `as_of`, with the keychain kept
+/// in `keychain`. Usage: `crash_child rescue <absolute store dir> <key fill byte, not used> <target dir> <as_of
+/// RFC 3339> <keychain file>`. Exit codes: OK for a new file; REFUSED when one was already there; INJECTED for
+/// an injected I/O error; STORE_ERROR for anything else.
+fn rescue(dir: &Path, target: &Path, as_of: time::OffsetDateTime, keychain: &Path) -> ExitCode {
+    use meep_backup::{RescueOutcome, write_rescue};
+    use meep_core::errors::Cause;
+    use meep_core::testing::SampleFragment;
+    use meep_storage::damaged::{Unlock, View, view_fixture};
+    use meep_storage::keychain::FileKeyStore;
+    use meep_storage::startup::{self, FolderOutcome};
+    let keys = FileKeyStore::at(keychain);
+    let Ok(FolderOutcome::Locked(folder)) = startup::try_lock(dir) else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    let Ok(View::Damaged(session)) = view_fixture(folder, Unlock::Keychain(&keys), |_| vec![])
+    else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    let clock = meep_core::clock::FixedClock::new(as_of);
+    let Ok(source) = session.rescue_source(&clock) else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
+    match write_rescue(&source, &[&notes, &tasks], &clock, target) {
+        Ok(RescueOutcome::Made(_)) => ExitCode::from(EXIT_OK),
+        Ok(RescueOutcome::AlreadyThere(_)) => ExitCode::from(EXIT_REFUSED),
+        Err(Error::BackupFailed {
+            cause: Cause::Io(_),
+        }) => ExitCode::from(EXIT_INJECTED),
         Err(_) => ExitCode::from(EXIT_STORE_ERROR),
     }
 }

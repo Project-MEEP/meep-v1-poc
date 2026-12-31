@@ -256,8 +256,16 @@ const PRINT: usize = 256;
 #[test]
 fn the_restore_comparison_holds_one_fragment_beyond_the_import() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for records in [RECORDS / 2, RECORDS] {
+        restore_comparison_stays_within_bound(records);
+    }
+}
+
+/// One backup of `records` notes and `records` tasks: the import and the comparison, and the bound above.
+/// The caller holds `SERIAL`.
+fn restore_comparison_stays_within_bound(records: usize) {
     let dir = tempfile::tempdir().unwrap();
-    let source = store_of(RECORDS, RECORDS);
+    let source = store_of(records, records);
     let account = source.account_id();
     let (path, data) = backup_file(&source, dir.path());
     let one = parsed_alone(&data);
@@ -275,10 +283,12 @@ fn the_restore_comparison_holds_one_fragment_beyond_the_import() {
     let peak = dhat::HeapStats::get().max_bytes;
     drop(profiler);
     drop(imported);
-    let prints = 2 * 2 * RECORDS * PRINT;
-    eprintln!("R7 Q5: peak {peak}, live after the import {live}, one parsed fragment {one}");
+    let prints = 2 * 2 * records * PRINT;
+    eprintln!(
+        "R7 Q5, {records} records per fragment: peak {peak}, live after the import {live}, one parsed fragment {one}"
+    );
     assert!(
         peak < live + one + prints + FIXED,
-        "peak {peak}, live after the import {live}, one parsed fragment {one}"
+        "{records} records: peak {peak}, live after the import {live}, one parsed fragment {one}"
     );
 }

@@ -13,8 +13,12 @@
 //! verify, is kept byte for byte and marked as not verified. What a restore does need is the proof that
 //! the copy is exact, by hash, which commit takes through the file-system port.
 //!
-//! The check is a port (`SafetyVerify`), so the model check runs commit over a double.
+//! The earlier store's Diagnostic log goes into the copy too (the owner, 2026-12-30), and `log_is_whole`
+//! says whether it can: it must open with that store's own key, and be sound and in one file.
+//!
+//! The checks are a port (`SafetyVerify`), so the model check runs commit over a double.
 
+use crate::diagnostic;
 use crate::keychain::KeyStore;
 use crate::keys::DataKey;
 use crate::log_store;
@@ -30,6 +34,18 @@ pub trait SafetyVerify {
     /// Whether the store in `folder` opens with the keychain entry of `old_store_id` and its checks
     /// pass. Writes nothing. Any failure is `false`.
     fn verify(&self, folder: &Path, old_store_id: &StoreId, keys: &dyn KeyStore) -> bool;
+
+    /// Whether the Diagnostic log in `dir` is that of the store `old_store_id`, whose `store.keys` is in
+    /// `slots_in`, and can be moved whole (`diagnostic::is_whole`). The restored store has another data
+    /// key, so its own log is never taken for the earlier one. Writes nothing. Any failure is `false`, and so is
+    /// anything but a plain file, which is not opened: ask this before the log is hashed.
+    fn log_is_whole(
+        &self,
+        dir: &Path,
+        slots_in: &Path,
+        old_store_id: &StoreId,
+        keys: &dyn KeyStore,
+    ) -> bool;
 }
 
 /// The product adapter: SQLite, opened `immutable=1`.
@@ -40,6 +56,32 @@ impl SafetyVerify for SqliteSafety {
     fn verify(&self, folder: &Path, old_store_id: &StoreId, keys: &dyn KeyStore) -> bool {
         verify_safety_copy_with(folder, old_store_id, keys, &mut || {})
     }
+
+    fn log_is_whole(
+        &self,
+        dir: &Path,
+        slots_in: &Path,
+        old_store_id: &StoreId,
+        keys: &dyn KeyStore,
+    ) -> bool {
+        diagnostic::is_whole(dir, || {
+            let data_key = data_key_of(slots_in, old_store_id, keys).ok()??;
+            data_key.diagnostic_key().ok()
+        })
+    }
+}
+
+/// The data key of the store `store_id` whose slot file is in `folder`, from its keychain entry; `None`
+/// when the file is another store's or the keychain has no entry.
+fn data_key_of(
+    folder: &Path,
+    store_id: &StoreId,
+    keys: &dyn KeyStore,
+) -> Result<Option<DataKey>, Error> {
+    if slots::read(folder)?.store_id != *store_id {
+        return Ok(None);
+    }
+    slots::unwrap_with_keychain(folder, keys)
 }
 
 /// The verify, with `during` called while the copy is open, so a test can look at the folder then
@@ -61,11 +103,7 @@ fn checked(
     keys: &dyn KeyStore,
     during: &mut dyn FnMut(),
 ) -> Result<bool, Error> {
-    let found = slots::read(folder)?;
-    if found.store_id != *old_store_id {
-        return Ok(false);
-    }
-    let Some(data_key) = slots::unwrap_with_keychain(folder, keys)? else {
+    let Some(data_key) = data_key_of(folder, old_store_id, keys)? else {
         return Ok(false);
     };
     let store = Store::open_immutable(folder, &data_key.db_key()?)?;

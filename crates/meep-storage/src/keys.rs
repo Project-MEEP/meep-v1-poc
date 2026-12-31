@@ -1,7 +1,8 @@
 //! The key hierarchy (data-model.md "Key hierarchy"; PLAN-15, FOUND-12, FR-005, FR-009).
 //!
 //! The data key (the "store key", FOUND-12) is 32 random bytes, one per store. HKDF-SHA-256 with
-//! distinct labels derives from it the SQLCipher database key and the record-wrapping key. The
+//! distinct labels derives from it the SQLCipher database key, the record-wrapping key and the
+//! Diagnostic log's key. The
 //! recovery wrap key comes from the recovery key's 256 bits, salted with the store id. Where the
 //! data key comes from (a key slot unwrapped by the keychain or recovery wrapping key) is not
 //! this module's concern: `slots.rs` (T149) and `recovery.rs` (T050) unwrap it and hand it here.
@@ -28,6 +29,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 pub const DB_KEY_LABEL: &[u8] = b"meep/db-key/v1";
 /// HKDF label for the key that wraps each record key (AAD = record id).
 pub const RECORD_WRAP_LABEL: &[u8] = b"meep/record-wrap/v1";
+/// HKDF label for the database key of the Diagnostic log, and of nothing else (T133, PLAN-28).
+pub const DIAGNOSTIC_LOG_LABEL: &[u8] = b"meep/diagnostic-log/v1";
 /// HKDF label for the key that unwraps the data key in the recovery slot.
 pub const RECOVERY_WRAP_LABEL: &[u8] = b"meep/recovery-wrap/v1";
 /// The start of a purpose subkey's HKDF label; the purpose follows (data-model.md key hierarchy).
@@ -55,6 +58,17 @@ impl DataKey {
     /// The key that wraps each record key: HKDF-SHA-256, no salt, label `meep/record-wrap/v1`.
     pub fn record_wrap_subkey(&self) -> Result<Subkey, Error> {
         derive(None, self.0.as_slice(), RECORD_WRAP_LABEL)
+    }
+
+    /// The Diagnostic log's database key: HKDF-SHA-256, no salt, label `meep/diagnostic-log/v1`.
+    pub fn diagnostic_key(&self) -> Result<DbKey, Error> {
+        let subkey = self.diagnostic_subkey()?;
+        Ok(DbKey::from_bytes(*subkey.0))
+    }
+
+    /// The Diagnostic log's key as a `Subkey`, for comparison in tests.
+    pub fn diagnostic_subkey(&self) -> Result<Subkey, Error> {
+        derive(None, self.0.as_slice(), DIAGNOSTIC_LOG_LABEL)
     }
 
     /// The raw bytes, for the crate's own wrapping code only (key slots, T149; recovery, T050).

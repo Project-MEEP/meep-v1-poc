@@ -8,10 +8,10 @@
 //! no file with a final name and the store unchanged (`BackupFailed`). After publishing, the
 //! backup counts as made whatever happens; what could not be done is reported in `diagnostics`.
 
-use crate::archive::build_archive_within;
+use crate::archive::{Built, build_archive_within};
 use crate::codes;
 use crate::layout::BackupFileName;
-use crate::manifest::FORMAT_VERSION;
+use crate::manifest::{FORMAT_VERSION, Kind, Manifest};
 use crate::readme::render_owner;
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
@@ -130,27 +130,21 @@ fn write_within(
             Class::Failed => Error::BackupFailed { cause: e.cause() },
         }
     })?;
-    let bytes = built.bytes;
 
-    // Steps 3 to 5: write, close, verify from disk, publish. Only the partial this call created is
+    // Steps 3 to 5: write, close, verify from disk, publish. Only the name of the partial this call created is
     // ever removed: `PartialFile` owns it (D150).
     let name = BackupFileName::at(as_of);
     let file_name = name.file_name();
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(name.partial_name());
-    let (manifest, moved) = write_verify_publish(&bytes, fragments, &partial, &final_path)?;
-    if moved.source_kept && !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
-        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
-    }
-    if !moved.flushed {
-        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
-    }
+    let moved = write_verify_publish(&built, fragments, &partial, &final_path)?;
+    note_publish(&moved, &mut diagnostics);
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
     let _ = point("backup.partial.removed");
 
     // Step 6 (D97-A, D98-A): record it.
-    let record_count: u64 = manifest.features.iter().map(|f| f.record_count).sum();
+    let record_count: u64 = built.manifest.features.iter().map(|f| f.record_count).sum();
     let own = match u32::try_from(record_count)
         .map_err(|_| Error::BackupFailed { cause: Cause::None })
         .and_then(|count| ledger.record_backup(as_of, count))
@@ -172,17 +166,7 @@ fn write_within(
     });
 
     let time = time_text::on_screen(as_of, offset);
-    let mut messages = vec![
-        message(MessageId::BackupNotEncryptedWarning, None),
-        message(MessageId::BackupMade, Some(&time)),
-    ];
-    // Issue #177: from half of a size limit on, the backup is written and says how full it is.
-    if let Fullness::NearlyFull { percent } = built.fullness {
-        messages.push(OwnerMessage {
-            id: MessageId::BackupNearlyTooLarge,
-            args: vec![("percent", percent.to_string())],
-        });
-    }
+    let mut messages = made_messages(message(MessageId::BackupMade, Some(&time)), built.fullness);
     if changed {
         messages.push(message(MessageId::BackupChangesAfter, Some(&time)));
         messages.push(message(MessageId::BackupMakeAnother, None));
@@ -197,9 +181,23 @@ fn write_within(
     })
 }
 
+/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from half of a size limit
+/// on, how full it is (issue #177).
+pub(crate) fn made_messages(made: OwnerMessage, fullness: Fullness) -> Vec<OwnerMessage> {
+    let mut messages = vec![message(MessageId::BackupNotEncryptedWarning, None), made];
+    if let Fullness::NearlyFull { percent } = fullness {
+        messages.push(OwnerMessage {
+            id: MessageId::BackupNearlyTooLarge,
+            args: vec![("percent", percent.to_string())],
+        });
+    }
+    messages
+}
+
 /// The `.partial` file this backup created, and nothing else (D150; Codex P2 on #134). Only a
 /// successful `create_new` makes one, so no path can remove a name this call did not create: a
-/// link, folder or file that already held the name is left alone. Dropped while armed (an error
+/// link, folder or file that already held the name is left alone. It removes by name, so a file another
+/// program puts there in the meantime would go with it (known issue RESCUE-06). Dropped while armed (an error
 /// or an early return before publishing, or an unwinding panic in a test build) it removes the
 /// file, best effort: the name never looks like a finished backup (FR-043). A release build aborts
 /// on panic without running Drop, and a crash or kill does not run it either: there the next
@@ -223,8 +221,9 @@ impl<'a> PartialFile<'a> {
         Ok((PartialFile { path, armed: true }, file))
     }
 
-    /// Once the file has its final name, `rename_no_replace` has removed the partial name (or reported that
-    /// it could not), so there is nothing left to own.
+    /// Leave the name alone from here: the file has its final name, and `rename_no_replace` has removed the
+    /// partial name (or reported that it could not), or this is a rescue and what has the name may not be
+    /// this call's file.
     fn release(mut self) {
         self.armed = false;
     }
@@ -239,21 +238,22 @@ impl Drop for PartialFile<'_> {
 }
 
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
-/// close; verify on a fresh open; publish by `rename_no_replace`. Returns the manifest and what the publish
-/// reported: whether the partial name was kept, and whether every flush succeeded.
-fn write_verify_publish(
-    bytes: &[u8],
+/// close; verify on a fresh open; publish by `rename_no_replace`. Returns what the publish reported: whether the
+/// partial name was kept, and whether every flush succeeded. What becomes of a partial file that does not verify
+/// depends on the kind of backup, which the manifest says.
+pub(crate) fn write_verify_publish(
+    built: &Built,
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
-) -> Result<(crate::manifest::Manifest, meep_durable::Moved), Error> {
+) -> Result<meep_durable::Moved, Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
     if final_path.exists() {
         return Err(io_failed(io::ErrorKind::AlreadyExists));
     }
     let (owned, mut file) = PartialFile::create(partial)?;
-    for chunk in bytes.chunks(CHUNK) {
+    for chunk in built.bytes.chunks(CHUNK) {
         point("backup.partial.write")?;
         file.write_all(chunk).map_err(|e| io_failed(e.kind()))?;
     }
@@ -264,7 +264,16 @@ fn write_verify_publish(
     drop(file);
     point("backup.partial.written")?;
 
-    let manifest = verify_file(partial, fragments)?;
+    if let Err(e) = verify_as_built(partial, fragments, &built.manifest) {
+        match built.manifest.kind {
+            // Dropped, so removed: its error says that no backup file was made, the file is not encrypted, and
+            // the next ordinary backup would sweep the name anyway (D103-A).
+            Kind::OwnerBackup => drop(owned),
+            // What has the name now may be another program's file, and a rescue deletes nothing it finds.
+            Kind::RescueBackup => owned.release(),
+        }
+        return Err(e);
+    }
     point("backup.verified")?;
 
     point("backup.publish")?;
@@ -278,7 +287,38 @@ fn write_verify_publish(
         })
         .map_err(|e| io_failed(e.kind()))?;
     owned.release();
-    Ok((manifest, moved))
+    Ok(moved)
+}
+
+/// Verify the file at `path` and that it holds what this call built: the manifest has the SHA-256 of every other
+/// part, so an equal one is the same content. Any other file there, however whole, is a failure.
+pub(crate) fn verify_as_built(
+    path: &Path,
+    fragments: &[&dyn BackupFragment],
+    built: &Manifest,
+) -> Result<(), Error> {
+    if verify_file(path, fragments)? == *built {
+        Ok(())
+    } else {
+        Err(Error::BackupFailed { cause: Cause::None })
+    }
+}
+
+/// Report what the publish could not do, each code once.
+pub(crate) fn note_publish(moved: &meep_durable::Moved, diagnostics: &mut Vec<&'static str>) {
+    if moved.source_kept {
+        note_kept(diagnostics);
+    }
+    if !moved.flushed {
+        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
+    }
+}
+
+/// Report, once, that a partial file is still there.
+pub(crate) fn note_kept(diagnostics: &mut Vec<&'static str>) {
+    if !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
+        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+    }
 }
 
 /// Remove `meep-backup-<8 digits>T<6 digits>Z.zip.partial` files in `target_dir`, and nothing
@@ -320,7 +360,7 @@ fn is_stale_partial(name: &str) -> bool {
 /// How an error from building the archive is reported (Revision 1, item 8). No wildcard: a new
 /// variant does not compile until it is placed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     /// A record could not be read: the backup is refused (D145-C).
     LeftOut,
     /// Kept as it is: a programmer error, or already a backup refusal.
@@ -329,7 +369,7 @@ enum Class {
     Failed,
 }
 
-fn classify(e: &Error) -> Class {
+pub(crate) fn classify(e: &Error) -> Class {
     match e {
         Error::Unreadable { .. } => Class::LeftOut,
         Error::BackupBuildRefused
@@ -435,7 +475,7 @@ fn message(id: MessageId, time: Option<&str>) -> OwnerMessage {
     }
 }
 
-fn io_failed(kind: io::ErrorKind) -> Error {
+pub(crate) fn io_failed(kind: io::ErrorKind) -> Error {
     Error::BackupFailed {
         cause: Cause::Io(kind),
     }
@@ -443,7 +483,31 @@ fn io_failed(kind: io::ErrorKind) -> Error {
 
 /// A named failpoint (PLAN-18); compiled out without `failpoints`.
 fn point(name: &str) -> Result<(), Error> {
+    #[cfg(test)]
+    meanwhile::run(name);
     meep_core::failpoint!(name).map_err(|e| io_failed(e.kind()))
+}
+
+/// What another program does at a named point, for this crate's own tests: a failpoint can only stop or fail.
+#[cfg(test)]
+pub(crate) mod meanwhile {
+    use std::cell::RefCell;
+
+    type Act = Box<dyn FnOnce()>;
+    thread_local! {
+        static NEXT: RefCell<Option<(&'static str, Act)>> = const { RefCell::new(None) };
+    }
+
+    /// Run `act` once, the next time this thread reaches `point`.
+    pub(crate) fn at(point: &'static str, act: impl FnOnce() + 'static) {
+        NEXT.set(Some((point, Box::new(act))));
+    }
+
+    pub(super) fn run(point: &str) {
+        if let Some((_, act)) = NEXT.with_borrow_mut(|next| next.take_if(|(at, _)| *at == point)) {
+            act();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -451,7 +515,7 @@ mod tests {
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{Class, classify, count_unreadable, is_stale_partial};
+    use super::{Class, classify, count_unreadable, is_stale_partial, meanwhile, write_backup};
     use meep_core::address::Address;
     use meep_core::change_log::ChainHash;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -459,8 +523,10 @@ mod tests {
     use meep_core::errors::{AddressReason, Cause, Error};
     use meep_core::fragment::{LogHead, Snapshot};
     use meep_core::ids::{AccountId, RecordId};
-    use meep_core::ports::{ChangeLog, Envelope, Provenance, Record, RecordStore};
-    use meep_core::testing::{FakeSnapshot, FakeStore};
+    use meep_core::ports::{BackupLedger, ChangeLog, Envelope, Provenance, Record, RecordStore};
+    use meep_core::testing::{FakeSnapshot, FakeStore, SampleFragment};
+    use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
 
     /// Review item 8: every error from building the archive has one place, and a new variant does
@@ -520,6 +586,90 @@ mod tests {
         for e in failed {
             assert_eq!(classify(&e), Class::Failed, "{e}");
         }
+    }
+
+    /// The partial file of a backup of `stub_store`.
+    const PARTIAL: &str = "meep-backup-20261208T100000Z.zip.partial";
+
+    /// An ordinary backup into a new folder, while another program does `act` to its partial file just before it
+    /// is read back. It has to fail, and nothing is recorded. The folder afterwards.
+    fn not_read_back_after(act: impl FnOnce(&Path) + 'static) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join(PARTIAL);
+        meanwhile::at("backup.partial.written", move || act(&partial));
+        let (store, _) = stub_store();
+        let clock = FixedClock::new(parse_rfc3339("2026-12-08T10:00:00Z").unwrap());
+        let notes = SampleFragment::notes();
+        let result = write_backup(&store.snapshot(), &[&notes], &store, &clock, dir.path());
+        assert!(
+            matches!(result, Err(Error::BackupFailed { .. })),
+            "{result:?}"
+        );
+        assert_eq!(store.last_successful_backup().unwrap(), None);
+        dir
+    }
+
+    fn cut(path: &Path) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+    }
+
+    /// Break: an unencrypted file with the owner's records left beside "no backup file was made" (FR-043), as a
+    /// rescue leaves its own. The next ordinary backup would remove the name anyway (D103-A).
+    #[test]
+    fn a_partial_file_that_does_not_verify_is_removed() {
+        let changed: [fn(&Path); 2] = [cut, |path| fs::write(path, b"synthetic").unwrap()];
+        for act in changed {
+            let dir = not_read_back_after(act);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    /// As above, for a file whose bytes cannot be read, though it may be removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_file_that_cannot_be_read_back_is_removed() {
+        use std::cell::RefCell;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::rc::Rc;
+        // winnt.h: FILE_SHARE_WRITE and FILE_SHARE_DELETE, without FILE_SHARE_READ.
+        const SHARED: u32 = 0x2 | 0x4;
+        let held = Rc::new(RefCell::new(None));
+        let keep = Rc::clone(&held);
+        let dir = not_read_back_after(move |path| {
+            let mut options = fs::OpenOptions::new();
+            *keep.borrow_mut() = Some(options.read(true).share_mode(SHARED).open(path).unwrap());
+        });
+        assert!(held.take().is_some(), "held until now");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// As above. Root may read any file, so then there is nothing to see.
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_file_that_cannot_be_read_back_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = tempfile::NamedTempFile::new().unwrap();
+        let shut = |path: &Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        shut(probe.path());
+        if fs::File::open(probe.path()).is_ok() {
+            return;
+        }
+        let dir = not_read_back_after(shut);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// Only a file is removed: a folder that took the name stays with what it holds.
+    #[test]
+    fn a_folder_that_took_the_partials_name_stays() {
+        let dir = not_read_back_after(|path| {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("inside.txt"), b"synthetic").unwrap();
+        });
+        assert!(dir.path().join(PARTIAL).join("inside.txt").exists());
     }
 
     /// D103-A: exactly the names Meep makes, and no near miss.

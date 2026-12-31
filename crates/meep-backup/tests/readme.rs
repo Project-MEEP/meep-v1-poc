@@ -6,6 +6,9 @@
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/jargon.rs"]
+mod jargon;
+
 use meep_backup::readme::{TEMPLATE, render_owner};
 use meep_backup::time_text;
 use meep_core::clock::parse_rfc3339;
@@ -15,29 +18,6 @@ use time::UtcOffset;
 /// SHA-256 of the READ-ME text the owner approved as written (D104-A), as proposed in directive
 /// `Meep-Directive-ORC_2026-12-06_1150-CT`.
 const APPROVED_SHA256: &str = "f6935bc5cee6d29e8bd24e898feda45fc228046c723e33277dd40f9da1c33bcd";
-
-/// The plain-language check (D100-A): words the fixed text may not use. Placeholders are exempt,
-/// because each feature owns its own section.
-const JARGON: &[&str] = &[
-    "sqlcipher",
-    "sqlite",
-    "wal",
-    "write-ahead",
-    "hash",
-    "chain",
-    "envelope",
-    "fragment",
-    "payload",
-    "serialize",
-    "utf-8",
-    "rfc",
-    "api",
-    "endpoint",
-    "seq",
-    "byte",
-    "plaintext",
-    "ciphertext",
-];
 
 /// The as-of text as the writer makes it (D99-A, D144-A), from the code, not a literal (review N1).
 fn as_of() -> String {
@@ -135,14 +115,7 @@ fn no_placeholder_is_left_and_there_is_no_rescue_section() {
 /// D100-A: the fixed text uses no word from the jargon list (whole words, any case).
 #[test]
 fn the_fixed_text_uses_no_word_from_the_jargon_list() {
-    let fixed = TEMPLATE.to_lowercase();
-    let words: Vec<&str> = fixed
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    for word in JARGON {
-        assert!(!words.contains(word), "jargon in the fixed text: {word}");
-    }
+    assert_eq!(jargon::found_in(TEMPLATE), [""; 0]);
 }
 
 /// The fixed text is ASCII with LF line endings and no byte-order mark.

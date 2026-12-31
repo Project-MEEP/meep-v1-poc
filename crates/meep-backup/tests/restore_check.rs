@@ -8,9 +8,10 @@
 mod support;
 
 use meep_backup::build_archive;
+use meep_backup::manifest::{Kind, Manifest};
 use meep_backup::restore_check::{
     ArchiveSource, Checked, History, LiveStore, PROBLEM_LIMIT, Preview, ProblemReport,
-    UNKNOWN_FRAGMENT, check_backup, restore_preview, store_is_empty,
+    UNKNOWN_FRAGMENT, check_backup, history, restore_preview, store_is_empty,
 };
 use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_bytes;
@@ -737,12 +738,12 @@ fn of_account(bytes: &[u8], account: AccountId) -> Vec<u8> {
     rewrite_manifest(&bytes, |m| m["account_id"] = Value::from(id.clone()))
 }
 
-/// The archive `bytes` as a rescue backup, which records no head (7c2a Q9).
-fn without_head(bytes: &[u8]) -> Vec<u8> {
-    rewrite_manifest(bytes, |m| {
-        m["kind"] = Value::from("rescue-backup");
-        m.as_object_mut().unwrap().remove("change_log_head");
-    })
+/// The manifest of the archive `bytes`, but a rescue backup's, which records no head (7c2a Q9).
+fn without_head(bytes: &[u8]) -> Manifest {
+    let mut manifest = meep_backup::read_archive_manifest(bytes).unwrap();
+    manifest.kind = Kind::RescueBackup;
+    manifest.change_log_head = None;
+    manifest
 }
 
 /// D167 C1 b, XDL13 (break 1: the account not compared): a backup of another account is named as that,
@@ -765,19 +766,17 @@ fn another_accounts_backup_is_named() {
 
 /// D167 C1 b, 7c2a Q9 (break 5: the account compared only where the histories are): a rescue backup, with
 /// no head to compare, is still named when it is another account's. The owner's own cannot be compared.
+/// Asked of the comparison itself: the preview refuses a rescue backup until its import exists (T105).
 #[test]
 fn a_backup_with_no_head_still_names_another_account() {
     let (store, _) = support::store(2);
     let own = without_head(&backup_of(&store));
-    let found = preview(&store, &own);
-    assert_eq!(found.checked, Checked::Ready);
-    assert_eq!(found.history, Some(History::CannotCompare));
+    let found = |account| history(&store.snapshot(), &own, account);
+    assert_eq!(found(store.account_id()), Ok(History::CannotCompare));
     let message = History::CannotCompare.message().unwrap();
     assert_eq!(message.id, MessageId::RestoreCannotCompare);
     assert!(message.args.is_empty());
-    let found = preview(&store, &of_account(&own, AccountId::new()));
-    assert_eq!(found.checked, Checked::Ready);
-    assert_eq!(found.history, Some(History::OtherAccount));
+    assert_eq!(found(AccountId::new()), Ok(History::OtherAccount));
 }
 
 /// D167 C1 b, D197 (break 5): a live store that opened, but whose history cannot be read, still has a

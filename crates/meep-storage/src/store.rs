@@ -340,16 +340,22 @@ impl Store {
         if !exists(&path)? {
             return Err(Error::StoreMissing);
         }
-        let uri = immutable_uri(&path).ok_or(Error::StoreOpenFailed { cause: Cause::None })?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI;
-        let conn = read_only_checked(connect(Path::new(&uri), flags)?, Some(key))?;
+        let conn = read_only_checked(connect_immutable(&path)?, Some(key))?;
         Ok(Store {
             conn,
             _made: SideFiles(Vec::new()),
         })
     }
+}
+
+/// A read-only connection to the file at `path`, which SQLite takes as unable to change: it takes no
+/// lock, runs no recovery and makes no file beside it.
+fn connect_immutable(path: &Path) -> Result<Connection, Error> {
+    let uri = immutable_uri(path).ok_or(Error::StoreOpenFailed { cause: Cause::None })?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    connect(Path::new(&uri), flags)
 }
 
 /// The `file:` URI of `path` with `immutable=1` (sqlite.org/uri.html): the path with `/` separators,
@@ -792,6 +798,34 @@ pub fn set_up_once() -> Result<(), Error> {
 /// Open a connection to the store file: the sequence's first step.
 fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     connect_after(&SET_UP, initialize_engine, path, flags)
+}
+
+/// A read-write connection to `path`, an encrypted database beside the store with a key of its own
+/// (the Diagnostic log, T133), with the key proven. It waits for no lock, not even at the first
+/// read. The settings after that read are the caller's. `StoreKeyRejected` when the file does not
+/// decrypt with `key`.
+pub(crate) fn connect_keyed(path: &Path, key: &DbKey) -> Result<Connection, Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = connect(path, flags)?;
+    // The driver's own default is five seconds.
+    create_step(OpenStep::BusyTimeout, || conn.busy_timeout(Duration::ZERO))?;
+    prove_keyed(conn, key)
+}
+
+/// As `connect_keyed`, to look only: nothing at or beside `path` is written, made or locked. It sees
+/// what the file alone holds, so the caller makes sure that no write-ahead log stands beside it.
+pub(crate) fn connect_keyed_immutable(path: &Path, key: &DbKey) -> Result<Connection, Error> {
+    // A relative path has no `file:` URI.
+    require_absolute(path)?;
+    prove_keyed(connect_immutable(path)?, key)
+}
+
+fn prove_keyed(conn: Connection, key: &DbKey) -> Result<Connection, Error> {
+    prove(&conn, Some(key)).map_err(|e| match e {
+        Start::NotADatabase(_) => Error::StoreKeyRejected,
+        Start::Failed(cause) => Error::StoreOpenFailed { cause },
+    })?;
+    Ok(conn)
 }
 
 /// `connect` with its set-up given, so a test can make the set-up fail: no file is opened or made

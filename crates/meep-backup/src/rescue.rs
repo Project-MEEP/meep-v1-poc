@@ -1,0 +1,770 @@
+//! Writing a rescue backup (spec 002 T105, T142; FR-028, FR-030, FR-031, FR-038, CHK024; FOUND-03): every
+//! record of a damaged store that decrypts and passes its integrity checks, what is not in it or could not be
+//! checked, and the old change log as an unverified archive.
+//!
+//! In order: the archive is built in memory and its size checked; an existing rescue backup with the same
+//! content ends it there; otherwise it is written, verified and published exactly as an ordinary backup is
+//! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that), then read
+//! back under its final name. Nothing is recorded, because a damaged store is never written to (FR-029).
+//!
+//! A rescue deletes nothing that it finds. What stopped backups left is reported and stays, whatever it is: when
+//! data is damaged, any file may be the last good copy, and a tidy folder is worth less than that. Its own
+//! partial file it removes by name, which leaves the small gap of known issue RESCUE-06. A name that is taken is
+//! passed over for the next free one (`free_name`).
+//!
+//! Only a record that positively cannot be read is left out, and then it is told. Any other failure ends
+//! the backup, so a full disk or a locked file can never make a rescue backup smaller. The records come
+//! first: a history too large for the archive is left out, and told, rather than stop them.
+
+use crate::archive::{Built, RescueParts, build_rescue_within};
+use crate::fragment::json_bytes;
+use crate::layout::{self, BackupFileName};
+use crate::manifest::{
+    self, FORMAT_VERSION, LeftOut, Manifest, RecordWarning, RecordWarnings, Warning,
+    read_source_manifest,
+};
+use crate::readme::render_rescue;
+use crate::rescue_text::{self, Reason};
+use crate::size::SizeLimits;
+use crate::time_text;
+use crate::verify::verify_file;
+use crate::writer::{
+    Class, classify, io_failed, made_messages, note_kept, note_publish, verify_as_built,
+    write_verify_publish,
+};
+use meep_core::change_log::ChainHash;
+use meep_core::clock::{Clock, parse_rfc3339};
+use meep_core::errors::Error;
+use meep_core::fragment::{BackupFragment, LogHead, Snapshot};
+use meep_core::ids::{AccountId, RecordId};
+use meep_core::messages::{MessageId, OwnerMessage};
+use meep_core::ports::{Envelope, Record};
+use meep_core::rescue::{Missing, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord};
+use serde::Serialize;
+use std::collections::BTreeSet;
+use std::fs::{self, DirEntry, File};
+use std::io;
+use std::path::Path;
+use time::{OffsetDateTime, UtcOffset};
+
+/// The most room a list of records takes in the manifest, whose own limit is 16 MiB (D159). There are two
+/// lists, and each says its true total.
+const LIST_BYTES: usize = 4 * 1024 * 1024;
+
+/// How a rescue backup ended when nothing failed. Not a `BackupOutcome`: a rescue is hardly ever everything,
+/// so what it holds and what it does not is part of the answer, and the caller has to show it.
+#[must_use = "the owner has to be told what the backup does not hold"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RescueOutcome {
+    /// A new file is in place.
+    Made(Rescued),
+    /// The folder already holds a whole rescue backup of exactly this content, so none was made (FR-030).
+    AlreadyThere(Rescued),
+}
+
+/// A rescue backup in the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rescued {
+    pub file_name: String,
+    /// The moment the file shows (FR-041).
+    pub as_of: OffsetDateTime,
+    /// The records in it.
+    pub record_count: u64,
+    /// The records that are there but could not be read.
+    pub unreadable: u64,
+    pub missing: Missing,
+    /// Whether part of the data file is damaged, so records may be lost that nothing names.
+    pub damaged_part: bool,
+    /// How many warnings its records have (FR-053).
+    pub record_warnings: u64,
+    pub history: HistoryKept,
+    /// For a new file: `backup-not-encrypted-warning`; `rescue-backup-made` with `count`, `time` and
+    /// `unreadable`; then, from half of a size limit on, `backup-nearly-too-large`. Otherwise
+    /// `rescue-backup-already-there` with `file` and `unreadable`.
+    pub messages: Vec<OwnerMessage>,
+    /// Codes from `crate::codes`, as `BackupOutcome::diagnostics`.
+    pub diagnostics: Vec<&'static str>,
+}
+
+/// How much of the old history is in the backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryKept {
+    /// All of it, as found.
+    Whole,
+    /// What could be read of it.
+    Part,
+    /// None: it is over the size limit.
+    TooLarge,
+}
+
+/// Write a rescue backup of `source` into `target_dir`. `source` must come from a store that was opened
+/// read-only because of damage; any other is a programmer error (`BackupBuildRefused`).
+pub fn write_rescue(
+    source: &dyn RescueSource,
+    fragments: &[&dyn BackupFragment],
+    clock: &dyn Clock,
+    target_dir: &Path,
+) -> Result<RescueOutcome, Error> {
+    write_within(source, fragments, clock, target_dir, &SizeLimits::REAL)
+}
+
+/// `write_rescue` under other size limits, as `write_backup_within` (FOUND-07: only with `failpoints`).
+#[cfg(feature = "failpoints")]
+pub fn write_rescue_within(
+    source: &dyn RescueSource,
+    fragments: &[&dyn BackupFragment],
+    clock: &dyn Clock,
+    target_dir: &Path,
+    limits: SizeLimits,
+) -> Result<RescueOutcome, Error> {
+    write_within(source, fragments, clock, target_dir, &limits)
+}
+
+fn write_within(
+    source: &dyn RescueSource,
+    fragments: &[&dyn BackupFragment],
+    clock: &dyn Clock,
+    target_dir: &Path,
+    limits: &SizeLimits,
+) -> Result<RescueOutcome, Error> {
+    if !source.opened_read_only_for_damage() {
+        return Err(Error::BackupBuildRefused);
+    }
+    let as_of = source.as_of().to_offset(UtcOffset::UTC);
+    let offset = clock.offset_at(as_of);
+    let rescue = build(
+        source,
+        fragments,
+        &time_text::read_me(as_of, offset),
+        limits,
+    )?;
+    let folder = entries_of(target_dir)?;
+    let mut diagnostics = Vec::new();
+    if folder.iter().any(is_leftover) {
+        note_kept(&mut diagnostics);
+    }
+    let wanted = content_hash(&rescue.built.manifest)?;
+    if let Some((file, as_of)) = same_content_in(&folder, &wanted, fragments) {
+        let message = rescue.message(
+            MessageId::RescueBackupAlreadyThere,
+            vec![("file", file.clone())],
+        );
+        return Ok(RescueOutcome::AlreadyThere(rescue.outcome(
+            file,
+            as_of,
+            vec![message],
+            diagnostics,
+        )));
+    }
+
+    let name = free_name(target_dir, as_of)?;
+    let file = name.file_name();
+    let in_place = target_dir.join(&file);
+    let moved = write_verify_publish(
+        &rescue.built,
+        fragments,
+        &target_dir.join(name.partial_name()),
+        &in_place,
+    )?;
+    // Told only of a file that was read back under its final name. Anything else there stays.
+    verify_as_built(&in_place, fragments, &rescue.built.manifest)?;
+    note_publish(&moved, &mut diagnostics);
+    let made = rescue.message(
+        MessageId::RescueBackupMade,
+        vec![
+            ("count", rescue.record_count().to_string()),
+            ("time", time_text::on_screen(as_of, offset)),
+        ],
+    );
+    let messages = made_messages(made, rescue.built.fullness);
+    Ok(RescueOutcome::Made(rescue.outcome(
+        file,
+        as_of,
+        messages,
+        diagnostics,
+    )))
+}
+
+/// A rescue backup in memory, with what is told about it.
+struct Rescue {
+    built: Built,
+    unread: Unread,
+    history: HistoryKept,
+    record_warnings: u64,
+}
+
+impl Rescue {
+    fn record_count(&self) -> u64 {
+        self.built
+            .manifest
+            .features
+            .iter()
+            .map(|f| f.record_count)
+            .sum()
+    }
+
+    /// The message `id` with `args` and what is not in the backup.
+    fn message(&self, id: MessageId, mut args: Vec<(&'static str, String)>) -> OwnerMessage {
+        let reasons = rescue_text::reasons(&self.unread, self.history);
+        args.push(("unreadable", rescue_text::phrase(&reasons)));
+        OwnerMessage { id, args }
+    }
+
+    fn outcome(
+        self,
+        file_name: String,
+        as_of: OffsetDateTime,
+        messages: Vec<OwnerMessage>,
+        diagnostics: Vec<&'static str>,
+    ) -> Rescued {
+        Rescued {
+            file_name,
+            as_of,
+            record_count: self.record_count(),
+            unreadable: total(&self.unread.records),
+            missing: self.unread.missing,
+            damaged_part: self.unread.damaged_part,
+            record_warnings: self.record_warnings,
+            history: self.history,
+            messages,
+            diagnostics,
+        }
+    }
+}
+
+/// The archive in memory. Two things are given up on the way, and both are told: a record a feature finds it
+/// cannot read after all, and a history that does not fit beside the records. Each round gives up one more,
+/// so this ends.
+fn build(
+    source: &dyn RescueSource,
+    fragments: &[&dyn BackupFragment],
+    as_of: &str,
+    limits: &SizeLimits,
+) -> Result<Rescue, Error> {
+    let mut readable = Readable::of(source);
+    loop {
+        match build_once(&readable, fragments, as_of, limits) {
+            Err(Error::Unreadable { id }) if readable.drop_record(id) => {}
+            Err(Error::BackupTooLarge) if readable.drop_history() => {}
+            Err(e) => {
+                return Err(match classify(&e) {
+                    Class::AsIs => e,
+                    Class::LeftOut | Class::Failed => Error::BackupFailed { cause: e.cause() },
+                });
+            }
+            Ok(rescue) => return Ok(rescue),
+        }
+    }
+}
+
+fn build_once(
+    readable: &Readable<'_>,
+    fragments: &[&dyn BackupFragment],
+    as_of: &str,
+    limits: &SizeLimits,
+) -> Result<Rescue, Error> {
+    let mut ordered: Vec<&&dyn BackupFragment> = fragments.iter().collect();
+    ordered.sort_by(|a, b| a.fragment_id().cmp(b.fragment_id()));
+    let sections: Vec<String> = ordered.iter().map(|f| f.readme_section()).collect();
+    let unread = readable.unread();
+    let (history, history_bytes) = readable.history()?;
+    let warnings = readable.record_warnings();
+    let record_warnings = total(&warnings);
+    let reasons = rescue_text::reasons(&unread, history);
+    let readme = render_rescue(
+        &FORMAT_VERSION.to_string(),
+        as_of,
+        &sections,
+        &rescue_text::read_me_items(&reasons),
+    )?;
+    let parts = RescueParts {
+        left_out: reasons
+            .iter()
+            .map(|reason| left_out(*reason))
+            .collect::<Result<_, _>>()?,
+        record_warnings: RecordWarnings {
+            count: record_warnings,
+            records: as_many_as_fit(warnings)?,
+        },
+        warning: Warning {
+            message_id: MessageId::RestoreRescueWarning.as_str().to_string(),
+            unreadable: rescue_text::phrase(&reasons),
+        },
+        history: history_bytes,
+    };
+    let built = build_rescue_within(readable, fragments, &readme, parts, limits)?;
+    Ok(Rescue {
+        built,
+        unread,
+        history,
+        record_warnings,
+    })
+}
+
+/// `reason` as the manifest lists it.
+fn left_out(reason: Reason<'_>) -> Result<LeftOut, Error> {
+    let records = match reason {
+        Reason::Unreadable(records) => records.iter().map(in_manifest).collect(),
+        _ => Vec::new(),
+    };
+    Ok(LeftOut {
+        reason: reason.code().to_string(),
+        count: reason.count(),
+        records: as_many_as_fit(records)?,
+    })
+}
+
+fn in_manifest(record: &UnreadRecord) -> manifest::UnreadRecord {
+    manifest::UnreadRecord {
+        record_id: record.record_id.to_string(),
+        address: record.address.as_ref().map(|a| a.as_str().to_string()),
+    }
+}
+
+/// The first of `items`, up to `LIST_BYTES` in the manifest.
+fn as_many_as_fit<T: Serialize>(mut items: Vec<T>) -> Result<Vec<T>, Error> {
+    /// The indentation and separators around one item.
+    const AROUND: usize = 64;
+    let mut used = 0;
+    let mut fitting = 0;
+    for item in &items {
+        used += json_bytes(item)?.len() + AROUND;
+        if used > LIST_BYTES {
+            break;
+        }
+        fitting += 1;
+    }
+    items.truncate(fitting);
+    Ok(items)
+}
+
+fn total<T>(items: &[T]) -> u64 {
+    u64::try_from(items.len()).unwrap_or(u64::MAX)
+}
+
+/// `unverified-history/change-log.json`. It says itself that nothing vouches for it (FR-031), also when the
+/// history was the part that did verify.
+#[derive(Serialize)]
+struct HistoryFile<'a> {
+    verified: bool,
+    /// `true` when the history was too large, so the file holds none of it.
+    too_large: bool,
+    #[serde(flatten)]
+    entries: &'a OldEntries,
+}
+
+static NO_ENTRIES: OldEntries = OldEntries {
+    read_to_end: false,
+    entries: Vec::new(),
+    earlier_archive: Vec::new(),
+};
+
+fn entries_of(folder: &Path) -> Result<Vec<DirEntry>, Error> {
+    fs::read_dir(folder)
+        .and_then(Iterator::collect)
+        .map_err(|e: io::Error| io_failed(e.kind()))
+}
+
+/// Whether `entry` has the name of an unfinished backup of either kind. Its name alone, because nothing is done
+/// to it.
+fn is_leftover(entry: &DirEntry) -> bool {
+    entry.file_name().to_str().is_some_and(|name| {
+        BackupFileName::parse_partial(name).is_some()
+            || BackupFileName::parse_rescue_partial(name).is_some()
+    })
+}
+
+/// The first name for a rescue backup of `as_of` that nothing in `target_dir` has, nor its partial name. A link
+/// takes a name too, wherever it leads. Only a choice: creating and publishing the file still never replace
+/// one, so a name taken since then is an error, and the next try finds another.
+fn free_name(target_dir: &Path, as_of: OffsetDateTime) -> Result<BackupFileName, Error> {
+    let mut name = BackupFileName::rescue_at(as_of);
+    while is_taken(&target_dir.join(name.file_name()))?
+        || is_taken(&target_dir.join(name.partial_name()))?
+    {
+        name = name.one_more();
+    }
+    Ok(name)
+}
+
+fn is_taken(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_failed(e.kind())),
+    }
+}
+
+/// The name and moment of a rescue backup in `folder` whose content hash is `wanted`. Only a regular file that
+/// verifies whole counts: a damaged or foreign file is no reason not to make a good one, and what a link leads
+/// to can go without it.
+fn same_content_in(
+    folder: &[DirEntry],
+    wanted: &str,
+    fragments: &[&dyn BackupFragment],
+) -> Option<(String, OffsetDateTime)> {
+    folder.iter().find_map(|entry| {
+        let name = regular_file_name(entry)?;
+        BackupFileName::parse_rescue(&name)?;
+        let found = whole_with(&entry.path(), wanted, fragments)?;
+        Some((name, parse_rfc3339(&found.as_of).ok()?))
+    })
+}
+
+/// The name of a regular file, never of a folder or a link (`DirEntry::file_type` follows none).
+fn regular_file_name(entry: &DirEntry) -> Option<String> {
+    let regular = entry.file_type().is_ok_and(|t| t.is_file());
+    let name = entry.file_name().to_str().map(str::to_string);
+    name.filter(|_| regular)
+}
+
+/// The manifest of the file at `path` when it verifies and its content hash is `wanted`. The manifest alone
+/// is read first, so a folder of large, different backups costs little; it decides nothing but that.
+fn whole_with(path: &Path, wanted: &str, fragments: &[&dyn BackupFragment]) -> Option<Manifest> {
+    whole_with_after(path, wanted, fragments, || {})
+}
+
+/// `whole_with`, with `between` run between its two reads, where another program, such as a folder
+/// synchroniser, can put another file or a link at `path`. So only `verify_file` decides, from its one handle:
+/// what the file is, and the manifest.
+fn whole_with_after(
+    path: &Path,
+    wanted: &str,
+    fragments: &[&dyn BackupFragment],
+    between: impl FnOnce(),
+) -> Option<Manifest> {
+    let holds = |manifest: &Manifest| content_hash(manifest).is_ok_and(|hash| hash == wanted);
+    if !holds(&manifest_of(path)?) {
+        return None;
+    }
+    between();
+    verify_file(path, fragments).ok().filter(holds)
+}
+
+fn manifest_of(path: &Path) -> Option<Manifest> {
+    read_source_manifest(&mut File::open(path).ok()?).ok()
+}
+
+/// The content hash two rescue backups of the same data share (CHK024): SHA-256 of the manifest, which holds
+/// the SHA-256 of every part, without what only says when the backup was made: its `as_of`, and the read-me,
+/// which prints it.
+fn content_hash(manifest: &Manifest) -> Result<String, Error> {
+    let mut timeless = manifest.clone();
+    timeless.as_of.clear();
+    timeless.files.retain(|f| f.path != layout::README);
+    Ok(layout::sha256_hex(&json_bytes(&timeless)?))
+}
+
+/// The source without what had to be given up.
+struct Readable<'a> {
+    source: &'a dyn RescueSource,
+    dropped: BTreeSet<RecordId>,
+    history_dropped: bool,
+}
+
+impl<'a> Readable<'a> {
+    fn of(source: &'a dyn RescueSource) -> Readable<'a> {
+        Readable {
+            source,
+            dropped: BTreeSet::new(),
+            history_dropped: false,
+        }
+    }
+
+    /// Leave `id` out; `false` when it is not a record this still lists, so leaving it out changes nothing.
+    fn drop_record(&mut self, id: RecordId) -> bool {
+        self.source.list(None).iter().any(|e| e.id == id) && self.dropped.insert(id)
+    }
+
+    /// Leave the history out; `false` when it is out already.
+    fn drop_history(&mut self) -> bool {
+        let held = self.entries().is_some();
+        self.history_dropped = true;
+        held
+    }
+
+    /// The old entries, unless they are too large.
+    fn entries(&self) -> Option<&'a OldEntries> {
+        match self.source.old_history() {
+            OldHistory::Read(entries) if !self.history_dropped => Some(entries),
+            OldHistory::Read(_) | OldHistory::TooLarge => None,
+        }
+    }
+
+    /// How much of the history is kept, and its file.
+    fn history(&self) -> Result<(HistoryKept, Vec<u8>), Error> {
+        let entries = self.entries();
+        let kept = match entries {
+            None => HistoryKept::TooLarge,
+            Some(entries) if entries.read_to_end => HistoryKept::Whole,
+            Some(_) => HistoryKept::Part,
+        };
+        let file = json_bytes(&HistoryFile {
+            verified: false,
+            too_large: entries.is_none(),
+            entries: entries.unwrap_or(&NO_ENTRIES),
+        })?;
+        Ok((kept, file))
+    }
+
+    /// What the source could not read and what was dropped since, in a fixed order, so the same damage always
+    /// gives the same content.
+    fn unread(&self) -> Unread {
+        let mut unread = self.source.unread().clone();
+        let dropped = self.source.list(None).into_iter();
+        unread
+            .records
+            .extend(
+                dropped
+                    .filter(|e| self.dropped.contains(&e.id))
+                    .map(|e| UnreadRecord {
+                        record_id: e.id,
+                        address: Some(e.address),
+                    }),
+            );
+        unread.records.sort_by_key(|r| r.record_id);
+        unread
+    }
+
+    fn record_warnings(&self) -> Vec<RecordWarning> {
+        let mut kept = self.source.warnings().to_vec();
+        kept.retain(|(id, _)| !self.dropped.contains(id));
+        kept.sort_unstable();
+        kept.into_iter()
+            .map(|(id, rule)| RecordWarning {
+                record_id: id.to_string(),
+                rule_id: rule.to_string(),
+            })
+            .collect()
+    }
+}
+
+impl Snapshot for Readable<'_> {
+    fn as_of(&self) -> OffsetDateTime {
+        self.source.as_of()
+    }
+
+    fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope> {
+        let mut listed = self.source.list(address_prefix);
+        listed.retain(|e| !self.dropped.contains(&e.id));
+        listed
+    }
+
+    fn read(&self, id: RecordId) -> Result<Record, Error> {
+        self.source.read(id)
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.source.account_id()
+    }
+
+    fn log_head(&self) -> Option<LogHead> {
+        None
+    }
+
+    fn log_hash_at(&self, seq: u64) -> Result<Option<ChainHash>, Error> {
+        self.source.log_hash_at(seq)
+    }
+
+    fn left_out(&self) -> u64 {
+        let dropped = u64::try_from(self.dropped.len()).unwrap_or(u64::MAX);
+        self.source.left_out().saturating_add(dropped)
+    }
+
+    fn opened_read_only_for_damage(&self) -> bool {
+        true
+    }
+
+    fn key_destroyed(&self) -> &[RecordId] {
+        self.source.key_destroyed()
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/rescue_source.rs"]
+mod rescue_source;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    //! A file that another program replaces between two looks at it. Synthetic values only.
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::rescue_source::Damaged;
+    use super::support;
+    use super::{content_hash, whole_with, whole_with_after, write_rescue};
+    use crate::writer::meanwhile;
+    use crate::{build_archive, read_archive_manifest};
+    use meep_core::address::Address;
+    use meep_core::clock::{FixedClock, parse_rfc3339};
+    use meep_core::errors::{Cause, Error};
+    use meep_core::fragment::BackupFragment;
+    use meep_core::ports::{ChangeLog, Provenance, RecordStore};
+    use meep_core::testing::{FakeStore, SampleFragment};
+    use std::fs;
+    use std::io;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    const NAME: &str = "meep-rescue-backup-20261122T080000Z.zip";
+    const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
+
+    /// A valid backup of one note, with its content hash. Each call makes another content.
+    fn backup(notes: &SampleFragment) -> (Vec<u8>, String) {
+        let at = parse_rfc3339("2026-11-22T08:00:00Z").unwrap();
+        let store = FakeStore::new(Arc::new(FixedClock::new(at)));
+        store
+            .register_address(Address::parse(NOTES).unwrap())
+            .unwrap();
+        store
+            .save(NOTES, b"synthetic".to_vec(), Provenance::Entered, vec![])
+            .unwrap();
+        let bytes = build_archive(&store.snapshot(), &[notes], "Synthetic read-me.\n").unwrap();
+        let hash = content_hash(&read_archive_manifest(&bytes).unwrap()).unwrap();
+        (bytes, hash)
+    }
+
+    /// Break: the first read's manifest believed once whatever is at the path verifies.
+    #[test]
+    fn a_file_replaced_between_the_reads_is_not_the_wanted_one() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let ((a, wanted), (b, other)) = (backup(&notes), backup(&notes));
+        assert_ne!(wanted, other);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.zip");
+        fs::write(&path, &a).unwrap();
+        assert!(whole_with(&path, &wanted, &fragments).is_some());
+        let swap = || fs::write(&path, &b).unwrap();
+        assert!(whole_with_after(&path, &wanted, &fragments, swap).is_none());
+        assert!(
+            whole_with(&path, &other, &fragments).is_some(),
+            "B is valid"
+        );
+    }
+
+    /// Break: links followed when the file is verified. The bytes are the wanted ones, but they go when the file
+    /// the link leads to goes.
+    #[test]
+    fn a_file_replaced_by_a_link_to_the_same_bytes_is_not_there() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let (bytes, wanted) = backup(&notes);
+        let dir = tempfile::tempdir().unwrap();
+        let (path, aside) = (dir.path().join("backup.zip"), dir.path().join("aside"));
+        fs::write(&path, &bytes).unwrap();
+        let swap = || {
+            fs::rename(&path, &aside).unwrap();
+            link(&aside, &path).unwrap();
+        };
+        assert!(whole_with_after(&path, &wanted, &fragments, swap).is_none());
+        assert!(
+            fs::read(&path).unwrap() == bytes,
+            "the link still leads there"
+        );
+    }
+
+    #[cfg(unix)]
+    fn link(to: &Path, at: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(to, at)
+    }
+
+    /// Needs developer mode or an administrator, as the build machines have.
+    #[cfg(windows)]
+    fn link(to: &Path, at: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_file(to, at)
+    }
+
+    /// Rescue two notes while another program puts `other` in the partial file's place at `point`: the rescue
+    /// has to fail. What is in the folder then, by name.
+    fn swapped_at(point: &'static str, other: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let (partial, sent) = (dir.path().join(format!("{NAME}.partial")), other.to_vec());
+        meanwhile::at(point, move || {
+            let incoming = partial.with_extension("incoming");
+            fs::write(&incoming, sent).unwrap();
+            fs::rename(incoming, partial).unwrap();
+        });
+        let source = Damaged::with_notes(2);
+        let (notes, tasks) = support::fragments();
+        let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
+        let refused = Err(Error::BackupFailed { cause: Cause::None });
+        assert_eq!(result, refused, "{point}");
+        fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|e| {
+                let name = e.file_name().into_string().unwrap();
+                (name, fs::read(e.path()).unwrap())
+            })
+            .collect()
+    }
+
+    /// Another whole rescue backup, of three notes.
+    fn another() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Damaged::with_notes(3);
+        let (notes, tasks) = support::fragments();
+        let _ = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+        fs::read(dir.path().join(NAME)).unwrap()
+    }
+
+    /// Breaks: whatever verifies at the partial name published and told with this rescue's time and count; the
+    /// file that is not this rescue's removed.
+    #[test]
+    fn a_file_put_in_the_partials_place_is_not_published_and_stays() {
+        for other in [another(), b"synthetic".to_vec()] {
+            let left = swapped_at("backup.partial.written", &other);
+            assert!(left == [(format!("{NAME}.partial"), other)]);
+        }
+    }
+
+    /// Break: the partial file of a rescue removed, as an ordinary backup removes its own, because it was changed
+    /// or cannot be read.
+    #[test]
+    fn a_partial_file_that_does_not_read_back_stays() {
+        for act in spoilings() {
+            let dir = tempfile::tempdir().unwrap();
+            let partial = dir.path().join(format!("{NAME}.partial"));
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (path, keep) = (partial.clone(), std::rc::Rc::clone(&held));
+            meanwhile::at("backup.partial.written", move || {
+                *keep.borrow_mut() = Some(act(&path));
+            });
+            let source = Damaged::with_notes(2);
+            let (notes, tasks) = support::fragments();
+            let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
+            assert!(result.is_err(), "{result:?}");
+            assert!(held.take().is_some(), "the file was spoiled");
+            assert!(partial.is_file());
+        }
+    }
+
+    /// What another program does to a file, by the handle it keeps: cut it or, on Windows, not share its reading.
+    fn spoilings() -> Vec<fn(&Path) -> fs::File> {
+        vec![
+            |path| {
+                let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                file.set_len(10).unwrap();
+                file
+            },
+            #[cfg(windows)]
+            |path| {
+                use std::os::windows::fs::OpenOptionsExt;
+                // winnt.h: FILE_SHARE_WRITE and FILE_SHARE_DELETE, so that it could be removed.
+                let mut options = fs::OpenOptions::new();
+                options.read(true).share_mode(0x2 | 0x4).open(path).unwrap()
+            },
+        ]
+    }
+
+    /// Break: the finished file not read back, so the other backup is told with this rescue's time and count.
+    #[test]
+    fn a_file_that_took_the_final_name_is_not_told_as_this_one_and_stays() {
+        let other = another();
+        let left = swapped_at("backup.verified", &other);
+        assert!(left == [(NAME.to_string(), other)]);
+    }
+}

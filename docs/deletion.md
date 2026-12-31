@@ -34,6 +34,17 @@ D29, updated 2026-12-29 for #262):
 
 > Backups you made and copies Meep kept before this deletion still contain this item until you delete them.
 
+## What the Diagnostic log keeps after a deletion
+
+**Proposed** (T133; LOG-02 item A asks that this is listed). The Diagnostic log is a separate encrypted file about errors. Deleting a record does not remove its rows there. A row about an error with that record can keep:
+
+- the record's alias, which no longer leads to anything;
+- which part of the record it was about (for example `name.part[2].family`);
+- the shape of the value: how many characters and bytes it had, its script (for example Latin or Arabic), and whether its text form was normalized;
+- the error's code and the time.
+
+It never holds the content, the address or the key. These rows go when the log reaches its size limit (oldest first), or when the log is replaced. After a restore, the earlier store's log is kept in the safety copy with that store's files, and goes when that copy goes (the owner, 2026-12-30). A log that cannot be moved whole, such as a damaged one, is deleted by the restored store's first start instead.
+
 ## What the change log keeps after a deletion
 
 The change log is append-only, so a deletion adds an entry and changes none (FR-013, FR-014).

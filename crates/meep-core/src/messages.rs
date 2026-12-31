@@ -49,6 +49,8 @@ messages! {
     RecordsMissingReadonly => "records-missing-readonly",
     BackupNotEncryptedWarning => "backup-not-encrypted-warning",
     BackupMade => "backup-made",
+    RescueBackupMade => "rescue-backup-made",
+    RescueBackupAlreadyThere => "rescue-backup-already-there",
     BackupChangesAfter => "backup-changes-after",
     BackupMakeAnother => "backup-make-another",
     BackupFailed => "backup-failed",

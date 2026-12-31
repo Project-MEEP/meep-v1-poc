@@ -25,6 +25,12 @@ pub(crate) const MANIFEST_SCHEMA: &str = "schema/manifest.schema.json";
 /// The store data's schema.
 pub(crate) const STORE_SCHEMA: &str = "schema/store.schema.json";
 
+/// The folder of a rescue backup's old history, which nothing vouches for (FR-031).
+const HISTORY_DIR: &str = "unverified-history/";
+
+/// The old change log of a rescue backup, last in the archive.
+pub(crate) const HISTORY: &str = "unverified-history/change-log.json";
+
 /// The folder every data file is in.
 const DATA_DIR: &str = "data/";
 
@@ -53,6 +59,18 @@ pub(crate) fn schema_path(id: &str) -> String {
 /// Whether `path` is a data file, the store's or a fragment's.
 pub(crate) fn is_data(path: &str) -> bool {
     path.starts_with(DATA_DIR)
+}
+
+/// Whether `path` is old history that nothing vouches for.
+pub(crate) fn is_history(path: &str) -> bool {
+    path.starts_with(HISTORY_DIR)
+}
+
+/// Whether `path` may be as large as a data file: the data itself, and an old history, which grows with it.
+/// The reader's limits and the writer's size check both ask this, so the writer never makes what the reader
+/// refuses.
+pub(crate) fn has_data_limit(path: &str) -> bool {
+    is_data(path) || is_history(path)
 }
 
 /// The id of the data file at `path`, `data/<id>.json`; `None` for any other entry.
@@ -102,22 +120,37 @@ pub(crate) fn is_sha256_hex(text: &str) -> bool {
 }
 
 const FILE_PREFIX: &str = "meep-backup-";
-const FILE_SUFFIX: &str = "Z.zip";
+const RESCUE_PREFIX: &str = "meep-rescue-backup-";
+const FILE_SUFFIX: &str = ".zip";
 const PARTIAL_SUFFIX: &str = ".partial";
 
 /// A backup file's name, `meep-backup-<as-of compact UTC>.zip`, and the `.partial` name it is written
 /// under first. The writer builds it from the snapshot's moment; the stale-partial sweep parses it
-/// (D103-A). Parsing checks the shape Meep makes, `YYYYMMDDTHHMMSS`, digit by digit, not the date.
+/// (D103-A). A rescue backup's name starts `meep-rescue-backup-`, and it alone can end in a number, `Z-2.zip`
+/// and on, when the name without one is taken. Parsing checks the shape Meep makes, `YYYYMMDDTHHMMSS`, digit by digit, not the date.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BackupFileName {
+    prefix: &'static str,
     /// `YYYYMMDDTHHMMSS`.
     stamp: String,
+    /// Which backup of that moment it is, from 1; the name says it from 2 on.
+    number: u32,
 }
 
 impl BackupFileName {
     /// The name of a backup made at `as_of`, which the caller gives in UTC.
     pub(crate) fn at(as_of: OffsetDateTime) -> BackupFileName {
+        Self::with_prefix(FILE_PREFIX, as_of)
+    }
+
+    /// The name of a rescue backup made at `as_of`, which the caller gives in UTC.
+    pub(crate) fn rescue_at(as_of: OffsetDateTime) -> BackupFileName {
+        Self::with_prefix(RESCUE_PREFIX, as_of)
+    }
+
+    fn with_prefix(prefix: &'static str, as_of: OffsetDateTime) -> BackupFileName {
         BackupFileName {
+            prefix,
             stamp: format!(
                 "{:04}{:02}{:02}T{:02}{:02}{:02}",
                 as_of.year(),
@@ -127,22 +160,51 @@ impl BackupFileName {
                 as_of.minute(),
                 as_of.second()
             ),
+            number: 1,
+        }
+    }
+
+    /// The name for one more backup of the same moment.
+    pub(crate) fn one_more(self) -> BackupFileName {
+        BackupFileName {
+            number: self.number.saturating_add(1),
+            ..self
         }
     }
 
     /// Exactly `meep-backup-YYYYMMDDTHHMMSSZ.zip`, or `None`.
     pub(crate) fn parse(name: &str) -> Option<BackupFileName> {
-        let stamp = name
-            .strip_prefix(FILE_PREFIX)
-            .and_then(|rest| rest.strip_suffix(FILE_SUFFIX))?;
+        Self::parse_with(FILE_PREFIX, name).filter(|n| n.number == 1)
+    }
+
+    /// Exactly `meep-rescue-backup-YYYYMMDDTHHMMSSZ.zip`, or that with a number from 2 on after the `Z`, or
+    /// `None`.
+    pub(crate) fn parse_rescue(name: &str) -> Option<BackupFileName> {
+        Self::parse_with(RESCUE_PREFIX, name)
+    }
+
+    fn parse_with(prefix: &'static str, name: &str) -> Option<BackupFileName> {
+        let (stamp, number) = name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(FILE_SUFFIX))
+            .and_then(|rest| rest.split_once('Z'))?;
+        let number = match number.strip_prefix('-') {
+            Some(number) => number.parse().ok().filter(|n| *n > 1)?,
+            None if number.is_empty() => 1,
+            None => return None,
+        };
         let bytes = stamp.as_bytes();
         let shaped = bytes.len() == 15
             && bytes[8] == b'T'
             && bytes[..8].iter().all(u8::is_ascii_digit)
             && bytes[9..].iter().all(u8::is_ascii_digit);
-        shaped.then(|| BackupFileName {
+        let parsed = BackupFileName {
+            prefix,
             stamp: stamp.to_string(),
-        })
+            number,
+        };
+        // Only the one way Meep writes a number: no `-02`, no `-+2`.
+        (shaped && parsed.file_name() == name).then_some(parsed)
     }
 
     /// Exactly `meep-backup-YYYYMMDDTHHMMSSZ.zip.partial`, or `None`.
@@ -150,9 +212,19 @@ impl BackupFileName {
         name.strip_suffix(PARTIAL_SUFFIX).and_then(Self::parse)
     }
 
+    /// The `.partial` name of what `parse_rescue` takes, or `None`.
+    pub(crate) fn parse_rescue_partial(name: &str) -> Option<BackupFileName> {
+        name.strip_suffix(PARTIAL_SUFFIX)
+            .and_then(Self::parse_rescue)
+    }
+
     /// The final name.
     pub(crate) fn file_name(&self) -> String {
-        format!("{FILE_PREFIX}{}{FILE_SUFFIX}", self.stamp)
+        let number = match self.number {
+            1 => String::new(),
+            n => format!("-{n}"),
+        };
+        format!("{}{}Z{number}{FILE_SUFFIX}", self.prefix, self.stamp)
     }
 
     /// The name the file is written under before it is verified and published.
@@ -167,9 +239,9 @@ mod tests {
     //! The layout's own names, spelled out here as the contract writes them, so a renamed entry is
     //! caught (F10 to F12). Synthetic values only.
     use super::{
-        BackupFileName, MANIFEST, MANIFEST_SCHEMA, README, STORE_DATA, STORE_DATA_PATH,
-        STORE_SCHEMA, data_id, data_path, is_data, is_reserved_id, is_sha256_hex, schema_path,
-        sha256_hex,
+        BackupFileName, HISTORY, MANIFEST, MANIFEST_SCHEMA, README, STORE_DATA, STORE_DATA_PATH,
+        STORE_SCHEMA, data_id, data_path, has_data_limit, is_data, is_history, is_reserved_id,
+        is_sha256_hex, schema_path, sha256_hex,
     };
     use meep_core::clock::parse_rfc3339;
 
@@ -241,5 +313,68 @@ mod tests {
         );
         assert_eq!(BackupFileName::parse(&name.partial_name()), None);
         assert_eq!(BackupFileName::parse_partial(&name.file_name()), None);
+    }
+
+    /// A rescue backup's name round-trips too, and neither kind is taken for the other: the ordinary sweep
+    /// of stale partials (D103-A) never matches a rescue backup's.
+    #[test]
+    fn a_rescue_backups_name_is_its_own() {
+        let as_of = parse_rfc3339("2026-11-22T08:05:09Z").unwrap();
+        let name = BackupFileName::rescue_at(as_of);
+        assert_eq!(name.file_name(), "meep-rescue-backup-20261122T080509Z.zip");
+        assert_eq!(
+            BackupFileName::parse_rescue(&name.file_name()),
+            Some(name.clone())
+        );
+        assert_eq!(BackupFileName::parse(&name.file_name()), None);
+        assert_eq!(BackupFileName::parse_partial(&name.partial_name()), None);
+        assert_eq!(
+            BackupFileName::parse_rescue_partial(&name.partial_name()),
+            Some(name.clone())
+        );
+        assert_eq!(
+            BackupFileName::parse_rescue_partial(&name.file_name()),
+            None
+        );
+        let ordinary = BackupFileName::at(as_of).file_name();
+        assert_eq!(BackupFileName::parse_rescue(&ordinary), None);
+    }
+
+    /// The numbered names of one moment, which only a rescue backup has, and only as Meep writes them.
+    #[test]
+    fn a_taken_rescue_name_has_a_next_one() {
+        let as_of = parse_rfc3339("2026-11-22T08:05:09Z").unwrap();
+        let second = BackupFileName::rescue_at(as_of).one_more();
+        assert_eq!(
+            second.file_name(),
+            "meep-rescue-backup-20261122T080509Z-2.zip"
+        );
+        for name in [second.clone().one_more(), second] {
+            assert_eq!(
+                BackupFileName::parse_rescue(&name.file_name()),
+                Some(name.clone())
+            );
+            assert_eq!(
+                BackupFileName::parse_rescue_partial(&name.partial_name()),
+                Some(name)
+            );
+        }
+        for number in ["-", "-0", "-1", "-02", "-+2", "-x", "2", "-2-2"] {
+            let name = format!("meep-rescue-backup-20261122T080509Z{number}.zip");
+            assert_eq!(BackupFileName::parse_rescue(&name), None, "{name}");
+        }
+        let ordinary = "meep-backup-20261122T080509Z-2.zip";
+        assert_eq!(BackupFileName::parse(ordinary), None);
+    }
+
+    /// The old history has a data file's size limit, and no other entry outside `data/` has.
+    #[test]
+    fn only_data_and_the_old_history_have_the_data_limit() {
+        assert!(has_data_limit(&data_path("sample-notes")));
+        assert!(is_history(HISTORY) && has_data_limit(HISTORY));
+        assert!(!is_data(HISTORY));
+        for path in [README, MANIFEST, MANIFEST_SCHEMA, STORE_SCHEMA] {
+            assert!(!has_data_limit(path), "{path}");
+        }
     }
 }

@@ -4,7 +4,7 @@
 //! asks `route`. It runs on the file-system port, so the model check runs it too.
 //!
 //! In 7c2b1 the no-record and refusal rows are built: a refusal changes nothing in the folder or the
-//! keychain (M10, I32). 7c2b2 builds the rows prepare's half can leave. 7c2b3 builds the rest:
+//! keychain (M10, I32); `startup` may then add a line to the boot log, never beside a restore's traces. 7c2b2 builds the rows prepare's half can leave. 7c2b3 builds the rest:
 //! - `RollBack` of any phase below Committed, the swap included (`rollback::undo`);
 //! - `RollForward` of a Committed record, checked first against the new store's id in `store.keys`
 //!   (Z7), then F-s1 to F-s3 and Done (`commit::roll_forward`); when an F-step fails the store opens
@@ -25,12 +25,13 @@
 //! only when the keychain answered and held none, and only when the start goes on. Making it is
 //! best effort and silent: a keychain that will not store it never blocks a start.
 
-use super::commit;
+use super::commit::{self, CommitPorts};
 use super::fs::RestoreFs;
 use super::observe::{KEYS_FILE, folder_path, observe};
 use super::record::{self, RecordRead, RestoreRecord};
 use super::rollback::{self, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, Which, route};
+use super::safety::SqliteSafety;
 use super::{safety, sweep};
 use crate::keychain::{ComputerId, KeyStore};
 use crate::recovery::RecoveryKey;
@@ -233,7 +234,7 @@ pub(crate) fn key_for(which: Which) -> RestoreKeyFor {
 /// #164, D199: whatever fails at a start that finds a restore's record names the restore
 /// (`restore-recovery-failed`), never `save-failed` or `restore-no-hard-links`: their "nothing was changed"
 /// is untrue once a restore has moved files. The cause goes to the diagnostic log only.
-fn failed_at_start(e: Error) -> Error {
+pub(crate) fn failed_at_start(e: Error) -> Error {
     match e {
         Error::StoreFailed { cause } | Error::StoreOpenFailed { cause } => {
             Error::RestoreRecoveryFailed { cause }
@@ -275,7 +276,12 @@ fn roll_forward(
     }
     // DL34 (ii), Z5: an F-step that fails opens the new store read-only (`restore-finished-read-only`);
     // only a folder that contradicts the record refuses.
-    match commit::roll_forward(fs, dir, r) {
+    let ports = CommitPorts {
+        fs,
+        keys: key_store,
+        verify: &SqliteSafety,
+    };
+    match commit::roll_forward(&ports, dir, r) {
         Ok(done) => {
             let clean = matches!(
                 rollback::finish_done(fs, dir, key_store, &done),
