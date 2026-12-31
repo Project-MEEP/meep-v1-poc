@@ -597,6 +597,55 @@ fn the_cap_reaches_the_log() {
     assert!(bytes <= SizeCap::MIN_BYTES, "{bytes}");
 }
 
+/// The line of a panic (ERR-01 item 1) keeps its place in the Diagnostic log. Two in one second are two.
+#[test]
+fn a_panics_place_moves_into_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let places = ["crates/meep-web/src/start.rs:7", "<dep>"];
+    let lines = places.map(|place| format!("{} E-PANIC {place}\n", support::CREATED_AT));
+    std::fs::write(dir.join(BOOT_FILE), lines.concat()).unwrap();
+    // A line that another failure adds before the unlock takes nothing away.
+    fail(&dir, "E-STORE-OPEN-FAILED");
+    assert!(boot_text(&dir).starts_with(&lines.concat()));
+
+    let records = opened(&dir, &keys);
+    let reading = records.diagnostics().read().unwrap();
+    let logged: Vec<_> = reading
+        .entries
+        .iter()
+        .map(|l| (l.entry.event().code(), l.entry.place().map(|p| p.as_str())))
+        .collect();
+    let mut moved = places.map(|place| ("E-PANIC", Some(place))).to_vec();
+    moved.push(("E-STORE-OPEN-FAILED", None));
+    assert_eq!(logged, moved);
+}
+
+/// The boot log is plain text that anyone can change. A place that Meep does not write, or one behind
+/// another code, brings nothing into the Diagnostic log.
+#[test]
+fn a_line_with_another_text_for_a_place_does_not_read() {
+    for rest in [
+        "E-PANIC /home/bob/x.rs:1",
+        "E-PANIC canary-user-name",
+        "E-PANIC <dep> more",
+        "E-PANIC ",
+        "E-STORE-OPEN-FAILED crates/meep-web/src/start.rs:7",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let dir = made(root.path(), &keys);
+        let line = format!("{} {rest}\n", support::CREATED_AT);
+        std::fs::write(dir.join(BOOT_FILE), line).unwrap();
+        assert_eq!(
+            logged(&opened(&dir, &keys)),
+            [("E-LOG-ENTRIES-LOST", false)],
+            "{rest}"
+        );
+    }
+}
+
 /// The time reads, but UTC can't hold it. The line counts as damaged like any other, and a start or another
 /// failure beside it goes on.
 #[test]

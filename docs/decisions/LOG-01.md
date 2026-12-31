@@ -26,6 +26,10 @@ Spec 002 (foundation) owns all of this and the record alias. Amended: FR-014, ne
 
 Item 3 gained the boot log (owner). It replaces the earlier in-memory-only handling before the key exists (PLAN-28).
 
+## Update 2026-12-30
+
+Item 3 (owner): a crash line also names the file and line of Meep's own code.
+
 ## Notes
 
 The owner first sent this as "LOG-01" plus "LOG-02, extends LOG-01" and then folded both into this one record. A later, separate record took the number LOG-02 (log content and erasure policy, 2026-11-22).
