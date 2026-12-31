@@ -49,13 +49,30 @@ pub(crate) fn resolve(
     }
 }
 
-/// RFC 3339 text in UTC with a `Z` suffix, whatever offset the value carries.
-pub fn to_rfc3339(t: OffsetDateTime) -> Result<String, time::error::Format> {
-    t.to_offset(UtcOffset::UTC).format(&Rfc3339)
+/// `t` at `offset`, or `None` when its year there is not one that RFC 3339 can write (0 to 9999).
+/// `OffsetDateTime::to_offset` panics after the last one, and a damaged or a made-up file can hold
+/// a time next to either end.
+pub fn at_offset(t: OffsetDateTime, offset: UtcOffset) -> Option<OffsetDateTime> {
+    t.checked_to_offset(offset)
+        .filter(|local| (0..=9999).contains(&local.year()))
 }
 
+/// RFC 3339 text in UTC with a `Z` suffix, whatever offset the value carries. An error when UTC
+/// can't hold the time.
+pub fn to_rfc3339(t: OffsetDateTime) -> Result<String, time::error::Format> {
+    at_offset(t, UtcOffset::UTC)
+        .ok_or(time::error::Format::InvalidComponent("year"))?
+        .format(&Rfc3339)
+}
+
+/// The time that `s` names, with the offset it is written with. A time that UTC can't hold does
+/// not read, so no caller gets one.
 pub fn parse_rfc3339(s: &str) -> Result<OffsetDateTime, time::error::Parse> {
-    OffsetDateTime::parse(s, &Rfc3339)
+    let t = OffsetDateTime::parse(s, &Rfc3339)?;
+    if at_offset(t, UtcOffset::UTC).is_none() {
+        return Err(time::error::ParseFromDescription::InvalidComponent("year").into());
+    }
+    Ok(t)
 }
 
 /// The real clock: the operating system's time, in UTC.
@@ -155,6 +172,22 @@ mod tests {
     fn parse_refuses_text_that_is_not_rfc3339() {
         assert!(parse_rfc3339("21/11/2026 04:07").is_err());
         assert!(parse_rfc3339("").is_err());
+    }
+
+    /// Such a text comes from a damaged or a made-up file. UTC has no such year, or no text for it.
+    #[test]
+    fn a_time_that_utc_cannot_hold_is_refused_at_both_ends() {
+        for text in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {
+            assert!(OffsetDateTime::parse(text, &Rfc3339).is_ok(), "{text}");
+            assert!(parse_rfc3339(text).is_err(), "{text}");
+            assert!(to_rfc3339(at(text)).is_err(), "{text}");
+        }
+        for text in ["9999-12-31T23:59:59.999999999Z", "0000-01-01T00:00:00Z"] {
+            assert_eq!(to_rfc3339(parse_rfc3339(text).unwrap()).unwrap(), text);
+        }
+        for text in ["9999-12-31T23:59:59+01:00", "0000-01-01T00:00:00-01:00"] {
+            assert_eq!(parse_rfc3339(text).unwrap(), at(text));
+        }
     }
 
     #[test]
