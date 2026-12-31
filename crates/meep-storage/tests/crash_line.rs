@@ -6,6 +6,11 @@
 // ERR-01: helpers outside #[test] functions may unwrap, expect and panic in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[cfg(feature = "failpoints")]
+#[path = "support/prepare_kit.rs"]
+mod kit;
+#[path = "support/restore_kit.rs"]
+mod restore_kit;
 mod support;
 
 use meep_core::clock::parse_rfc3339;
@@ -13,9 +18,11 @@ use meep_core::log::{self, DiagnosticCode};
 use meep_storage::boot_log::BOOT_FILE;
 use meep_storage::crash_line;
 use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
+use meep_storage::keychain::KeyStore;
 use meep_storage::keys::DataKey;
 use meep_storage::lock::{self, LockOutcome, StoreLock};
-use meep_storage::startup::{CREATING_FILE, Recovery};
+use meep_storage::restore::record::{self, Phase};
+use meep_storage::startup::{self, CREATING_FILE, FolderOutcome, Recovery, Started};
 use std::fmt;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -90,6 +97,61 @@ fn a_program_that_crashes() {
             crash();
             drop(records);
         }
+        "before, while and after the store is open" => {
+            let keys = Keys::new();
+            keys.set_computer_id(&restore_kit::THIS).unwrap();
+            made_store(dir, &keys);
+            let FolderOutcome::Locked(folder) = startup::try_lock(dir).unwrap() else {
+                panic!("not locked");
+            };
+            crash();
+            let clock = support::clock();
+            let started = startup::start_holding(folder, &keys, Recovery::NotGiven, &clock);
+            let records = open_store(started.unwrap())
+                .into_records(Arc::new(clock))
+                .unwrap();
+            crash();
+            let _lock = records.close().unwrap();
+            crash();
+        }
+        "before and after a first run is confirmed" => {
+            let Started::Created { mut setup } =
+                start(dir, &Keys::new(), Recovery::NotGiven).unwrap()
+            else {
+                panic!("no first run");
+            };
+            crash();
+            let printed = setup.show_once().unwrap().printed();
+            let _open = setup.confirm_first_run(&printed).unwrap();
+            crash();
+        }
+        #[cfg(feature = "failpoints")]
+        "while a restore is prepared, and after it is cancelled" => {
+            let kit = kit::Kit::new();
+            let prepared = prepared(&kit);
+            assert!(!kit.restore_names().is_empty());
+            crash();
+            assert_eq!(boot_lines(&kit.dir), [""; 0]);
+            let _open = prepared.cancel().reopened.unwrap().unwrap();
+            crash();
+            assert_eq!(boot_lines(&kit.dir), [boom_line()]);
+        }
+        #[cfg(feature = "failpoints")]
+        "with an open store whose restore has a step left" => {
+            use meep_core::failpoint::{Action, armed};
+            let kit = kit::Kit::new();
+            let prepared = prepared(&kit);
+            let shown = prepared.recovery_key().printed();
+            let confirmed = prepared.confirm_recovery_key(&shown).unwrap();
+            let full = Action::Error(std::io::ErrorKind::StorageFull);
+            let step = armed("restore.safety.moved", full);
+            let restored = meep_storage::restore::restore_commit(prepared, confirmed);
+            drop(step);
+            let open = restored.ok().unwrap().open.unwrap();
+            assert!(open.restore_finish_pending());
+            crash();
+            assert_eq!(boot_lines(&kit.dir), [""; 0]);
+        }
         "while the log is in use" => {
             let _lock = lock_of(dir);
             let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
@@ -99,6 +161,29 @@ fn a_program_that_crashes() {
         }
         other => panic!("no such crash: {other}"),
     }
+}
+
+/// The restore of a backup of `kit`'s own store, ready for its commit: the store is closed, its lock held.
+#[cfg(feature = "failpoints")]
+fn prepared(kit: &kit::Kit) -> meep_storage::restore::Prepared<'_> {
+    let records = kit.records();
+    kit::seed(&records, &kit.clock);
+    let bytes = kit::backup(&records);
+    let pin = kit::pin(&records, &bytes);
+    let (notes, tasks) = kit::fragments();
+    let fragments: [&dyn meep_core::fragment::BackupFragment; 2] = [&notes, &tasks];
+    let mut source = std::io::Cursor::new(bytes);
+    let mut import = meep_backup::restore_import::StreamingImport::new(&mut source, &fragments);
+    meep_storage::restore::restore_prepare(
+        records,
+        &kit.keys,
+        &mut import,
+        &pin,
+        kit::replace(),
+        kit.clock.clone(),
+        &kit::Plenty,
+    )
+    .unwrap()
 }
 
 /// The log asks for the time while it holds its own lock.
@@ -233,6 +318,60 @@ fn a_panic_with_an_open_store_goes_to_the_boot_log() {
     let dir = folder(&root);
     assert_eq!(crashed(&dir, "with an open store"), "");
     assert_eq!(boot_lines(&dir), [boom_line()]);
+}
+
+/// What a finished restore leaves can stay for good, and holds no line back while the store is open (owner,
+/// 2026-12-31). The same folder holds it back before the store opens and after it closes: it is the open store
+/// that counts, not what the folder shows.
+#[test]
+fn a_panic_with_an_open_store_leaves_its_line_beside_a_finished_restore() {
+    let done = restore_kit::record(3, Phase::Done, restore_kit::OTHER);
+    let leftovers = [
+        ("restore.old", None),
+        ("restore.staging", None),
+        ("store.restore.3", Some(record::encode(&done).unwrap())),
+    ];
+    for (name, content) in leftovers {
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(&root);
+        match content {
+            Some(content) => std::fs::write(dir.join(name), content).unwrap(),
+            None => std::fs::create_dir(dir.join(name)).unwrap(),
+        }
+        let said = crashed(&dir, "before, while and after the store is open");
+        assert!(dir.join(name).exists(), "{name}");
+        assert_eq!(said, format!("{}\n", boom_line()).repeat(2), "{name}");
+        assert_eq!(boot_lines(&dir), [boom_line()], "{name}");
+    }
+}
+
+/// The new store is open, but its marker is evidence until the owner has typed the key back.
+#[test]
+fn a_panic_during_a_first_run_leaves_no_line_until_it_is_confirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(&root);
+    let said = crashed(&dir, "before and after a first run is confirmed");
+    assert_eq!(said, format!("{}\n", boom_line()));
+    assert_eq!(boot_lines(&dir), [boom_line()]);
+}
+
+/// The lock that the open store had is held by the restore, whose record is not done. Undone, it holds
+/// nothing back.
+#[cfg(feature = "failpoints")]
+#[test]
+fn a_panic_during_a_restore_leaves_no_line() {
+    let root = tempfile::tempdir().unwrap();
+    let how = "while a restore is prepared, and after it is cancelled";
+    assert_eq!(crashed(&folder(&root), how), format!("{}\n", boom_line()));
+}
+
+/// The new store is open, for reading only, but only the next start finishes the restore.
+#[cfg(feature = "failpoints")]
+#[test]
+fn a_panic_beside_a_restore_with_a_step_left_leaves_no_line() {
+    let root = tempfile::tempdir().unwrap();
+    let how = "with an open store whose restore has a step left";
+    assert_eq!(crashed(&folder(&root), how), format!("{}\n", boom_line()));
 }
 
 /// The panicking thread holds the lock of the Diagnostic log, and goes on holding it.
