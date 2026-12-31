@@ -20,6 +20,8 @@ A boot log of which some part does not read (a line cut short, other text, an em
 
 **A refused start** may write one line to the boot log: the rule is the owner's (2026-12-30) and stands in contracts/ports.md, start-up. How it is read here is in the list below.
 
+**The size limit** (5 MiB, never under 512 KiB) holds for the log and the files SQLite keeps beside it together. SQLite folds the write-ahead log into the log by itself, but cannot while another connection reads, and does not say so. So before an entry goes in, a write-ahead log over 160 KiB is folded in first, without waiting; when that fails, the entry is refused as at any other failure: counted as lost, with the gap marked once the log can be written again. Moving a full boot log in can pass the limit, by less than 512 KiB, until the move is over or, while another connection reads the log, until that has ended.
+
 What can go missing with nothing said: the newest entries in a power loss, because an ordinary entry is not flushed; a gap or a count that a kill of Meep or a power loss takes before it is written; a log file deleted whole; entries in the log's write-ahead file from a damaged place on, which SQLite leaves out; the mark of a gap, when only the write-ahead file of a log was left and Meep stops just as the new log took its place; and boot lines cut off exactly at the end of a line.
 
 The documents left these points open. The owner answered them on 2026-12-30; how the code does it (the limits, the order of the steps, and what happens to a log that cannot go along) is the code's own reading:

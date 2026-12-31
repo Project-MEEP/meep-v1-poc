@@ -90,9 +90,12 @@ const SELECT_MOVING: &str = "SELECT at, code FROM diagnostic_log WHERE boot = 1 
 const SETTLE_MOVING: &str = "UPDATE diagnostic_log SET boot = 2 WHERE boot = 1";
 
 const PAGE_BYTES: u64 = 4096;
-/// The part of the cap left for the side files: 32 pages of write-ahead log before it is folded
-/// in, a transaction on top of them, and the 32 KiB of shared memory.
+/// The part of the cap left for the side files: `MOST_WAL_BYTES` of write-ahead log, a transaction on top of
+/// them, and the 32 KiB of shared memory.
 const SIDE_BYTES: u64 = 256 * 1024;
+/// A write-ahead log longer than this is folded in before the next entry goes into it. SQLite's own folding, at
+/// 32 pages, leaves the file at less than 40, so entries do not get here while it works.
+const MOST_WAL_BYTES: u64 = 160 * 1024;
 
 /// The cap when nobody sets another one.
 const DEFAULT_CAP: u64 = 5 * 1024 * 1024;
@@ -428,6 +431,7 @@ impl LogFile {
             return Ok(());
         }
         let (now, pages) = (self.now()?, self.cap.pages());
+        self.fold_in_if_long()?;
         let conn = self.connection()?;
         // The boot log is cleared next, so its lines must be on the disk, not only written.
         match from {
@@ -467,9 +471,29 @@ impl LogFile {
         crate::shred::failpoint("boot.moved").map_err(|_| Unusable::Now)?;
         boot.clear().map_err(|_| Unusable::Now)?;
         crate::shred::failpoint("boot.cleared").map_err(|_| Unusable::Now)?;
-        sql::execute(self.connection()?, SETTLE_MOVING, [])
-            .map(drop)
-            .map_err(|e| unusable(&e))
+        sql::execute(self.connection()?, SETTLE_MOVING, []).map_err(|e| unusable(&e))?;
+        // The lines are in the log, so a failure from here on costs nothing: the next entry meets it.
+        let _ = self.back_under_the_cap();
+        Ok(())
+    }
+
+    /// A full boot log takes more room at once than the cap leaves for one transaction: fold the write-ahead log
+    /// in, and give back the pages that the oldest rows left.
+    fn back_under_the_cap(&mut self) -> Result<(), Unusable> {
+        self.fold_in_if_long()?;
+        let pages = self.cap.pages();
+        prepare(self.connection()?, pages).map_err(|e| unusable(&e))
+    }
+
+    /// Fold in a write-ahead log that is over its length, without waiting. SQLite says nothing when its own
+    /// folding fails, such as while another connection reads, and the file would grow with every entry.
+    fn fold_in_if_long(&mut self) -> Result<(), Unusable> {
+        match self.dir.join(WAL_FILE).symlink_metadata() {
+            Ok(found) if found.len() > MOST_WAL_BYTES => fold_in(self.connection()?),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Unusable::Now),
+        }
     }
 
     /// The time and code of each row whose boot line may still be there.
