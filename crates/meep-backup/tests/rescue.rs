@@ -143,7 +143,7 @@ fn damage_in_the_history_alone_lists_nothing() {
         rescue["warning"],
         json!({"message_id": "restore-rescue-warning", "unreadable": "nothing that Meep knows of"})
     );
-    assert!(readme(&bytes).contains("\n- Nothing that Meep knows of.\n"));
+    assert!(readme(&bytes).contains("\n- Meep found nothing missing.\n"));
 }
 
 /// H1: where nothing could say whether records are missing, that is told everywhere, with no count, and
@@ -172,7 +172,7 @@ fn records_that_could_not_be_checked_for_are_told() {
         text.contains("\n- Perhaps more records: Meep could not check whether any are missing.\n"),
         "{text}"
     );
-    assert!(!text.contains("Nothing that Meep knows of"));
+    assert!(!text.contains("Meep found nothing missing"));
 }
 
 /// FR-030, FR-038: each thing left out is in the manifest by reason and address, in the read-me, and in what
