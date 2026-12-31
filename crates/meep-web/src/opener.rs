@@ -142,11 +142,23 @@ pub fn opener_command(
 /// shown. Not told apart: a failure that comes after the deadline, and an opener ended by a signal
 /// (a failure for `open` only). Failures are the codes `exit_is_failure` names; on Windows none.
 ///
+/// A build with the test-only feature `testing` panics here and starts nothing, so that no test opens
+/// a window on somebody's screen. No release build can have that feature (FOUND-07; `lib.rs`).
+///
 /// # Errors
 /// `NotAFilePath`, `NoSearchPath`, `CannotStart`, `Failed` or `OutcomeUnknown`.
 pub fn open_file(path: &Path) -> Result<(), OpenerError> {
+    #[cfg(feature = "testing")]
+    fail_the_test_that_got_here();
     let command = opener_command(System::current(), &Environment::from_process(), path)?;
     run(&command, WAIT_LIMIT)
+}
+
+/// Before the path is even looked at, so that the check of this needs no file that could open.
+#[cfg(feature = "testing")]
+#[allow(clippy::panic)] // ERR-01: test-only code, which no release build has
+fn fail_the_test_that_got_here() {
+    panic!("a test reached the real browser opener: give it a stand-in");
 }
 
 /// Whether the opener's exit code means it failed. Windows: never, whatever the code (`explorer.exe`
@@ -406,6 +418,14 @@ mod tests {
     fn an_opener_that_ends_on_a_later_look_is_taken() {
         let steps = [(1.0, None), (2.0, Some(None))];
         assert_eq!(scripted(5.0, &steps), (Watched::Exited(None), 1));
+    }
+
+    /// No test may open a window. The path is one that the opener refuses, so without the stop this
+    /// test fails and still opens nothing.
+    #[test]
+    #[should_panic(expected = "a test reached the real browser opener")]
+    fn a_test_build_never_starts_the_real_opener() {
+        let _ = open_file(Path::new("not-an-absolute-path.html"));
     }
 
     #[cfg(unix)]
