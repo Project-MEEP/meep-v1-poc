@@ -4,13 +4,14 @@
 //! It always goes to the boot log, also while the store is open: the Diagnostic log may be locked by the
 //! very thread that panicked. The next start moves it into the Diagnostic log. It is written only while
 //! this program holds the store's lock, and not beside an unfinished first run or restore, as a refused
-//! start's line is not. Where no line can be written, the code and the place go to standard error.
+//! start's line is not. While the store is open, what a restore left beside it is of a finished one and holds
+//! no line back (owner, 2026-12-31). Where no line can be written, the code and the place go to standard error.
 //!
 //! In a release build the process ends when the hook returns (`panic = "abort"`), so a second thread that
 //! panics meanwhile waits a little for the first one's line.
 
 use crate::boot_log::BootLog;
-use crate::startup::is_unfinished;
+use crate::startup::{is_first_run_unfinished, is_unfinished};
 use meep_core::log::{self, Place};
 use meep_core::panic_hook;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,23 @@ use std::time::{Duration, SystemTime};
 use time::OffsetDateTime;
 
 /// The store folder whose lock this program holds.
-type Held = Mutex<Option<PathBuf>>;
+type Held = Mutex<Option<Folder>>;
+
+struct Folder {
+    dir: PathBuf,
+    /// The store in it is open, and no restore of it has a step left.
+    store_open: bool,
+}
+
+impl Folder {
+    fn may_take_a_line(&self) -> bool {
+        if self.store_open {
+            !is_first_run_unfinished(&self.dir)
+        } else {
+            !is_unfinished(&self.dir)
+        }
+    }
+}
 
 static HELD: Held = Mutex::new(None);
 
@@ -44,9 +61,9 @@ fn write_line(held: &Held, at: Option<OffsetDateTime>, place: &Place) -> bool {
     let (Some(at), Some(held)) = (at, try_for_a_while(held)) else {
         return false;
     };
-    held.as_deref().is_some_and(|dir| {
-        !is_unfinished(dir)
-            && BootLog::in_folder(dir)
+    held.as_ref().is_some_and(|folder| {
+        folder.may_take_a_line()
+            && BootLog::in_folder(&folder.dir)
                 .append_panic(at, place.clone())
                 .is_ok()
     })
@@ -61,7 +78,7 @@ fn utc(clock: SystemTime) -> Option<OffsetDateTime> {
 }
 
 /// Never waits for ever: nothing says that the thread which holds it can still go on.
-fn try_for_a_while(held: &Held) -> Option<MutexGuard<'_, Option<PathBuf>>> {
+fn try_for_a_while(held: &Held) -> Option<MutexGuard<'_, Option<Folder>>> {
     for _ in 0..TRIES {
         match held.try_lock() {
             Ok(held) => return Some(held),
@@ -80,9 +97,20 @@ pub(crate) struct CrashFolder(PathBuf);
 impl CrashFolder {
     pub(crate) fn of(dir: &Path) -> CrashFolder {
         if let Ok(mut held) = HELD.lock() {
-            *held = Some(dir.to_path_buf());
+            *held = Some(Folder {
+                dir: dir.to_path_buf(),
+                store_open: false,
+            });
         }
         CrashFolder(dir.to_path_buf())
+    }
+
+    pub(crate) fn set_store_open(&self, store_open: bool) {
+        if let Ok(mut held) = HELD.lock()
+            && let Some(folder) = held.as_mut().filter(|folder| folder.dir == self.0)
+        {
+            folder.store_open = store_open;
+        }
     }
 }
 
@@ -90,7 +118,7 @@ impl CrashFolder {
 impl Drop for CrashFolder {
     fn drop(&mut self) {
         if let Ok(mut held) = HELD.lock()
-            && held.as_ref() == Some(&self.0)
+            && held.as_ref().is_some_and(|folder| folder.dir == self.0)
         {
             *held = None;
         }
@@ -117,7 +145,10 @@ mod tests {
 
     fn held_folder() -> (tempfile::TempDir, Arc<Held>) {
         let dir = tempfile::tempdir().unwrap();
-        let held = Arc::new(Mutex::new(Some(dir.path().to_path_buf())));
+        let held = Arc::new(Mutex::new(Some(Folder {
+            dir: dir.path().to_path_buf(),
+            store_open: false,
+        })));
         (dir, held)
     }
 

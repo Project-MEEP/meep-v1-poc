@@ -17,10 +17,22 @@ pub const LOCK_FILE: &str = "store.lock";
 /// releases the store.
 pub struct StoreLock {
     /// Before the file, so that it ends before the lock does: fields drop in this order.
-    _crash_folder: CrashFolder,
+    crash_folder: CrashFolder,
     _file: File,
     #[cfg(windows)]
     pub(crate) _guards: Option<[meep_durable::JudgedFolder; 3]>,
+}
+
+impl StoreLock {
+    /// The store is open under this lock, and no restore of it has a step left.
+    pub(crate) fn store_opened(&self) {
+        self.crash_folder.set_store_open(true);
+    }
+
+    /// The store is closed, or a restore takes it over, and this lock is still held.
+    pub(crate) fn store_closed(&self) {
+        self.crash_folder.set_store_open(false);
+    }
 }
 
 impl std::fmt::Debug for StoreLock {
@@ -67,7 +79,7 @@ pub fn acquire(dir: &Path) -> LockOutcome {
     };
     match file.try_lock() {
         Ok(()) => LockOutcome::Acquired(StoreLock {
-            _crash_folder: CrashFolder::of(dir),
+            crash_folder: CrashFolder::of(dir),
             _file: file,
             #[cfg(windows)]
             _guards: None,
