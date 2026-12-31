@@ -51,7 +51,7 @@ messages! {
     BackupMade => "backup-made",
     RescueBackupMade => "rescue-backup-made",
     RescueBackupAlreadyThere => "rescue-backup-already-there",
-    RescueBackupUnconfirmed => "rescue-backup-unconfirmed",
+    BackupUnconfirmed => "backup-unconfirmed",
     BackupChangesAfter => "backup-changes-after",
     BackupMakeAnother => "backup-make-another",
     BackupFailed => "backup-failed",
