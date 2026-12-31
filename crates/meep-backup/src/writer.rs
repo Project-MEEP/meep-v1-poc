@@ -11,7 +11,7 @@
 use crate::archive::{Built, build_archive_within};
 use crate::codes;
 use crate::layout::BackupFileName;
-use crate::manifest::{FORMAT_VERSION, Manifest};
+use crate::manifest::{FORMAT_VERSION, Kind, Manifest};
 use crate::named_file;
 use crate::readme::render_owner;
 use crate::size::{Fullness, SizeLimits};
@@ -138,13 +138,7 @@ fn write_within(
     let file_name = name.file_name();
     let final_path = target_dir.join(&file_name);
     let partial = target_dir.join(name.partial_name());
-    let moved = write_verify_publish(
-        &built,
-        fragments,
-        &partial,
-        &final_path,
-        NotVerified::failed,
-    )?;
+    let moved = write_verify_publish(&built, fragments, &partial, &final_path)?;
     note_publish(&moved, &mut diagnostics);
     // From here the backup counts as made. Failpoints after publishing are for crash tests
     // (terminate); an injected error there is ignored, as the backup already exists.
@@ -229,7 +223,8 @@ impl<'a> PartialFile<'a> {
     }
 
     /// Leave the name alone from here: the file has its final name, and `rename_no_replace` has removed the
-    /// partial name (or reported that it could not), or what has the name may not be this call's file.
+    /// partial name (or reported that it could not), or this is a rescue and what has the name may not be
+    /// this call's file.
     fn release(mut self) {
         self.armed = false;
     }
@@ -251,14 +246,14 @@ impl Drop for PartialFile<'_> {
 
 /// Steps 3 to 5 on named handles (Revision 1, item 4): write on one handle, flush, `sync_all`,
 /// close; verify on a fresh open; publish by `rename_no_replace`. Returns what the publish reported: whether the
-/// partial name was kept, and whether every flush succeeded. `told` is the error for a partial file that did not
-/// verify, or that did and may still be there, under either name, although the naming failed.
+/// partial name was kept, and whether every flush succeeded. The kind of backup, which the manifest says, decides
+/// both what becomes of a partial file that does not verify and which error tells of it (`NotVerified::told`), or
+/// of one that did and may still be there, under either name, although the naming failed.
 pub(crate) fn write_verify_publish(
     built: &Built,
     fragments: &[&dyn BackupFragment],
     partial: &Path,
     final_path: &Path,
-    told: fn(NotVerified) -> Error,
 ) -> Result<meep_durable::Moved, Error> {
     // Fail fast, before writing a large file, when the name is already taken. This is only an
     // early exit: `publish` is what guarantees no file is ever replaced.
@@ -278,9 +273,15 @@ pub(crate) fn write_verify_publish(
     point("backup.partial.written")?;
 
     if let Err(e) = verify_as_built(partial, fragments, &built.manifest) {
-        // What has the name now may be another program's file, so it stays.
-        owned.release();
-        return Err(told(e));
+        let kind = built.manifest.kind;
+        match kind {
+            // Dropped, so removed: its error says that no backup file was made, the file is not encrypted, and
+            // the next ordinary backup would sweep the name anyway (D103-A).
+            Kind::OwnerBackup => drop(owned),
+            // What has the name now may be another program's file, and a rescue deletes nothing it finds.
+            Kind::RescueBackup => owned.release(),
+        }
+        return Err(e.told(kind));
     }
     match publish(partial, final_path) {
         Ok(moved) => {
@@ -298,7 +299,7 @@ pub(crate) fn write_verify_publish(
             if partial_gone && !named {
                 Err(e)
             } else {
-                Err(told(NotVerified::Unconfirmed(e.cause())))
+                Err(NotVerified::Unconfirmed(e.cause()).told(built.manifest.kind))
             }
         }
     }
@@ -552,6 +553,7 @@ mod tests {
     use meep_core::testing::{FakeSnapshot, FakeStore, SampleFragment};
     use std::fs;
     use std::io;
+    use std::path::Path;
     use std::sync::Arc;
 
     /// Review item 8: every error from building the archive has one place, and a new variant does
@@ -633,6 +635,90 @@ mod tests {
             assert_eq!(fs::read_dir(&moved).unwrap().count(), 1, "{point}");
             assert_eq!(store.last_successful_backup().unwrap(), None, "{point}");
         }
+    }
+
+    /// The partial file of a backup of `stub_store`.
+    const PARTIAL: &str = "meep-backup-20261208T100000Z.zip.partial";
+
+    /// An ordinary backup into a new folder, while another program does `act` to its partial file just before it
+    /// is read back. It has to fail, and nothing is recorded. The folder afterwards.
+    fn not_read_back_after(act: impl FnOnce(&Path) + 'static) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join(PARTIAL);
+        meanwhile::at("backup.partial.written", move || act(&partial));
+        let (store, _) = stub_store();
+        let clock = FixedClock::new(parse_rfc3339("2026-12-08T10:00:00Z").unwrap());
+        let notes = SampleFragment::notes();
+        let result = write_backup(&store.snapshot(), &[&notes], &store, &clock, dir.path());
+        assert!(
+            matches!(result, Err(Error::BackupFailed { .. })),
+            "{result:?}"
+        );
+        assert_eq!(store.last_successful_backup().unwrap(), None);
+        dir
+    }
+
+    fn cut(path: &Path) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+    }
+
+    /// Break: an unencrypted file with the owner's records left beside "no backup file was made" (FR-043), as a
+    /// rescue leaves its own. The next ordinary backup would remove the name anyway (D103-A).
+    #[test]
+    fn a_partial_file_that_does_not_verify_is_removed() {
+        let changed: [fn(&Path); 2] = [cut, |path| fs::write(path, b"synthetic").unwrap()];
+        for act in changed {
+            let dir = not_read_back_after(act);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    /// As above, for a file whose bytes cannot be read, though it may be removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_file_that_cannot_be_read_back_is_removed() {
+        use std::cell::RefCell;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::rc::Rc;
+        // winnt.h: FILE_SHARE_WRITE and FILE_SHARE_DELETE, without FILE_SHARE_READ.
+        const SHARED: u32 = 0x2 | 0x4;
+        let held = Rc::new(RefCell::new(None));
+        let keep = Rc::clone(&held);
+        let dir = not_read_back_after(move |path| {
+            let mut options = fs::OpenOptions::new();
+            *keep.borrow_mut() = Some(options.read(true).share_mode(SHARED).open(path).unwrap());
+        });
+        assert!(held.take().is_some(), "held until now");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// As above. Root may read any file, so then there is nothing to see.
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_file_that_cannot_be_read_back_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = tempfile::NamedTempFile::new().unwrap();
+        let shut = |path: &Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        shut(probe.path());
+        if fs::File::open(probe.path()).is_ok() {
+            return;
+        }
+        let dir = not_read_back_after(shut);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// Only a file is removed: a folder that took the name stays with what it holds.
+    #[test]
+    fn a_folder_that_took_the_partials_name_stays() {
+        let dir = not_read_back_after(|path| {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("inside.txt"), b"synthetic").unwrap();
+        });
+        assert!(dir.path().join(PARTIAL).join("inside.txt").exists());
     }
 
     /// D103-A: exactly the names Meep makes, and no near miss.

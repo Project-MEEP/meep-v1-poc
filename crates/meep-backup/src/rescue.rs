@@ -6,7 +6,7 @@
 //! content ends it there; otherwise it is written, verified and published exactly as an ordinary backup is
 //! (`writer::write_verify_publish`: under a `.partial` name, owner-only where the platform has that), then read
 //! back under its final name. A file that could not be confirmed, and one known to be wrong or gone, are told
-//! apart (`not_verified`). Nothing is recorded, because a damaged store is never written to (FR-029).
+//! apart (`NotVerified::told`). Nothing is recorded, because a damaged store is never written to (FR-029).
 //!
 //! A rescue deletes nothing that it finds. What stopped backups left is reported and stays, whatever it is: when
 //! data is damaged, any file may be the last good copy, and a tidy folder is worth less than that. Its own
@@ -28,7 +28,7 @@ use crate::readme::render_rescue;
 use crate::rescue_text::{self, Reason};
 use crate::size::SizeLimits;
 use crate::time_text;
-use crate::verify::{NotVerified, verify_file};
+use crate::verify::verify_file;
 use crate::writer::{
     Class, classify, io_failed, made_messages, note_kept, note_publish, verify_as_built,
     write_verify_publish,
@@ -166,10 +166,10 @@ fn write_within(
         fragments,
         &target_dir.join(name.partial_name()),
         &in_place,
-        not_verified,
     )?;
     // Told only of a file that was read back under its final name. Anything else there stays.
-    verify_as_built(&in_place, fragments, &rescue.built.manifest).map_err(not_verified)?;
+    verify_as_built(&in_place, fragments, &rescue.built.manifest)
+        .map_err(|e| e.told(rescue.built.manifest.kind))?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(
         MessageId::RescueBackupMade,
@@ -185,16 +185,6 @@ fn write_within(
         messages,
         diagnostics,
     )))
-}
-
-/// What the owner is told of a partial or finished file that did not verify, or that may still be there unnamed. That no backup file was made is said
-/// only when it is known: a file that could not be read, for example because a scanner holds it, may be a good
-/// one, and it stays in the folder (owner, 2026-12-30).
-fn not_verified(e: NotVerified) -> Error {
-    match e {
-        NotVerified::Refused(_) => e.failed(),
-        NotVerified::Unconfirmed(cause) => Error::RescueBackupUnconfirmed { cause },
-    }
 }
 
 /// A rescue backup in memory, with what is told about it.
@@ -736,6 +726,45 @@ mod tests {
             let left = swapped_at("backup.partial.written", &other);
             assert!(left == [(format!("{NAME}.partial"), other)]);
         }
+    }
+
+    /// Break: the partial file of a rescue removed, as an ordinary backup removes its own, because it was changed
+    /// or cannot be read.
+    #[test]
+    fn a_partial_file_that_does_not_read_back_stays() {
+        for act in spoilings() {
+            let dir = tempfile::tempdir().unwrap();
+            let partial = dir.path().join(format!("{NAME}.partial"));
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (path, keep) = (partial.clone(), std::rc::Rc::clone(&held));
+            meanwhile::at("backup.partial.written", move || {
+                *keep.borrow_mut() = Some(act(&path));
+            });
+            let source = Damaged::with_notes(2);
+            let (notes, tasks) = support::fragments();
+            let result = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path());
+            assert!(result.is_err(), "{result:?}");
+            assert!(held.take().is_some(), "the file was spoiled");
+            assert!(partial.is_file());
+        }
+    }
+
+    /// What another program does to a file, by the handle it keeps: cut it or, on Windows, not share its reading.
+    fn spoilings() -> Vec<fn(&Path) -> fs::File> {
+        vec![
+            |path| {
+                let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                file.set_len(10).unwrap();
+                file
+            },
+            #[cfg(windows)]
+            |path| {
+                use std::os::windows::fs::OpenOptionsExt;
+                // winnt.h: FILE_SHARE_WRITE and FILE_SHARE_DELETE, so that it could be removed.
+                let mut options = fs::OpenOptions::new();
+                options.read(true).share_mode(0x2 | 0x4).open(path).unwrap()
+            },
+        ]
     }
 
     /// Break: the finished file not read back, so the other backup is told with this rescue's time and count.
