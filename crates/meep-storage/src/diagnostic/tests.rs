@@ -147,3 +147,65 @@ fn the_check_meets_damage_that_an_entry_would_not() {
     let reading = file.read().ok().unwrap();
     assert_eq!(codes(&reading), ["E-LOG-ENTRIES-LOST"]);
 }
+
+/// Every name in `dir` with its length.
+fn listing(dir: &Path) -> Vec<(String, u64)> {
+    let mut names: Vec<(String, u64)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, entry.metadata().unwrap().len())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A restore moves the one file into the safety copy, so "whole" must mean: this key's log, sound, with
+/// nothing of it in a file beside it. Looking changes nothing.
+#[test]
+fn a_log_is_whole_only_when_its_one_file_is_all_of_it() {
+    let key = |byte| DataKey::from_bytes([byte; 32]).diagnostic_key().unwrap();
+    let is_whole = |dir: &Path, byte| super::is_whole(dir, || Some(key(byte)));
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join(DIAGNOSTIC_FILE);
+    assert!(!is_whole(dir.path(), 0x5A), "no log");
+    let mut file = log_file(dir.path());
+    file.write(&[row()], Boot::No, false).ok().unwrap();
+    assert!(!is_whole(dir.path(), 0x5A), "open, with its side files");
+    drop(file);
+    let before = listing(dir.path());
+    assert!(is_whole(dir.path(), 0x5A));
+    assert!(!is_whole(dir.path(), 0x77), "another store's");
+    assert_eq!(listing(dir.path()), before);
+
+    for side in SIDE_FILES {
+        let beside = dir.path().join([DIAGNOSTIC_FILE, side].concat());
+        std::fs::write(&beside, b"").unwrap();
+        assert!(!is_whole(dir.path(), 0x5A), "{side}");
+        std::fs::remove_file(beside).unwrap();
+    }
+
+    // The tail past the last page is no damage to SQLite, so only the limit speaks here.
+    let file = std::fs::OpenOptions::new().write(true).open(&log).unwrap();
+    let length = file.metadata().unwrap().len();
+    file.set_len(MOST_WHOLE).unwrap();
+    assert!(is_whole(dir.path(), 0x5A), "at the limit");
+    file.set_len(MOST_WHOLE + 1).unwrap();
+    assert!(!is_whole(dir.path(), 0x5A), "past the limit");
+    file.set_len(length).unwrap();
+    drop(file);
+
+    // A newer Meep's log is whole, though this one does not read it (LOG-02 item B).
+    let conn = store::connect_keyed(&log, &key(0x5A)).unwrap();
+    sql::execute_batch(&conn, "PRAGMA user_version = 2;").unwrap();
+    drop(conn);
+    assert!(is_whole(dir.path(), 0x5A), "a newer layout");
+
+    std::fs::write(&log, b"").unwrap();
+    assert!(!is_whole(dir.path(), 0x5A), "cut to nothing");
+    let hurt = tempfile::tempdir().unwrap();
+    drop(damaged(hurt.path()));
+    assert!(!is_whole(hurt.path(), 0x5A), "a damaged page");
+}

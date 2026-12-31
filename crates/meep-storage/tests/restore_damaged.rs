@@ -167,13 +167,14 @@ impl Case {
     }
 
     /// The safety copy in `folder` holds `files`, byte for byte, and the empty mark of a copy that did not
-    /// verify, and nothing else.
+    /// verify, and nothing else but the store's Diagnostic log, if opening it wrote one.
     fn kept_and_marked(&self, folder: &str, files: &BTreeMap<String, Vec<u8>>) {
         let copy = self.kit.dir.join(folder);
         assert_eq!(&store_bytes(&copy), files, "kept byte for byte");
         let mark = std::fs::read(copy.join("did-not-verify")).expect("the mark");
         assert!(mark.is_empty());
-        let names = StdFs.list(&copy).unwrap();
+        let mut names = StdFs.list(&copy).unwrap();
+        names.retain(|name| name != meep_storage::diagnostic::DIAGNOSTIC_FILE);
         assert_eq!(names.len(), files.len() + 1, "{names:?}");
     }
 

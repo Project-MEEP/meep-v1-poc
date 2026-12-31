@@ -25,12 +25,13 @@
 //! only when the keychain answered and held none, and only when the start goes on. Making it is
 //! best effort and silent: a keychain that will not store it never blocks a start.
 
-use super::commit;
+use super::commit::{self, CommitPorts};
 use super::fs::RestoreFs;
 use super::observe::{KEYS_FILE, folder_path, observe};
 use super::record::{self, RecordRead, RestoreRecord};
 use super::rollback::{self, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, Which, route};
+use super::safety::SqliteSafety;
 use super::{safety, sweep};
 use crate::keychain::{ComputerId, KeyStore};
 use crate::recovery::RecoveryKey;
@@ -275,7 +276,12 @@ fn roll_forward(
     }
     // DL34 (ii), Z5: an F-step that fails opens the new store read-only (`restore-finished-read-only`);
     // only a folder that contradicts the record refuses.
-    match commit::roll_forward(fs, dir, r) {
+    let ports = CommitPorts {
+        fs,
+        keys: key_store,
+        verify: &SqliteSafety,
+    };
+    match commit::roll_forward(&ports, dir, r) {
         Ok(done) => {
             let clean = matches!(
                 rollback::finish_done(fs, dir, key_store, &done),
