@@ -1,6 +1,7 @@
 //! The boot log (spec 002 T133; LOG-01 item 3, FR-046): what goes wrong before the store is
 //! unlocked, in plain text, because there is no key yet. One line per entry, a UTC time in whole
-//! seconds and a registered code, and nothing else: no path, no user name, no free text.
+//! seconds and a registered code, and nothing else: no path, no user name, no free text. Only the line
+//! of a panic has one thing more, its place in Meep's own code (`crash_line`; ERR-01 item 1).
 //!
 //! Every write puts a whole new file in place, made only of lines that read as such, so a line cut
 //! short, or text someone else put in the file, is gone with the next write. A line with
@@ -10,7 +11,7 @@
 use crate::diagnostic::stamp;
 use crate::lock::StoreLock;
 use meep_core::clock::parse_rfc3339;
-use meep_core::log::DiagnosticCode;
+use meep_core::log::{self, DiagnosticCode, Entry, Place};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
@@ -32,22 +33,43 @@ pub(crate) struct BootLine {
     /// As the file has it, which is as `stamp` writes it.
     pub at: String,
     pub code: DiagnosticCode,
+    /// Only with the code of a panic.
+    pub place: Option<Place>,
 }
 
 impl BootLine {
     fn parse(line: &str) -> Option<BootLine> {
-        let (at, code) = line.split_once(' ')?;
-        let written = stamp(parse_rfc3339(at).ok()?)?;
-        (written == at).then_some(BootLine {
-            at: written,
+        let (at, rest) = line.split_once(' ')?;
+        let (code, place) = match rest.split_once(' ') {
+            Some((code, place)) => (code, Some(Place::find(place)?)),
+            None => (rest, None),
+        };
+        let line = BootLine {
+            at: stamp(parse_rfc3339(at).ok()?)?,
             code: DiagnosticCode::find(code)?,
-        })
+            place,
+        };
+        let as_written =
+            line.at == at && (line.place.is_none() || line.code == DiagnosticCode::PANIC);
+        as_written.then_some(line)
     }
 
     fn bytes(&self) -> Vec<u8> {
-        [self.at.as_str(), " ", self.code.as_str(), "\n"]
+        let (space, place) = match &self.place {
+            Some(place) => (" ", place.as_str()),
+            None => ("", ""),
+        };
+        [&self.at, " ", self.code.as_str(), space, place, "\n"]
             .concat()
             .into_bytes()
+    }
+
+    /// The entry of the Diagnostic log that this line becomes.
+    pub(crate) fn entry(&self) -> Entry {
+        match &self.place {
+            Some(place) => log::write_panic(|entry| entry, place.clone()),
+            None => log::write_code(|entry| entry, self.code),
+        }
     }
 }
 
@@ -81,6 +103,21 @@ impl BootLog {
         at: OffsetDateTime,
         code: DiagnosticCode,
     ) -> io::Result<()> {
+        self.append_line(at, code, None)
+    }
+
+    /// As `append`, the line of a panic at `place`. The panic hook has no `StoreLock` to show:
+    /// `crash_line` knows the folder only while this program holds the lock of it.
+    pub(crate) fn append_panic(&self, at: OffsetDateTime, place: Place) -> io::Result<()> {
+        self.append_line(at, DiagnosticCode::PANIC, Some(place))
+    }
+
+    fn append_line(
+        &self,
+        at: OffsetDateTime,
+        code: DiagnosticCode,
+        place: Option<Place>,
+    ) -> io::Result<()> {
         let at = stamp(at).ok_or(io::ErrorKind::InvalidInput)?;
         let BootLines {
             mut lines,
@@ -91,9 +128,10 @@ impl BootLog {
             lines.push(BootLine {
                 at: at.clone(),
                 code: DiagnosticCode::LOG_ENTRIES_LOST,
+                place: None,
             });
         }
-        lines.push(BootLine { at, code });
+        lines.push(BootLine { at, code, place });
         let mut kept: Vec<Vec<u8>> = Vec::new();
         let mut bytes = 0;
         for line in lines.iter().rev().map(BootLine::bytes) {

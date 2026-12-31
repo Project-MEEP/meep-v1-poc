@@ -7,9 +7,11 @@ use crate::errors::{Cause, Error};
 use std::fmt;
 
 mod codes;
+mod place;
 mod stored;
 
 pub use codes::DiagnosticCode;
+pub use place::Place;
 pub use stored::StoredEntry;
 
 closed_set! {
@@ -31,6 +33,13 @@ pub enum DiagnosticEvent {
 pub fn last_resort(code: DiagnosticCode) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr().lock(), "{}", code.as_str());
+}
+
+/// As [`last_resort`], for a panic at `place`, which stands behind the code.
+pub fn last_resort_panic(place: &Place) {
+    use std::io::Write;
+    let code = DiagnosticCode::PANIC.as_str();
+    let _ = writeln!(std::io::stderr().lock(), "{code} {}", place.as_str());
 }
 
 impl From<&Error> for DiagnosticEvent {
@@ -103,6 +112,7 @@ pub struct Entry {
     rule: Option<RuleId>,
     shape: Option<Shape>,
     count: Option<u64>,
+    place: Option<Place>,
 }
 
 impl Entry {
@@ -141,6 +151,11 @@ impl Entry {
     /// How many times the event happened, for an entry that stands for several.
     pub fn count(&self) -> Option<u64> {
         self.count
+    }
+
+    /// Where a panic started, for the entry of a panic.
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 }
 
@@ -202,6 +217,7 @@ pub fn write<R>(
         rule,
         shape,
         count: None,
+        place: None,
     })
 }
 
@@ -224,6 +240,7 @@ pub fn write_code<R>(sink: impl FnOnce(Entry) -> R, code: DiagnosticCode) -> R {
         rule: None,
         shape: None,
         count: None,
+        place: None,
     })
 }
 
@@ -248,5 +265,28 @@ pub fn write_count<R>(sink: impl FnOnce(Entry) -> R, code: DiagnosticCode, count
             })
         },
         code,
+    )
+}
+
+/// As [`write_code`], for a panic: its code and its place, never its message (ERR-01 item 1).
+///
+/// ```
+/// use meep_core::log::{write_panic, Place};
+/// write_panic(|_| (), Place::of(None));
+/// ```
+///
+/// ```compile_fail
+/// use meep_core::log::write_panic;
+/// write_panic(|_| (), "the panic's message");
+/// ```
+pub fn write_panic<R>(sink: impl FnOnce(Entry) -> R, place: Place) -> R {
+    write_code(
+        |entry| {
+            sink(Entry {
+                place: Some(place),
+                ..entry
+            })
+        },
+        DiagnosticCode::PANIC,
     )
 }

@@ -85,7 +85,7 @@ Not `Error` variants: the codes of a start that ends without an open Meep (`meep
 
 Not an `Error` variant, and with no code: a start refused because the keychain could not be read is `Refusal::KeychainUnreachable` (`store-keychain-unreachable`, text **Confirmed**, D167 C2 b). It is told apart from a missing key, and from an entry that is not a key, which counts as a lost one (FR-004) (`store-needs-recovery-key`), never becomes `store-lost-both-keys`, and a start with the recovery key opens the store without writing to the keychain.
 
-Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-01 item 1), followed by a repository path and line, or `<dep>` for a panic outside the repository.
+Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-01 item 1), followed by a repository path and line, or `<dep>` for a panic outside the repository. Where the line goes: contracts/logging.md, "A panic".
 
 Not an `Error` variant: `E-LOG-ENTRIES-LOST` (**Proposed**, T133) is an entry of the Diagnostic log, or a line of the boot log, about the log itself. It stands where entries are missing: one or more could not be written, or the earlier log could not be read with this store's key or was damaged and a new one was started, or part of the boot log did not read. It has no owner message.
 

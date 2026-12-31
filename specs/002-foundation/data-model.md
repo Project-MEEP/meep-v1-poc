@@ -11,7 +11,7 @@ Phase 1 output. What the store holds, how keys relate, and the rules that keep i
 | `.meep-damaged/` | Reserved inside the store folder for the private encrypted working copy (T103, FR-045). No marker. Cleanup accepts only plain `store.db`, `store.db-wal`, `store.db-shm` and `store.db-journal` files and empty legacy `.meep-owner-probe-<pid>-<counter>` files. Any other entry stops cleanup before deletion. |
 | `store.lock` | A lock file the running Meep holds with an operating-system lock (PLAN-19); contains nothing the owner needs |
 | `diagnostic.db` | The Diagnostic log (T133): a second SQLCipher database under its own subkey, with `-wal` and `-shm` files while it is open. Made with its first entry, so a store with nothing to log has none. Not part of the store: no backup holds it. A restore moves the earlier store's log into the safety copy (`safety/<UTC>/diagnostic.db`; the owner, 2026-12-30), or leaves it when it cannot be moved whole (contracts/logging.md). Meep replaces a log that is damaged or belongs to an earlier store. `diagnostic.db.new` is a new log, the first one or a replacement, while it is being made. Names **Proposed** |
-| `boot.log` | The plaintext boot log (T133): one `<UTC time in whole seconds> <code>` per line, at most 64 KiB. A refused start may write it under the rule in contracts/ports.md. When the open store becomes usable through `into_records`, Meep tries to move the lines to the encrypted log. It removes `boot.log` only after the lines have been stored. `boot.log.new` is the next one while it is being written. Names **Proposed** |
+| `boot.log` | The plaintext boot log (T133): one `<UTC time in whole seconds> <code>` per line, at most 64 KiB; the line of a panic has its place in Meep's own code behind the code (contracts/logging.md). A refused start may write it under the rule in contracts/ports.md. When the open store becomes usable through `into_records`, Meep tries to move the lines to the encrypted log. It removes `boot.log` only after the lines have been stored. `boot.log.new` is the next one while it is being written. Names **Proposed** |
 | `store.creating` | Held until recovery key confirmation (#175, FOUND-02). A restart replaces a proven empty unfinished store including its keychain entry and warns about the new key. If proof fails, it refuses and keeps the files. |
 | `backups/` | Default folder for owner backups, with `.partial` files only while one is being written (PLAN-21) |
 | `damaged-work/` | Private owner-only working folder used only while a damaged store is examined; empty otherwise, and any leftover is deleted at the next start (FR-045, PLAN-20) |
@@ -110,14 +110,14 @@ Holds the old change log carried inside a rescue backup. It is read-only (trigge
 
 ### `diagnostic_log` (in `diagnostic.db`, not in the store)
 
-One row per entry of the typed log API (contracts/logging.md); the oldest rows go first at the size cap (default 5 MiB, side files included). `PRAGMA user_version` is its layout, 1.
+One row per entry of the typed log API (contracts/logging.md); the oldest rows go first at the size cap (default 5 MiB, side files included). `PRAGMA user_version` is its layout, 2. Layout 1 had no `place`; Meep can't use such a log, so a new one takes its place and says that entries are missing (`E-LOG-ENTRIES-LOST`).
 
 | Field | Meaning | Rule |
 |---|---|---|
 | `seq` | The order of the entries | Integer |
 | `at` | Time of the entry | UTC, RFC 3339, whole seconds; informational |
 | `boot` | Whether it came from the boot log | 0 no; 1 while the boot log may still hold the line; 2 after that |
-| `level`, `code`, `cause`, `detail_key`, `field`, `record_alias`, `rule`, `grapheme_count`, `byte_count`, `script`, `nfc_changed`, `count` | The entry's members | Only registered codes and closed names, as `meep_core::log::StoredEntry` writes them |
+| `level`, `code`, `cause`, `detail_key`, `field`, `record_alias`, `rule`, `grapheme_count`, `byte_count`, `script`, `nfc_changed`, `count`, `place` | The entry's members | Only registered codes, closed names and, for a panic, a file of the repository with a line, as `meep_core::log::StoredEntry` writes them |
 
 ## Key hierarchy
 
