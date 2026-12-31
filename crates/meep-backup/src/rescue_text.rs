@@ -1,8 +1,8 @@
 //! What a rescue backup does not hold, or could not check, and Meep's words for it (FR-030, FR-038): one
 //! `Reason` for each, with its line for the read-me, and one `Omission`, with its code for the manifest and its
 //! phrase for the owner messages that take `unreadable`. The project's owner confirmed the phrases and the
-//! read-me's own lines, which stand inside the approved block (D104-A), on 2026-12-30; only `UNKNOWN` is
-//! Proposed. Counts, record ids and addresses only, never content.
+//! read-me's own lines, which stand inside the approved block (D104-A), on 2026-12-30, and `UNKNOWN` and the
+//! read-me's line for an empty list on 2026-12-31. Counts, record ids and addresses only, never content.
 //!
 //! Nothing here says that a backup is complete: where Meep could not check, that is a reason of its own.
 
@@ -155,14 +155,13 @@ impl Reason<'_> {
 /// The read-me's list, one item a reason.
 pub(crate) fn read_me_items(reasons: &[Reason<'_>]) -> String {
     if reasons.is_empty() {
-        return "- Nothing that Meep knows of.".to_string();
+        return "- Meep found nothing missing.".to_string();
     }
     let lines: Vec<String> = reasons.iter().map(|r| r.read_me()).collect();
     lines.join("\n")
 }
 
-/// Proposed (2026-12-30), not confirmed by the project's owner: the phrase for a reason that only a newer Meep
-/// knows.
+/// The phrase for a reason that only a newer Meep knows (confirmed by the project's owner, 2026-12-31).
 const UNKNOWN: &str = "something this version of Meep does not know about";
 
 /// The one phrase that fills `unreadable`.

@@ -8,7 +8,7 @@ use meep_core::alias::Alias;
 use meep_core::detail::{DetailKey, PartRole};
 use meep_core::errors::{Cause, Error, OpenStep};
 use meep_core::log::{
-    self, DiagnosticCode, Entry, FieldRef, Level, RuleId, ScriptClass, Shape, StoredEntry,
+    self, DiagnosticCode, Entry, FieldRef, Level, Place, RuleId, ScriptClass, Shape, StoredEntry,
 };
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
@@ -154,6 +154,26 @@ fn a_count_survives_the_stored_form_and_changes_nothing_else() {
     }
 }
 
+/// ERR-01 item 1: the entry of a panic has the code and the place, and nothing else.
+#[test]
+fn a_panics_place_survives_the_stored_form_and_changes_nothing_else() {
+    for place in [
+        Place::of(Some(("crates/meep-core/src/clock.rs", 40))),
+        Place::of(None),
+    ] {
+        let one = log::write_panic(|e| e, place.clone());
+        assert_eq!(one.place(), Some(&place));
+        assert_eq!(round_trip(&one), Some(one.clone()));
+        let plain = log::write_code(|e| e, DiagnosticCode::find("E-PANIC").unwrap());
+        assert_eq!(plain.place(), None);
+        let without = StoredEntry {
+            place: None,
+            ..one.to_stored()
+        };
+        assert_eq!(without, plain.to_stored());
+    }
+}
+
 /// An I/O kind without a name of its own is kept as `other`: less is known, nothing is invented.
 #[test]
 fn an_unnamed_io_kind_is_kept_as_other() {
@@ -189,7 +209,7 @@ fn stored_text_in_another_form_is_not_an_entry() {
         change(&mut stored);
         Entry::from_stored(&stored)
     };
-    let changes: [fn(&mut StoredEntry); 13] = [
+    let changes: [fn(&mut StoredEntry); 14] = [
         |s| s.level = "fatal".into(),
         |s| s.code = "E-CANARY".into(),
         |s| s.cause = "canary".into(),
@@ -204,6 +224,7 @@ fn stored_text_in_another_form_is_not_an_entry() {
         // A shape has all four facts or none.
         |s| s.grapheme_count = Some(1),
         |s| s.count = Some(-1),
+        |s| s.place = Some("/home/bob/canary.rs:1".into()),
     ];
     for (at, change) in changes.into_iter().enumerate() {
         assert_eq!(changed(change), None, "change {at}");
