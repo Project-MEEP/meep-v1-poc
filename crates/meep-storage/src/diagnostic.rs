@@ -43,10 +43,9 @@ use time::{Duration, OffsetDateTime};
 pub const DIAGNOSTIC_FILE: &str = "diagnostic.db";
 /// The log's write-ahead log, beside it while it is open or after a stop.
 const WAL_FILE: &str = "diagnostic.db-wal";
-/// Its shared-memory file, there at the same times.
-const SHM_FILE: &str = "diagnostic.db-shm";
-/// What SQLite adds to a log's name for the files beside it.
-const SIDE_FILES: [&str; 2] = ["-wal", "-shm"];
+/// What SQLite adds to a log's name for the files beside it. It looks for a rollback journal beside any
+/// database, and opens one it finds.
+const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// A new log, until it is whole and takes the name.
 const STAGED_FILE: &str = "diagnostic.db.new";
 
@@ -533,13 +532,14 @@ impl LogFile {
 
     /// Open the log, made when there is none.
     fn open_or_create(&self) -> Result<Connection, Unusable> {
-        // All three before SQLite opens any of them.
         let has_log = self.is_there(DIAGNOSTIC_FILE)?;
-        let has_wal = self.is_there(WAL_FILE)?;
-        self.is_there(SHM_FILE)?;
+        // SQLite opens these by itself, so all are looked at first.
+        for side in SIDE_FILES {
+            self.is_there(&[DIAGNOSTIC_FILE, side].concat())?;
+        }
         if !has_log {
             // Nothing here removes a log and leaves this beside it, so a log was taken away.
-            if has_wal {
+            if self.is_there(WAL_FILE)? {
                 return Err(Unusable::Unreadable);
             }
             self.put_new(None)?;

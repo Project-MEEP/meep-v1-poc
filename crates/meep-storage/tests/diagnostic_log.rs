@@ -489,6 +489,7 @@ fn the_mark_of_a_replaced_log_is_there_after_a_restart() {
 
 const WAL_FILE: &str = "diagnostic.db-wal";
 const SHM_FILE: &str = "diagnostic.db-shm";
+const JOURNAL_FILE: &str = "diagnostic.db-journal";
 /// A new log, before it takes the log's name.
 const STAGED_FILE: &str = "diagnostic.db.new";
 
@@ -542,6 +543,7 @@ fn a_pipe_under_a_name_of_the_log_is_never_opened() {
         (DIAGNOSTIC_FILE, false, vec![gap, new]),
         (WAL_FILE, true, vec![gap, new]),
         (SHM_FILE, true, vec![gap, new]),
+        (JOURNAL_FILE, true, vec![gap, new]),
         // Nothing is read from the staged name, so nothing is missing.
         (STAGED_FILE, false, vec![new]),
         (STAGED_FILE, true, vec![stale, new]),
@@ -596,6 +598,7 @@ fn a_folder_under_a_name_of_the_log_costs_only_the_entries_meanwhile() {
         (DIAGNOSTIC_FILE, false, vec![gap, new]),
         (WAL_FILE, true, vec![stale, gap, new]),
         (SHM_FILE, true, vec![stale, gap, new]),
+        (JOURNAL_FILE, true, vec![stale, gap, new]),
         (STAGED_FILE, false, vec![gap, new]),
     ] {
         let dir = tempfile::tempdir().unwrap();
