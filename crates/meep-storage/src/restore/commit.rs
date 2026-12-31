@@ -442,21 +442,31 @@ fn take_log_along(
     old_store_id: &StoreId,
 ) -> Result<(), Error> {
     let fs = ports.fs;
-    let Some(hash) = hash_of(fs, &dir.join(DIAGNOSTIC_FILE))? else {
-        return Ok(());
-    };
     let slots_in = if fs.len(&old.join(KEYS_FILE)).is_ok() {
         old
     } else {
         copy
     };
-    if !ports
-        .verify
-        .log_is_whole(dir, slots_in, old_store_id, ports.keys)
-    {
+    let whole = |folder: &Path| {
+        ports
+            .verify
+            .log_is_whole(folder, slots_in, old_store_id, ports.keys)
+    };
+    let nothing_in_copy = matches!(
+        fs.len(&copy.join(DIAGNOSTIC_FILE)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound
+    );
+    // Before anything is hashed: what is no plain file could block the restore for ever.
+    if !whole(dir) || !(nothing_in_copy || whole(copy)) {
         return Ok(());
     }
-    move_into_safety(fs, dir, copy, DIAGNOSTIC_FILE, hash)?;
+    let Some(hash) = hash_of(fs, &dir.join(DIAGNOSTIC_FILE))? else {
+        return Ok(());
+    };
+    // Tried twice: a move that did not last, or whose old name stayed, leaves both names, and the second
+    // try finishes it.
+    let once = || move_into_safety(fs, dir, copy, DIAGNOSTIC_FILE, hash);
+    once().or_else(|_| once())?;
     failpoint("restore.log.moved")
 }
 

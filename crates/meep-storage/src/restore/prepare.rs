@@ -65,14 +65,13 @@ static STD_FS: StdFs = StdFs;
 const SIDE_FILES: [&str; 2] = [LOG_FILE, "store.db-shm"];
 
 /// N17: the longest names a restore makes inside the store folder: the staged store's write-ahead log,
-/// the link probe's second name, a safety copy's files, its Diagnostic log among them, and its mark
-/// (`safety/<UTC>/`, D197), and a store id in `restored-keys/` (D198). The record's temporary file is measured for its generation.
-const LONGEST_NAMES: [&str; 7] = [
+/// the link probe's second name, a safety copy's files and its mark (`safety/<UTC>/`, D197), and a store
+/// id in `restored-keys/` (D198). The record's temporary file is measured for its generation.
+const LONGEST_NAMES: [&str; 6] = [
     "restore.staging/store.db-wal",
     "restore.staging/link-probe.2",
     "safety/YYYYMMDDTHHMMSSZ/store.keys",
     "safety/YYYYMMDDTHHMMSSZ/store.db-wal",
-    "safety/YYYYMMDDTHHMMSSZ/diagnostic.db",
     "safety/YYYYMMDDTHHMMSSZ/did-not-verify",
     "restored-keys/00000000-0000-4000-8000-000000000000",
 ];

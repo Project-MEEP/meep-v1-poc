@@ -27,6 +27,7 @@
 //! last two steps, a new failure with the very time (to the second) and code of a moving row.
 
 use crate::boot_log::{BootLine, BootLines, BootLog};
+use crate::damaged;
 use crate::sql;
 use crate::store::{self, DbKey};
 use meep_core::clock::{Clock, to_rfc3339};
@@ -92,6 +93,12 @@ const PAGE_BYTES: u64 = 4096;
 /// in, a transaction on top of them, and the 32 KiB of shared memory.
 const SIDE_BYTES: u64 = 256 * 1024;
 
+/// The cap when nobody sets another one.
+const DEFAULT_CAP: u64 = 5 * 1024 * 1024;
+/// A file larger than this is no log of Meep's, so `is_whole` never reads it: the time a restore takes for the
+/// log is bounded.
+const MOST_WHOLE: u64 = 8 * DEFAULT_CAP;
+
 /// The most bytes the log may take on disk, side files included (PLAN-28: a setting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeCap(u64);
@@ -112,7 +119,7 @@ impl SizeCap {
 
 impl Default for SizeCap {
     fn default() -> SizeCap {
-        SizeCap(5 * 1024 * 1024)
+        SizeCap(DEFAULT_CAP)
     }
 }
 
@@ -243,19 +250,45 @@ impl Drop for DiagnosticLog {
 
 /// Whether the log in `dir` is `key`'s, sound on every page, and all in its one file, so that moving the
 /// file moves the log. With a side file beside it, another program has it open or a stop left entries
-/// there: then the answer is no. Any failure is no too. Writes nothing.
-pub(crate) fn is_whole(dir: &Path, key: &DbKey) -> bool {
+/// there: then the answer is no. Any failure is no too. Writes nothing. Nothing is opened, and `key` is not
+/// asked for, unless the name is a plain file of a log's size: a pipe or a link could block for ever.
+pub(crate) fn is_whole(dir: &Path, key: impl FnOnce() -> Option<DbKey>) -> bool {
     let log = dir.join(DIAGNOSTIC_FILE);
+    if !is_plain_and_small(&log) {
+        return false;
+    }
     let alone = SIDE_FILES.iter().all(|side| {
         let beside = dir.join([DIAGNOSTIC_FILE, side].concat());
-        matches!(beside.try_exists(), Ok(false))
+        matches!(damaged::regular(&beside), Ok(None))
     });
-    alone
-        && store::connect_keyed_immutable(&log, key).is_ok_and(|conn| {
-            // A log with no table lost it (`open_or_create`); a newer Meep's is whole.
-            layout(&conn).is_ok_and(|found| found >= LAYOUT)
-                && every_page_reads(&conn).unwrap_or(false)
-        })
+    if !alone {
+        return false;
+    }
+    let Some(key) = key() else {
+        return false;
+    };
+    store::connect_keyed_immutable(&log, &key).is_ok_and(|conn| {
+        // A log with no table lost it (`open_or_create`); a newer Meep's is whole.
+        layout(&conn).is_ok_and(|found| found >= LAYOUT) && every_page_reads(&conn).unwrap_or(false)
+    })
+}
+
+/// A file itself, no link, at most `MOST_WHOLE` long. On Windows no reparse point of any kind, such as a file
+/// that a cloud service keeps as a placeholder.
+fn is_plain_and_small(path: &Path) -> bool {
+    let Ok(Some(found)) = damaged::regular(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // winnt.h
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    found.len() <= MOST_WHOLE
 }
 
 /// UTC in whole seconds: a time says when, and need not say more.

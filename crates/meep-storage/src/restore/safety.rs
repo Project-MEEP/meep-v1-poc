@@ -37,7 +37,8 @@ pub trait SafetyVerify {
 
     /// Whether the Diagnostic log in `dir` is that of the store `old_store_id`, whose `store.keys` is in
     /// `slots_in`, and can be moved whole (`diagnostic::is_whole`). The restored store has another data
-    /// key, so its own log is never taken for the earlier one. Writes nothing. Any failure is `false`.
+    /// key, so its own log is never taken for the earlier one. Writes nothing. Any failure is `false`, and so is
+    /// anything but a plain file, which is not opened: ask this before the log is hashed.
     fn log_is_whole(
         &self,
         dir: &Path,
@@ -63,12 +64,10 @@ impl SafetyVerify for SqliteSafety {
         old_store_id: &StoreId,
         keys: &dyn KeyStore,
     ) -> bool {
-        let log_key = || {
-            data_key_of(slots_in, old_store_id, keys)?
-                .map(|data_key| data_key.diagnostic_key())
-                .transpose()
-        };
-        matches!(log_key(), Ok(Some(key)) if diagnostic::is_whole(dir, &key))
+        diagnostic::is_whole(dir, || {
+            let data_key = data_key_of(slots_in, old_store_id, keys).ok()??;
+            data_key.diagnostic_key().ok()
+        })
     }
 }
 

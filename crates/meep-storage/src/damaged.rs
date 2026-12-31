@@ -275,7 +275,8 @@ impl Originals {
     }
 }
 
-fn regular(path: &Path) -> io::Result<Option<fs::Metadata>> {
+/// What stands at `path`, without opening or following it: a file, nothing, or an error for anything else.
+pub(crate) fn regular(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => Ok(Some(meta)),
         Ok(_) => Err(ErrorKind::InvalidData.into()),

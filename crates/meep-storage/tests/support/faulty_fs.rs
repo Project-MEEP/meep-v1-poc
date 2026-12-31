@@ -21,6 +21,9 @@ pub enum Fault {
     /// Moving the file away is reported as made but not flushed, and the new name does not last: what a
     /// power loss leaves of a move whose folder flush failed.
     MoveNotDurable,
+    /// The file gets its new name, the folder of that name does not flush, and the old name stays: what
+    /// `meep_durable::rename_no_replace` leaves then. While it lasts, the new name's folder never flushes.
+    MoveNotFlushed,
     /// Removing the file fails; nothing is changed.
     RemoveFails,
     /// The file moves as it should, and another program then makes a write-ahead log where it was.
@@ -61,6 +64,10 @@ impl FaultyFs {
 
     pub fn begin(&self) {
         self.begun.set(true);
+    }
+
+    fn name(&self) -> &std::ffi::OsStr {
+        Path::new(self.path).file_name().unwrap_or_default()
     }
 
     /// Whether the fault happened.
@@ -115,6 +122,11 @@ impl RestoreFs for FaultyFs {
         StdFs.remove_empty_dir(dir, folder)
     }
     fn flush_dir(&self, dir: &Path) -> io::Result<()> {
+        let from = Path::new(self.path).parent().unwrap_or(Path::new(""));
+        let failing = self.fault == Fault::MoveNotFlushed && self.lasting && self.fired.get();
+        if failing && !dir.ends_with(from) && dir.join(self.name()).exists() {
+            return Err(io::Error::other("synthetic: the folder does not flush"));
+        }
         StdFs.flush_dir(dir)
     }
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
@@ -123,6 +135,7 @@ impl RestoreFs for FaultyFs {
                 f,
                 Fault::MoveFails(_)
                     | Fault::MoveNotDurable
+                    | Fault::MoveNotFlushed
                     | Fault::LogAppears
                     | Fault::ByteChanges
             )
@@ -138,11 +151,16 @@ impl RestoreFs for FaultyFs {
                 super::damage_kit::flip_byte(to);
                 Ok(moved)
             }
-            Some(_) => Ok(Moved {
-                linked: true,
-                source_kept: true,
-                flushed: false,
-            }),
+            Some(fault) => {
+                if fault == Fault::MoveNotFlushed {
+                    std::fs::hard_link(from, to)?;
+                }
+                Ok(Moved {
+                    linked: true,
+                    source_kept: true,
+                    flushed: false,
+                })
+            }
             None => StdFs.rename_no_replace(from, to),
         }
     }

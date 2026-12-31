@@ -266,7 +266,7 @@ fn a_log_held_by_another_program_is_left_out_and_the_gap_is_said() {
     assert_eq!(logged(&kit.records()), [LOST]);
 }
 
-/// The drive does not read the log, does not move it, or moves it without making the move durable.
+/// The drive does not read the log, or does not move it, however often it is asked.
 #[test]
 fn a_log_that_cannot_be_moved_is_left_out_and_the_gap_is_said() {
     let _serial = serial();
@@ -276,10 +276,124 @@ fn a_log_that_cannot_be_moved_is_left_out_and_the_gap_is_said() {
         Fault::MoveNotDurable,
     ] {
         let kit = Kit::new();
-        let fs = FaultyFs::new("store/diagnostic.db", fault);
+        let fs = FaultyFs::waiting("store/diagnostic.db", fault);
+        fs.begin();
         let restored = finished(prepared_over(&kit, &fs, true));
         assert!(fs.fired(), "{fault:?}");
         left_out(&kit, restored, &format!("{fault:?}"));
+    }
+}
+
+/// A move that a power loss may undo is not taken for a move: it is finished at once, so the log is in the
+/// copy only and no gap is claimed.
+#[test]
+fn a_move_that_did_not_last_is_finished() {
+    let _serial = serial();
+    for fault in [Fault::MoveNotDurable, Fault::MoveNotFlushed] {
+        let kit = Kit::new();
+        let fs = FaultyFs::new("store/diagnostic.db", fault);
+        let restored = finished(prepared_over(&kit, &fs, true));
+        assert!(fs.fired(), "{fault:?}");
+        assert!(!kit.dir.join(DIAGNOSTIC_FILE).exists(), "{fault:?}");
+        assert_eq!(logged_in_copy(&kit, &restored.safety_folder), [FLUSH]);
+        let records = kit.records_of(restored.open.unwrap());
+        assert!(logged(&records).is_empty(), "{fault:?}");
+    }
+}
+
+/// The copy's folder never flushes, so the copy's name of the log may not last: the old name is not removed on
+/// the strength of it. The restored store's start replaces the log under that name and says the gap.
+#[test]
+fn a_log_whose_new_name_may_not_last_keeps_its_old_one() {
+    let _serial = serial();
+    let kit = Kit::new();
+    let fs = FaultyFs::waiting("store/diagnostic.db", Fault::MoveNotFlushed);
+    fs.begin();
+    let restored = finished(prepared_over(&kit, &fs, true));
+    assert!(fs.fired());
+    assert!(kit.dir.join(DIAGNOSTIC_FILE).exists(), "the old name stays");
+    assert_eq!(logged_in_copy(&kit, &restored.safety_folder), [FLUSH]);
+    drop(kit.records_of(restored.open.unwrap()));
+    assert_eq!(logged(&kit.records()), [LOST]);
+}
+
+/// Put a relative link to `target` at `link`; `false` where this Windows account may not make one.
+#[cfg(any(unix, windows))]
+fn linked(target: &str, link: &Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        eprintln!("File symlinks unavailable on this host. Unix runs this case.");
+        return false;
+    }
+    true
+}
+
+/// A link is not the log, though it leads to one that is whole: moved, a relative link would lead nowhere. What
+/// it leads to stays as it is.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_link_to_a_log_is_left_out_and_the_gap_is_said() {
+    let _serial = serial();
+    let kit = Kit::new();
+    let prepared = prepared(&kit);
+    let (log, real) = (kit.dir.join(DIAGNOSTIC_FILE), kit.dir.join("elsewhere.db"));
+    std::fs::rename(&log, &real).unwrap();
+    let before = std::fs::read(&real).unwrap();
+    if !linked("elsewhere.db", &log) {
+        return;
+    }
+    let restored = finished(prepared);
+    left_out(&kit, restored, "a link");
+    assert!(std::fs::read(&real).unwrap() == before);
+}
+
+/// Opening a named pipe to read it blocks for ever. Neither the commit nor a start that finishes the restore
+/// opens one, in the log's place or in the copy's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
+    let _serial = serial();
+    let pipe = |at: &Path| {
+        let made = std::process::Command::new("mkfifo").arg(at).status();
+        assert!(made.is_ok_and(|s| s.success()));
+    };
+    let kit = Kit::new();
+    let prepared = prepared_over(&kit, &StdFs, false);
+    pipe(&kit.dir.join(DIAGNOSTIC_FILE));
+    let folder = finished(prepared).safety_folder;
+    assert_eq!(names_in_copy(&kit, &folder), STORE_ONLY);
+
+    let kit = Kit::new();
+    let copy = stuck_at(&kit, "restore.safety.created", CleanupStep::SafetyFolder);
+    pipe(&copy.join(DIAGNOSTIC_FILE));
+    assert_eq!(logged(&kit.records()), [LOST]);
+    assert!(kit.restore_names().is_empty(), "finished");
+}
+
+/// Something else has the log's name in the copy already: a file that is no log, or an earlier state of the same
+/// log. It is kept, and the log stays where it is.
+#[test]
+fn another_log_in_the_copy_is_never_replaced() {
+    let _serial = serial();
+    for earlier_state in [false, true] {
+        let kit = Kit::new();
+        let records = kit.records();
+        log_flush(&records);
+        drop(records);
+        let there = match earlier_state {
+            true => std::fs::read(kit.dir.join(DIAGNOSTIC_FILE)).unwrap(),
+            false => b"synthetic, no log".to_vec(),
+        };
+        // `prepared` logs one entry more.
+        let copy = stuck_at(&kit, "restore.safety.created", CleanupStep::SafetyFolder);
+        std::fs::write(copy.join(DIAGNOSTIC_FILE), &there).unwrap();
+        assert_eq!(logged(&kit.records()), [LOST], "{earlier_state}");
+        let kept = std::fs::read(copy.join(DIAGNOSTIC_FILE)).unwrap();
+        assert!(kept == there, "{earlier_state}");
+        assert!(copy.join("store.db").exists(), "finished");
     }
 }
 
