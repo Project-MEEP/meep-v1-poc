@@ -64,7 +64,7 @@ fn try_for_a_while(held: &Held) -> Option<MutexGuard<'_, Option<PathBuf>>> {
 }
 
 /// Part of a store's lock: while it is there, a crash line may go to the boot log in its folder. The
-/// program holds one store at a time; of several, the last one counts.
+/// program never holds two stores' locks at once. If it did, only the last one's folder would be known.
 pub(crate) struct CrashFolder(PathBuf);
 
 impl CrashFolder {

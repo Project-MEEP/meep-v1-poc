@@ -1,20 +1,12 @@
-//! ERR-01 item 1: the panic hook writes a fixed code and a source location, never the payload,
-//! and never a path outside the repository (a dependency's path holds the OS user name).
+//! ERR-01 item 1: the place of a panic is a file of the repository and a line, never a path outside the
+//! repository (a dependency's path holds the OS user name). The hook itself: `panic_hook_install.rs`.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::log::{DiagnosticCode, Place};
-use meep_core::panic_hook::install;
-use std::sync::Mutex;
 
 const PANIC_CODE: &str = DiagnosticCode::PANIC.as_str();
-
-static SEEN: Mutex<Vec<Place>> = Mutex::new(Vec::new());
-
-fn sink(place: &Place) {
-    SEEN.lock().unwrap().push(place.clone());
-}
 
 /// A crash line without its time.
 fn describe_location(location: Option<(&str, u32)>) -> String {
@@ -23,18 +15,6 @@ fn describe_location(location: Option<(&str, u32)>) -> String {
 
 fn describe(file: &str, line: u32) -> String {
     describe_location(Some((file, line)))
-}
-
-#[test]
-fn the_hook_gives_the_place_and_never_the_panic_message() {
-    install(sink);
-    let at = line!() + 2;
-    let _ = std::panic::catch_unwind(|| {
-        panic!("owner-content-canary-4711");
-    });
-    let seen = SEEN.lock().unwrap();
-    let place = format!("crates/meep-core/tests/panic_hook.rs:{at}");
-    assert_eq!(seen.iter().map(Place::as_str).collect::<Vec<_>>(), [place]);
 }
 
 #[test]
