@@ -355,7 +355,7 @@ fn a_link_to_a_log_is_left_out_and_the_gap_is_said() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
-    if !support::alone("a_pipe_in_the_logs_place_never_blocks_the_restore") {
+    if !support::in_own_process("a_pipe_in_the_logs_place_never_blocks_the_restore") {
         return;
     }
     let kit = Kit::new();
@@ -375,7 +375,7 @@ fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_a_start() {
-    if !support::alone("a_pipe_in_the_logs_place_never_blocks_a_start") {
+    if !support::in_own_process("a_pipe_in_the_logs_place_never_blocks_a_start") {
         return;
     }
     for mode in ["600", "400"] {

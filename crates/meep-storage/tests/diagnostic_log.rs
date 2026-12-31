@@ -538,7 +538,7 @@ fn a_kill_before_the_old_write_ahead_log_is_gone_still_says_the_loss() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_under_a_name_of_the_log_is_never_opened() {
-    if !support::alone("a_pipe_under_a_name_of_the_log_is_never_opened") {
+    if !support::in_own_process("a_pipe_under_a_name_of_the_log_is_never_opened") {
         return;
     }
     let (gap, stale, new) = ("E-LOG-ENTRIES-LOST", "E-RECORD-STALE", "E-RECORD-NOT-FOUND");
@@ -652,7 +652,7 @@ fn a_junction_under_a_name_of_the_log_costs_only_the_entries_meanwhile() {
 #[cfg(unix)]
 #[test]
 fn a_folder_beside_the_log_counts_before_a_pipe() {
-    if !support::alone("a_folder_beside_the_log_counts_before_a_pipe") {
+    if !support::in_own_process("a_folder_beside_the_log_counts_before_a_pipe") {
         return;
     }
     for (pipe, folder) in [(WAL_FILE, SHM_FILE), (SHM_FILE, WAL_FILE)] {

@@ -42,7 +42,7 @@ pub fn temp_store(fill: u8) -> tempfile::TempDir {
 /// Runs the test `name` of this program again in a process of its own, where this gives `true`, and ends that
 /// process after 60 seconds. Opening a named pipe can wait for ever, and SQLite may then hold a lock of the
 /// whole process, so a thread left behind could hold up the other tests.
-pub fn alone(name: &str) -> bool {
+pub fn in_own_process(name: &str) -> bool {
     const ALONE: &str = "MEEP_TEST_ALONE";
     if std::env::var_os(ALONE).is_some() {
         return true;
