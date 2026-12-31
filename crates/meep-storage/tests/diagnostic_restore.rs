@@ -448,7 +448,7 @@ fn a_log_is_kept_when_the_datas_move_has_to_wait() {
             "restore.safety.moved",
             Action::Error(ErrorKind::StorageFull),
         );
-        let restored = commit(prepared).ok().expect("committed");
+        let restored = commit(prepared).expect("committed");
         assert_eq!(restored.cleanup_pending, Some(CleanupStep::SafetyMove));
         let records = kit.records_of(restored.open.unwrap());
         assert!(logged(&records).is_empty());
@@ -472,7 +472,7 @@ fn the_new_stores_log_is_never_taken_for_the_earlier_one() {
             "restore.safety.created",
             Action::Error(ErrorKind::StorageFull),
         );
-        let restored = commit(prepared).ok().expect("committed");
+        let restored = commit(prepared).expect("committed");
         assert_eq!(restored.cleanup_pending, Some(CleanupStep::SafetyFolder));
         let records = kit.records_of(restored.open.unwrap());
         log_flush(&records);

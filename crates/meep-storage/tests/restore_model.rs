@@ -736,6 +736,7 @@ fn model_check_full_restore_cancel_and_refused_prepare() {
     let seconds = started.elapsed().as_secs_f64();
     println!("model check: {runs} final starts in {seconds:.1} s");
     assert!(runs > 1000, "{runs} runs");
+    assert!(runs <= MOST_DISKS, "{runs} runs");
 }
 
 /// A restore with no crash moves the Diagnostic log: it is in the safety copy and nowhere else, whatever
@@ -813,6 +814,24 @@ fn commit_steps(damaged: bool) -> usize {
     fs.steps()
 }
 
+/// The most disks one test looks at. The loops end by counted steps; this ends a test whose count went wrong,
+/// before it can fill the computer's memory.
+const MOST_DISKS: usize = 1_000_000;
+
+/// Count one more disk looked at.
+fn one_more(disks: &mut usize) {
+    *disks += 1;
+    assert!(*disks <= MOST_DISKS, "more than {MOST_DISKS} disks");
+}
+
+/// Steps of the start that finds `fs`, when nothing stops it.
+fn start_steps(fs: &ModelFs, entries: &[StoreId]) -> usize {
+    let probe = fs.clone();
+    probe.crash_after(usize::MAX);
+    let _ = at_start(&probe, root(), &ModelKeys::new(None, Some(THIS), entries));
+    probe.steps()
+}
+
 /// How the steps of a commit fail in `what_the_owner_is_told_agrees_with_every_later_start`.
 #[derive(Debug, Clone, Copy)]
 enum Failing {
@@ -833,12 +852,13 @@ enum Failing {
 #[test]
 fn what_the_owner_is_told_agrees_with_every_later_start() {
     let f = fixture();
-    let mut either = 0;
+    let (mut either, mut disks) = (0, 0);
     for damaged in [false, true] {
         let total = commit_steps(damaged);
         for failing in [Failing::Once, Failing::FromThenOn] {
             for unread in [None, Some(Phase::Swapping), Some(Phase::Committed)] {
-                for step in 0.. {
+                // Every step of a commit, and one more, where nothing fails.
+                for step in 0..=total {
                     let fs = start_folder(damaged);
                     let keys = ModelKeys::new(None, Some(THIS), &start_entries());
                     let staged = staged(&fs, &keys, damaged);
@@ -877,21 +897,10 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                     };
                     either += usize::from(expect == Expect::Either);
                     let entries: Vec<StoreId> = keys.entries().into_iter().collect();
-                    let mut folders = fs.crash_states();
-                    for cut in 0.. {
-                        let again = fs.clone();
+                    let mut check = |folder: &ModelFs| {
+                        one_more(&mut disks);
                         let keys = ModelKeys::new(None, Some(THIS), &entries);
-                        again.crash_after(cut);
-                        let _ = at_start(&again, root(), &keys);
-                        folders.extend(again.crash_states());
-                        if !again.crashed() {
-                            break;
-                        }
-                    }
-                    folders.push(fs);
-                    for folder in folders {
-                        let keys = ModelKeys::new(None, Some(THIS), &entries);
-                        let next = at_start(&folder, root(), &keys);
+                        let next = at_start(folder, root(), &keys);
                         assert!(next.is_ok(), "{case}: {next:?}");
                         the_diagnostic_log_is_kept(&folder.tree(), &case);
                         let live = &folder.tree()["store.db"];
@@ -904,14 +913,24 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
                         assert!(expect == Expect::Either || is == expect, "{case}: {is:?}");
                         let copy = folder.tree().contains_key(&copy_path("store.db"));
                         assert!(is == Expect::Old || copy, "{case}: no safety copy");
+                    };
+                    fs.crash_states().iter().for_each(&mut check);
+                    for cut in 0..=start_steps(&fs, &entries) {
+                        let again = fs.clone();
+                        let keys = ModelKeys::new(None, Some(THIS), &entries);
+                        again.crash_after(cut);
+                        let _ = at_start(&again, root(), &keys);
+                        again.crash_states().iter().for_each(&mut check);
                     }
-                    if matches!(told, Ok(Committed::Done(_))) && step >= total {
-                        break;
+                    check(&fs);
+                    if step == total {
+                        assert!(matches!(told, Ok(Committed::Done(_))), "{case}");
                     }
                 }
             }
         }
     }
+    println!("model check: {disks} disks after a failed commit");
     assert!(either > 0, "the cases where Meep cannot tell are reached");
 }
 
@@ -920,6 +939,7 @@ fn what_the_owner_is_told_agrees_with_every_later_start() {
 /// start: the Committed record is never there without the files it relies on.
 #[test]
 fn a_failed_step_and_then_a_power_loss_leave_a_store_that_opens() {
+    let mut disks = 0;
     for step in 0..commit_steps(false) {
         for lost_at in step.. {
             let fs = start_folder(false);
@@ -936,6 +956,7 @@ fn a_failed_step_and_then_a_power_loss_leave_a_store_that_opens() {
             let _ = commit_staged(&ports, root(), &staged, STAMP);
             let entries: Vec<StoreId> = keys.entries().into_iter().collect();
             for disk in fs.crash_states() {
+                one_more(&mut disks);
                 let keys = ModelKeys::new(None, Some(THIS), &entries);
                 let next = at_start(&disk, root(), &keys);
                 assert!(
@@ -943,9 +964,11 @@ fn a_failed_step_and_then_a_power_loss_leave_a_store_that_opens() {
                     "step {step}, power lost at {lost_at}: {next:?}"
                 );
             }
+            // `fs` is new each time, so this says that this commit ended before `lost_at`.
             if !fs.crashed() {
                 break;
             }
         }
     }
+    println!("model check: {disks} disks after a failed step and a power loss");
 }
