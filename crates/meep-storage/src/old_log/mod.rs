@@ -73,8 +73,8 @@ fn rows<T: Json>(
 /// The rows of both tables, put together.
 pub(crate) struct Gathered {
     pub(crate) archive: OldArchive,
-    /// `false` when an import that entries name is not there, or says what cannot be. Its entries then stand under
-    /// one of which nothing is known.
+    /// `false` when an import is not there, or says what cannot be. Its entries then stand under one of which
+    /// nothing is known. A lost last import that no entry names is not noticed.
     pub(crate) sound: bool,
 }
 
@@ -91,7 +91,12 @@ pub(crate) fn gather(
         by_import.entry(import_id).or_default().1.push(entry);
     }
     let mut archive = OldArchive::default();
-    let mut sound = true;
+    // `write` numbers at least one import, from 1 on.
+    let numbered = by_import
+        .keys()
+        .copied()
+        .eq((1..).map(Some).take(by_import.len()));
+    let mut sound = numbered && !by_import.is_empty();
     for (import, entries) in by_import.into_values() {
         let held = u64::try_from(entries.len()).unwrap_or(u64::MAX);
         let known = import

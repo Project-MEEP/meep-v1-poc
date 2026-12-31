@@ -656,28 +656,6 @@ fn an_ordinary_backups_schema_does_not_mention_a_rescue() {
     assert!(schema["$defs"].get("Rescue").is_none());
 }
 
-/// FR-031: old history in an ordinary backup is named and refused as well, never passed over. (Break: it is
-/// reported only for the rescue kind.)
-#[test]
-fn old_history_in_an_ordinary_backup_is_refused_by_name() {
-    const ANOTHER: &str = "unverified-history/synthetic.json";
-    let mut entries = support::entries(&ordinary());
-    entries.push((ANOTHER.to_string(), b"{}".to_vec()));
-    let (notes, tasks) = support::fragments();
-    let checked =
-        check_backup(&mut Cursor::new(support::rezip(entries)), &[&notes, &tasks]).unwrap();
-    let Checked::Refused(report) = checked else {
-        panic!("refused")
-    };
-    let found: Vec<_> = report
-        .groups
-        .iter()
-        .flat_map(|(_, problems)| problems)
-        .map(|p| (p.rule_id.as_str(), p.location.as_str()))
-        .collect();
-    assert_eq!(found, [(RESCUE_UNSUPPORTED, ANOTHER)]);
-}
-
 /// FR-031: a rescue backup without its history file is damaged; with it, the same archive is not. (Break: the
 /// check left out.)
 #[test]

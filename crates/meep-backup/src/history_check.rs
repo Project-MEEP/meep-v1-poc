@@ -7,10 +7,8 @@
 
 use crate::rescue::HistoryKept;
 use meep_core::rescue::OldImport;
-use serde::Deserialize;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufReader, Read};
 
@@ -207,15 +205,6 @@ fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
     }
 }
 
-/// One import, and the members of it this Meep does not know.
-#[derive(Deserialize)]
-struct FoundImport {
-    #[serde(flatten)]
-    import: OldImport,
-    #[serde(flatten)]
-    unknown: BTreeMap<String, IgnoredAny>,
-}
-
 struct ImportList;
 
 impl<'de> DeserializeSeed<'de> for ImportList {
@@ -235,13 +224,80 @@ impl<'de> Visitor<'de> for ImportList {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Imports, A::Error> {
         let mut imports = Imports::default();
-        while let Some(FoundImport { import, unknown }) = list.next_element()? {
+        while let Some(import) = list.next_element_seed(Import)? {
             imports.count += 1;
-            let held = imports.held.filter(|_| import.is_sound());
-            imports.held = held.and_then(|held| held.checked_add(import.held));
-            imports.unknown_members |= !unknown.is_empty();
+            imports.held = imports
+                .held
+                .zip(import.held)
+                .and_then(|(all, held)| all.checked_add(held));
+            imports.unknown_members |= import.unknown_members;
         }
         Ok(imports)
+    }
+}
+
+/// One import; its value is what it adds to the count.
+struct Import;
+
+struct FoundImport {
+    /// `None` when it contradicts itself.
+    held: Option<u64>,
+    unknown_members: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for Import {
+    type Value = FoundImport;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, import: D) -> Result<FoundImport, D::Error> {
+        import.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Import {
+    type Value = FoundImport;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an import")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<FoundImport, A::Error> {
+        let (mut source_as_of, mut imported_at) = (None, None);
+        let (mut read_to_end, mut too_large, mut entry_count) = (None, None, None);
+        let mut held = None;
+        let mut unknown_members = false;
+        while let Some(member) = map.next_key::<String>()? {
+            match member.as_str() {
+                "source_as_of" => {
+                    map.next_value::<Option<String>>()?;
+                    set_once::<_, A::Error>(&mut source_as_of, ())?;
+                }
+                "imported_at" => {
+                    map.next_value::<Option<String>>()?;
+                    set_once::<_, A::Error>(&mut imported_at, ())?;
+                }
+                "read_to_end" => set_once::<_, A::Error>(&mut read_to_end, map.next_value()?)?,
+                "too_large" => set_once::<_, A::Error>(&mut too_large, map.next_value()?)?,
+                "entry_count" => set_once::<_, A::Error>(&mut entry_count, map.next_value()?)?,
+                "held" => set_once::<_, A::Error>(&mut held, map.next_value()?)?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    unknown_members = true;
+                }
+            }
+        }
+        let missing = <A::Error as de::Error>::missing_field;
+        source_as_of.ok_or_else(|| missing("source_as_of"))?;
+        imported_at.ok_or_else(|| missing("imported_at"))?;
+        let import = OldImport {
+            read_to_end: read_to_end.ok_or_else(|| missing("read_to_end"))?,
+            too_large: too_large.ok_or_else(|| missing("too_large"))?,
+            entry_count: entry_count.ok_or_else(|| missing("entry_count"))?,
+            ..OldImport::unknown(held.ok_or_else(|| missing("held"))?)
+        };
+        Ok(FoundImport {
+            held: import.is_sound().then_some(import.held),
+            unknown_members,
+        })
     }
 }
 

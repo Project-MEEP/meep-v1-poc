@@ -162,6 +162,25 @@ fn an_owner_backup_whose_history_a_newer_meep_extended_is_too_new() {
     }
 }
 
+/// FR-039: another history file is one that a newer Meep added, whether or not the store's own is beside it; a
+/// restore would lose it. In a backup of this version it is damage. (Break: looked for only in a rescue backup, or
+/// only beside the known file.)
+#[test]
+fn another_history_file_in_an_owner_backup_is_never_passed_over() {
+    let with_another = |snapshot: &FakeSnapshot, version| {
+        let mut entries = support::entries(&changed(&backup(snapshot), version, &|_| {}));
+        let another = "unverified-history/synthetic.json".to_string();
+        entries.push((another, b"{}".to_vec()));
+        check(&support::rezip(entries))
+    };
+    for snapshot in [keeping(), support::store(2).0.snapshot()] {
+        let newer = with_another(&snapshot, "1.1");
+        assert_eq!(newer, Err(Error::BackupTooNew));
+        let of_this_version = with_another(&snapshot, "1.0");
+        assert_eq!(of_this_version, Err(Error::BackupDamaged));
+    }
+}
+
 /// Owner, 2026-12-31: a history that makes the backup too large stops it, and it is never left out in silence. At
 /// the limit it is written, and its file verifies.
 #[cfg(feature = "failpoints")]

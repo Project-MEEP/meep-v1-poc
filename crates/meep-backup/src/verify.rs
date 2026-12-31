@@ -311,11 +311,10 @@ fn check_watched(
     let rescue = match (read.rescue, &read.history) {
         (Some(_), None) => return Err(Fault::Damaged),
         (Some(found), Some(history)) => Some(found.report(&manifest, &entries, history)?),
-        (None, Some(history)) => {
-            rescue_check::carried(&manifest, history)?;
+        (None, history) => {
+            rescue_check::carried(&manifest, history.as_ref())?;
             None
         }
-        (None, None) => None,
     };
     let (store, warnings) = read
         .store

@@ -561,6 +561,42 @@ fn a_lost_import_leaves_its_entries_and_is_told() {
     }
 }
 
+/// An import without entries, as of a history that was too large, is missed by its number: no owner backup is made
+/// without it, and a rescue says that not all was read. (Breaks: only imports that entries name are missed; a table
+/// that lost its only row taken for whole.)
+#[test]
+fn a_lost_import_without_entries_is_told() {
+    let empty = OldImport {
+        read_to_end: Some(false),
+        too_large: Some(true),
+        ..whole_import(0)
+    };
+    let mut before_another = wide(2);
+    before_another.imports.insert(0, empty.clone());
+    let alone = OldArchive {
+        imports: vec![empty],
+        entries: Vec::new(),
+    };
+    for archive in [before_another, alone] {
+        let f = restored(&archive);
+        assert_eq!(history(&owner_backup(&f))["read_to_end"], json!(true));
+        edit(&f, "DELETE FROM unverified_log_import WHERE id = 1;");
+        let records = f.kit.records();
+        let snapshot = records.snapshot().unwrap();
+        let read = snapshot.old_archive(u64::MAX);
+        assert!(matches!(read, Err(Error::StoreFailed { .. })));
+        drop(snapshot);
+        kit::save(&records, kit::NOTES, "synthetic", Provenance::Entered);
+        drop(records);
+        damage_kit::break_history(&f.kit.dir, &f.data_key);
+        let (found, left_out) = rescued(&f);
+        assert_eq!(found["read_to_end"], json!(false));
+        assert!(left_out.contains("history-part"), "{left_out}");
+        let kept = found["earlier_archive"].as_array().unwrap();
+        assert_eq!(kept.len(), archive.entries.len());
+    }
+}
+
 /// When a later rescue cannot hold the entries, it still tells what was imported before. (Break: the imports lost
 /// with the entries, or one that contradicts itself passed on.)
 #[test]
