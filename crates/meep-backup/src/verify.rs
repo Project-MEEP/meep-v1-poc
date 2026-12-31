@@ -2,8 +2,8 @@
 //! FR-043, FOUND-06 item 3; the streaming design). One check, `check_archive`, serves two callers
 //! that report its faults differently:
 //! - the writer (`check_file`) takes no file with a fault, because a file it just wrote must be perfect. It is
-//!   `BackupFailed` (`verify_file`, `verify_bytes`), but a rescue tells a file that could not be read apart from
-//!   one known to be wrong (`NotVerified`);
+//!   `BackupFailed` (`verify_file`, `verify_bytes`); one that could not be read, and one known to be wrong, are
+//!   different answers (`NotVerified`);
 //! - a restore (`restore_check`) calls a broken archive `BackupDamaged`, a newer one `BackupTooNew`
 //!   (owner decision D91-B) and one whose source failed `BackupUnreadable` (D170 B3 a), and reports a
 //!   fragment this Meep does not know as a problem by name (FR-019) instead of failing.
@@ -129,27 +129,16 @@ pub(crate) enum NotVerified {
 }
 
 impl NotVerified {
-    /// What the owner is told of a partial or finished file of a backup of this kind that did not verify, or that
-    /// may still be there unnamed. That no backup file was made is said of a rescue only when it is known: a file
-    /// that could not be read, for example because a scanner holds it, may be a good one, and it stays in the
-    /// folder (owner, 2026-12-30). An ordinary backup removes its own, so it did not finish.
-    pub(crate) fn told(self, kind: BackupKind) -> Error {
-        match (kind, self) {
-            (BackupKind::RescueBackup, NotVerified::Unconfirmed(cause)) => {
-                Error::RescueBackupUnconfirmed { cause }
-            }
-            (BackupKind::RescueBackup, NotVerified::Refused(_)) | (BackupKind::OwnerBackup, _) => {
-                self.failed()
-            }
+    pub(crate) fn cause(self) -> Cause {
+        match self {
+            NotVerified::Refused(cause) | NotVerified::Unconfirmed(cause) => cause,
         }
     }
 
-    /// Either way, a backup that did not finish.
-    pub(crate) fn failed(self) -> Error {
-        match self {
-            NotVerified::Refused(cause) | NotVerified::Unconfirmed(cause) => {
-                Error::BackupFailed { cause }
-            }
+    /// Either way, a file that is not a backup.
+    fn failed(self) -> Error {
+        Error::BackupFailed {
+            cause: self.cause(),
         }
     }
 }
