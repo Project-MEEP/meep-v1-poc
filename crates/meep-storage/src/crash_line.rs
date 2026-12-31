@@ -5,8 +5,8 @@
 //! very thread that panicked. The next start moves it into the Diagnostic log. It is written only while
 //! this program holds the store's lock, and not beside an unfinished first run or restore, as a refused
 //! start's line is not. While the store is open, no restore has a step left, so what one left beside it holds
-//! no line back (owner, 2026-12-31, for a finished restore; proposed for an undone one and for a folder with no
-//! restore record). Where no line can be written, the code and the place go to standard error.
+//! no line back (owner, 2026-12-31: a finished restore, an undone one, and a folder with no restore record).
+//! Where no line can be written, the code and the place go to standard error.
 //!
 //! In a release build the process ends when the hook returns (`panic = "abort"`), so a second thread that
 //! panics meanwhile waits a little for the first one's line.
