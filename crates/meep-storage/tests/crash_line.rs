@@ -212,6 +212,20 @@ fn a_panic_without_the_stores_lock_goes_to_standard_error() {
     assert_eq!(names(&dir), [lock::LOCK_FILE]);
 }
 
+/// The boot log is read again for every line, and anyone can write in it. A time there that UTC can't hold is
+/// a line that does not read, never a second panic, which would end the program.
+#[test]
+fn a_panic_beside_a_line_with_an_impossible_time_leaves_its_line() {
+    for time in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(&root);
+        std::fs::write(dir.join(BOOT_FILE), format!("{time} x\n")).unwrap();
+        assert_eq!(crashed(&dir, "with the lock"), "", "{time}");
+        let left = ["E-LOG-ENTRIES-LOST".to_owned(), boom_line()];
+        assert_eq!(boot_lines(&dir), left, "{time}");
+    }
+}
+
 /// The Diagnostic log takes it over at the next start (`boot_log.rs`).
 #[test]
 fn a_panic_with_an_open_store_goes_to_the_boot_log() {

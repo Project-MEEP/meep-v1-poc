@@ -199,9 +199,13 @@ fn a_log_is_whole_only_when_its_one_file_is_all_of_it() {
 
     // A newer Meep's log is whole, though this one does not read it (LOG-02 item B).
     let conn = store::connect_keyed(&log, &key(0x5A)).unwrap();
-    sql::execute_batch(&conn, "PRAGMA user_version = 2;").unwrap();
+    sql::execute_batch(&conn, "PRAGMA user_version = 3;").unwrap();
     drop(conn);
     assert!(is_whole(dir.path(), 0x5A), "a newer layout");
+    let conn = store::connect_keyed(&log, &key(0x5A)).unwrap();
+    sql::execute_batch(&conn, "PRAGMA user_version = 1;").unwrap();
+    drop(conn);
+    assert!(!is_whole(dir.path(), 0x5A), "the next start replaces it");
 
     std::fs::write(&log, b"").unwrap();
     assert!(!is_whole(dir.path(), 0x5A), "cut to nothing");

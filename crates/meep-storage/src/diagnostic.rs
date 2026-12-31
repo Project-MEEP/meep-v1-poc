@@ -49,8 +49,8 @@ const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// A new log, until it is whole and takes the name.
 const STAGED_FILE: &str = "diagnostic.db.new";
 
-/// The layout this Meep writes, in `user_version`. 0 is a file with no table.
-const LAYOUT: i64 = 1;
+/// The layout this Meep writes, in `user_version`. 0 is a file with no table, and 1 had no `place`.
+const LAYOUT: i64 = 2;
 
 /// `at` is UTC in whole seconds; `boot` is a `Boot`. Moving rows are few and brief, so their index
 /// spares every start a look through the whole log.
@@ -73,7 +73,7 @@ const CREATE_TABLE: &str = "CREATE TABLE diagnostic_log (
     place TEXT
 ) STRICT;
 CREATE INDEX diagnostic_log_moving ON diagnostic_log (seq) WHERE boot = 1;
-PRAGMA user_version = 1;";
+PRAGMA user_version = 2;";
 
 const INSERT: &str = "INSERT INTO diagnostic_log (at, boot, level, code, cause, detail_key, field,
     record_alias, rule, grapheme_count, byte_count, script, nfc_changed, count, place)
@@ -274,7 +274,7 @@ pub(crate) fn is_whole(dir: &Path, key: impl FnOnce() -> Option<DbKey>) -> bool 
         return false;
     };
     store::connect_keyed_immutable(&log, &key).is_ok_and(|conn| {
-        // A log with no table lost it (`open_or_create`); a newer Meep's is whole.
+        // The next start replaces a log of an older layout (`open_or_create`); a newer Meep's is whole.
         layout(&conn).is_ok_and(|found| found >= LAYOUT) && every_page_reads(&conn).unwrap_or(false)
     })
 }
@@ -602,7 +602,8 @@ impl LogFile {
         match layout(&conn).map_err(|e| unusable(&e))? {
             LAYOUT => {}
             newer if newer > LAYOUT => return Err(Unusable::Now),
-            // `put_new` gives the name only to a log with its table, so this one lost it.
+            // `put_new` gives the name only to a log with its table, so one of layout 0 lost it. One of
+            // layout 1 can't take an entry.
             _ => return Err(Unusable::Unreadable),
         }
         prepare(&conn, self.cap.pages()).map_err(|e| unusable(&e))?;

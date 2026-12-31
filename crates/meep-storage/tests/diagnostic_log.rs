@@ -451,7 +451,7 @@ fn a_newer_layout_is_left_alone_and_entries_count_as_lost() {
     drop(made);
     let store_file = dir.path().join(support::STORE_FILE);
     let log_file = dir.path().join(DIAGNOSTIC_FILE);
-    set_user_version(dir.path(), 2);
+    set_user_version(dir.path(), 3);
     let before = std::fs::read(&log_file).unwrap();
     let log = open(dir.path());
     write(&log, &Error::Stale);
@@ -460,6 +460,29 @@ fn a_newer_layout_is_left_alone_and_entries_count_as_lost() {
     drop(log);
     assert!(std::fs::read(&log_file).unwrap() == before);
     assert!(!store_file.exists());
+}
+
+/// Layout 1 had no `place`. Such a log can't take an entry, so it is replaced like any other that Meep can't
+/// use, the loss is said, and the boot log moves into the new one.
+#[test]
+fn a_log_of_the_layout_without_a_place_is_replaced_and_the_gap_is_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = open(dir.path());
+    write(&made, &Error::Stale);
+    drop(made);
+    raw_connection(dir.path())
+        .execute_batch("ALTER TABLE diagnostic_log DROP COLUMN place; PRAGMA user_version = 1;")
+        .unwrap();
+    let line = format!("{} E-PANIC <dep>\n", support::CREATED_AT);
+    std::fs::write(dir.path().join(BOOT_FILE), line).unwrap();
+
+    let log = open(dir.path());
+    log.take_boot_log(&BootLog::in_folder(dir.path()));
+    assert_eq!(codes(&log), ["E-LOG-ENTRIES-LOST", "E-PANIC"]);
+    assert!(!dir.path().join(BOOT_FILE).exists());
+    write(&log, &Error::NotFound);
+    assert_eq!(codes(&log).last(), Some(&"E-RECORD-NOT-FOUND"));
+    assert_eq!(log.lost(), 0, "no entry of this run was lost");
 }
 
 fn set_user_version(dir: &Path, version: i64) {
