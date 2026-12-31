@@ -73,6 +73,19 @@ A `count` is always the true total. The two lists of records name as many as fit
 
 Its size limit is that of a data file. A reader checks it as its own kind of entry. Until the import exists (T105), a restore refuses a rescue backup, and any backup with an entry under `unverified-history/`, as a named problem, `RESTORE-RESCUE-UNSUPPORTED`, under `manifest`.
 
+### Checking a rescue backup (T105)
+
+The one archive check also decides whether a rescue backup agrees with itself, before anything is written. The writer's own verification runs the same rules. A file that breaks one is damaged (D91-B) and refused whole:
+
+- **Records:** no record id is held twice, in one feature or across two.
+- **Reasons:** each stands once. `unreadable` and `missing` have a count of 1 or more, the others none; only `unreadable` names records. `missing` and `missing-not-checked` exclude each other.
+- **Lists:** a list is never longer than its count, and empty only when the count is 0. An unreadable record is named once and is not in the backup; a warning is about a record that is.
+- **History:** the file has exactly the members above, each once, and `verified` is `false`. `history-part` stands in the section exactly when `read_to_end` is `false` and `too_large` is not `true`; `history-too-large` exactly when `too_large` is `true`, and then both lists are empty. What an entry says is never judged: gaps, repeated numbers and odd values are as found.
+- **Entries:** only those of the layout above, for the features the manifest lists.
+- **Warning:** `message_id` is `restore-rescue-warning`.
+
+The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason this Meep does not know is kept, and told with a phrase of its own (**Proposed**: "something this version of Meep does not know about"). An entry, or a member of the history file, that a newer minor version added is no damage either; the report notes it (`unknown_parts`), and no text says it yet.
+
 ### When a rescue backup already exists (CHK024)
 
 No rescue backup is made when the target folder holds one that verifies and has the same content hash: the SHA-256 of its manifest without `as_of` and without the entry for `READ-ME-FIRST.txt`, which prints it. The manifest holds the SHA-256 of every other part. Only regular files count: symbolic links and Windows reparse points are excluded, hard links can count. That, and what the file holds, is decided from one open file that must still have the name afterwards. Only the target folder is searched (known issue RESCUE-05).

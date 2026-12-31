@@ -7,7 +7,9 @@ use meep_core::address::Address;
 use meep_core::clock::FixedClock;
 use meep_core::ports::{ChangeLog, Provenance, RecordStore};
 use meep_core::testing::{FakeStore, SampleFragment};
-use std::io::{Cursor, Read};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 use time::OffsetDateTime;
 
@@ -71,4 +73,39 @@ pub fn json(archive: &[u8], name: &str) -> serde_json::Value {
         .find(|(n, _)| n == name)
         .expect(name);
     serde_json::from_slice(&bytes).expect("json")
+}
+
+/// The archive of `entries` as they are, in their order.
+pub fn zipped(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in entries {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .expect("start");
+        zip.write_all(content).expect("write");
+    }
+    zip.finish().expect("finish").into_inner()
+}
+
+/// The archive of `entries`, with the manifest's `files` made to match them, so no size or SHA-256 gives a
+/// change away.
+pub fn rezip(mut entries: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    let files: Vec<serde_json::Value> = entries
+        .iter()
+        .filter(|(name, _)| name != "manifest.json")
+        .map(|(name, content)| {
+            let sha: String = Sha256::digest(content)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            json!({"path": name, "size": content.len(), "sha256": sha})
+        })
+        .collect();
+    for (name, content) in &mut entries {
+        if name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(content).expect("json");
+            manifest["files"] = json!(files);
+            *content = serde_json::to_vec(&manifest).expect("json");
+        }
+    }
+    zipped(&entries)
 }

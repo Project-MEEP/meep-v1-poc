@@ -14,15 +14,17 @@
 //! parsed data at a time (accepted risk AR-01, revision 2).
 
 use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
+use crate::history_check::{self, HistoryFile};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{
     Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions, read_zip_manifest,
 };
 use crate::named_file;
+use crate::rescue_check::{self, HeldRecords, RescueReport};
 use crate::source::{ArchiveSource, Watch, Watched, WholeFile};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
-use meep_core::ids::AccountId;
+use meep_core::ids::{AccountId, RecordId};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Cursor, Read};
@@ -102,6 +104,8 @@ pub(crate) struct Checked {
     /// The old, unverified history files it holds (FR-031), read and checked against the manifest: never
     /// passed over in silence, since nothing here imports them yet.
     pub(crate) old_history: Vec<String>,
+    /// What a rescue backup holds and what it does not, checked; `None` for an owner backup.
+    pub(crate) rescue: Option<RescueReport>,
     /// The SHA-256 of the whole file, in `layout`'s hex form.
     pub(crate) file_sha256: String,
 }
@@ -166,6 +170,7 @@ fn verify_source(
 ///   known fragment's data reads as JSON and, counted the fragment's own way, holds the manifest's record
 ///   count, and goes to `visitor`;
 /// - `data/store.json` is checked against Meep's own store data and the manifest (`check_store_data`, WDP-7c N1);
+/// - a rescue backup holds each record once, and its reasons, records and old history agree (`rescue_check`);
 /// - the file is read to its end and its SHA-256 recorded.
 ///
 /// A fragment the manifest lists that no given fragment knows is returned as `Entry::Unknown`, in
@@ -235,6 +240,10 @@ fn check_watched(
         Ok(WholeFile::WrongLength) | Err(_) => return Err(Fault::Damaged),
     };
     let entries = entries(&manifest, fragments, &read.visited)?;
+    let rescue = match read.rescue {
+        Some(found) => Some(found.report(&manifest, &entries).ok_or(Fault::Damaged)?),
+        None => None,
+    };
     let (store, warnings) = read
         .store
         .unwrap_or_else(|| check_store_data(None, &manifest));
@@ -244,6 +253,7 @@ fn check_watched(
         store,
         warnings,
         old_history: read.old_history,
+        rescue,
         file_sha256,
     })
 }
@@ -338,6 +348,33 @@ struct InOrder {
     visited: BTreeSet<String>,
     /// The old history files read and checked, by path.
     old_history: Vec<String>,
+    /// What only a rescue backup is checked for; `None` for an owner backup.
+    rescue: Option<RescueFound>,
+}
+
+/// What the read of a rescue backup found, for its report.
+#[derive(Default)]
+struct RescueFound {
+    /// The records of the features this Meep knows.
+    ids: BTreeSet<RecordId>,
+    history: Option<HistoryFile>,
+}
+
+impl RescueFound {
+    /// Add the ids of one feature's `data`; `None` when they do not read or one is there already, in this
+    /// feature or another.
+    fn hold(&mut self, fragment: &dyn BackupFragment, data: &Value) -> Option<()> {
+        let ids = fragment.record_ids(data)?;
+        ids.into_iter().all(|id| self.ids.insert(id)).then_some(())
+    }
+
+    fn report(self, manifest: &Manifest, entries: &[Entry]) -> Option<RescueReport> {
+        let held = HeldRecords {
+            ids: self.ids,
+            complete: entries.iter().all(|e| matches!(e, Entry::Known { .. })),
+        };
+        rescue_check::report(manifest, &held, &self.history?)
+    }
 }
 
 /// What an entry is, for reading it.
@@ -395,6 +432,7 @@ fn read_in_order(
         store: None,
         visited: BTreeSet::new(),
         old_history: Vec::new(),
+        rescue: (manifest.kind == BackupKind::RescueBackup).then(RescueFound::default),
     };
     for index in 0..zip.len() {
         let path = match zip.name_for_index(index) {
@@ -433,8 +471,14 @@ fn read_entry(
             }
         }
         Kind::History(path) => {
+            // Only a rescue backup's own history file has a shape to check; any other is only named.
+            let rescue = found.rescue.as_mut().filter(|_| path == layout::HISTORY);
+            let history = rescue.is_some().then(|| history_check::read(&mut reader));
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
+            }
+            if let (Some(rescue), Some(history)) = (rescue, history) {
+                rescue.history = Some(history.ok_or(Fault::Damaged)?);
             }
             found.old_history.push(path);
         }
@@ -452,6 +496,9 @@ fn read_entry(
             }
             if fragment.record_count(&value) != Some(feature.record_count) {
                 return Err(Fault::Damaged);
+            }
+            if let Some(rescue) = &mut found.rescue {
+                rescue.hold(fragment, &value).ok_or(Fault::Damaged)?;
             }
             found.visited.insert(feature.fragment_id.clone());
             visitor.fragment(fragment, value);
