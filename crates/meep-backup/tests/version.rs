@@ -154,6 +154,12 @@ fn each_damaged_manifest_is_refused_the_same_way() {
     edit("a member of the wrong type", &|m| m["files"] = json!("x"));
     edit("kind unknown", &|m| m["kind"] = json!("partial-backup"));
     edit("as_of not RFC 3339", &|m| m["as_of"] = json!("22 Nov 2026"));
+    edit("as_of after the last year of UTC", &|m| {
+        m["as_of"] = json!("9999-12-31T23:59:59-01:00")
+    });
+    edit("as_of before the first year of UTC", &|m| {
+        m["as_of"] = json!("0000-01-01T00:00:00+01:00")
+    });
     edit("account_id not an ID", &|m| m["account_id"] = json!("abc"));
     edit("head hash too short", &|m| {
         m["change_log_head"]["hash"] = json!("ab".repeat(31) + "a")
