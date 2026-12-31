@@ -129,6 +129,21 @@ pub(crate) enum NotVerified {
 }
 
 impl NotVerified {
+    /// What the owner is told of a partial or finished file of a backup of this kind that did not verify, or that
+    /// may still be there unnamed. That no backup file was made is said of a rescue only when it is known: a file
+    /// that could not be read, for example because a scanner holds it, may be a good one, and it stays in the
+    /// folder (owner, 2026-12-30). An ordinary backup removes its own, so it did not finish.
+    pub(crate) fn told(self, kind: BackupKind) -> Error {
+        match (kind, self) {
+            (BackupKind::RescueBackup, NotVerified::Unconfirmed(cause)) => {
+                Error::RescueBackupUnconfirmed { cause }
+            }
+            (BackupKind::RescueBackup, NotVerified::Refused(_)) | (BackupKind::OwnerBackup, _) => {
+                self.failed()
+            }
+        }
+    }
+
     /// Either way, a backup that did not finish.
     pub(crate) fn failed(self) -> Error {
         match self {
