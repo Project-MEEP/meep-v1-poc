@@ -311,12 +311,14 @@ fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, [u8; 32]>) {
     for entry in entries {
         let entry = entry.expect("entry");
         let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if entry.file_type().expect("type").is_dir() {
+        let kind = entry.file_type().expect("type");
+        if kind.is_dir() {
             out.insert(format!("{name}/"), [0; 32]);
             walk(&entry.path(), &format!("{name}/"), out);
-        } else if UNREAD.contains(&name.as_str()) {
+        } else if UNREAD.contains(&name.as_str()) || !(kind.is_file() || kind.is_symlink()) {
             // The lock is held open by the running Meep (Windows refuses a read), and SQLite's side
-            // files change as it pleases; only their names are listed.
+            // files change as it pleases; only their names are listed. So is a named pipe's: reading
+            // one waits for ever.
             out.insert(name, [0; 32]);
         } else {
             let bytes = std::fs::read(entry.path()).expect("read");

@@ -352,25 +352,45 @@ fn a_link_to_a_log_is_left_out_and_the_gap_is_said() {
 
 /// Opening a named pipe to read it blocks for ever. Neither the commit nor a start that finishes the restore
 /// opens one, in the log's place or in the copy's.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_pipe_in_the_logs_place_never_blocks_the_restore() {
+    // Until the child has ended: while it starts it can hold a copy of another test's store lock (#223).
     let _serial = serial();
-    let pipe = |at: &Path| {
-        let made = std::process::Command::new("mkfifo").arg(at).status();
-        assert!(made.is_ok_and(|s| s.success()));
-    };
+    if !support::in_own_process("a_pipe_in_the_logs_place_never_blocks_the_restore") {
+        return;
+    }
     let kit = Kit::new();
     let prepared = prepared_over(&kit, &StdFs, false);
-    pipe(&kit.dir.join(DIAGNOSTIC_FILE));
+    support::make_pipe(&kit.dir.join(DIAGNOSTIC_FILE), "400");
     let folder = finished(prepared).safety_folder;
     assert_eq!(names_in_copy(&kit, &folder), STORE_ONLY);
 
     let kit = Kit::new();
     let copy = stuck_at(&kit, "restore.safety.created", CleanupStep::SafetyFolder);
-    pipe(&copy.join(DIAGNOSTIC_FILE));
+    support::make_pipe(&copy.join(DIAGNOSTIC_FILE), "400");
     assert_eq!(logged(&kit.records()), [LOST]);
     assert!(kit.restore_names().is_empty(), "finished");
+}
+
+/// An ordinary start with a pipe in the log's place goes on, with a new log that says the gap.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_logs_place_never_blocks_a_start() {
+    // Until the child has ended: while it starts it can hold a copy of another test's store lock (#223).
+    let _serial = serial();
+    if !support::in_own_process("a_pipe_in_the_logs_place_never_blocks_a_start") {
+        return;
+    }
+    for mode in ["600", "400"] {
+        let kit = Kit::new();
+        support::make_pipe(&kit.dir.join(DIAGNOSTIC_FILE), mode);
+        let records = kit.records();
+        log_flush(&records);
+        assert_eq!(records.diagnostics().lost(), 0, "{mode}");
+        drop(records);
+        assert_eq!(logged(&kit.records()), [LOST, FLUSH], "{mode}");
+    }
 }
 
 /// Something else has the log's name in the copy already: a file that is no log, or an earlier state of the same
