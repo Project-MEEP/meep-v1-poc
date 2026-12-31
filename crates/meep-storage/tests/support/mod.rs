@@ -6,8 +6,9 @@ use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_storage::keychain::KeyStore;
 use meep_storage::startup::{self, Recovery, Refusal, Started};
 use meep_storage::store::{DbKey, Store};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 pub mod scan;
 #[cfg(feature = "in-memory-key-store")]
@@ -36,6 +37,40 @@ pub fn temp_store(fill: u8) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temporary directory");
     drop(Store::create(dir.path(), &key(fill), &clock()).expect("create the store"));
     dir
+}
+
+/// Runs the test `name` of this program again in a process of its own, where this gives `true`, and ends that
+/// process after 60 seconds. Opening a named pipe can wait for ever, and SQLite may then hold a lock of the
+/// whole process, so a thread left behind could hold up the other tests.
+pub fn in_own_process(name: &str) -> bool {
+    const ALONE: &str = "MEEP_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let mut child = Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", name])
+        .env(ALONE, "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start this program again");
+    let end = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("its state").is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().expect("its output");
+    let told = String::from_utf8_lossy(&output.stdout);
+    // A name that is no test runs nothing, and that is no pass.
+    assert!(told.contains("1 passed"), "{name}: {told}");
+    false
+}
+
+/// A named pipe at `at` that nobody writes to. Its owner may read and write it (mode `600`), or only read it
+/// (`400`): then SQLite opens it for reading, which waits for ever.
+#[cfg(unix)]
+pub fn make_pipe(at: &std::path::Path, mode: &str) {
+    let made = Command::new("mkfifo").args(["-m", mode]).arg(at).status();
+    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
 }
 
 /// True when `needle` occurs anywhere in `haystack`.

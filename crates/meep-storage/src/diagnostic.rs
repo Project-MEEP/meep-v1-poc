@@ -43,8 +43,9 @@ use time::{Duration, OffsetDateTime};
 pub const DIAGNOSTIC_FILE: &str = "diagnostic.db";
 /// The log's write-ahead log, beside it while it is open or after a stop.
 const WAL_FILE: &str = "diagnostic.db-wal";
-/// What SQLite adds to a log's name for the files beside it.
-const SIDE_FILES: [&str; 2] = ["-wal", "-shm"];
+/// What SQLite adds to a log's name for the files beside it. It looks for a rollback journal beside any
+/// database, and opens one it finds.
+const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// A new log, until it is whole and takes the name.
 const STAGED_FILE: &str = "diagnostic.db.new";
 
@@ -89,9 +90,12 @@ const SELECT_MOVING: &str = "SELECT at, code FROM diagnostic_log WHERE boot = 1 
 const SETTLE_MOVING: &str = "UPDATE diagnostic_log SET boot = 2 WHERE boot = 1";
 
 const PAGE_BYTES: u64 = 4096;
-/// The part of the cap left for the side files: 32 pages of write-ahead log before it is folded
-/// in, a transaction on top of them, and the 32 KiB of shared memory.
+/// The part of the cap left for the side files: `MOST_WAL_BYTES` of write-ahead log, a transaction on top of
+/// them, and the 32 KiB of shared memory.
 const SIDE_BYTES: u64 = 256 * 1024;
+/// A write-ahead log longer than this is folded in before the next entry goes into it. SQLite's own folding, at
+/// 32 pages, leaves the file at less than 40, so entries do not get here while it works.
+const MOST_WAL_BYTES: u64 = 160 * 1024;
 
 /// The cap when nobody sets another one.
 const DEFAULT_CAP: u64 = 5 * 1024 * 1024;
@@ -291,6 +295,19 @@ fn is_plain_and_small(path: &Path) -> bool {
     found.len() <= MOST_WHOLE
 }
 
+/// A folder, or on Windows a link to one, such as a junction: no file takes its name, and it is not removed as a
+/// file is.
+fn stands_like_a_folder(found: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if found.file_type().is_symlink_dir() {
+            return true;
+        }
+    }
+    found.is_dir()
+}
+
 /// UTC in whole seconds: a time says when, and need not say more.
 pub(crate) fn stamp(at: OffsetDateTime) -> Option<String> {
     to_rfc3339(at.replace_nanosecond(0).ok()?).ok()
@@ -414,6 +431,7 @@ impl LogFile {
             return Ok(());
         }
         let (now, pages) = (self.now()?, self.cap.pages());
+        self.fold_in_if_long()?;
         let conn = self.connection()?;
         // The boot log is cleared next, so its lines must be on the disk, not only written.
         match from {
@@ -453,9 +471,34 @@ impl LogFile {
         crate::shred::failpoint("boot.moved").map_err(|_| Unusable::Now)?;
         boot.clear().map_err(|_| Unusable::Now)?;
         crate::shred::failpoint("boot.cleared").map_err(|_| Unusable::Now)?;
-        sql::execute(self.connection()?, SETTLE_MOVING, [])
-            .map(drop)
-            .map_err(|e| unusable(&e))
+        sql::execute(self.connection()?, SETTLE_MOVING, []).map_err(|e| unusable(&e))?;
+        // The lines are in the log, so a failure from here on costs nothing: the next entry meets it.
+        let _ = self.back_under_the_cap();
+        Ok(())
+    }
+
+    /// A full boot log takes more room at once than the cap leaves for one transaction. The pages that the oldest
+    /// rows left are given back also when the write-ahead log is not long.
+    fn back_under_the_cap(&mut self) -> Result<(), Unusable> {
+        self.fold_in_if_long()?;
+        let pages = self.cap.pages();
+        prepare(self.connection()?, pages).map_err(|e| unusable(&e))
+    }
+
+    /// Fold in a write-ahead log that is over its length, without waiting. SQLite says nothing when its own
+    /// folding fails, such as while another connection reads, and the file would grow with every entry. What made
+    /// it long, such as a boot log's move, may have left free pages in the log too, so they are given back.
+    fn fold_in_if_long(&mut self) -> Result<(), Unusable> {
+        match self.dir.join(WAL_FILE).symlink_metadata() {
+            Ok(found) if found.len() > MOST_WAL_BYTES => {}
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Unusable::Now),
+        }
+        let pages = self.cap.pages();
+        let conn = self.connection()?;
+        fold_in(conn)?;
+        prepare(conn, pages).map_err(|e| unusable(&e))
     }
 
     /// The time and code of each row whose boot line may still be there.
@@ -481,7 +524,20 @@ impl LogFile {
     fn exists(&self) -> bool {
         [DIAGNOSTIC_FILE, WAL_FILE]
             .iter()
-            .any(|name| self.dir.join(name).try_exists().unwrap_or(true))
+            .any(|name| !matches!(self.is_there(name), Ok(false)))
+    }
+
+    /// Whether a plain file stands at `name`, without opening or following it. Anything else is never given
+    /// to SQLite, because opening a pipe can wait for ever: it makes the log unreadable, and a new log takes
+    /// its place. Only what stands like a folder cannot be replaced, so the log is tried again later.
+    fn is_there(&self, name: &str) -> Result<bool, Unusable> {
+        match self.dir.join(name).symlink_metadata() {
+            Ok(found) if found.is_file() => Ok(true),
+            Ok(found) if stands_like_a_folder(&found) => Err(Unusable::Now),
+            Ok(_) => Err(Unusable::Unreadable),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(Unusable::Now),
+        }
     }
 
     fn read(&mut self) -> Result<Reading, Unusable> {
@@ -518,13 +574,23 @@ impl LogFile {
 
     /// Open the log, made when there is none.
     fn open_or_create(&self) -> Result<Connection, Unusable> {
-        let is_there = |name: &str| {
-            let path = self.dir.join(name);
-            path.try_exists().map_err(|_| Unusable::Now)
-        };
-        if !is_there(DIAGNOSTIC_FILE)? {
+        let has_log = self.is_there(DIAGNOSTIC_FILE);
+        // SQLite opens these by itself, so all are looked at first.
+        let beside = SIDE_FILES.map(|side| self.is_there(&[DIAGNOSTIC_FILE, side].concat()));
+        // Before any `Unreadable`: while one name cannot be replaced, a new log would only cost the entries.
+        if [&has_log]
+            .into_iter()
+            .chain(&beside)
+            .any(|name| matches!(name, Err(Unusable::Now)))
+        {
+            return Err(Unusable::Now);
+        }
+        for side in beside {
+            side?;
+        }
+        if !has_log? {
             // Nothing here removes a log and leaves this beside it, so a log was taken away.
-            if is_there(WAL_FILE)? {
+            if self.is_there(WAL_FILE)? {
                 return Err(Unusable::Unreadable);
             }
             self.put_new(None)?;
@@ -562,6 +628,7 @@ impl LogFile {
     /// mark of a gap found at that time. A stop before the rename leaves only the staged file, which
     /// proves no loss and is made anew.
     fn put_new(&self, gap_at: Option<&str>) -> Result<(), Unusable> {
+        // Whatever has the staged name goes unopened, a pipe or a link too.
         self.remove(STAGED_FILE)?;
         self.remove_side_files(STAGED_FILE)?;
         // Owner-only from its first byte, as the store is (FR-003).
