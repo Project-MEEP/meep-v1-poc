@@ -44,14 +44,14 @@ pub struct BackupOutcome {
     pub as_of: OffsetDateTime,
     /// The records in the backup, summed over its fragments as the manifest counts them.
     pub record_count: u64,
-    /// The old, unverified history the backup carries (FR-031); `None` when the store keeps none. No message
-    /// tells of missing entries yet: its sentence is proposed in contracts/owner-messages.md.
+    /// The old, unverified history the backup carries (FR-031); `None` when the store keeps none.
     pub old_history: Option<CarriedHistory>,
     /// Records whose key alone was destroyed, skipped and not in the backup (D147).
     pub key_destroyed_skipped: u64,
     /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from half of a
     /// size limit on, `backup-nearly-too-large` with `percent`; then, when old entries lost
-    /// their import, `backup-old-history-unknown`; then, exactly when a
+    /// their import, `backup-old-history-unknown`, and when old entries are gone,
+    /// `backup-old-history-missing`; then, exactly when a
     /// change came after `as_of` or that could not be read, `backup-changes-after` with `time`
     /// and `backup-make-another`.
     pub messages: Vec<OwnerMessage>,
@@ -173,9 +173,8 @@ fn write_within(
 
     let time = time_text::on_screen(as_of, offset);
     let mut messages = made_messages(message(MessageId::BackupMade, Some(&time)), built.fullness);
-    if old_history.is_some_and(|carried| carried.marks_a_part_as_unknown()) {
-        messages.push(message(MessageId::BackupOldHistoryUnknown, None));
-    }
+    let old_history_told = old_history.iter().flat_map(CarriedHistory::messages);
+    messages.extend(old_history_told.map(|id| message(id, None)));
     if changed {
         messages.push(message(MessageId::BackupChangesAfter, Some(&time)));
         messages.push(message(MessageId::BackupMakeAnother, None));
