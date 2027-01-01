@@ -1084,8 +1084,8 @@ mod tests {
         }
     }
 
-    /// Break: a mark that makes up for content that is not right: a shorter file, one that cannot be read, another
-    /// whole backup.
+    /// Break: a mark that makes up for a file that is shorter, cannot be read or is another backup. Every byte is
+    /// held to the written one in `verify`'s own test.
     #[cfg(windows)]
     #[test]
     fn a_marked_finished_file_that_does_not_read_back_is_not_confirmed_and_stays() {

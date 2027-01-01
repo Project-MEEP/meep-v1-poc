@@ -59,6 +59,12 @@ pub(crate) fn is_still_at_marked(file: &File, path: &Path) -> io::Result<bool> {
 /// cannot be read. Ask it before the first read: reading a placeholder can fetch its content.
 #[cfg(windows)]
 pub(crate) fn is_all_here(file: &File) -> bool {
+    use std::io::Seek;
+    let mut asked = file;
+    debug_assert!(
+        matches!(asked.stream_position(), Ok(0)),
+        "asked after a read"
+    );
     file.metadata()
         .is_ok_and(|open| holds_all(attributes(&open)))
 }
