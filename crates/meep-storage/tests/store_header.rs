@@ -58,6 +58,45 @@ fn a_store_with_a_newer_format_version_is_refused() {
     );
 }
 
+/// D24: the version comes before the rest of the header, which a newer Meep may have changed. The same header
+/// with a version this Meep knows, or one that does not read, is damage and not a newer store.
+#[test]
+fn a_newer_store_whose_header_has_other_columns_is_refused_as_newer() {
+    let newer = (NEWEST_FORMAT_VERSION + 1).to_string();
+    let known = NEWEST_FORMAT_VERSION.to_string();
+    for (version, is_newer) in [
+        (newer.as_str(), true),
+        (known.as_str(), false),
+        ("'none'", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        made_store(dir.path(), &keys);
+        support::keyed(dir.path(), &DATA_KEY)
+            .execute_batch(&format!(
+                "DROP TABLE store_header; CREATE TABLE store_header (format_version);
+                 INSERT INTO store_header VALUES ({version});"
+            ))
+            .unwrap();
+        let before = std::fs::read(dir.path().join(STORE_FILE)).unwrap();
+
+        let refusal = start(dir.path(), &keys, Recovery::NotGiven).err().unwrap();
+        if is_newer {
+            assert_eq!(refusal, Refusal::Failed(Error::StoreTooNew));
+        } else {
+            assert!(
+                matches!(refusal, Refusal::Failed(Error::StoreOpenFailed { .. })),
+                "{version}: {refusal:?}"
+            );
+            assert_eq!(refusal.message().id, MessageId::StoreUnreadable);
+        }
+        assert!(
+            std::fs::read(dir.path().join(STORE_FILE)).unwrap() == before,
+            "{version}"
+        );
+    }
+}
+
 /// Every version up to the newest still opens, so the check compares and does not refuse every store.
 #[test]
 fn a_store_up_to_the_newest_format_version_opens() {
