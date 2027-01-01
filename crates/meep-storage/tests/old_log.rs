@@ -1014,8 +1014,9 @@ fn shorter_than_they_are(bytes: &[u8], later: &[(String, u64)]) -> Vec<(String, 
 /// Owner, 2026-12-31: the preview says when the restored store could no longer have an ordinary backup, because its
 /// old history grows with the restore. The sizes it works out are those of the backup the store then makes, or a
 /// little more. (Breaks: the backup's own size taken; one entry expected smaller than it is; the moments, the values
-/// an archive never said, or the new import left out; the manifest not counted; a rescue backup's own read-me, schema or manifest section counted; only one of
-/// the two limits looked at; a backup without old history, or one that is refused, warned about.)
+/// an archive never said, or the new import left out; the manifest not counted; a rescue backup's own read-me, schema
+/// or manifest section counted; only one of the two limits looked at; a backup without old history, or one that is
+/// refused, warned about.)
 #[test]
 fn a_preview_says_when_later_backups_would_be_too_large() {
     const SECOND: &str = "2026-12-12T08:00:00Z";
