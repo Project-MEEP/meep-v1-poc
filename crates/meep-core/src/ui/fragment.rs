@@ -216,8 +216,8 @@ fn settings_of(data: &Value) -> Option<&Vec<Value>> {
     data.get(SETTINGS)?.as_array()
 }
 
-/// The deepest nesting of `values` the part carries as an object, the record's own object counting as
-/// 1. The finished file holds it three levels down (the data, the list, the record), and a reader's
+/// The deepest nesting of `values` the part carries as an object. The record's own object is the first
+/// level. The finished file holds it three levels down (the data, the list, the record), and a reader's
 /// parse stops at 128 levels (serde_json), so a deeper object is carried as `text`, which a file of any
 /// depth holds. Well under 125, so the limit holds with room.
 pub const MAX_VALUES_DEPTH: usize = 100;

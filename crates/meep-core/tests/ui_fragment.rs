@@ -128,16 +128,17 @@ fn a_store_without_a_settings_record_has_an_empty_part() {
 fn content_that_is_not_a_json_object_travels_as_text_byte_for_byte() {
     let fragment = InterfaceFragment;
     let contents = [
-        "not json",
-        "not json\n",
-        " \t{\"a\":1}\n",
-        "[1,2]",
-        "\"x\"",
-        "{ \"theme\": \"dark\" }",
-        "",
-        "{\"a\":1} tail",
+        ("not json", Theme::Device),
+        ("not json\n", Theme::Device),
+        (" \t{\"a\":1}\n", Theme::Device),
+        ("[1,2]", Theme::Device),
+        ("\"x\"", Theme::Device),
+        // Settings that are only written differently still count.
+        ("{ \"theme\": \"dark\" }", Theme::Dark),
+        ("", Theme::Device),
+        ("{\"a\":1} tail", Theme::Device),
     ];
-    for content in contents {
+    for (content, theme) in contents {
         let source = store();
         save(&source, content);
         let data = fragment.export(&source.snapshot()).unwrap();
@@ -148,9 +149,9 @@ fn content_that_is_not_a_json_object_travels_as_text_byte_for_byte() {
         let sink = FakeRestoreSink::new();
         fragment.apply(&data, &sink).unwrap();
         assert_eq!(sink.records()[0].content, content.as_bytes());
-        // The settings page shows the defaults for it.
+        // The settings page shows the defaults for what it cannot read.
         let shown = settings::load(&source).unwrap();
-        assert_eq!(shown.theme(), Theme::Device);
+        assert_eq!(shown.theme(), theme, "{content:?}");
     }
 }
 
