@@ -21,6 +21,7 @@ pub mod restore;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod text;
+pub mod ui;
 
 /// Test-only markers the release check looks for (FOUND-07, ERR-01 item 9). Each is present only
 /// with its feature.
