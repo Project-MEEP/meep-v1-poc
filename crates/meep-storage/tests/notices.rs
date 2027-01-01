@@ -184,3 +184,60 @@ fn a_view_only_store_keeps_its_notices_and_holds_new_ones_in_memory() {
     drop(records);
     assert_eq!(count(dir.path(), &raw, "SELECT count(*) FROM records"), 1);
 }
+
+/// FR-014, SC-004: a known and an unknown-coded notice are each dismissed with exactly one entry, the records
+/// are gone, the chain verifies and the store opens again. `save` and `update` still refuse the kind.
+#[test]
+fn a_known_and_an_unknown_coded_notice_each_leave_one_entry_and_the_store_opens_again() {
+    let (dir, raw) = made();
+    let records = opened(dir.path(), &raw, Access::ReadWrite);
+    let tray = Tray::new();
+    tray.raise(&records, &support::clock(), notice(NoticeId::SaveFailed));
+    let unknown =
+        br#"{"notice":"from-the-future","args":{},"raised_at":"2027-01-01T00:00:00Z","order":9}"#;
+    records
+        .save(ADDRESS, unknown.to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let entries = tray.entries(&records);
+    assert_eq!(entries.len(), 2);
+    let before = records.read_log(0..u64::MAX).len();
+    for entry in &entries {
+        tray.dismiss(&records, entry.key).unwrap();
+    }
+    assert!(records.list(Some(ADDRESS)).is_empty());
+    assert_eq!(kinds(&records, "notice_dismissed"), 2);
+    assert_eq!(kinds(&records, "record_deleted"), 2);
+    assert_eq!(records.read_log(0..u64::MAX).len(), before + 4);
+    let mut details: Vec<_> = records
+        .read_log(0..u64::MAX)
+        .into_iter()
+        .filter(|e| e.kind.as_str() == "notice_dismissed")
+        .map(|e| e.details)
+        .collect();
+    details.sort_by_key(Vec::len);
+    assert_eq!(
+        details,
+        vec![vec![], vec![DetailValue::NoticeId(NoticeId::SaveFailed)]]
+    );
+    assert_eq!(records.verify().unwrap() as usize, before + 4);
+    // The kind stays refused through `save` and `update`.
+    let event = || meep_core::ports::Event {
+        kind: meep_core::ports::EventKind::new("notice_dismissed"),
+        details: vec![],
+    };
+    let note = records
+        .save(NOTES, b"x".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    assert!(matches!(
+        records.save(NOTES, b"x".to_vec(), Provenance::Entered, vec![event()]),
+        Err(Error::KindExists)
+    ));
+    assert!(matches!(
+        records.update(note.id, note.updated_at, b"y".to_vec(), vec![event()]),
+        Err(Error::KindExists)
+    ));
+    drop(records);
+    let again = opened(dir.path(), &raw, Access::ReadWrite);
+    assert_eq!(again.verify().unwrap() as usize, before + 5);
+    assert!(again.list(Some(ADDRESS)).is_empty());
+}

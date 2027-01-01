@@ -280,7 +280,7 @@ impl State {
             }
             Change::Delete { id, events } => {
                 let stored = self.records.get(&id).ok_or(Error::NotFound)?;
-                self.registry.check_events(&events)?;
+                self.registry.check_delete_events(&events)?;
                 let alias = stored.alias.clone();
                 let last = stored.envelope.clone();
                 // Only the date is kept for a deletion (R8, FR-048).

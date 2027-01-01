@@ -510,17 +510,26 @@ fn a_notice_that_cannot_be_decrypted_hides_no_other() {
     assert_eq!(kinds(&rig.store, "notice_dismissed"), 1);
 }
 
-/// The held list has a bound, so a loop of failing saves cannot grow it without end; the newest stay.
+/// The door for `notice_dismissed` is a deletion's only: `save` and `update` refuse it, as every foundation kind.
 #[test]
-fn the_held_list_is_bounded() {
+fn notice_dismissed_passes_through_delete_only() {
     let rig = rig();
-    let tray = Tray::new();
-    rig.store.set_read_only(true);
-    for _ in 0..(meep_core::ui::notices::MAX_HELD + 5) {
-        tray.raise(&rig.store, rig.clock.as_ref(), sample(NoticeId::SaveFailed));
-    }
-    assert_eq!(
-        tray.entries(&rig.store).len(),
-        meep_core::ui::notices::MAX_HELD
-    );
+    let event = || meep_core::ports::Event {
+        kind: meep_core::ports::EventKind::new("notice_dismissed"),
+        details: vec![],
+    };
+    let saved = rig
+        .store
+        .save(NOTES, b"x".to_vec(), Provenance::Entered, vec![event()]);
+    assert!(matches!(saved, Err(Error::KindExists)));
+    let note = rig
+        .store
+        .save(NOTES, b"x".to_vec(), Provenance::Entered, vec![])
+        .unwrap();
+    let updated = rig
+        .store
+        .update(note.id, note.updated_at, b"y".to_vec(), vec![event()]);
+    assert!(matches!(updated, Err(Error::KindExists)));
+    assert!(rig.store.delete(note.id, vec![event()]).is_ok());
+    assert_eq!(kinds(&rig.store, "notice_dismissed"), 1);
 }

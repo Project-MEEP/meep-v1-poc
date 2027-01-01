@@ -443,18 +443,23 @@ impl Registry {
     /// foundation kind: a feature's `record_created` after a restore, or in a store never restored,
     /// would raise a permanent false missing-records alarm (#173). `KindExists`, as registering the
     /// same kind is refused.
-    ///
-    /// One foundation kind is exempt, by name: `notice_dismissed`. The ban guards the count of records, and a
-    /// dismissal entry changes no count; FR-014 and FR-015 need it in the same transaction as the deletion of
-    /// the notice, which only a feature's `events` can give. It still passes `check_details` with its one
-    /// allowed detail. Every other foundation kind stays refused.
+    /// No kind is exempt here; the events of a deletion have `check_delete_events`.
     pub fn check_events(&self, events: &[Event]) -> Result<(), Error> {
+        self.check_events_except(events, &[])
+    }
+
+    /// The events of a deletion: as `check_events`, except that `notice_dismissed` passes, by name, with its
+    /// allowed details. The ban guards the count of records; a dismissal entry changes no count, and spec 010
+    /// FR-014 and FR-015 need it in the same transaction as the deletion of the notice. It passes only where a
+    /// record is deleted, never through `save` or `update`. Every other foundation kind stays refused.
+    pub fn check_delete_events(&self, events: &[Event]) -> Result<(), Error> {
+        self.check_events_except(events, &["notice_dismissed"])
+    }
+
+    fn check_events_except(&self, events: &[Event], allowed: &[&str]) -> Result<(), Error> {
         events.iter().try_for_each(|event| {
-            if event.kind.as_str() != "notice_dismissed"
-                && FOUNDATION_KINDS
-                    .iter()
-                    .any(|(name, _)| *name == event.kind.as_str())
-            {
+            let name = event.kind.as_str();
+            if !allowed.contains(&name) && FOUNDATION_KINDS.iter().any(|(kind, _)| *kind == name) {
                 return Err(Error::KindExists);
             }
             self.check_details(&event.kind, &event.details)

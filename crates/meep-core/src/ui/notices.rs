@@ -327,10 +327,11 @@ struct Held {
     raised_at: OffsetDateTime,
 }
 
-/// The most notices held in memory at once.
-pub const MAX_HELD: usize = 100;
-
 /// The tray of one running Meep: the notices of the store, and the ones that could not be stored.
+///
+/// The held list holds only codes, times and values of the kinds the catalog allows, never text. It is not
+/// wiped. It has no bound and grows by one for each notice that could not be stored: FR-041 says a notice is
+/// shown until Meep closes, so none may leave sooner, not even the oldest.
 #[derive(Debug, Default)]
 pub struct Tray {
     held: Mutex<Vec<Held>>,
@@ -363,12 +364,7 @@ impl Tray {
     /// still has to tell the owner why (a failed save, Q-D).
     pub fn hold(&self, clock: &dyn Clock, notice: Notice) {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
-        let mut held = self.held();
-        if held.len() >= MAX_HELD {
-            // A loop of failing saves cannot grow the list without end: the oldest leaves.
-            held.remove(0);
-        }
-        held.push(Held {
+        self.held().push(Held {
             key,
             notice,
             raised_at: clock.now(),

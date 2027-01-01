@@ -37,9 +37,6 @@ fn a_feature_event_may_not_carry_a_foundation_kind() {
         .map(|(n, k)| (n.to_string(), k.clone()))
         .collect::<Vec<_>>()
     {
-        if name == "notice_dismissed" {
-            continue;
-        }
         let event = meep_core::ports::Event {
             kind: kind(&name),
             details: vec![],
@@ -52,27 +49,42 @@ fn a_feature_event_may_not_carry_a_foundation_kind() {
     }
 }
 
-/// Spec 010 FR-014: `notice_dismissed` alone may come with a feature's events, so that a dismissal is in the
-/// transaction of the deletion. Only its allowed detail passes.
+/// Spec 010 FR-014: a deletion may carry `notice_dismissed`, so that a dismissal is in the transaction of the
+/// deletion, and only with its allowed detail. Through `save` and `update` (`check_events`) the kind is still
+/// refused, and so is every other foundation kind, also for a deletion.
 #[test]
-fn a_feature_event_may_carry_notice_dismissed_with_its_detail_only() {
+fn a_deletion_may_carry_notice_dismissed_with_its_detail_only() {
     let registry = Registry::new();
-    let event = |details| meep_core::ports::Event {
-        kind: kind("notice_dismissed"),
+    let event = |name: &str, details| meep_core::ports::Event {
+        kind: kind(name),
         details,
     };
     let notice = DetailValue::NoticeId(meep_core::detail::NoticeId::SaveFailed);
+    let dismissed = |details| event("notice_dismissed", details);
     assert_eq!(
-        registry.check_events(&[event(vec![notice.clone()])]),
+        registry.check_delete_events(&[dismissed(vec![notice.clone()])]),
         Ok(())
     );
-    assert_eq!(registry.check_events(&[event(vec![])]), Ok(()));
+    assert_eq!(registry.check_delete_events(&[dismissed(vec![])]), Ok(()));
     assert_eq!(
-        registry.check_events(&[event(vec![notice, DetailValue::RecordCount(1)])]),
+        registry
+            .check_delete_events(&[dismissed(vec![notice.clone(), DetailValue::RecordCount(1)])]),
         Err(Error::DetailRefused {
             key: DetailKey::RecordCount
         })
     );
+    assert_eq!(
+        registry.check_events(&[dismissed(vec![notice])]),
+        Err(Error::KindExists)
+    );
+    let names: Vec<String> = registry.kinds().map(|(n, _)| n.to_string()).collect();
+    for name in names.iter().filter(|n| *n != "notice_dismissed") {
+        assert_eq!(
+            registry.check_delete_events(&[event(name, vec![])]),
+            Err(Error::KindExists),
+            "{name}"
+        );
+    }
 }
 
 const NAMES: &str = "Alpha.Meep.Personal.Identity.Names";
