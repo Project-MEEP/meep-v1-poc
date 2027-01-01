@@ -209,7 +209,7 @@ A setting you did not change is missing, and Meep uses its default. \
 Values Meep does not know are kept as they are. \
 Each record also has an id, an address, where it came from (entered, imported or restored), \
 and the time it was made and the time it last changed, in RFC 3339, UTC. \
-If what Meep held was not a list of settings, it is kept as text in text, in place of values.";
+If what Meep held was not a list of settings, it is kept unchanged under the name text, in place of values.";
 
 /// The records of `data`, when it has the shape `{"settings": [...]}`.
 fn settings_of(data: &Value) -> Option<&Vec<Value>> {
