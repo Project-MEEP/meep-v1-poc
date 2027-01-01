@@ -34,6 +34,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-WORK-COPY-NO-SPACE` | `WorkCopyNoSpace` | There is not enough space to make a temporary copy of your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-no-space` |
 | `E-WORK-COPY-FAILED` | `WorkCopyFailed` | Meep could not make a temporary copy to check your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-failed` |
 | `E-WORK-COPY-REMOVE-FAILED` | `WorkCopyRemoveFailed` | Meep could not remove the temporary copy it just made. Confirmed (T103; owner, 2026-12-29). | `work-copy-remove-failed` |
+| `E-WORK-COPY-KEPT` | `WorkCopyKept` | A working copy left by an earlier check holds more than the live data and was kept (#273); carries the content-free `Cause` for which the live data did not open. | `work-copy-kept` |
 | `E-STORE-ORIGINAL-CHANGED` | `StoreOriginalChanged` | Meep could not confirm that your original files stayed the same. Confirmed (T103; owner, 2026-12-29). | `store-original-changed` |
 | `W-WAL-REMINDER-SKIPPED` | Startup warning | An earlier pending copy could not be checked. Logged once per scan without a path (#262). | None |
 | `E-WAL-COPY-FAILED` | `WalCopyFailed` | Could not check or retain the pending log before writable open (#262). | `wal-copy-failed` |

@@ -37,6 +37,7 @@ messages! {
     WorkCopyNoSpace => "work-copy-no-space",
     WorkCopyFailed => "work-copy-failed",
     WorkCopyRemoveFailed => "work-copy-remove-failed",
+    WorkCopyKept => "work-copy-kept",
     StoreOriginalChanged => "store-original-changed",
     WalCopyFailed => "wal-copy-failed",
     WalCopyKept => "wal-copy-kept",

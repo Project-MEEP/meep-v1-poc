@@ -87,6 +87,7 @@ enum Step {
     Lock,
     Source,
     Leftover,
+    Kept,
     Folder,
     Copy,
     Remove,
@@ -107,6 +108,7 @@ impl Failure {
             Step::Source if self.io.kind() == ErrorKind::NotFound => Error::StoreMissing,
             Step::Source => Error::StoreOpenFailed { cause },
             Step::Leftover => Error::WorkCopyCleanupFailed { cause },
+            Step::Kept => Error::WorkCopyKept { cause: Cause::None },
             Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
                 Error::WorkCopyNoSpace { cause }
             }
@@ -191,10 +193,17 @@ impl WorkingCopy {
                 io: ErrorKind::NotFound.into(),
             });
         }
-        sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
+        let leftover = |io| Failure {
             step: Step::Leftover,
             io,
-        })?;
+        };
+        if holds_more(&self.path, &self.dir).map_err(leftover)? {
+            return Err(Failure {
+                step: Step::Kept,
+                io: ErrorKind::AlreadyExists.into(),
+            });
+        }
+        sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(leftover)?;
         self.guard = (self.check)(&self.path).map_err(|io| Failure {
             step: Step::Folder,
             io,
@@ -292,8 +301,36 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
     StdFs.sha256(path).map(Some)
 }
 
+/// What a start did with the working copy an earlier check left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leftover {
+    /// There was none, it was removed, or there is no live data to compare it with.
+    Settled,
+    /// It holds more than the live data, so it stays and the owner is told (#273).
+    Kept,
+}
+
+/// Whether the working copy in `work` holds more than the live data in `dir`: its database or its log is
+/// longer (#273; owner, 2026-12-31). A file that is not there has no length. Nothing is opened or followed.
+fn holds_more(work: &Path, dir: &Path) -> io::Result<bool> {
+    match work.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        // `sweep` answers for anything else that stands there.
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let length = |path: &Path| Ok::<u64, io::Error>(regular(path)?.map_or(0, |file| file.len()));
+    for name in [DB, WAL] {
+        if length(&work.join(name))? > length(&dir.join(name))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// After restore routing, before opening. The working copy may be the last database.
-pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
+pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<Leftover, Error> {
     let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
         cause: Cause::Io(e.kind()),
     };
@@ -302,14 +339,17 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
     };
     let work = dir.join(WORK);
     match work.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Leftover::Settled),
         other => {
             other.map_err(cleanup)?;
         }
     }
     let before = Originals::read(dir).map_err(original)?;
     if before.db.is_none() {
-        return Ok(());
+        return Ok(Leftover::Settled);
+    }
+    if holds_more(&work, dir).map_err(cleanup)? {
+        return Ok(Leftover::Kept);
     }
     let result = sweep(&work, private, lock, None).map_err(cleanup);
     before
@@ -317,7 +357,7 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
         .map_err(|e| Error::StoreOriginalChanged {
             cause: Cause::Io(e.kind()),
         })?;
-    result
+    result.map(|()| Leftover::Settled)
 }
 
 // Only the exact empty probes made by older meep-durable builds. Both

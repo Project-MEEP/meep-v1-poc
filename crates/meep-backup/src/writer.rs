@@ -487,6 +487,7 @@ pub(crate) fn classify(e: &Error) -> Class {
         | Error::WorkCopyNoSpace { .. }
         | Error::WorkCopyFailed { .. }
         | Error::WorkCopyRemoveFailed { .. }
+        | Error::WorkCopyKept { .. }
         | Error::StoreOriginalChanged { .. }
         | Error::WorkCopyCleanupFailed { .. }
         | Error::StoreMissing
@@ -728,6 +729,7 @@ mod tests {
             Error::WorkCopyNoSpace { cause: Cause::None },
             Error::WorkCopyFailed { cause: Cause::None },
             Error::WorkCopyRemoveFailed { cause: Cause::None },
+            Error::WorkCopyKept { cause: Cause::None },
             Error::StoreOriginalChanged { cause: Cause::None },
             Error::WorkCopyCleanupFailed { cause: Cause::None },
             Error::StoreMissing,

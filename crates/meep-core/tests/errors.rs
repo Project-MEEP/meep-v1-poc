@@ -89,6 +89,8 @@ fn ordinal(e: &Error) -> usize {
         Error::BackupUnconfirmed { .. } => 60,
         // LIST-01: appended.
         Error::StoreFolderUnreadable { .. } => 61,
+        // #273: appended.
+        Error::WorkCopyKept { .. } => 62,
     }
 }
 
@@ -140,6 +142,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
         Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
         Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
+        Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
         Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
         Error::StoreMissing => "E-STORE-MISSING",
         Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
@@ -226,6 +229,7 @@ fn every_error() -> Vec<Error> {
         Error::WorkCopyNoSpace { cause: Cause::None },
         Error::WorkCopyFailed { cause: Cause::None },
         Error::WorkCopyRemoveFailed { cause: Cause::None },
+        Error::WorkCopyKept { cause: Cause::None },
         Error::StoreOriginalChanged { cause: Cause::None },
         Error::WorkCopyCleanupFailed { cause: Cause::None },
         Error::StoreExists,

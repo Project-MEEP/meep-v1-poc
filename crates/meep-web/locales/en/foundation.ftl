@@ -31,6 +31,8 @@ wal-copy-failed = Some of your newest changes may be missing, because the file t
 store-missing-with-copy = Your data file is missing, but an earlier copy is still here: { $folder }. Meep did not open, change or delete anything. Keep this folder.
 # Confirmed (T103, FR-045, 2026-12-29)
 work-copy-cleanup-failed = Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again.
+# Confirmed (#273, FR-045, owner, 2026-12-31). Only the reserved folder name.
+work-copy-kept = Meep found a working copy from an earlier check that may hold newer records than your data file. Meep kept it in the folder { $folder }. Nothing was changed.
 store-unreadable = Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store.
 # Confirmed (LIST-01, owner, 2026-12-31)
 store-folder-unreadable = Meep could not look into the folder where your data is kept, so it did not start. Meep itself changed nothing. Check that the folder is there and that your account may open it, then start Meep again.

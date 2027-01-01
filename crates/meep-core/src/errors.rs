@@ -195,6 +195,11 @@ pub enum Error {
     WorkCopyRemoveFailed {
         cause: Cause,
     },
+    /// A working copy left by an earlier check holds more than the live data, so it is kept (#273). `cause`
+    /// is why the live data did not open, or none when a new check would have needed the copy's place.
+    WorkCopyKept {
+        cause: Cause,
+    },
     StoreOriginalChanged {
         cause: Cause,
     },
@@ -467,6 +472,10 @@ impl Error {
                 MessageId::WorkCopyCleanupFailed,
                 vec![("folder", WORK_COPY_FOLDER.to_owned())],
             ),
+            Error::WorkCopyKept { .. } => (
+                MessageId::WorkCopyKept,
+                vec![("folder", WORK_COPY_FOLDER.to_owned())],
+            ),
             Error::WorkCopyFolderRefused { .. } => (MessageId::WorkCopyFolderRefused, Vec::new()),
             Error::WorkCopyNoSpace { .. } => (MessageId::WorkCopyNoSpace, Vec::new()),
             Error::WorkCopyFailed { .. } => (MessageId::WorkCopyFailed, Vec::new()),
@@ -607,6 +616,7 @@ impl Error {
             Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
             Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
             Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
+            Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
             Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
             Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
             Error::StoreMissing => "E-STORE-MISSING",
@@ -679,6 +689,7 @@ impl Error {
             | Error::WorkCopyNoSpace { .. }
             | Error::WorkCopyFailed { .. }
             | Error::WorkCopyRemoveFailed { .. }
+            | Error::WorkCopyKept { .. }
             | Error::StoreOriginalChanged { .. }
             | Error::WorkCopyCleanupFailed { .. }
             | Error::StoreOpenFailed { .. }
@@ -732,6 +743,7 @@ impl Error {
             | Error::WorkCopyNoSpace { cause }
             | Error::WorkCopyFailed { cause }
             | Error::WorkCopyRemoveFailed { cause }
+            | Error::WorkCopyKept { cause }
             | Error::StoreOriginalChanged { cause }
             | Error::WorkCopyCleanupFailed { cause }
             | Error::StoreOpenFailed { cause }

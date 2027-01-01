@@ -70,8 +70,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
     // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
-    // 116 with `store-folder-unreadable` (LIST-01).
-    assert_eq!(MessageId::ALL.len(), 116);
+    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273).
+    assert_eq!(MessageId::ALL.len(), 117);
 }
 
 #[test]
@@ -619,6 +619,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "return Err(Error::StoreMissingWithCopy { folder });",
     ),
     (
+        "work-copy-kept",
+        "../meep-storage/src/damaged.rs",
+        "return Ok(Leftover::Kept);",
+    ),
+    (
         "store-folder-unreadable",
         "../meep-storage/src/restore/at_start.rs",
         "NotRead::Folder(e) => Error::StoreFolderUnreadable {",
@@ -874,5 +879,14 @@ fn the_confirmed_unreadable_folder_text_is_exact() {
     assert_eq!(
         catalog()["store-folder-unreadable"],
         "Meep could not look into the folder where your data is kept, so it did not start. Meep itself changed nothing. Check that the folder is there and that your account may open it, then start Meep again."
+    );
+}
+
+/// #273, the owner's words of 2026-12-31 for a working copy that is kept. Exact; do not reword.
+#[test]
+fn the_confirmed_kept_working_copy_text_is_exact() {
+    assert_eq!(
+        catalog()["work-copy-kept"],
+        "Meep found a working copy from an earlier check that may hold newer records than your data file. Meep kept it in the folder { $folder }. Nothing was changed."
     );
 }
