@@ -49,6 +49,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+#[cfg(feature = "testing")]
+use tokio::task::JoinError;
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::sleep;
 
@@ -340,8 +342,11 @@ async fn wait_for_sign_in(
     let mut opening = Some(opening);
     loop {
         if let Some(opened) = opening.take_if(|opening| opening.is_finished()) {
+            let opened = opened.await;
+            #[cfg(feature = "testing")]
+            let opened = surface_panic(opened);
             // A browser that signed in before the opener failed was opened all the same.
-            if let Ok(Err(Some(failure))) = opened.await
+            if let Ok(Err(Some(failure))) = opened
                 && exchange.retire() == TokenEnd::NoExchange
             {
                 return Err(failure);
@@ -352,6 +357,17 @@ async fn wait_for_sign_in(
             TokenEnd::Exchanged => return Ok(()),
             TokenEnd::NoExchange => return Err(StartFailure::NoSignIn),
         }
+    }
+}
+
+/// Under `testing` only: a panic of the opener goes on in the waiting task, so a test fails at once with
+/// the panic's own message and not after the token's 60 seconds with `NoSignIn`. A release build never
+/// has this (FOUND-07; `lib.rs`); there the opener's end stays unknown, as `wait_for_sign_in` says.
+#[cfg(feature = "testing")]
+fn surface_panic<T>(joined: Result<T, JoinError>) -> Result<T, JoinError> {
+    match joined {
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        other => other,
     }
 }
 
