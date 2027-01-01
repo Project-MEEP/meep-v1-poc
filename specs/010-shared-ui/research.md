@@ -59,6 +59,21 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 - SEC-05, LANG-02 and spec 001 T097 already name them. They run in the existing `acceptance-web` job.
 - Needs the owner's card: a workflow change, and test-only packages with a lock file.
 
+## Trial of the template engine (T001, 2026-12-31): input for the owner's card T002
+
+The engine is decided: PLAN-07 (D210) confirms `askama`. T002 covers only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
+
+- `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006). The names of a message's values are not checked at build time either.
+- For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.
+- The macro runs when the program is built, with the rights of whoever builds it. By reading the four packages, it reads only templates and its environment (variables and the current folder), starts no program and opens no connection. The packages they depend on were not read; all were in the lock file before.
+
+| | `askama` 0.16.1 | `minijinja` 3.1.0 (read, not tried) | No engine, as today |
+|---|---|---|---|
+| Escaping by default | Yes, by file ending (`.html`) | Yes, by template name (`.html`) | No: each place needs a call of `escaped` |
+| Checked at build time | Syntax, names and types of values | Nothing; an unknown name prints nothing unless set to strict | Only that the file is there |
+| Packages added | 4: `askama`, `_derive`, `_macros`, `_parser` (MIT or Apache-2.0, Rust 1.88, no advisory in OSV). `deny.toml` stays as it is, by reading | 1 (Apache-2.0, Rust 1.70, no advisory in OSV) | 0 |
+| Pages to come (layout, lists, conditions) | Shared layout, loops, conditions | The same | Each loop and condition is Rust code that builds markup |
+
 ## Questions
 
 **Answered by the owner on 2026-12-10**
@@ -75,7 +90,7 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 | # | Ruling | Where it lands |
 |---|---|---|
-| Q-B | The owner decided it on 2026-11-22 (spec Q2): the action's own verb, ignoring capitals and the spaces around it. The code follows that. The server checks the word before anything is replaced, for every typed dialog, never the page's script alone. **Open for "Replace everything" only:** a later owner answer (D107-A, 2026-12-06) has the owner type "replace everything" for that action. The owner is asked which holds; the rest of this ruling stands | T032, T034, and RESTORE-UI for "Replace everything": one test proves that a request without the right word changes nothing |
+| Q-B | The owner decided it on 2026-11-22 (spec Q2): the action's own verb, ignoring capitals and the spaces around it. The code follows that. The server checks the word before anything is replaced, for every typed dialog, never the page's script alone. **Open for "Replace everything" only:** a later owner answer (D107-A, 2026-12-06) has the owner type "replace everything" for that action. The owner is asked which holds; the rest of this ruling stands. **Answered 2026-12-31 (owner):** it stays a whole phrase. Whether its capitals and the spaces around it count is not answered; the restore takes only "Replace everything", exactly | T032, T034, and RESTORE-UI for "Replace everything": one test proves that a request without the right word changes nothing |
 | Q-C | The dialog before a restore says that the current data is replaced and kept as a safety copy. The typed word and the backup offer stay. "Cannot be undone" stays for a permanent delete | FR-018 here and FR-017 in spec 002, corrected in this PR (#222). The new dialog text goes to the desk, then to the owner with the texts batch, and must also be true when the kept copy did not verify (D197) |
 | Q-G, in part | PLAN-08's note about direction marks is out of date and is corrected | With the owner's answer on PLAN-07: both records, and NAMES-07's line that the loss cannot be undone, are in `docs/decisions/`, an owner-card path |
 

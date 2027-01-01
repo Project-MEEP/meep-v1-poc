@@ -67,7 +67,7 @@ Nothing in `meep-core/src/ui/` knows about HTML. `meep-web` depends on `meep-cor
 
 ## What I found that the spec and the code disagree on
 
-Each needs an answer before the part that depends on it is built. All seven are answered (2026-12-10): Q-B and Q-C by the desk, the others by the owner. One part of Q-B is open again: the words for "Replace everything" (D107-A). See [research.md](research.md), "Questions".
+Each needs an answer before the part that depends on it is built. All seven are answered (2026-12-10): Q-B and Q-C by the desk, the others by the owner. One part of Q-B was open again, the words for "Replace everything" (D107-A): it stays a whole phrase (owner, 2026-12-31). See [research.md](research.md), "Questions".
 
 | # | Finding | Blocks |
 |---|---|---|
@@ -79,18 +79,19 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | Q-F | No requirement gives the owner a way to close Meep, and several texts tell them to | U1 |
 | Q-G | PLAN-07 (the template library) is still Proposed, and PLAN-08's note about direction marks contradicts SEC-05 and the code, where they are on | U1 |
 
-## Build order, in six PRs (estimate)
+## Build order, in seven PRs (estimate)
 
 | PR | What the owner gets | Size |
 |---|---|---|
 | U1 | The page frame, header and texts in place; every message has a severity; the gallery page; the browser test job | about 700 lines |
 | U2 | The seven elements in both themes | about 700 |
 | U3 | Settings with theme and language, remembered, and in the backup | about 600 |
-| U4 | Form errors and the blocking screens (wrong key, damaged, read-only) | about 500 |
+| U4 | Form errors, the blocking screens (a store that cannot be opened) and the line for a store that can only be read | about 500 |
 | U5 | Plain and typed confirmations | about 400 |
 | U6 | Toasts and the notification tray, in the backup | about 700 |
+| U7 | The History page: small, and for reading only (FOUND-10, spec 002 T158). Added 2026-12-31 (owner, button card) | about 200 |
 
-Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part.
+Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part. U7 needs U1 and `Records::history_head` (spec 002 T158, in a pull request of its own).
 
 ## Risks
 

@@ -17,11 +17,12 @@
 4. **`DetailRefused.key`** is a typed closed enum (`DetailKey`), not a `String`.
 5. **Messages.** Stale, NotFound, Unreadable and RecordKeyDestroyed have dedicated messages; the other programmer errors share one generic message plus the diagnostic code. The owner reviews the English wording in the PR.
 6. **Web boundary** (recorded now, implemented with meep-web): handlers map `Error` to an HTTP status and a message ID, and never send `Display` or `Debug` text to the browser. Refusals stay 403 `request-refused`.
-7. **Where errors show up** (handed to spec 010): validation inline per field, all failures at once, with rule IDs; a transient save or backup failure as a toast plus a tray entry; a store-level failure (wrong key, damaged, read-only) as a blocking screen. Severity becomes part of the message catalog.
+7. **Where errors show up** (handed to spec 010): validation inline per field, all failures at once, with rule IDs; a transient save or backup failure as a toast plus a tray entry; a store-level failure (wrong key, damaged, read-only) as a blocking screen (**amended 2026-12-31**, see Notes). Severity becomes part of the message catalog.
 8. **Retries.** No automatic write retries beyond SQLite `busy_timeout`. Retrying is the owner's choice.
 9. **Release safety.** A CI check fails if a release build of any product crate enables `failpoints` or `testing`.
 
 ## Notes
 
 - Items 1 to 4 and 9 are implemented on the foundation messages branch (#40). Item 4 uses `DetailKey`, a closed `Copy` enum in `meep-core` (owner decision 2026-11-22), not `FieldRef`: a refused detail names an event-detail key, not a name field. The code registry is `specs/002-foundation/contracts/diagnostic-codes.md`. Items 6 and 7 are implemented later (meep-web, spec 010).
+- **Amendment 2026-12-31 (owner, button card), item 7.** A store that can only be read, a damaged one among them, gets a line at the top of every page, which stays and says why. Blocking screens are for a store that cannot be opened (wrong key, unreadable). Spec 010 FR-032 has the same.
 - Amends nothing; extends PLAN-26 (messages) and LOG-01 (boot log).

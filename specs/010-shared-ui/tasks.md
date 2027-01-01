@@ -14,11 +14,16 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 ## PR U1: the frame, the texts and the test page
 
 - [ ] T001 [US2] Trial: an `askama` template that calls a `t("message-id")` helper with values, in a test only. If it does not fit, stop and bring `minijinja` back as the choice (spec 001 T024 is this same trial)
+  - Note 2026-12-31: written in `tests/template-trial/` (`askama` 0.16.1, tests only, four new packages in the lock file); the result is in research.md, "Trial of the template engine". First compiled and run on GitHub (#299), where all five tests passed; the controls in them stand for a run that fails. Delete the folder when T002 is settled
 - [ ] T002 [US2] Owner card: `askama` in `Cargo.toml` and `Cargo.lock`
+  - Note 2026-12-31: the engine itself is confirmed (PLAN-07, D210). This card covers only the packages in the product
 - [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
+  - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so all 115 rows are Proposed and wait for the owner. First run on GitHub (#299): passed, and not seen to fail
 - [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
+  - Note 2026-12-31: written; a lint refuses a default case added later. First compiled on GitHub (#299). One question stands in the table's file: how long a warning toast stays. The other, a store that can only be read, the owner answered on 2026-12-31 (FR-032)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
+  - Note 2026-12-31, from the trial (T001). These are not checked when the program is built, so the tests here have to: that each ID in a template has a text; that the names of a message's values are the ones its text uses; words in an attribute; a bare `{{ value }}`, which has no direction marks; and escaping switched off in Rust code (`escape = "none"`, `ext = "txt"`, a `Safe` type), which `check-sec05.sh` does not read
 - [ ] T007 [US2] `crates/meep-web/locales/en/ui.ftl`, `src/ui/text.rs` and `templates/ui/layout.html`: header, navigation, skip link, place for toasts, one `<h1>`
 - [ ] T008 [P] [US2] `crates/meep-web/static/meep.css`: names for colours, spacing and sizes; both themes; reduced motion
 - [ ] T009 [US2] The gallery page, built only with a test feature. A release check fails if it is present
@@ -36,29 +41,38 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U3: Settings and the theme
 
-- [ ] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
+- [x] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
+  - Note 2027-01-01: written, and not seen to fail: nothing was compiled before the code stood
 - [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
+  - Note 2027-01-01: `settings.rs` is written. Open: `fragment.rs`, and with it the registration of the address. Until then the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
 - [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
+  - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T023 (data-model.md, Settings)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
+  - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T022 (data-model.md, Settings)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
 - [ ] T025 [US1] Browser test: 100 loads in each theme setting, first frame right each time (SC-001)
 - [ ] T026 [US1] A setting that can't be saved: used until Meep closes, and the owner is told once
 
 ## PR U4: form errors and blocking screens
 
-- [ ] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
+- [x] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
+  - Note 2027-01-01: written, and not seen to fail: nothing was compiled before the code stood. No diagnostic code is registered for a refused field, so the test of the log line borrows one; the code comes with the first real log call (spec 001 T106)
 - [ ] T028 [P] [US5] Failing router and browser tests: the summary has focus and links; values are kept; a stale save keeps the typed text (FR-023, FR-024, FR-030)
 - [ ] T029 [US5] `form_errors.rs` and its templates, with the result message for a form that holds several saves (VAL-01)
-- [ ] T030 [US5] Blocking screens: wrong key, damaged, unreadable. The line for a read-only store (FR-032)
+  - Note 2027-01-01: `form_errors.rs` is written, with what the result message has to tell. Open: the templates and the texts ([contracts/texts-to-write.md](contracts/texts-to-write.md))
+- [ ] T030 [US5] Blocking screens: wrong key, unreadable. The line at the top of every page for a store that can only be read, a damaged one among them: it stays and says why (FR-032; owner, 2026-12-31)
 - [ ] T031 [US5] A build check: every rule ID and every notice has a message (FR-027, SC-007)
+  - Note 2027-01-01: the message of a rule must need no values, and this check fails when one does: a field error has no place for values, and a text that misses one does not render
 
 ## PR U5: confirmations
 
 - [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2). A request to the server without the right word changes nothing, for every typed dialog. The words for "Replace everything" wait for the owner (Q-B)
+  - Note 2027-01-01: the unit half is written, and not seen to fail. Open: the request to the server. "Replace everything" stays a whole phrase (owner, 2026-12-31); the restore checks it, and a test in `restore_account.rs` shows that the verb alone replaces nothing
 - [ ] T033 [P] [US4] Failing browser tests: focus moves in, stays and returns; Escape and Cancel change nothing (FR-019, FR-021, SC-005)
 - [ ] T034 [US4] `confirm.rs`, the confirmation page and its `<dialog>` form
+  - Note 2027-01-01: `confirm.rs` is written: the verb, and a confirmation that covers one action on one record as shown. Open: the page, its `<dialog>` form and the texts ([contracts/texts-to-write.md](contracts/texts-to-write.md)). A delete takes no expected time (`RecordStore::delete`), so the page has to read the record, check the confirmation and delete with no other change in between
 - [ ] T035 [US4] "Make a backup first". Until the backup page exists, the gallery stands in, and no feature may ship a typed dialog without the real page
 
 ## PR U6: toasts and the tray
@@ -70,6 +84,16 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T040 [US3] The toast script: queue, 8 seconds, pause, waiting for a dialog, live area (FR-010, FR-011)
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
 - [ ] T042 [US3] Acceptance feature `tests/acceptance/features/shared_ui.feature` for the stories in spec.md, and the quickstart run with its results
+
+## PR U7: the History page
+
+Added 2026-12-31 (owner, button card): one more step of this spec. Spec 002 T158 is done with it. Not built yet.
+
+What it shows, by FOUND-10: the head of the history, which is the number of the last entry and the first 12 characters of its hash, both from `Records::history_head`. The owner can compare them with what was noted earlier. A list of the entries is not part of it.
+
+- [ ] T043 [P] Failing router tests: the page shows the number and the 12 characters; it has no form and changes nothing; it works on a store that can only be read. A history that does not verify has its warning (`history-does-not-verify`) beside the head, because after a break before the last entry the head reads like any other. Where there is no head to show (`ChainBroken`), only the warning stands there
+- [ ] T044 The page, its link in the navigation and its texts in `ui.ftl`. The texts are Proposed until the owner has confirmed them
+- [ ] T045 The browser checks of U1 on this page, in both themes; then tick spec 002 T158
 
 ## Every requirement has a place
 
@@ -91,6 +115,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 | FR-039, FR-040 | T012 |
 | FR-041 | T036 |
 | FR-042 | T021 |
+| FOUND-10 (spec 002 T158) | T043 to T045 |
 
 ## Not here
 
