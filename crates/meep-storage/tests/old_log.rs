@@ -996,11 +996,27 @@ fn beside_the_estimate(bytes: &[u8], later: &[(String, u64)]) -> String {
     paths.into_iter().map(line).collect()
 }
 
+/// The entries of the later backup `later` that the preview of `bytes` expected smaller than they are: the path,
+/// its size, and the expected one. One entry's shortfall is not made good by another's excess.
+fn shorter_than_they_are(bytes: &[u8], later: &[(String, u64)]) -> Vec<(String, u64, u64)> {
+    let (notes, tasks) = kit::fragments();
+    let source = &mut Cursor::new(bytes.to_vec());
+    let expected = later_backup_entries(source, &[&notes, &tasks]).unwrap();
+    expected
+        .into_iter()
+        .filter_map(|(path, expected)| {
+            let (_, size) = later.iter().find(|(name, _)| *name == path)?;
+            (expected < *size).then_some((path, *size, expected))
+        })
+        .collect()
+}
+
 /// Owner, 2026-12-31: the preview says when the restored store could no longer have an ordinary backup, because its
 /// old history grows with the restore. The sizes it works out are those of the backup the store then makes, or a
-/// little more. (Breaks: the backup's own size taken; the moments, the values an archive never said, or the new import
-/// left out; the manifest not counted; a rescue backup's own read-me, schema or manifest section counted; only one of
-/// the two limits looked at; a backup without old history, or one that is refused, warned about.)
+/// little more. (Breaks: the backup's own size taken; one entry expected smaller than it is; the moments, the values
+/// an archive never said, or the new import left out; the manifest not counted; a rescue backup's own read-me, schema
+/// or manifest section counted; only one of the two limits looked at; a backup without old history, or one that is
+/// refused, warned about.)
 #[test]
 fn a_preview_says_when_later_backups_would_be_too_large() {
     const SECOND: &str = "2026-12-12T08:00:00Z";
@@ -1048,6 +1064,9 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
         let later = later.unwrap();
         let sizes = entry_sizes(&later);
         let compared = beside_the_estimate(bytes, &sizes);
+        // Each entry is expected at least as large as it is: the largest part and the whole could hide a shortfall.
+        let short = shorter_than_they_are(bytes, &sizes);
+        assert!(short.is_empty(), "{case}: {short:?}{compared}");
         let is_data = |path: &str| path.starts_with("data/") || path == HISTORY;
         let data = sizes.iter().filter(|(path, _)| is_data(path));
         let largest = data.map(|(_, size)| *size).max().unwrap();

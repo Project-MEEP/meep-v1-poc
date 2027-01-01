@@ -467,13 +467,16 @@ impl<'de> Visitor<'de> for Entry {
         if one_of_two || !always.iter().all(has) {
             return Err(de::Error::custom("an entry lacks a member"));
         }
-        // A null `actor` is a member that is there, which `OldEntry` reads as one that is not.
+        // A null `actor`, `outcome` or time is a member that is there, which `OldEntry` reads as one that is not.
         let null = |name: &str| (members.get(name) == Some(&Value::Null)).then_some(Value::Null);
         let (actor, outcome) = (null("actor"), null("outcome"));
+        let (source_as_of, imported_at) = (null("source_as_of"), null("imported_at"));
         let entry = OldEntry::deserialize(Value::Object(members)).map_err(de::Error::custom)?;
         let entry = OldEntry {
             actor: entry.actor.or(actor),
             outcome: entry.outcome.or(outcome),
+            source_as_of: entry.source_as_of.or(source_as_of),
+            imported_at: entry.imported_at.or(imported_at),
             ..entry
         };
         Ok((entry, unknown_members))
@@ -662,6 +665,34 @@ mod tests {
             assert_eq!(read_with(largest), (true, parts), "{json}");
             assert_eq!(read_with(largest - 1), (false, parts - 1), "{json}");
         }
+    }
+
+    /// An earlier entry with a null time counts what it has in the store, which is nothing for the time, when it is
+    /// built and when it is checked. (Breaks: a null time read as no time, which the check counts as the longest.)
+    #[test]
+    fn a_null_time_of_an_earlier_entry_counts_nothing() {
+        let import = json!({
+            "source_as_of": "", "imported_at": null, "read_to_end": null, "too_large": null,
+            "entry_count": null, "held": 1
+        });
+        let earlier = json!({
+            "seq": 1, "ts": "then", "record_id": null, "kind": "old", "details": {"hex": "00ff"},
+            "stored_prev_hash": "aa", "stored_hash": "bb", "source_as_of": null, "imported_at": null
+        });
+        let json = format!(
+            "{{\"verified\": false, \"too_large\": false, \"read_to_end\": true,
+            \"imports\": [{import}], \"entries\": [], \"earlier_archive\": [{earlier}]}}"
+        );
+        // 8 for the number, 4, 3, 2 for the four hexadecimal digits, 2 and 2, and nothing for the times.
+        let largest = 21;
+        let read_with = |row_limit: u64| {
+            let mut taken = 0;
+            let file = read_within(json.as_bytes(), row_limit, &mut |_| taken += 1);
+            (file.is_some(), taken)
+        };
+        assert_eq!(read_with(largest + 1), (true, 2), "one byte above");
+        assert_eq!(read_with(largest), (true, 2), "at the limit");
+        assert_eq!(read_with(largest - 1), (false, 1), "one byte below");
     }
 
     /// (Breaks: digits in a text judged; an escaped quote taken for the end of a text; a real number refused; a
