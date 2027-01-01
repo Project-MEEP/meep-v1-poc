@@ -86,7 +86,7 @@ Each kind of information has its own part below. It says what each field
 means and which standard format it follows, where there is one.
 
 Interface settings (data/interface.json)
-Your choices of theme and language. They are there only after you change one. In values, theme is light, dark or device, and language is a language code such as en. A setting you did not change is missing, and Meep uses its default. Values Meep does not know are kept as they are. Times are RFC 3339, in UTC.
+Your choices of theme and language. They are there only after you change one. In values, theme is light, dark or device, and language is a language code such as en. A setting you did not change is missing, and Meep uses its default. Values Meep does not know are kept as they are. Each record also has an id, an address, where it came from (entered, imported or restored), and the time it was made and the time it last changed, in RFC 3339, UTC. If what Meep held was not a list of settings, it is kept as text in text, in place of values.
 
 4. How to put this backup back into Meep
 Install Meep, open it, choose to restore a backup, and pick this file. You do
