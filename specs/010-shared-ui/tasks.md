@@ -14,6 +14,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 ## PR U1: the frame, the texts and the test page
 
 - [ ] T001 [US2] Trial: an `askama` template that calls a `t("message-id")` helper with values, in a test only. If it does not fit, stop and bring `minijinja` back as the choice (spec 001 T024 is this same trial)
+  - Note 2026-12-31: written in `tests/template-trial/` (`askama` 0.16.1, tests only, four new packages in the lock file); the result is in research.md, "Trial of the template engine". Not compiled, and no test was run or seen to fail: that is GitHub's run. Delete the folder when T002 is settled
 - [ ] T002 [US2] Owner card: `askama` in `Cargo.toml` and `Cargo.lock`
 - [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)

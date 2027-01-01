@@ -59,6 +59,20 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 - SEC-05, LANG-02 and spec 001 T097 already name them. They run in the existing `acceptance-web` job.
 - Needs the owner's card: a workflow change, and test-only packages with a lock file.
 
+## Trial of the template engine (T001, 2026-12-31): input for the owner's card T002, not a decision
+
+Code: `tests/template-trial/`, tests only. Written from the source of `askama` 0.16.1. **Not compiled or run yet**; GitHub's run is the proof.
+
+- By its source, `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006).
+- For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.
+
+| | `askama` 0.16.1 | `minijinja` 3.1.0 (read, not tried) | No engine, as today |
+|---|---|---|---|
+| Escaping by default | Yes, by file ending (`.html`) | Yes, by template name (`.html`) | No: each place needs a call of `escaped` |
+| Checked at build time | Syntax, names and types of values | Nothing; an unknown name prints nothing unless set to strict | Only that the file is there |
+| Packages added | 4: `askama`, `_derive`, `_macros`, `_parser` (MIT or Apache-2.0, Rust 1.88, no advisory in OSV). `deny.toml` stays as it is, by reading | 1 (Apache-2.0, Rust 1.70, no advisory in OSV) | 0 |
+| Pages to come (layout, lists, conditions) | Shared layout, loops, conditions | The same | Each loop and condition is Rust code that builds markup |
+
 ## Questions
 
 **Answered by the owner on 2026-12-10**
