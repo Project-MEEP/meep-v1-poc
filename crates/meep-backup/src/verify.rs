@@ -14,6 +14,7 @@
 //! the manifest's, to a `FragmentVisitor`, which owns it from there: the check holds one fragment's
 //! parsed data at a time (accepted risk AR-01, revision 2).
 
+use crate::archive::Built;
 use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
 use crate::history_check::{self, HistoryFile};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
@@ -28,6 +29,7 @@ use meep_core::fragment::{BackupFragment, FormatVersion, Problem};
 use meep_core::ids::{AccountId, RecordId};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 
@@ -150,35 +152,64 @@ pub(crate) fn check_file(
     fragments: &[&dyn BackupFragment],
     wanted: impl FnOnce(&Manifest) -> bool,
 ) -> Result<Manifest, NotVerified> {
-    let file = named_file::open(path).map_err(|e| {
+    check_open(opened(path)?, fragments, wanted, |file, _| {
+        named_file::is_still_at(file, path)
+    })
+}
+
+/// `check_file` of the finished file of a rescue backup, which has to hold what `built` does. A folder synchroniser
+/// may have marked it since it was written (`named_file`). It then counts only when every byte is the one that was
+/// written (owner decision of 2026-12-31) and was on this drive before the first read: the SHA-256 is of exactly as
+/// many bytes as the file is long, so an equal one is also the same size.
+pub(crate) fn check_finished_rescue(
+    path: &Path,
+    fragments: &[&dyn BackupFragment],
+    built: &Built,
+) -> Result<(), NotVerified> {
+    let file = opened(path)?;
+    let all_here = named_file::is_all_here(&file);
+    let same_manifest = |found: &Manifest| *found == built.manifest;
+    check_open(file, fragments, same_manifest, |file, sha256| {
+        let same_bytes = sha256.is_some_and(|read| read == layout::sha256_hex(&built.bytes));
+        if all_here && same_bytes {
+            named_file::is_still_at_marked(file, path)
+        } else {
+            named_file::is_still_at(file, path)
+        }
+    })
+    .map(|_| ())
+}
+
+fn opened(path: &Path) -> Result<File, NotVerified> {
+    named_file::open(path).map_err(|e| {
         let cause = Cause::Io(e.kind());
         if named_file::names_no_file(path) {
             NotVerified::Refused(cause)
         } else {
             NotVerified::Unconfirmed(cause)
         }
-    })?;
-    check_open(file, fragments, wanted, |file| {
-        named_file::is_still_at(file, path)
     })
 }
 
 /// `check_file` once the file is open. The manifest is compared before `still` counts, so another content is
-/// known to be wrong even when it cannot be told what has the name.
+/// known to be wrong even when it cannot be told what has the name. `still` is given the SHA-256 of the whole file
+/// when it is the wanted one.
 fn check_open<S: ArchiveSource>(
     mut source: S,
     fragments: &[&dyn BackupFragment],
     wanted: impl FnOnce(&Manifest) -> bool,
-    still: impl FnOnce(&S) -> io::Result<bool>,
+    still: impl FnOnce(&S, Option<&str>) -> io::Result<bool>,
 ) -> Result<Manifest, NotVerified> {
-    let read = verify_source(&mut source, fragments).and_then(|manifest| {
-        if wanted(&manifest) {
-            Ok(manifest)
+    let read = verify_source(&mut source, fragments).and_then(|whole| {
+        if wanted(&whole.manifest) {
+            Ok(whole)
         } else {
             Err(NotVerified::Refused(Cause::None))
         }
     });
-    judge(read, still(&source))
+    let sha256 = read.as_ref().ok().map(|whole| whole.sha256.as_str());
+    let still = still(&source, sha256);
+    judge(read, still).map(|whole| whole.manifest)
 }
 
 /// The answer from what was read and, asked afterwards, whether the name still means that file.
@@ -195,7 +226,17 @@ fn judge<T>(read: Result<T, NotVerified>, still: io::Result<bool>) -> Result<T, 
 
 /// Verify an archive held in memory, as `verify_file` does a file (tests).
 pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    verify_source(&mut Cursor::new(bytes), fragments).map_err(NotVerified::failed)
+    verify_source(&mut Cursor::new(bytes), fragments)
+        .map(|whole| whole.manifest)
+        .map_err(NotVerified::failed)
+}
+
+/// An archive that passed as the writer must see it.
+#[derive(Debug)]
+struct Whole {
+    manifest: Manifest,
+    /// The SHA-256 of the whole file, in `layout`'s hex form.
+    sha256: String,
 }
 
 /// Check an archive the writer made, as the writer must see it: any fault, an unknown fragment
@@ -205,7 +246,7 @@ pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<M
 fn verify_source(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
-) -> Result<Manifest, NotVerified> {
+) -> Result<Whole, NotVerified> {
     let refused = NotVerified::Refused(Cause::None);
     let checked = check_archive(source, fragments, &mut Discard).map_err(|fault| match fault {
         Fault::Unreadable(kind) => NotVerified::Unconfirmed(Cause::Io(kind)),
@@ -221,7 +262,10 @@ fn verify_source(
     if checked.store.is_err() || !checked.warnings.is_empty() {
         return Err(refused);
     }
-    Ok(checked.manifest)
+    Ok(Whole {
+        manifest: checked.manifest,
+        sha256: checked.file_sha256,
+    })
 }
 
 /// The one archive check (T091, T097):
@@ -694,12 +738,15 @@ mod tests {
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
     use super::NotVerified::{Refused, Unconfirmed};
     use super::{
-        Discard, Fault, check_archive_within, check_open, judge, read_in_order, verify_source,
+        Discard, Fault, check_archive_within, check_finished_rescue, check_open, judge,
+        read_in_order, verify_source,
     };
+    use crate::archive::Built;
     use crate::build_archive;
     use crate::entry::{self, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
     use crate::manifest::{read_archive_manifest, read_zip_manifest};
+    use crate::size::Fullness;
     use crate::source::{ArchiveSource, Watch, Watched};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -774,7 +821,7 @@ mod tests {
         let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
         let check = |same: bool, still: fn() -> io::Result<bool>| {
             let source = io::Cursor::new(bytes.as_slice());
-            check_open(source, &refs, |_| same, |_| still()).map(|_| ())
+            check_open(source, &refs, |_| same, |_, _| still()).map(|_| ())
         };
         let no_answer = || -> io::Result<bool> { Err(io::ErrorKind::PermissionDenied.into()) };
         let denied = Cause::Io(io::ErrorKind::PermissionDenied);
@@ -782,6 +829,50 @@ mod tests {
         assert_eq!(check(true, no_answer), Err(Unconfirmed(denied)));
         assert_eq!(check(false, || Ok(true)), Err(Refused(Cause::None)));
         assert_eq!(check(false, no_answer), Err(Refused(Cause::None)));
+    }
+
+    /// The file of `archive`, and what it was written from with one byte more: the manifest is the same, the bytes
+    /// are not.
+    fn file_and_other_bytes() -> (tempfile::TempDir, Built, [SampleFragment; 2]) {
+        let (bytes, fragments) = archive();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("backup.zip"), &bytes).unwrap();
+        let mut built = Built {
+            manifest: read_archive_manifest(&bytes).unwrap(),
+            fullness: Fullness::Roomy,
+            bytes,
+        };
+        built.bytes.push(0);
+        (dir, built, fragments)
+    }
+
+    /// Break: a finished rescue file without a mark held to more than its manifest, as no file was before.
+    #[test]
+    fn a_finished_file_without_a_mark_passes_by_its_manifest() {
+        let (dir, built, fragments) = file_and_other_bytes();
+        let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
+        let path = dir.path().join("backup.zip");
+        assert_eq!(check_finished_rescue(&path, &refs, &built), Ok(()));
+    }
+
+    /// Break: a marked file believed for its manifest alone, which says nothing about the bytes around the parts.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_file_has_to_hold_every_byte_that_was_written() {
+        use crate::named_file::marks;
+        let (dir, mut built, fragments) = file_and_other_bytes();
+        let refs: [&dyn BackupFragment; 2] = [&fragments[0], &fragments[1]];
+        let path = dir.path().join("backup.zip");
+        let marked = |built: &Built| {
+            marks::at_next_looks(&[marks::REPARSE_POINT; 2]);
+            let result = check_finished_rescue(&path, &refs, built);
+            assert_eq!(marks::not_found(), 0);
+            result
+        };
+        let unsupported = Cause::Io(io::ErrorKind::Unsupported);
+        assert_eq!(marked(&built), Err(Unconfirmed(unsupported)));
+        built.bytes.pop();
+        assert_eq!(marked(&built), Ok(()));
     }
 
     fn archive() -> (Vec<u8>, [SampleFragment; 2]) {
