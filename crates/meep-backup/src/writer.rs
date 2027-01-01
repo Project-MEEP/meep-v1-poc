@@ -950,6 +950,26 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    /// As above, for a file that another program holds with delete access, which the read-back does not share: it
+    /// cannot be opened, though the holder lets it be removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_file_that_another_program_holds_with_delete_access_is_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // winnt.h: DELETE and GENERIC_READ; FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE.
+        const ACCESS: u32 = 0x0001_0000 | 0x8000_0000;
+        const SHARED: u32 = 0x1 | 0x2 | 0x4;
+        let held = Rc::new(RefCell::new(None));
+        let keep = Rc::clone(&held);
+        let dir = not_read_back_after(move |path| {
+            let mut options = fs::OpenOptions::new();
+            let file = options.access_mode(ACCESS).share_mode(SHARED).open(path);
+            *keep.borrow_mut() = Some(file.unwrap());
+        });
+        assert!(held.take().is_some(), "held until now");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     /// As above. Root may read any file, so then there is nothing to see.
     #[cfg(unix)]
     #[test]
