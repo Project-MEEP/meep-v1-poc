@@ -1065,7 +1065,9 @@ mod tests {
         let path = dir.path().join("store.db");
         std::fs::write(&path, b"").unwrap();
         for end in SIDE_FILE_ENDS {
-            let side = dir.path().join(format!("store.db{end}"));
+            let mut side = path.clone().into_os_string();
+            side.push(end);
+            let side = std::path::PathBuf::from(side);
             std::os::unix::fs::symlink(&side, &side).unwrap();
             assert!(std::fs::metadata(&side).is_err(), "the scene: {end}");
             assert!(look_beside(&path).is_ok(), "{end}");
