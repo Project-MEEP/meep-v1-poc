@@ -74,6 +74,16 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
 - [ ] T042 [US3] Acceptance feature `tests/acceptance/features/shared_ui.feature` for the stories in spec.md, and the quickstart run with its results
 
+## PR U7: the History page
+
+Added 2026-12-31 (owner, button card): one more step of this spec. Spec 002 T158 is done with it. Not built yet.
+
+What it shows, by FOUND-10: the head of the history, which is the number of the last entry and the first 12 characters of its hash, both from `Records::history_head`. The owner can compare them with what was noted earlier. A list of the entries is not part of it.
+
+- [ ] T043 [P] Failing router tests: the page shows the number and the 12 characters; it has no form and changes nothing; it works on a store that can only be read. A history that does not verify has its warning (`history-does-not-verify`) beside the head, because after a break before the last entry the head reads like any other. Where there is no head to show (`ChainBroken`), only the warning stands there
+- [ ] T044 The page, its link in the navigation and its texts in `ui.ftl`. The texts are Proposed until the owner has confirmed them
+- [ ] T045 The browser checks of U1 on this page, in both themes; then tick spec 002 T158
+
 ## Every requirement has a place
 
 | Requirement | Tasks |
@@ -94,6 +104,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 | FR-039, FR-040 | T012 |
 | FR-041 | T036 |
 | FR-042 | T021 |
+| FOUND-10 (spec 002 T158) | T043 to T045 |
 
 ## Not here
 

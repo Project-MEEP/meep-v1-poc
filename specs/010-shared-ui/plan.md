@@ -79,7 +79,7 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | Q-F | No requirement gives the owner a way to close Meep, and several texts tell them to | U1 |
 | Q-G | PLAN-07 (the template library) is still Proposed, and PLAN-08's note about direction marks contradicts SEC-05 and the code, where they are on | U1 |
 
-## Build order, in six PRs (estimate)
+## Build order, in seven PRs (estimate)
 
 | PR | What the owner gets | Size |
 |---|---|---|
@@ -89,8 +89,9 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | U4 | Form errors, the blocking screens (a store that cannot be opened) and the line for a store that can only be read | about 500 |
 | U5 | Plain and typed confirmations | about 400 |
 | U6 | Toasts and the notification tray, in the backup | about 700 |
+| U7 | The History page: small, and for reading only (FOUND-10, spec 002 T158). Added 2026-12-31 (owner, button card) | about 200 |
 
-Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part.
+Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part. U7 needs U1 and `Records::history_head` (spec 002 T158, in a pull request of its own).
 
 ## Risks
 
