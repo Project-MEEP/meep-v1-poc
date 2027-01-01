@@ -35,6 +35,8 @@ store-unreadable = Meep cannot read your data file. It has not been changed. Res
 store-first-run-unproven = Meep found an unfinished first start beside your data, so it did not open or delete anything. Your data is unchanged.
 store-version-too-new = This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed.
 history-does-not-verify = Your history does not verify. The first entry that does not match is number { $seq }. The most likely causes are a software fault or the store being edited outside Meep.
+# Approved wording (T155)
+history-from-newer-version = Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it.
 # Confirmed (#173; owner, 2026-12-29, word for word)
 records-missing-readonly = Records missing from your data file: { $count }. Your history shows no deletion for them. The most likely causes are a software fault or the store being edited outside Meep. You can view the rest, but you cannot make changes. Keep all your earlier backups: the missing records may be in them.
 backup-not-encrypted-warning = This backup is not encrypted. Anyone who has the file can read everything in it. Keep it somewhere safe.
