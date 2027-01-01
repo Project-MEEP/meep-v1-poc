@@ -1,0 +1,6 @@
+{% extends "layout.html" %}
+{% block title %}{{ t("backup-make-another", [])? }}{% endblock %}
+{% block content %}
+<h1>{{ t("backup-make-another", [])? }}</h1>
+<p title="{{ t("start-folder-refused", [("folder", folder), ("code", code)])? }}">{{ t("start-folder-refused", [("folder", folder), ("code", code)])? }}</p>
+{% endblock %}

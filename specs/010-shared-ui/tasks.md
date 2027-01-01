@@ -14,11 +14,17 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 ## PR U1: the frame, the texts and the test page
 
 - [ ] T001 [US2] Trial: an `askama` template that calls a `t("message-id")` helper with values, in a test only. If it does not fit, stop and bring `minijinja` back as the choice (spec 001 T024 is this same trial)
-- [ ] T002 [US2] Owner card: `askama` in `Cargo.toml` and `Cargo.lock`
+  - Note 2026-12-31: written in `tests/template-trial/` (`askama` 0.16.1, tests only, four new packages in the lock file); the result is in research.md, "Trial of the template engine". First compiled and run on GitHub (#299), where all five tests passed; the controls in them stand for a run that fails. Update 2027-01-01: T002 is settled; the folder holds the only use of the engine until the pages have theirs, so delete it with T007
+- [x] T002 [US2] Owner card: `askama` in `Cargo.toml` and `Cargo.lock`
+  - Note 2026-12-31: the engine itself is confirmed (PLAN-07, D210). This card covers only the packages in the product
+  - Answered 2027-01-01 (owner, button card): "Yes, pinned". Exact version and checksums, only `crates/meep-web` (and the trial of T001), a newer version only through a reviewed change: PLAN-07, checked by `crates/meep-web/tests/template_engine.rs`. T007 adds the package to `crates/meep-web/Cargo.toml`, with its first template
 - [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
+  - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so every row was Proposed; the owner accepted all of them on 2027-01-01 (button card; 117 rows since #300). First run on GitHub (#299): passed, and not seen to fail
 - [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
+  - Note 2026-12-31: written; a lint refuses a default case added later. First compiled on GitHub (#299). The owner answered both questions: a store that can only be read, on 2026-12-31 (FR-032), and how long a warning toast stays, on 2027-01-01: until the owner closes it (FR-010)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
+  - Note 2026-12-31, from the trial (T001). These are not checked when the program is built, so the tests here have to: that each ID in a template has a text; that the names of a message's values are the ones its text uses; words in an attribute; a bare `{{ value }}`, which has no direction marks; and escaping switched off in Rust code (`escape = "none"`, `ext = "txt"`, a `Safe` type), which `check-sec05.sh` does not read
 - [ ] T007 [US2] `crates/meep-web/locales/en/ui.ftl`, `src/ui/text.rs` and `templates/ui/layout.html`: header, navigation, skip link, place for toasts, one `<h1>`
 - [ ] T008 [P] [US2] `crates/meep-web/static/meep.css`: names for colours, spacing and sizes; both themes; reduced motion
 - [ ] T009 [US2] The gallery page, built only with a test feature. A release check fails if it is present
@@ -51,7 +57,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
 - [ ] T028 [P] [US5] Failing router and browser tests: the summary has focus and links; values are kept; a stale save keeps the typed text (FR-023, FR-024, FR-030)
 - [ ] T029 [US5] `form_errors.rs` and its templates, with the result message for a form that holds several saves (VAL-01)
-- [ ] T030 [US5] Blocking screens: wrong key, damaged, unreadable. The line for a read-only store (FR-032)
+- [ ] T030 [US5] Blocking screens: wrong key, unreadable. The line at the top of every page for a store that can only be read, a damaged one among them: it stays and says why (FR-032; owner, 2026-12-31)
 - [ ] T031 [US5] A build check: every rule ID and every notice has a message (FR-027, SC-007)
 
 ## PR U5: confirmations
@@ -67,9 +73,19 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
 - [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
 - [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
-- [ ] T040 [US3] The toast script: queue, 8 seconds, pause, waiting for a dialog, live area (FR-010, FR-011)
+- [ ] T040 [US3] The toast script: queue, 8 seconds (info and success only), pause, waiting for a dialog, live area (FR-010, FR-011)
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
 - [ ] T042 [US3] Acceptance feature `tests/acceptance/features/shared_ui.feature` for the stories in spec.md, and the quickstart run with its results
+
+## PR U7: the History page
+
+Added 2026-12-31 (owner, button card): one more step of this spec. Spec 002 T158 is done with it. Not built yet.
+
+What it shows, by FOUND-10: the head of the history, which is the number of the last entry and the first 12 characters of its hash, both from `Records::history_head`. The owner can compare them with what was noted earlier. A list of the entries is not part of it.
+
+- [ ] T043 [P] Failing router tests: the page shows the number and the 12 characters; it has no form and changes nothing; it works on a store that can only be read. A history that does not verify has its warning (`history-does-not-verify`) beside the head, because after a break before the last entry the head reads like any other. Where there is no head to show (`ChainBroken`), only the warning stands there
+- [ ] T044 The page, its link in the navigation and its texts in `ui.ftl`. The texts are Proposed until the owner has confirmed them
+- [ ] T045 The browser checks of U1 on this page, in both themes; then tick spec 002 T158
 
 ## Every requirement has a place
 
@@ -91,6 +107,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 | FR-039, FR-040 | T012 |
 | FR-041 | T036 |
 | FR-042 | T021 |
+| FOUND-10 (spec 002 T158) | T043 to T045 |
 
 ## Not here
 

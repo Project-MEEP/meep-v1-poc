@@ -74,7 +74,7 @@ When something notable happens, a toast appears briefly. The same notice is kept
 
 1. **Given** a notice is raised, **When** it appears, **Then** a toast shows and is announced to screen-reader users without taking focus.
 2. **Given** an info or success toast is showing, **When** the owner does nothing, **Then** it goes away by itself after 8 seconds (never under 5) and the tray entry remains (UI-02, UI-03).
-2a. **Given** an error toast is showing, **When** the owner does nothing, **Then** it stays until the owner closes it, and the tray entry remains.
+2a. **Given** an error or warning toast is showing, **When** the owner does nothing, **Then** it stays until the owner closes it, and the tray entry remains.
 3. **Given** a toast with a button or link, **When** the owner moves the pointer or keyboard focus onto it, **Then** it stays until they leave it, so no one is timed out mid-action.
 4. **Given** the tray, **When** it is opened, **Then** each entry shows its message and its date and time.
 5. **Given** a tray entry, **When** the owner dismisses it, **Then** it disappears from the tray and one `notice_dismissed` entry (carrying only the notice's enumerated ID) is appended through the foundation (UI-03, LOG-01 item 7, spec 002 T136).
@@ -151,7 +151,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 **Toasts (UI-02)**
 
-- **FR-010**: A toast MUST be a notice that is announced to assistive technology without taking focus. An info or success toast goes away by itself after 8 seconds, never under 5, and stays while the pointer or keyboard focus is on it. An error toast never goes away by itself: the owner closes it (UI-02, Q1).
+- **FR-010**: A toast MUST be a notice that is announced to assistive technology without taking focus. An info or success toast goes away by itself after 8 seconds, never under 5, and stays while the pointer or keyboard focus is on it. An error toast never goes away by itself: the owner closes it (UI-02, Q1). A warning toast does the same: it stays until the owner closes it (owner, 2027-01-01, button card).
 - **FR-011**: A toast that holds an action MUST NOT go away while the pointer or keyboard focus is on it, whatever its kind.
 - **FR-012**: Every toast MUST also create a tray entry, so a missed toast is never lost (NAMES-07, UI-03).
 
@@ -188,7 +188,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 **Error surfaces and severity (ERR-01 item 7, Confirmed)**
 
-- **FR-032**: Each failure appears on the surface that fits it: validation failures inline per field, all at once, with their rule IDs; a transient save or backup failure as a toast plus a tray entry; a store-level failure (wrong key, damaged store, read-only store) as a blocking screen.
+- **FR-032**: Each failure appears on the surface that fits it: validation failures inline per field, all at once, with their rule IDs; a transient save or backup failure as a toast plus a tray entry; a store that cannot be opened (wrong key, unreadable store) as a blocking screen; a store that can only be read (a damaged store among them) as a line at the top of every page, which stays and says why. Changed 2026-12-31 (owner, button card): before, a damaged and a read-only store were blocking screens too.
 - **FR-033**: Every catalog message carries a severity: info, warning, error or blocking. The severity decides the surface, the announcement to assistive technology (blocking and error are announced assertively) and the styling, and is never shown by color alone (FR-004).
 
 **Language (LANG-02, Confirmed)**
@@ -248,7 +248,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 ## Decisions confirmed by the owner (2026-11-21 and 2026-11-22)
 
-- **Q1 (toast timing, hybrid)**: **Confirmed (owner, 2026-11-22; supersedes the 2026-11-21 default and the directive's)**: info and success toasts stay 8 seconds, never under 5, paused while hovered or focused; error toasts never auto-dismiss and the owner closes them; every toast is also recorded in the notification tray (UI-03).
+- **Q1 (toast timing, hybrid)**: **Confirmed (owner, 2026-11-22; supersedes the 2026-11-21 default and the directive's)**: info and success toasts stay 8 seconds, never under 5, paused while hovered or focused; error toasts never auto-dismiss and the owner closes them; every toast is also recorded in the notification tray (UI-03). **Added 2027-01-01 (owner, button card):** a warning toast stays "Until I close it", like an error.
 - **Q2 (typed word)**: **Confirmed (owner, 2026-11-22; replaces "DELETE")**: the owner types the action's own verb (for example "delete", "replace", "restore"), taken from the Fluent catalog in the UI language; matching ignores capitalization and surrounding spaces.
 - **Q3 (tray storage)**: Do tray entries live in the foundation's store (so they are encrypted and travel with a backup) or only on this computer's browser? **Confirmed**: the foundation's store, so nothing about the owner's activity sits outside the encrypted store (FOUND-02). Why it matters: it decides whether spec 002 needs one more record kind and whether a backup includes the tray.
 

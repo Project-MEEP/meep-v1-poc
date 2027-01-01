@@ -1,6 +1,6 @@
 # Research: Shared UI Elements (v1.0)
 
-Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones get a decision record in `docs/decisions/`, which is an owner-card path.
+Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are working names; confirmed ones get a decision record in `docs/decisions/`, which is an owner-card path.
 
 ## Verification log (2026-12-10)
 
@@ -18,7 +18,8 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 ## Choices
 
 ### UIP-1. Server-written pages with `askama`
-- **Why**: templates are checked when the program is built, and text is escaped by default. PLAN-07 already proposes it.
+- **Confirmed**: the engine by PLAN-07 (D210); its four packages by the owner on 2027-01-01, button card ("Yes, pinned", see the trial below).
+- **Why**: templates are checked when the program is built, and text is escaped by default. PLAN-07 names it.
 - **Instead of**: `minijinja` (checked only when a page is shown); a browser application (against R3).
 
 ### UIP-2. One stylesheet, no inline style or script
@@ -36,13 +37,13 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 ### UIP-5. A severity for every message, checked by the compiler
 - A function from message ID to severity with no default case. A new message without one does not compile (FR-033).
-- Every message in the foundation catalog (81 once #215 is merged) gets its severity in U1, reviewed as a table.
+- Every message in the foundation catalog (81 once #215 is merged) gets its severity in U1, reviewed as a table. **Confirmed** (owner, 2027-01-01, button card): every row of [contracts/message-severity.md](contracts/message-severity.md).
 - **Instead of**: an attribute in the Fluent files, which only a test could check.
 
 ### UIP-6. A toast is shown on the next page
 - Every change is a form post followed by a redirect. The server keeps the notices waiting for that session in memory and the next page shows them.
 - The script moves the text into the live area after the page loads, queues several, runs the 8 seconds, pauses under pointer or focus, and waits while a dialog is open.
-- An error toast has only a close button, and no timer.
+- An error or warning toast has only a close button, and no timer (the warning: owner, 2027-01-01, button card).
 
 ### UIP-7. The tray entry is saved with the change it reports
 - Both go in one `RecordStore::apply`, so a change is never saved without its notice, or the reverse (FR-012, FR-020).
@@ -58,6 +59,23 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 ### UIP-10. Browser tests with Playwright and axe
 - SEC-05, LANG-02 and spec 001 T097 already name them. They run in the existing `acceptance-web` job.
 - Needs the owner's card: a workflow change, and test-only packages with a lock file.
+
+## Trial of the template engine (T001, 2026-12-31): input for the owner's card T002
+
+**Confirmed (owner, 2027-01-01, button card): "Yes, pinned".** The four packages of `askama` 0.16.1 may be in the product: the exact version and the checksums are pinned, only the web part (`crates/meep-web`) may use them, and a newer version comes only through a reviewed change. `crates/meep-web/tests/template_engine.rs` checks this.
+
+The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
+
+- `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006). The names of a message's values are not checked at build time either.
+- For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.
+- The macro runs when the program is built, with the rights of whoever builds it. By reading the four packages, it reads only templates and its environment (variables and the current folder), starts no program and opens no connection. The packages they depend on were not read; all were in the lock file before.
+
+| | `askama` 0.16.1 | `minijinja` 3.1.0 (read, not tried) | No engine, as today |
+|---|---|---|---|
+| Escaping by default | Yes, by file ending (`.html`) | Yes, by template name (`.html`) | No: each place needs a call of `escaped` |
+| Checked at build time | Syntax, names and types of values | Nothing; an unknown name prints nothing unless set to strict | Only that the file is there |
+| Packages added | 4: `askama`, `_derive`, `_macros`, `_parser` (MIT or Apache-2.0, Rust 1.88, no advisory in OSV). `deny.toml` stays as it is, by reading | 1 (Apache-2.0, Rust 1.70, no advisory in OSV) | 0 |
+| Pages to come (layout, lists, conditions) | Shared layout, loops, conditions | The same | Each loop and condition is Rust code that builds markup |
 
 ## Questions
 

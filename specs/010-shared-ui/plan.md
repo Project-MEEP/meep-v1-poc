@@ -4,7 +4,7 @@
 
 **Input**: [spec.md](spec.md), the constitution, and the decision records it cites (UI-01 to UI-03, NAMES-07, VAL-01, LANG-02, ERR-01, SEC-05, LOG-01, BUILD-01, R10).
 
-**Status**: Draft. Documents only, approved by the owner on 2026-12-10 (D201). Nothing here approves code, a new crate, a CI change or a spec change. Choices are **Proposed** until the owner confirms them ([research.md](research.md)).
+**Status**: Draft. Documents only, approved by the owner on 2026-12-10 (D201). Nothing here approves code, a new crate, a CI change or a spec change. Choices are **Proposed** until the owner confirms them ([research.md](research.md)); confirmed on 2027-01-01: the packages of `askama`, and the severity of every message.
 
 ## Summary
 
@@ -23,7 +23,7 @@ Approach:
 |---|---|
 | Language | Rust stable, as the foundation |
 | Existing parts used | `fluent-templates` 0.15.1 and the loader in `crates/meep-web/src/i18n.rs` (T115); the ports `RecordStore` and `ChangeLog`; `BackupFragment`; the `notice_dismissed` kind (already registered) |
-| New, each an owner card | `askama` 0.16.1 (MIT or Apache-2.0, no advisory on 2026-12-10); for tests only, `@playwright/test` (Apache-2.0) and `axe-core` (MPL-2.0) in a CI job |
+| New | `askama` 0.16.1 (MIT or Apache-2.0, no advisory on 2026-12-10): Confirmed (owner, 2027-01-01, button card), pinned exactly, for `crates/meep-web` only. Each still an owner card, for tests only: `@playwright/test` (Apache-2.0) and `axe-core` (MPL-2.0) in a CI job |
 | Storage | Two kinds of record: settings, and one per notice ([data-model.md](data-model.md)) |
 | Testing | Unit tests for rules; router tests for pages; a real browser for themes, focus, contrast and the pseudo-language |
 | Target | The desktop browsers SHELL supports |
@@ -77,20 +77,21 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | Q-D | A notice about a failed save cannot always be stored: the same full disk or read-only store that caused it stops the tray entry too. FR-012 allows no exception | U6 |
 | Q-E | Saving a setting or a notice makes a store "not empty" (T143), so a later restore asks for "Replace everything". A patient who only changed the theme would be warned about losing data | U3 |
 | Q-F | No requirement gives the owner a way to close Meep, and several texts tell them to | U1 |
-| Q-G | PLAN-07 (the template library) is still Proposed, and PLAN-08's note about direction marks contradicts SEC-05 and the code, where they are on | U1 |
+| Q-G | PLAN-07 (the template library) was still Proposed (Confirmed 2026-12-10, D210), and PLAN-08's note about direction marks contradicts SEC-05 and the code, where they are on | U1 |
 
-## Build order, in six PRs (estimate)
+## Build order, in seven PRs (estimate)
 
 | PR | What the owner gets | Size |
 |---|---|---|
 | U1 | The page frame, header and texts in place; every message has a severity; the gallery page; the browser test job | about 700 lines |
 | U2 | The seven elements in both themes | about 700 |
 | U3 | Settings with theme and language, remembered, and in the backup | about 600 |
-| U4 | Form errors and the blocking screens (wrong key, damaged, read-only) | about 500 |
+| U4 | Form errors, the blocking screens (a store that cannot be opened) and the line for a store that can only be read | about 500 |
 | U5 | Plain and typed confirmations | about 400 |
 | U6 | Toasts and the notification tray, in the backup | about 700 |
+| U7 | The History page: small, and for reading only (FOUND-10, spec 002 T158). Added 2026-12-31 (owner, button card) | about 200 |
 
-Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part.
+Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part. U7 needs U1 and `Records::history_head` (spec 002 T158, in a pull request of its own).
 
 ## Risks
 
