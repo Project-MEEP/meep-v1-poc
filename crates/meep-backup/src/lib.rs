@@ -32,7 +32,7 @@ pub mod writer;
 
 pub use archive::build_archive;
 pub use history_check::HistoryFound;
-pub use history_file::{CarriedHistory, Import, old_archive_of};
+pub use history_file::CarriedHistory;
 pub use ledger::last_backup_message;
 pub use manifest::{FORMAT_VERSION, check_fragment_versions, read_archive_manifest, read_manifest};
 #[cfg(feature = "failpoints")]

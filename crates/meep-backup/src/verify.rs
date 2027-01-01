@@ -11,14 +11,15 @@
 //! The archive is read from its source, never from memory, once and in file order (`source`); each
 //! entry goes through an `EntryReader` that hashes and counts it, and nothing is held whole. A known
 //! fragment's data is parsed from that reader and handed, once its size, SHA-256 and record count are
-//! the manifest's, to a `FragmentVisitor`, which owns it from there: the check holds one fragment's
+//! the manifest's, to a `ArchiveVisitor`, which owns it from there: the check holds one fragment's
 //! parsed data at a time (accepted risk AR-01, revision 2).
 
 use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
 use crate::history_check::{self, HistoryFile};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{
-    Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions, read_zip_manifest,
+    Feature, FileEntry, Kind as BackupKind, Manifest, ZipManifest, check_fragment_versions,
+    is_newer, read_zip_manifest,
 };
 use crate::named_file;
 use crate::rescue_check::{self, HeldRecords, RescueReport};
@@ -80,16 +81,22 @@ pub(crate) enum Entry {
 /// Strategy pattern): the restore preview validates it, and prepare (7c2b) will apply it to staging. The
 /// data comes only after its entry's size, SHA-256 and record count are the manifest's, and the visitor
 /// owns it from there, so the check holds no fragment's data past this call.
-pub(crate) trait FragmentVisitor {
+///
+/// The old history is the one exception: it may be as large as a data file, so it is handed on as it is read, and
+/// whoever keeps it must be able to drop it all when the check fails.
+pub(crate) trait ArchiveVisitor {
     fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value);
+
+    fn old_history(&mut self, manifest: &Manifest, part: history_check::Part);
 }
 
 /// The writer's visitor: it keeps nothing, because the writer checks the archive, not the fragments' own
 /// rules.
 struct Discard;
 
-impl FragmentVisitor for Discard {
+impl ArchiveVisitor for Discard {
     fn fragment(&mut self, _: &dyn BackupFragment, _: Value) {}
+    fn old_history(&mut self, _: &Manifest, _: history_check::Part) {}
 }
 
 /// A checked archive: its manifest, each fragment it lists, known or not, in manifest order, its
@@ -103,11 +110,11 @@ pub(crate) struct Checked {
     /// The store data's members this Meep does not know, as one named warning (`STOREVAL-06`, N1f);
     /// empty when there are none.
     pub(crate) warnings: Vec<Problem>,
-    /// The old, unverified history files it holds (FR-031), read and checked against the manifest: never
-    /// passed over in silence, since nothing here imports them yet.
-    pub(crate) old_history: Vec<String>,
     /// What a rescue backup holds and what it does not, checked; `None` for an owner backup.
     pub(crate) rescue: Option<RescueReport>,
+    /// A newer Meep added an entry, or a member of the manifest, that this one does not know and a restore leaves
+    /// out.
+    pub(crate) unknown_parts: bool,
     /// The SHA-256 of the whole file, in `layout`'s hex form.
     pub(crate) file_sha256: String,
 }
@@ -251,7 +258,7 @@ fn verify_source(
 pub(crate) fn check_archive(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<Checked, Fault> {
     check_archive_within(source, fragments, &Limits::D159, visitor)
 }
@@ -261,7 +268,7 @@ pub(crate) fn check_archive_within(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<Checked, Fault> {
     let watch = Watch::default();
     let checked = check_watched(source, &watch, fragments, limits, visitor);
@@ -278,7 +285,7 @@ fn check_watched(
     watch: &Watch,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<Checked, Fault> {
     let len = source.byte_len().map_err(|e| Fault::Unreadable(e.kind()))?;
     // D168, before a byte is read: the file's length bounds its central directory.
@@ -290,7 +297,11 @@ fn check_watched(
             Refusal::Damaged => Fault::Damaged,
             Refusal::Foreign => Fault::Foreign,
         })?;
-    let (manifest, manifest_read) = read_zip_manifest(&mut zip, limits).map_err(fault)?;
+    let ZipManifest {
+        manifest,
+        unknown_members,
+        drained: manifest_read,
+    } = read_zip_manifest(&mut zip, limits).map_err(fault)?;
     check_fragment_versions(&manifest, fragments).map_err(fault)?;
     plan(&zip, &manifest, manifest_read.size, limits)?;
     watch.start_digest();
@@ -316,6 +327,11 @@ fn check_watched(
             None
         }
     };
+    // FR-039: what a newer minor version added is told. In a file of this version it is damage.
+    let unknown_parts = unknown_members || lists_an_unknown_path(&manifest);
+    if unknown_parts && !is_newer(&manifest) {
+        return Err(Fault::Damaged);
+    }
     let (store, warnings) = read
         .store
         .unwrap_or_else(|| check_store_data(None, &manifest));
@@ -324,10 +340,20 @@ fn check_watched(
         entries,
         store,
         warnings,
-        old_history: read.old_history,
         rescue,
+        unknown_parts,
         file_sha256,
     })
+}
+
+/// Whether the manifest lists an entry that a backup of its features does not have.
+fn lists_an_unknown_path(manifest: &Manifest) -> bool {
+    let mut known: BTreeSet<String> = layout::FIXED_ENTRIES.map(str::to_string).into();
+    for feature in &manifest.features {
+        known.insert(layout::data_path(&feature.fragment_id));
+        known.insert(layout::schema_path(&feature.fragment_id));
+    }
+    manifest.files.iter().any(|f| !known.contains(&f.path))
 }
 
 /// A restore's reading of a manifest error: a newer major version, or damage.
@@ -418,8 +444,6 @@ struct InOrder {
     store: Option<StoreChecked>,
     /// The known fragments whose data was read, checked and handed to the visitor.
     visited: BTreeSet<String>,
-    /// The old history files read and checked, by path.
-    old_history: Vec<String>,
     /// The one history file this Meep knows, `layout::HISTORY`.
     history: Option<HistoryFile>,
     /// What only a rescue backup is checked for; `None` for an owner backup.
@@ -463,8 +487,8 @@ enum Kind<'f> {
     Store(&'f Manifest),
     /// A known fragment's data, and its listing.
     Fragment(&'f dyn BackupFragment, &'f Feature),
-    /// Old, unverified history (FR-031), by its path.
-    History(String),
+    /// The old, unverified history (FR-031).
+    History(&'f Manifest),
     /// A schema, or a fragment's data this Meep does not know: read, checked and kept nowhere.
     Other,
 }
@@ -478,7 +502,7 @@ fn kind_of<'f>(
         layout::README => Kind::ReadMe,
         layout::MANIFEST => Kind::Manifest,
         STORE_DATA_PATH => Kind::Store(manifest),
-        p if layout::is_history(p) => Kind::History(p.to_string()),
+        layout::HISTORY => Kind::History(manifest),
         _ => {
             let known = layout::data_id(path).and_then(|id| {
                 let feature = manifest.features.iter().find(|f| f.fragment_id == id)?;
@@ -492,14 +516,15 @@ fn kind_of<'f>(
 
 /// Every entry, once, in the ZIP directory's order, which must be file order (the streaming design, 4.1
 /// step 5): each through an `EntryReader`, checked against the manifest before what was parsed from it is
-/// used. The manifest, read once to plan, is read again in its place and must give the same bytes.
+/// used, but for the old history (`ArchiveVisitor`). The manifest, read once to plan, is read again in its place and
+/// must give the same bytes.
 fn read_in_order(
     zip: &mut Zip<'_>,
     manifest: &Manifest,
     manifest_read: &Drained,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<InOrder, Fault> {
     let listed: BTreeMap<&str, &FileEntry> = manifest
         .files
@@ -509,7 +534,6 @@ fn read_in_order(
     let mut found = InOrder {
         store: None,
         visited: BTreeSet::new(),
-        old_history: Vec::new(),
         history: None,
         rescue: (manifest.kind == BackupKind::RescueBackup).then(RescueFound::default),
     };
@@ -533,14 +557,14 @@ fn read_in_order(
 }
 
 /// One entry, read through `reader` and checked against its `size` and `sha256`; what it holds is used only
-/// after that.
+/// after that, but for the old history (`ArchiveVisitor`).
 fn read_entry(
     kind: Kind<'_>,
     mut reader: EntryReader<impl Read>,
     size: u64,
     sha256: &str,
     found: &mut InOrder,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<(), Fault> {
     match kind {
         Kind::ReadMe | Kind::Manifest | Kind::Other => {
@@ -549,17 +573,13 @@ fn read_entry(
                 return Err(Fault::Damaged);
             }
         }
-        Kind::History(path) => {
-            // Only the file this Meep knows has a shape to check; any other is only named.
-            let known = path == layout::HISTORY;
-            let history = known.then(|| history_check::read(&mut reader));
+        Kind::History(manifest) => {
+            let history =
+                history_check::read(&mut reader, &mut |part| visitor.old_history(manifest, part));
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
             }
-            if let Some(history) = history {
-                found.history = Some(history.ok_or(Fault::Damaged)?);
-            }
-            found.old_history.push(path);
+            found.history = Some(history.ok_or(Fault::Damaged)?);
         }
         Kind::Store(manifest) => {
             let parsed = parse(&mut reader).ok();
@@ -710,7 +730,7 @@ mod tests {
     use crate::build_archive;
     use crate::entry::{self, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
-    use crate::manifest::{read_archive_manifest, read_zip_manifest};
+    use crate::manifest::{ZipManifest, read_archive_manifest, read_zip_manifest};
     use crate::source::{ArchiveSource, Watch, Watched};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -997,7 +1017,11 @@ mod tests {
             let len = bytes.len() as u64;
             let mut zip =
                 entry::open(Watched::new(&mut source, &watch), len, &Limits::D159).unwrap();
-            let (manifest, mut read) = read_zip_manifest(&mut zip, &Limits::D159).unwrap();
+            let ZipManifest {
+                manifest,
+                drained: mut read,
+                ..
+            } = read_zip_manifest(&mut zip, &Limits::D159).unwrap();
             if let Some(other) = planned_sha256 {
                 read.sha256 = other;
             }

@@ -172,6 +172,16 @@ pub(crate) fn schema_of<T: JsonSchema>() -> Value {
 /// greater major format version, `BackupDamaged` for anything that does not read as this version
 /// writes it (owner decision D91-B). Fragment versions are `check_fragment_versions`'.
 pub fn read_manifest(bytes: &[u8]) -> Result<Manifest, Error> {
+    read_known(bytes).map(|read| read.manifest)
+}
+
+/// A manifest, and whether it has members that this Meep does not know.
+struct Known {
+    manifest: Manifest,
+    unknown_members: bool,
+}
+
+fn read_known(bytes: &[u8]) -> Result<Known, Error> {
     let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::BackupDamaged)?;
     let version = raw
         .get("format_version")
@@ -181,9 +191,35 @@ pub fn read_manifest(bytes: &[u8]) -> Result<Manifest, Error> {
     if !FORMAT_VERSION.can_read(version) {
         return Err(Error::BackupTooNew);
     }
-    let manifest: Manifest = serde_json::from_value(raw).map_err(|_| Error::BackupDamaged)?;
+    let manifest = Manifest::deserialize(&raw).map_err(|_| Error::BackupDamaged)?;
     check_members(&manifest)?;
-    Ok(manifest)
+    let known = serde_json::to_value(&manifest).map_err(|_| Error::BackupDamaged)?;
+    Ok(Known {
+        unknown_members: has_more(&raw, &known),
+        manifest,
+    })
+}
+
+/// Whether `raw` has a member, at any depth, that `known`, which was read from it, lacks. Null says nothing.
+fn has_more(raw: &Value, known: &Value) -> bool {
+    match (raw, known) {
+        (Value::Object(raw), Value::Object(known)) => {
+            raw.iter().any(|(name, value)| match known.get(name) {
+                Some(known) => has_more(value, known),
+                None => !value.is_null(),
+            })
+        }
+        (Value::Array(raw), Value::Array(known)) => raw
+            .iter()
+            .zip(known)
+            .any(|(raw, known)| has_more(raw, known)),
+        _ => false,
+    }
+}
+
+/// Whether a newer Meep wrote the backup, one whose format this Meep still reads (FR-039).
+pub(crate) fn is_newer(manifest: &Manifest) -> bool {
+    FormatVersion::parse(&manifest.format_version).is_some_and(|v| v > FORMAT_VERSION)
 }
 
 /// Check each listed fragment's version against the fragment this Meep registered under the same
@@ -222,23 +258,35 @@ pub(crate) fn read_source_manifest(source: &mut dyn ArchiveSource) -> Result<Man
     let len = source.byte_len().map_err(|_| Error::BackupDamaged)?;
     let mut zip = entry::open(Watched::new(source, &watch), len, &Limits::D159)
         .map_err(|_| Error::BackupDamaged)?;
-    read_zip_manifest(&mut zip, &Limits::D159).map(|(manifest, _)| manifest)
+    read_zip_manifest(&mut zip, &Limits::D159).map(|read| read.manifest)
+}
+
+/// An opened archive's manifest, and what was read of it.
+pub(crate) struct ZipManifest {
+    pub(crate) manifest: Manifest,
+    pub(crate) unknown_members: bool,
+    pub(crate) drained: Drained,
 }
 
 /// The manifest of an opened archive under `limits`, and what was read: its size and SHA-256, so the check
 /// can prove its one in-order read of the same entry gives the same bytes (R6 as restated). Reading goes
 /// through `entry`, so the manifest is refused whole when it is over its limit or longer than the ZIP says,
 /// never parsed from a prefix that happens to be valid JSON (Codex P2 on #119; D159).
-pub(crate) fn read_zip_manifest(
-    zip: &mut Zip<'_>,
-    limits: &Limits,
-) -> Result<(Manifest, Drained), Error> {
+pub(crate) fn read_zip_manifest(zip: &mut Zip<'_>, limits: &Limits) -> Result<ZipManifest, Error> {
     let bytes = entry::read_manifest(zip, limits).ok_or(Error::BackupDamaged)?;
-    let read = Drained {
+    let drained = Drained {
         size: u64::try_from(bytes.len()).map_err(|_| Error::BackupDamaged)?,
         sha256: layout::sha256_hex(&bytes),
     };
-    read_manifest(&bytes).map(|manifest| (manifest, read))
+    let Known {
+        manifest,
+        unknown_members,
+    } = read_known(&bytes)?;
+    Ok(ZipManifest {
+        manifest,
+        unknown_members,
+        drained,
+    })
 }
 
 fn check_members(manifest: &Manifest) -> Result<(), Error> {

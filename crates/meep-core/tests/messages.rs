@@ -68,8 +68,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (#175), 101 with `store-in-sync-folder` (#182, D163), 103 with `backup-too-large` and `backup-nearly-too-large`
     // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262), 108 with
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
-    // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing` (T105).
-    assert_eq!(MessageId::ALL.len(), 112);
+    // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
+    // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105).
+    assert_eq!(MessageId::ALL.len(), 114);
 }
 
 #[test]
@@ -406,14 +407,14 @@ fn the_owner_confirmed_restore_start_texts_are_exact() {
 
 /// Directive 7c2b section 9 (7c2b2): the texts a restore's prepare shows, as the owner confirmed them
 /// in the D167 batch (B5, B8, B9, B12, A2) and owner-text batch 2 (D170: B1, B2, B4 to B8). A2 amends
-/// `restore-new-recovery-key` for the safety copy (D161 S2). Exact; do not reword.
+/// `restore-new-recovery-key`, which is shown before the swap (owner, 2026-12-31; T105). Exact; do not reword.
 #[test]
 fn the_owner_confirmed_restore_prepare_texts_are_exact() {
     let c = catalog();
     let exact = [
         (
             "restore-new-recovery-key",
-            "Your data was restored into a new store. Your new recovery key is shown below, once. Keep it somewhere safe. Keep your old recovery key too: it is the only key that opens the safety copy of your earlier data. You can discard it after you remove the safety copy.",
+            "This is the new recovery key for the data you are restoring. It is shown only once. Keep it somewhere safe. Nothing has been replaced yet: Meep finishes the restore only after you type this key. After that, your old recovery key does not open the restored data. Keep the old key too: it is the only key that opens the safety copy of your earlier data. You can discard it after you remove the safety copy.",
         ),
         (
             "restore-path-too-long",

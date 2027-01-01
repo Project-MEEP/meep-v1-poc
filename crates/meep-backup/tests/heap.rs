@@ -19,13 +19,17 @@ use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_file;
 use meep_backup::{build_archive, write_rescue};
 use meep_core::clock::FixedClock;
+use meep_core::errors::Error;
 use meep_core::fragment::BackupFragment;
-use meep_core::restore::RestoreImport;
-use meep_core::testing::FakeStore;
+use meep_core::rescue::{OldEntry, OldImport};
+use meep_core::restore::{OldHistorySink, RestoreImport};
+use meep_core::testing::{FakeOldHistory, FakeRestoreSink, FakeStore};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use time::OffsetDateTime;
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -222,8 +226,8 @@ fn an_unknown_fragment_is_drained_not_kept() {
     assert!(peak < FIXED, "peak {peak}");
 }
 
-/// T105 (break: the old history parsed whole): a rescue backup's history may be as large as a data file, and its
-/// check keeps nothing of it, so a history of about 8 MiB adds nothing to the fixed terms.
+/// T105 (breaks: the old history parsed whole; its entries collected before the restore writes them): a rescue backup's history may be as large as a data file, and its
+/// check and its import keep nothing of it, so a history of about 8 MiB adds nothing to the fixed terms.
 #[test]
 fn an_old_history_is_checked_without_being_held() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -248,6 +252,38 @@ fn an_old_history_is_checked_without_being_held() {
     eprintln!("old history: peak {peak}");
     assert_eq!(preview.rescue.unwrap().history.entries, RECORDS as u64);
     assert!(peak < FIXED, "peak {peak}");
+
+    let place = Passed::default();
+    let (imported, peak) = peak_of(|| {
+        let mut file = std::fs::File::open(&path).unwrap();
+        let sink = FakeRestoreSink::new();
+        StreamingImport::new(&mut file, &[&notes, &tasks]).import(&sink, &place)
+    });
+    eprintln!("old history imported: peak {peak}");
+    assert!(imported.is_ok());
+    assert_eq!((place.imports.get(), place.entries.get()), (1, RECORDS));
+    assert!(peak < FIXED, "peak {peak}");
+}
+
+/// A place for old history that only counts what it is given.
+#[derive(Default)]
+struct Passed {
+    imports: Cell<usize>,
+    entries: Cell<usize>,
+}
+
+impl OldHistorySink for Passed {
+    fn imported_at(&self) -> OffsetDateTime {
+        support::taken_at()
+    }
+    fn import(&self, _: &OldImport) -> Result<(), Error> {
+        self.imports.set(self.imports.get() + 1);
+        Ok(())
+    }
+    fn entry(&self, _: u64, _: OldEntry) -> Result<(), Error> {
+        self.entries.set(self.entries.get() + 1);
+        Ok(())
+    }
 }
 
 /// T105 (break: an import read whole before its unknown members are dropped): what a file says beside an import's
@@ -266,7 +302,7 @@ fn an_unknown_member_of_an_import_is_not_held() {
     let history = &mut entries.last_mut().unwrap().1;
     let mut value: serde_json::Value = serde_json::from_slice(history).unwrap();
     value["imports"][0]["synthetic"] = (0..RECORDS).map(hex_text).collect();
-    *history = serde_json::to_vec(&value).unwrap();
+    *history = support::history_json(&value);
     assert!(history.len() > 7 * MIB);
     std::fs::write(&path, support::rezip(entries)).unwrap();
     let (empty, _) = support::store(0);
@@ -335,7 +371,9 @@ fn restore_comparison_stays_within_bound(records: usize) {
     let mut file = std::fs::File::open(&path).unwrap();
     let profiler = dhat::Profiler::builder().testing().build();
     let mut import = StreamingImport::new(&mut file, &fragments);
-    let imported = import.import(&staged).unwrap();
+    let imported = import
+        .import(&staged, &FakeOldHistory::at(support::taken_at()))
+        .unwrap();
     let snapshot = staged.snapshot();
     let live = dhat::HeapStats::get().curr_bytes;
     import.compare(&snapshot).unwrap();
