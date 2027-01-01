@@ -487,6 +487,7 @@ pub(crate) fn classify(e: &Error) -> Class {
         | Error::WorkCopyNoSpace { .. }
         | Error::WorkCopyFailed { .. }
         | Error::WorkCopyRemoveFailed { .. }
+        | Error::WorkCopyKept { .. }
         | Error::StoreOriginalChanged { .. }
         | Error::WorkCopyCleanupFailed { .. }
         | Error::StoreMissing
@@ -495,6 +496,7 @@ pub(crate) fn classify(e: &Error) -> Class {
         | Error::WalCopyFailed { .. }
         | Error::StoreFirstRunUnproven
         | Error::StoreOpenFailed { .. }
+        | Error::StoreFolderUnreadable { .. }
         | Error::TestBuildRefused
         | Error::StoreTooNew
         | Error::BackupTooNew
@@ -727,6 +729,7 @@ mod tests {
             Error::WorkCopyNoSpace { cause: Cause::None },
             Error::WorkCopyFailed { cause: Cause::None },
             Error::WorkCopyRemoveFailed { cause: Cause::None },
+            Error::WorkCopyKept { cause: Cause::None },
             Error::StoreOriginalChanged { cause: Cause::None },
             Error::WorkCopyCleanupFailed { cause: Cause::None },
             Error::StoreMissing,
@@ -737,6 +740,7 @@ mod tests {
             Error::WalCopyFailed { cause: Cause::None },
             Error::StoreFirstRunUnproven,
             Error::StoreOpenFailed { cause: Cause::None },
+            Error::StoreFolderUnreadable { cause: Cause::None },
             Error::TestBuildRefused,
             Error::StoreTooNew,
             Error::BackupTooNew,
