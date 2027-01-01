@@ -124,6 +124,29 @@ pub fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
+/// What `files` must give for a folder after refused starts (contracts/logging.md, "Which refusals
+/// get a line"): every file of `before` byte for byte, and the boot log as the one new file, holding
+/// exactly one line, a time and a code, for each of `codes`, in order. The time is the harness
+/// clock's. `before` must not hold a boot log.
+pub fn with_boot_log(
+    mut before: Vec<(PathBuf, Vec<u8>)>,
+    dir: &Path,
+    codes: &[&str],
+) -> Vec<(PathBuf, Vec<u8>)> {
+    let name = dir.join(meep_storage::boot_log::BOOT_FILE);
+    assert!(
+        before.iter().all(|(path, _)| *path != name),
+        "a boot log before"
+    );
+    let lines: String = codes
+        .iter()
+        .map(|code| format!("{} {code}\n", super::CREATED_AT))
+        .collect();
+    before.push((name, lines.into_bytes()));
+    before.sort();
+    before
+}
+
 /// The names of the files in `dir`, sorted.
 pub fn names(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)

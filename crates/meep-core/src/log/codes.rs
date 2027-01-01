@@ -24,6 +24,17 @@ pub struct DiagnosticCode(pub(super) &'static str);
 impl DiagnosticCode {
     /// A kept log copy from an earlier start could not be checked (#262).
     pub const WAL_REMINDER_SKIPPED: DiagnosticCode = DiagnosticCode("W-WAL-REMINDER-SKIPPED");
+    /// A start could not reach the keychain, so it could not tell whether its key is there. Logged
+    /// only in the boot log, with `Refusal::KeychainUnreachable` (no owner message of its own). Proposed.
+    pub const STORE_KEYCHAIN_UNREACHABLE: DiagnosticCode =
+        DiagnosticCode("E-STORE-KEYCHAIN-UNREACHABLE");
+    /// A start found no usable key on this computer and asked for the recovery key. Proposed.
+    pub const STORE_NEEDS_RECOVERY_KEY: DiagnosticCode =
+        DiagnosticCode("E-STORE-NEEDS-RECOVERY-KEY");
+    /// A start was told that neither key is available. Proposed.
+    pub const STORE_LOST_BOTH_KEYS: DiagnosticCode = DiagnosticCode("E-STORE-LOST-BOTH-KEYS");
+    /// The local time offset could not be determined, so times show in UTC (D99-A).
+    pub const CLOCK_NO_LOCAL_OFFSET: DiagnosticCode = DiagnosticCode("E-CLOCK-NO-LOCAL-OFFSET");
     /// The Diagnostic log has a gap before the entry with this code. Proposed.
     pub const LOG_ENTRIES_LOST: DiagnosticCode = DiagnosticCode("E-LOG-ENTRIES-LOST");
 
@@ -123,8 +134,11 @@ const REGISTERED: &[&str] = &[
     "E-STORE-EXISTS",
     "E-STORE-FIRST-RUN-UNPROVEN",
     "E-STORE-KEY-REJECTED",
+    "E-STORE-KEYCHAIN-UNREACHABLE",
+    "E-STORE-LOST-BOTH-KEYS",
     "E-STORE-MISSING",
     "E-STORE-MISSING-WITH-COPY",
+    "E-STORE-NEEDS-RECOVERY-KEY",
     "E-STORE-OPEN-FAILED",
     "E-STORE-ORIGINAL-CHANGED",
     "E-STORE-READ-ONLY",

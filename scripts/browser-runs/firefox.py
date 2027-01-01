@@ -9,6 +9,9 @@ from browser import Browser
 from websocket import ControlError, JsonChannel
 
 BY_HAND, BY_SCRIPT = 1, 2
+# With "1" a script can leave the pages (Firefox source docs, "Security aspects of the Remote Agent"). The
+# command line option of that name is gone since Firefox 159.
+SYSTEM_ACCESS = "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"
 # How WebDriver names an element in an answer (W3C WebDriver, "Elements").
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
@@ -110,12 +113,19 @@ class Firefox(Browser):
             # knows the number of the browser's own process any more.
             command.append("--wait-for-browser")
         if is_controlled:
-            # The last one lets a script read a tab's history; older versions do without it.
-            command += ["--new-instance", "--marionette",
-                        "--remote-debugging-port=0", "--remote-allow-system-access"]
+            command += ["--new-instance", "--marionette", "--remote-debugging-port=0"]
         if is_controlled and not self.setup.is_shown:
             command.append("--headless")
         return command
+
+    def environment(self):
+        """Whoever reaches the control port can do with the browser what its scripts can. So they get only
+        its pages, unless the run needs more, and whatever the variable was before."""
+        variables = super().environment()
+        variables.pop(SYSTEM_ACCESS, None)
+        if self.setup.needs_system_access:
+            variables[SYSTEM_ACCESS] = "1"
+        return variables
 
     def connect(self):
         self._marionette = Marionette(int(self.read_port_file("MarionetteActivePort")[0]))
@@ -134,7 +144,8 @@ class Firefox(Browser):
         return self._marionette.call(name, **params)
 
     def _in_window(self, script, *values):
-        """Runs a script in the browser's own window, outside every page."""
+        """Runs a script in the browser's own window, outside every page. The run's `Setup` has to say
+        `needs_system_access`."""
         self._call("Marionette:SetContext", value="chrome")
         try:
             return self._call("WebDriver:ExecuteScript", script=script, args=list(values))["value"]

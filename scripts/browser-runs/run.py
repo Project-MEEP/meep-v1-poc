@@ -29,6 +29,11 @@ from trial import Trial
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAM = ROOT / "target/debug" / ("browser_trial.exe" if os.name == "nt" else "browser_trial")
 
+# A browser's control port has no password. No flag of Firefox gives it one.
+CONTROL_PORT_WARNING = ("Run this only where nobody else is signed in, or on a fresh virtual machine: until it "
+                        "ends, every account on this computer can drive the browser and read your files "
+                        "through it.")
+
 PASSED, FAILED, RECORDED = "pass", "FAIL", "recorded"
 # The line was to run and did not, or no script can run it in this browser.
 NOT_RUN, BY_HAND = "not run", "by hand"
@@ -208,6 +213,8 @@ def read_options(arguments):
 
 def main(arguments):
     options = read_options(arguments)
+    if options.what != "look":  # There no browser has a control port.
+        print(CONTROL_PORT_WARNING, flush=True)
     began = time.monotonic()
     has_failed = {"all": run_all, "look": look, "sleep": sleep}[options.what](options)
     print(f"{time.monotonic() - began:.0f} seconds")

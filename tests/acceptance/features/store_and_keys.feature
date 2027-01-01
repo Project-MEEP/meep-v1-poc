@@ -51,7 +51,7 @@ Feature: The encrypted store only the owner can open
     And the key on this computer is lost
     When Meep starts and the owner says the recovery key is lost too
     Then the start is refused with "store-lost-both-keys" and nothing from the store
-    And the store's files are unchanged
+    And the store's files are unchanged but for one boot log line "E-STORE-LOST-BOTH-KEYS"
 
   Scenario: A copy of the store on another computer cannot be read
     # Story 1 scenario 6, quickstart 3 (FR-001)

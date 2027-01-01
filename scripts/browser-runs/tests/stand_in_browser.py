@@ -161,7 +161,13 @@ class StandInBrowser(Browser):
     def text(self):
         return self.tab.shown
 
+    def _reach_the_browser_itself(self):
+        """As strict as Firefox, which allows this only to a run that has asked for it."""
+        if not self.setup.needs_system_access:
+            raise ControlError("no system access")
+
     def history(self):
+        self._reach_the_browser_itself()
         return list(self.tab.entries)
 
     def address(self):
@@ -188,6 +194,7 @@ class StandInBrowser(Browser):
         pass
 
     def duplicate_tab(self):
+        self._reach_the_browser_itself()
         copy = Tab()
         copy.entries, copy.at = list(self.tab.entries), self.tab.at
         self.tab = copy
@@ -196,6 +203,7 @@ class StandInBrowser(Browser):
     restore_closed_tab = duplicate_tab
 
     def change_proxy(self, setup):
+        self._reach_the_browser_itself()
         self.setup = setup
 
 

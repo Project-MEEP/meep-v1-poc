@@ -19,7 +19,12 @@ Status: Reference. It says how the browser and proxy lines of `specs/002-foundat
 
 Ending the trial with Ctrl+C can leave its temporary folder (`meep-browser-trial-…`) behind. It holds made-up data only.
 
-**While a browser runs under the script, any program on this computer can drive it.** Its control port is on a 127 address, with a number that the system picks, and asks for no password. So run it only as it is here: over the made-up store, in the temporary profile, and never sign in to anything in such a window. The windows of the part "By eye" have no control port.
+**While a browser runs under the script, every account on this computer can drive it, and read through it the files of whoever runs the script.** Its control port is on a 127 address, with a number that the system picks, and asks for no password; Firefox has none to offer ([Mozilla, "Security aspects of the Remote Agent"](https://firefox-source-docs.mozilla.org/remote/Security.html)). So:
+
+- Run the script only on a computer where nobody else is signed in, or on a fresh virtual machine. The script says so at its start and cannot check it: a service, a planned task or a remote session of another account does not show reliably.
+- Run it only as it is here: over the made-up store, in the temporary profile. Never sign in to anything in such a window.
+
+Firefox gives its scripts the browser itself ("system access"), and not only its pages, in seven lines alone: `history`, `history-click`, `history-file-kept`, `history-copied-tabs`, `replace-declined`, `proxy-after-launch` and `old-tab`. They read a tab's history, copy a tab or change the proxy. The `look` windows of the part "By eye" have no control port; `eye-sleep` has one.
 
 ## Before the runs
 
@@ -31,7 +36,7 @@ Ending the trial with Ctrl+C can leave its temporary folder (`meep-browser-trial
    ```
 
    With another target folder, give the script the program with `--program`.
-3. Check the script itself, without a browser and without Meep (about 2 minutes):
+3. Check the script itself, without a browser and without Meep (about 3 minutes):
 
    ```
    python -m unittest discover scripts/browser-runs/tests

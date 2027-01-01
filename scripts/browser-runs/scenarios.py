@@ -242,7 +242,7 @@ def javascript_off(kit, findings):
 # "The history"
 
 def history_after_sign_in(kit, findings):
-    with started(kit, findings) as run:
+    with started(kit, findings, needs_system_access=True) as run:
         run.browser.open_file(run.launch.path)
         expect_sign_in(run, findings)
         findings.expect(wait_until(lambda: not run.launch.path.exists(), 5), "the launch file is gone")
@@ -251,7 +251,7 @@ def history_after_sign_in(kit, findings):
 
 def history_with_a_click(kit, findings):
     """The click comes while the check waits: the proxy holds it for a while and then passes it on."""
-    with started(kit, findings, is_forced=True) as run:
+    with started(kit, findings, is_forced=True, needs_system_access=True) as run:
         def hold_the_check(request):
             if request.is_check:
                 time.sleep(2)
@@ -265,7 +265,7 @@ def history_with_a_click(kit, findings):
 
 
 def history_with_the_file_kept(kit, findings):
-    with started(kit, findings) as run:
+    with started(kit, findings, needs_system_access=True) as run:
         with kept(run.launch.path):
             run.browser.open_file(run.launch.path)
             expect_sign_in(run, findings)
@@ -322,7 +322,7 @@ def expect_no_launch_file(run, findings, addresses, when):
 
 def copied_tabs(kit, findings):
     """A duplicated tab, and a tab that was closed and brought back."""
-    with started(kit, findings) as run:
+    with started(kit, findings, needs_system_access=True) as run:
         run.browser.open_file(run.launch.path)
         expect_sign_in(run, findings)
         for make, name in ((run.browser.duplicate_tab, "duplicated"),
@@ -365,11 +365,11 @@ def decline(_request):
 
 
 @contextmanager
-def with_second_page(kit, findings, answer=None, body="", before=""):
+def with_second_page(kit, findings, answer=None, body="", before="", **setup):
     """The launch goes through a proxy that passes everything on to Meep and so counts the tokens. The
     launch file's way to its second page is changed: with `answer`, the page comes from the proxy; `body`
     is the script's own way. Without a word that the change was used, the line shows nothing."""
-    with started(kit, findings, is_forced=True) as run:
+    with started(kit, findings, is_forced=True, **setup) as run:
         pages = {SECOND_PAGE_MADE: loopback.nothing}
         if answer is not None:
             pages["/second-page"] = answer(run.launch)
@@ -390,7 +390,7 @@ def asks_for_second_page(request):
 
 
 def replace_declined(kit, findings):
-    with with_second_page(kit, findings, lambda _launch: decline) as run:
+    with with_second_page(kit, findings, lambda _launch: decline, needs_system_access=True) as run:
         expect_sign_in(run, findings)
         findings.expect(tokens_sent(run) == 1, "the token is sent once")
         in_history = any(is_of_a_launch(run, address) for address in run.browser.history())
@@ -492,7 +492,7 @@ def relay(kit, findings):
 
 def proxy_set_after_the_launch(kit, findings):
     """Recorded: what a proxy gets that takes this computer's addresses too and was set after the sign-in."""
-    with started(kit, findings) as run:
+    with started(kit, findings, needs_system_access=True) as run:
         run.browser.open_file(run.launch.path)
         expect_sign_in(run, findings)
         run.browser.change_proxy(Setup(proxy_port=run.proxy.port, is_forced=True))
@@ -504,7 +504,7 @@ def proxy_set_after_the_launch(kit, findings):
 def old_tab(kit, findings):
     """Recorded: a tab of a closed Meep, reloaded, and where a script can do it closed and brought back,
     with nobody and then with another program at its address."""
-    with started(kit, findings) as run:
+    with started(kit, findings, needs_system_access=True) as run:
         run.browser.open_file(run.launch.path)
         expect_sign_in(run, findings)
         run.trial.stop()

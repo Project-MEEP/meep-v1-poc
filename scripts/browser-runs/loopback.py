@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 FOREIGN_TEXT = "Made-up text of another program"
 
 LONGEST_REQUEST_WAIT = 30
+# How often a server looks whether it is to end.
+ACCEPT_SECONDS = 0.1
 
 
 def require_loopback(host):
@@ -102,10 +104,15 @@ class LoopbackServer:
         self._arrived = threading.Condition()
         self._listener = self._listen()
         self.port = self._listener.getsockname()[1]
-        threading.Thread(target=self._accept, daemon=True).start()
+        self._is_ending = threading.Event()
+        self._accepting = threading.Thread(target=self._accept, daemon=True)
+        self._accepting.start()
         return self
 
     def __exit__(self, *_):
+        """Ends the thread first: on Linux a socket that is closed during its accept goes on listening."""
+        self._is_ending.set()
+        self._accepting.join()
         self._listener.close()
 
     @property
@@ -130,11 +137,12 @@ class LoopbackServer:
                 time.sleep(0.1)
 
     def _accept(self):
-        while True:
+        self._listener.settimeout(ACCEPT_SECONDS)
+        while not self._is_ending.is_set():
             try:
                 connection, _ = self._listener.accept()
             except OSError:
-                return
+                continue  # Nobody came, or whoever came has gone again.
             threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
 
     def _serve(self, connection):

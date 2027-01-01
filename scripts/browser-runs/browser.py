@@ -24,6 +24,8 @@ class Setup:
     prefers_https: bool = False
     has_javascript: bool = True
     is_shown: bool = False
+    # A script has to reach the browser itself and not only its pages. Firefox wants that said at its start.
+    needs_system_access: bool = False
 
     @property
     def proxy(self):
@@ -94,12 +96,16 @@ class Browser:
         """Opens `file` as the system would, in a window and without any control."""
         self._run(self.command(is_controlled=False) + [str(file)])
 
+    def environment(self):
+        """The environment variables that the browser gets."""
+        return dict(os.environ)
+
     def _run(self, command):
         """A second call normally hands its file to the browser that runs already and ends. One that does
         not would leave a window behind, so every process is remembered."""
         self._processes.append(subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=os.name != "nt"))
+            command, env=self.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=os.name != "nt"))
 
     def read_port_file(self, name):
         """The control port, which the browser writes into its profile."""

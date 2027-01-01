@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from browser import Browser, Setup  # noqa: E402
 from chromium import Chromium  # noqa: E402
 from firefox import Firefox, Marionette  # noqa: E402
 from loopback import LoopbackServer, Request  # noqa: E402
-from scenarios import SCENARIOS, START_TEXT, Kit, Scenario, wait_until  # noqa: E402
+from scenarios import SCENARIOS, START_TEXT, Findings, Kit, Scenario, wait_until  # noqa: E402
 from stand_in_browser import BrokenControl, StandInBrowser  # noqa: E402
 from trial import Trial  # noqa: E402
 from websocket import ControlError, JsonChannel  # noqa: E402
@@ -190,6 +191,16 @@ class Loopback(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(loopback.pass_on(outside))
 
+    def test_a_server_that_has_ended_has_left_its_port(self):
+        """On Linux this fails when the socket is only closed: the waiting accept keeps it."""
+        with LoopbackServer(loopback.refuse) as server:
+            time.sleep(0.3)  # So that it waits in its accept.
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection((server.host, server.port), 10)
+        with LoopbackServer(loopback.refuse, server.host, server.port) as next_one:
+            self.assertEqual(next_one.port, server.port)
+        self.assertEqual(server.requests, [])
+
     def test_a_request_is_passed_on_as_meep_has_to_get_it(self):
         with LoopbackServer(loopback.own_page) as meep, LoopbackServer(loopback.pass_on) as proxy:
             with socket.create_connection((proxy.host, proxy.port)) as browser:
@@ -214,6 +225,36 @@ class Loopback(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
+    def test_firefox_opens_itself_only_to_a_run_that_needs_it(self):
+        name = "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"
+        for needs_it in (True, False):
+            setup = Setup(proxy_port=1, needs_system_access=needs_it)
+            with mock.patch.dict(os.environ, {name: "1"}), Firefox("made-up", setup) as firefox:
+                self.assertEqual(firefox.environment().get(name), "1" if needs_it else None)
+                self.assertNotIn("--remote-allow-system-access", firefox.command(is_controlled=True))
+
+    def test_only_these_lines_open_firefox_itself(self):
+        asked = {}
+        for scenario in SCENARIOS:
+            def note_the_setup(_program, setup, line=scenario.name):
+                asked[line] = setup.needs_system_access
+                raise ControlError("only the setup was wanted")
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(ControlError):
+                    scenario.run(Kit(note_the_setup, "", STAND_IN_TRIAL), Findings())
+        self.assertEqual({line for line, is_asked in asked.items() if is_asked}, {
+            "history", "history-click", "history-file-kept", "history-copied-tabs", "replace-declined",
+            "proxy-after-launch", "old-tab"})
+        self.assertEqual(len(asked), len(SCENARIOS))
+
+    def test_whoever_starts_a_controlled_browser_is_warned(self):
+        said = io.StringIO()
+        options = types.SimpleNamespace(what="sleep")
+        with (mock.patch.object(run, "read_options", lambda _: options),
+              mock.patch.object(run, "sleep", lambda _: False), contextlib.redirect_stdout(said)):
+            run.main([])
+        self.assertIn(run.CONTROL_PORT_WARNING, said.getvalue())
+
     def test_every_browser_gets_the_proxy_and_a_profile_of_its_own(self):
         setup = Setup(proxy_port=4321, is_forced=True, has_javascript=False)
         with Chromium("made-up", setup) as chromium:
