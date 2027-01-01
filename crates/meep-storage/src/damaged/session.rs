@@ -1,4 +1,4 @@
-//! T104, T142. Viewing is explicit until startup can require a private copy.
+//! T104, T142. A damaged store open for viewing, by an explicit inspection or from a start that found damage.
 //! Listing is fallible, so this view cannot implement RecordStore. No snapshot source, ledger, key
 //! custody, restore sink or write connection is handed out.
 
@@ -6,6 +6,7 @@ use super::classify::{Place, Places, data_key, inspect_with_key};
 use super::{CheckFolder, Failure, Inspection, State, Unlock, WorkingCopy, private};
 use crate::{
     keys::Subkey,
+    lock::StoreLock,
     records,
     startup::{LockedFolder, Refusal},
     store::{DbKey, Store},
@@ -61,7 +62,7 @@ fn open(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         _ => return Err(Refusal::Failed(Error::StoreFirstRunUnproven)),
     }
-    let mut copy = WorkingCopy::begin(dir, lock, check).map_err(Failure::refusal)?;
+    let mut copy = WorkingCopy::begin(dir, &lock, check).map_err(Failure::refusal)?;
     let (report, reader) = match inspect(&copy, unlock, validate) {
         Ok(checked) => checked,
         Err(error) => {
@@ -73,6 +74,7 @@ fn open(
         State::ReadOnly => Ok(View::Damaged(Box::new(Session {
             copy,
             inner: Mutex::new(Contents { report, reader }),
+            _lock: lock,
         }))),
         State::Healthy => {
             copy.finish().map_err(Failure::refusal)?;
@@ -101,10 +103,10 @@ fn inspect(
     Ok((report, reader))
 }
 
-struct Reader {
-    places: Places,
-    db: DbKey,
-    wrap: Subkey,
+pub(super) struct Reader {
+    pub(super) places: Places,
+    pub(super) db: DbKey,
+    pub(super) wrap: Subkey,
 }
 
 struct Contents {
@@ -124,9 +126,40 @@ struct Contents {
 pub struct Session {
     copy: WorkingCopy,
     inner: Mutex<Contents>,
+    /// Last, so that the copy is gone before the store is released (fields drop in order).
+    _lock: StoreLock,
 }
 
 impl Session {
+    /// The session over a copy that is already made and inspected (`Damage`), with the features' current
+    /// warnings for the records that read (FR-053).
+    pub(super) fn over(
+        copy: WorkingCopy,
+        report: Inspection,
+        reader: Reader,
+        lock: StoreLock,
+        validate: impl Fn(&Record) -> Vec<&'static str>,
+    ) -> Result<Session, Error> {
+        let ids = report.readable.clone();
+        let session = Session {
+            copy,
+            inner: Mutex::new(Contents { report, reader }),
+            _lock: lock,
+        };
+        for id in ids {
+            match session.read(id) {
+                Ok(record) => {
+                    let found = validate(&record).into_iter().map(|rule| (id, rule));
+                    session.contents().report.warnings.extend(found);
+                }
+                // `read` has moved it to the unreadable ones.
+                Err(Error::Unreadable { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(session)
+    }
+
     fn contents(&self) -> MutexGuard<'_, Contents> {
         self.inner
             .lock()

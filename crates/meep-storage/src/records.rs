@@ -21,6 +21,7 @@
 //! failure rolls everything back and is reported with its position (FOUND-09, FR-058, D61-A).
 //! Nothing here logs; the change log carries the record's alias, never its id or content (FR-048).
 
+use crate::damaged::WorkingCopy;
 use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
@@ -30,6 +31,7 @@ pub use crate::old_log::WrittenHistory;
 use crate::shred;
 use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
+use crate::startup::error_code;
 use crate::store::FORMAT_VERSION_WITH_OLD_LOG;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -355,6 +357,9 @@ struct Session {
     /// What history read so far says about a newer Meep (T155); reported once, as the store closes.
     newer: Newer,
     checkpoints_failed: AtomicU64,
+    /// The private copy a damaged store is read from (T104). It goes as the session ends: after the store's
+    /// connection is closed and before the lock is released.
+    work_copy: Option<Box<WorkingCopy>>,
     diagnostics: DiagnosticLog,
 }
 
@@ -412,8 +417,23 @@ impl Newer {
     }
 }
 
+impl Session {
+    /// Remove the private copy, if the store was read from one. FR-029, FR-045: a copy that stays, or an original
+    /// that changed meanwhile, is never silent.
+    fn close_copy(&mut self) -> Result<(), Error> {
+        let Some(copy) = self.work_copy.take() else {
+            return Ok(());
+        };
+        copy.close().inspect_err(|error| {
+            log::write_code(|entry| self.diagnostics.append(entry), error_code(error));
+        })
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
+        // Logged there. Nobody is left to take the error.
+        let _ = self.close_copy();
         for (code, count) in [
             (DiagnosticCode::ROWS_LEFT_OUT, &self.left_out),
             (DiagnosticCode::CHECKPOINTS_FAILED, &self.checkpoints_failed),
@@ -478,6 +498,7 @@ impl Records {
                 left_out: AtomicU64::new(0),
                 newer: Newer::default(),
                 checkpoints_failed: AtomicU64::new(0),
+                work_copy: None,
                 diagnostics,
             },
             _lock: lock,
@@ -510,7 +531,10 @@ impl Records {
             .snapshot_source
             .as_ref()
             .ok_or(Error::StoreFailed { cause: Cause::None })?;
-        let store = Store::open_read_only(&source.dir, &source.key)?;
+        // A damaged store that has a private copy is read from it only, never again from the original (FR-045).
+        let copy = self.session.work_copy.as_ref();
+        let folder = copy.map_or(source.dir.as_path(), |copy| copy.path());
+        let store = Store::open_read_only(folder, &source.key)?;
         // If `BEGIN` or the head read fails, `store` is dropped here and its connection closes,
         // ending any read transaction; `snapshot_closed` does not run. That is harmless: a
         // checkpoint owed meanwhile is retried by the next write (D56-A). (Revision 1 review, N3.)
@@ -663,6 +687,14 @@ impl Records {
         &self.session.diagnostics
     }
 
+    /// The same record store, holding the one-running-copy lock and, for a damaged store, the private copy it
+    /// is read from (T104).
+    pub(crate) fn holding(mut self, work_copy: Option<WorkingCopy>, lock: StoreLock) -> Records {
+        self.session.work_copy = work_copy.map(Box::new);
+        self._lock = Some(lock);
+        self
+    }
+
     /// The same record store, marked as one whose start-up check failed, when it did.
     pub(crate) fn with_failed_check(self, failed_check: bool) -> Records {
         Records {
@@ -724,12 +756,23 @@ impl Records {
         self._lock.take().inspect(StoreLock::store_closed)
     }
 
-    /// The open store, for a restore's P2 (WDP-7c V6), to be checkpointed and closed.
+    /// The open store, for a restore's P2 (WDP-7c V6), to be checkpointed and closed. A damaged one is
+    /// closed with `close_damaged`.
     pub(crate) fn into_store(self) -> Store {
         // ERR-01: a poisoned mutex still holds the store; the restore only closes it.
         self.store
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Close a damaged store: its connection, then the private copy it was read from (T104). An error when the
+    /// copy could not be removed, or the originals are not what they were.
+    pub(crate) fn close_damaged(self) -> Result<(), Error> {
+        let Records {
+            store, mut session, ..
+        } = self;
+        drop(store);
+        session.close_copy()
     }
 
     /// A snapshot has closed: retry an owed checkpoint once, without waiting, as before each write

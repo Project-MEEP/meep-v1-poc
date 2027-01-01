@@ -12,6 +12,7 @@ mod support;
 
 mod apply;
 mod backup;
+mod damaged;
 mod delete;
 mod missing;
 mod restore;

@@ -28,7 +28,7 @@ use meep_storage::records::Records;
 use meep_storage::restore::commit::CleanupStep;
 use meep_storage::restore::{Prepared, RestoreRefusal, Restored, restore_commit, restore_prepare};
 use meep_storage::slots;
-use meep_storage::startup::{self, Recovery, Started};
+use meep_storage::startup::{self, Offered, Recovery, Started};
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor};
 use std::path::Path;
@@ -358,6 +358,8 @@ fn a_full_disk_after_committed_opens_read_only_and_finishes_next_start() {
     assert_eq!(restored.message().id, MessageId::RestoreFinishedReadOnly);
     let open = restored.open.expect("the new store opens");
     assert!(open.restore_finish_pending());
+    // FR-028: read-only, and not because of damage, so no rescue backup is offered (T104).
+    assert_eq!(open.offered(), Offered::ViewOnly);
     assert!(
         open.warnings().is_empty(),
         "the restore's own message says it"
