@@ -13,7 +13,9 @@ workspace = true
 meep-core = { path = "../../crates/meep-core", version = "0.0.0" }
 # The test-only in-memory key store stands in for the keychain (FOUND-07): this crate is never
 # built into a release, and check-release-features.sh leaves it out of the release feature tree.
-meep-storage = { path = "../../crates/meep-storage", version = "0.0.0", features = ["in-memory-key-store"] }
+# `failpoints` (test-only, like the key store) brings the synthetic sample features of meep-core's fakes and
+# `damaged::view_fixture`, the folder judgement of the damaged-store scenarios on a temporary folder (T108).
+meep-storage = { path = "../../crates/meep-storage", version = "0.0.0", features = ["in-memory-key-store", "failpoints"] }
 meep-backup = { path = "../../crates/meep-backup", version = "0.0.0" }
 meep-web = { path = "../../crates/meep-web", version = "0.0.0" }
 cucumber = "0.23.0"
