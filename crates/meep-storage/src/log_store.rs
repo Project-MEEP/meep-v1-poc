@@ -308,18 +308,6 @@ pub enum Reading {
     Damaged,
 }
 
-/// The longest kind name a row may hold and still read as a kind name (T155).
-const MOST_KIND_CHARS: usize = 64;
-
-/// `^[a-z][a-z0-9_]*$`, at most `MOST_KIND_CHARS` long: the shape of every kind name written so far.
-/// Anything else is damage, never a newer version's kind.
-pub fn kind_is_well_formed(kind: &str) -> bool {
-    let mut chars = kind.chars();
-    kind.len() <= MOST_KIND_CHARS
-        && matches!(chars.next(), Some('a'..='z'))
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
 /// One `change_log` row's body columns as stored. A column that is not what `append` writes is
 /// `None`; `record_alias` is `Some(None)` when it is SQL NULL (a store-level entry).
 struct StoredEntry {
@@ -370,7 +358,7 @@ impl StoredEntry {
         let actor = actor_from(&self.actor?)?;
         let outcome = outcome_from(&self.outcome?)?;
         let kind = self.kind?;
-        if !kind_is_well_formed(&kind) {
+        if !EventKind::is_well_formed(&kind) {
             return None;
         }
         let details = match details_from(&self.details?)? {

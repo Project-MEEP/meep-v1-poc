@@ -343,8 +343,13 @@ impl Registry {
         }
     }
 
-    /// Declare an event kind and the only detail keys it may carry.
+    /// Declare an event kind and the only detail keys it may carry. A name that is not a well-formed
+    /// kind name (`EventKind::is_well_formed`) is refused as `UnknownKind`: it could never be read
+    /// back, and would read as damage (T155). A kind a later Meep retires must stay registered.
     pub fn register_kind(&mut self, kind: &EventKind, allowed: &[DetailKey]) -> Result<(), Error> {
+        if !EventKind::is_well_formed(kind.as_str()) {
+            return Err(Error::UnknownKind);
+        }
         if self.kinds.contains_key(kind.as_str()) {
             return Err(Error::KindExists);
         }

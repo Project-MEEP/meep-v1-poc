@@ -502,13 +502,13 @@ fn damage_is_never_read_as_newer() {
     }
 }
 
-// T155: the shape of a kind name: lower case letters, digits and underscores from a letter, at most 64.
+// T155: the shape of a kind name, shared with registering a kind: lower case letters, digits and underscores from a letter, at most 64.
 #[test]
 fn a_kind_name_has_one_shape() {
-    assert!(log_store::kind_is_well_formed("record_created"));
-    assert!(log_store::kind_is_well_formed(&"a".repeat(64)));
+    assert!(EventKind::is_well_formed("record_created"));
+    assert!(EventKind::is_well_formed(&"a".repeat(64)));
     for bad in ["", "Record", "9a", "a-b", "a b", "_a"] {
-        assert!(!log_store::kind_is_well_formed(bad), "{bad:?}");
+        assert!(!EventKind::is_well_formed(bad), "{bad:?}");
     }
-    assert!(!log_store::kind_is_well_formed(&"a".repeat(65)));
+    assert!(!EventKind::is_well_formed(&"a".repeat(65)));
 }
