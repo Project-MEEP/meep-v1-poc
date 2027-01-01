@@ -784,8 +784,9 @@ fn look_beside(path: &Path) -> std::io::Result<()> {
     for end in SIDE_FILE_ENDS {
         let mut side = store.clone().into_os_string();
         side.push(end);
+        // A name that cannot be looked at, such as a link that leads back to itself, stays SQLite's to judge.
         if let Err(e) = plain_file::require(Path::new(&side))
-            && e.kind() != std::io::ErrorKind::NotFound
+            && e.kind() == std::io::ErrorKind::InvalidData
         {
             return Err(e);
         }
@@ -1055,6 +1056,26 @@ fn trace(step: &'static str) {
 mod tests {
     use super::*;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// The look beside the store refuses what it saw to be no file. What it cannot look at is SQLite's to judge.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_beside_the_store_that_cannot_be_looked_at_is_left_to_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        std::fs::write(&path, b"").unwrap();
+        for end in SIDE_FILE_ENDS {
+            let side = dir.path().join(format!("store.db{end}"));
+            std::os::unix::fs::symlink(&side, &side).unwrap();
+            assert!(std::fs::metadata(&side).is_err(), "the scene: {end}");
+            assert!(look_beside(&path).is_ok(), "{end}");
+            std::fs::remove_file(&side).unwrap();
+            std::fs::create_dir(&side).unwrap();
+            let refused = look_beside(&path).unwrap_err().kind();
+            assert_eq!(refused, std::io::ErrorKind::InvalidData, "{end}");
+            std::fs::remove_dir(&side).unwrap();
+        }
+    }
 
     /// #162 (mend review): a failed set-up is never remembered as done. No file is opened or made after
     /// it, the error is returned, and a later good set-up works.
