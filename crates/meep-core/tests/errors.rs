@@ -87,6 +87,10 @@ fn ordinal(e: &Error) -> usize {
         Error::RecordsMissing { .. } => 58,
         // T142: appended after 59.
         Error::BackupUnconfirmed { .. } => 60,
+        // LIST-01: appended.
+        Error::StoreFolderUnreadable { .. } => 61,
+        // #273: appended.
+        Error::WorkCopyKept { .. } => 62,
     }
 }
 
@@ -138,6 +142,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
         Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
         Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
+        Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
         Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
         Error::StoreMissing => "E-STORE-MISSING",
         Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
@@ -146,6 +151,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
         Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
         Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
+        Error::StoreFolderUnreadable { .. } => "E-STORE-FOLDER-UNREADABLE",
         Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
         Error::StoreTooNew => "E-STORE-TOO-NEW",
         Error::BackupTooNew => "E-BACKUP-TOO-NEW",
@@ -223,12 +229,14 @@ fn every_error() -> Vec<Error> {
         Error::WorkCopyNoSpace { cause: Cause::None },
         Error::WorkCopyFailed { cause: Cause::None },
         Error::WorkCopyRemoveFailed { cause: Cause::None },
+        Error::WorkCopyKept { cause: Cause::None },
         Error::StoreOriginalChanged { cause: Cause::None },
         Error::WorkCopyCleanupFailed { cause: Cause::None },
         Error::StoreExists,
         Error::WalCopyFailed { cause: Cause::None },
         Error::StoreFirstRunUnproven,
         Error::StoreOpenFailed { cause: Cause::None },
+        Error::StoreFolderUnreadable { cause: Cause::None },
         Error::TestBuildRefused,
         Error::StoreTooNew,
         Error::BackupTooNew,
@@ -333,6 +341,15 @@ fn store_open_failures_map_to_their_messages() {
     };
     assert_eq!(id_of(&failed), Some(MessageId::StoreUnreadable));
     assert_eq!(failed.cause(), Cause::Sqlite(14));
+    // LIST-01: a folder that cannot be listed says nothing about the data file.
+    let folder = Error::StoreFolderUnreadable {
+        cause: Cause::Io(std::io::ErrorKind::PermissionDenied),
+    };
+    assert_eq!(id_of(&folder), Some(MessageId::StoreFolderUnreadable));
+    assert_eq!(
+        folder.cause(),
+        Cause::Io(std::io::ErrorKind::PermissionDenied)
+    );
     // STORE-CREATE-01: the step a store's open or create failed at is diagnostic only; the owner's
     // message is the same.
     let at_step = Error::StoreOpenFailed {

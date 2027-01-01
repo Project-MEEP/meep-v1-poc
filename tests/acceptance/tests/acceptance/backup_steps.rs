@@ -235,6 +235,9 @@ impl BackupFragment for SavesWhileExporting<'_> {
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
+    }
     fn record_count(&self, data: &serde_json::Value) -> Option<u64> {
         self.inner.record_count(data)
     }
@@ -281,6 +284,9 @@ impl BackupFragment for Breaking {
     }
     fn fragment_version(&self) -> FormatVersion {
         self.0.fragment_version()
+    }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.0.addresses()
     }
     fn record_count(&self, data: &serde_json::Value) -> Option<u64> {
         self.0.record_count(data)

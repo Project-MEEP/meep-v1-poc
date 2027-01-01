@@ -195,6 +195,11 @@ pub enum Error {
     WorkCopyRemoveFailed {
         cause: Cause,
     },
+    /// A working copy left by an earlier check holds something the live data does not, so it is kept (#273). `cause`
+    /// is why the live data did not open, or none when a new check would have needed the copy's place.
+    WorkCopyKept {
+        cause: Cause,
+    },
     StoreOriginalChanged {
         cause: Cause,
     },
@@ -217,6 +222,11 @@ pub enum Error {
     StoreFirstRunUnproven,
     /// Creating or opening the store failed for another reason; the cause is content-free.
     StoreOpenFailed {
+        cause: Cause,
+    },
+    /// A start could not list the folder that holds the store, so it cannot tell what is there, a restore's
+    /// record included (LIST-01). Nothing is opened, changed or deleted.
+    StoreFolderUnreadable {
         cause: Cause,
     },
     /// A test-only cargo feature is compiled in outside a test run, so no store is created or
@@ -462,6 +472,10 @@ impl Error {
                 MessageId::WorkCopyCleanupFailed,
                 vec![("folder", WORK_COPY_FOLDER.to_owned())],
             ),
+            Error::WorkCopyKept { .. } => (
+                MessageId::WorkCopyKept,
+                vec![("folder", WORK_COPY_FOLDER.to_owned())],
+            ),
             Error::WorkCopyFolderRefused { .. } => (MessageId::WorkCopyFolderRefused, Vec::new()),
             Error::WorkCopyNoSpace { .. } => (MessageId::WorkCopyNoSpace, Vec::new()),
             Error::WorkCopyFailed { .. } => (MessageId::WorkCopyFailed, Vec::new()),
@@ -474,6 +488,7 @@ impl Error {
             Error::StoreMissing | Error::StoreOpenFailed { .. } => {
                 (MessageId::StoreUnreadable, Vec::new())
             }
+            Error::StoreFolderUnreadable { .. } => (MessageId::StoreFolderUnreadable, Vec::new()),
             Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
             Error::BackupTooNew => (MessageId::RestoreVersionTooNew, Vec::new()),
             Error::BackupDamaged => (MessageId::RestoreBackupDamaged, Vec::new()),
@@ -601,6 +616,7 @@ impl Error {
             Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
             Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
             Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
+            Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
             Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
             Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
             Error::StoreMissing => "E-STORE-MISSING",
@@ -608,6 +624,7 @@ impl Error {
             Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
+            Error::StoreFolderUnreadable { .. } => "E-STORE-FOLDER-UNREADABLE",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
             Error::StoreTooNew => "E-STORE-TOO-NEW",
             Error::BackupTooNew => "E-BACKUP-TOO-NEW",
@@ -672,9 +689,11 @@ impl Error {
             | Error::WorkCopyNoSpace { .. }
             | Error::WorkCopyFailed { .. }
             | Error::WorkCopyRemoveFailed { .. }
+            | Error::WorkCopyKept { .. }
             | Error::StoreOriginalChanged { .. }
             | Error::WorkCopyCleanupFailed { .. }
             | Error::StoreOpenFailed { .. }
+            | Error::StoreFolderUnreadable { .. }
             | Error::TestBuildRefused
             | Error::StoreTooNew
             | Error::BackupTooNew
@@ -724,9 +743,11 @@ impl Error {
             | Error::WorkCopyNoSpace { cause }
             | Error::WorkCopyFailed { cause }
             | Error::WorkCopyRemoveFailed { cause }
+            | Error::WorkCopyKept { cause }
             | Error::StoreOriginalChanged { cause }
             | Error::WorkCopyCleanupFailed { cause }
             | Error::StoreOpenFailed { cause }
+            | Error::StoreFolderUnreadable { cause }
             | Error::BackupFailed { cause }
             | Error::BackupUnconfirmed { cause }
             | Error::RestoreLeftoverRemoveFailed { cause, .. }

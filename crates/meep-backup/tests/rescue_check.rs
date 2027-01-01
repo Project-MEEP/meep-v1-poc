@@ -210,6 +210,9 @@ impl BackupFragment for UnfillableReadMe {
     fn fragment_version(&self) -> FormatVersion {
         self.0.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.0.addresses()
+    }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.0.record_count(data)
     }
