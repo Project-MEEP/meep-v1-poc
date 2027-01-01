@@ -95,6 +95,8 @@ enum Step {
     Source,
     Leftover,
     Kept,
+    /// `Kept`, and an original does not read either.
+    KeptUnread,
     Folder,
     Copy,
     Remove,
@@ -109,7 +111,8 @@ struct Failure {
 impl Failure {
     /// Whether an original is there and could not be read whole, so there is no copy to go on from.
     fn is_unread_original(&self) -> bool {
-        matches!(self.step, Step::Source) && self.io.kind() != ErrorKind::NotFound
+        matches!(self.step, Step::Source | Step::KeptUnread)
+            && self.io.kind() != ErrorKind::NotFound
     }
 
     /// Whether the check of the originals met a read error, and not files that differ.
@@ -125,7 +128,7 @@ impl Failure {
             Step::Source if self.io.kind() == ErrorKind::NotFound => Error::StoreMissing,
             Step::Source => Error::StoreOpenFailed { cause },
             Step::Leftover => Error::WorkCopyCleanupFailed { cause },
-            Step::Kept => Error::WorkCopyKept { cause: Cause::None },
+            Step::Kept | Step::KeptUnread => Error::WorkCopyKept { cause: Cause::None },
             Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
                 Error::WorkCopyNoSpace { cause }
             }
@@ -184,16 +187,17 @@ impl WorkingCopy {
     ) -> Result<Self, Failure> {
         let path = dir.join(WORK);
         // Asked before the live files are read, so a copy is named also when they do not read.
-        if holds_more(&path, &dir) {
+        let kept = holds_more(&path, &dir);
+        let before = Originals::read(&dir).map_err(|io| Failure {
+            step: if kept { Step::KeptUnread } else { Step::Source },
+            io,
+        })?;
+        if kept {
             return Err(Failure {
                 step: Step::Kept,
                 io: ErrorKind::AlreadyExists.into(),
             });
         }
-        let before = Originals::read(&dir).map_err(|io| Failure {
-            step: Step::Source,
-            io,
-        })?;
         let mut copy = Self {
             dir,
             path,
@@ -377,7 +381,8 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
 /// What a start did with the working copy an earlier check left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leftover {
-    /// There was none, it was removed, or there is no live data to compare it with.
+    /// There was none, it was removed, or there is no live data to compare it with. Or the live data cannot be
+    /// read now, and a later start that can read it settles the copy.
     Settled,
     /// It holds something the live data does not, or cannot be read, so it stays and the owner is told (#273).
     Kept,
@@ -430,9 +435,6 @@ pub(crate) fn at_start(dir: &Path, _held: &StoreLock) -> Result<Leftover, Error>
     let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
         cause: Cause::Io(e.kind()),
     };
-    let original = |e: io::Error| Error::StoreOpenFailed {
-        cause: Cause::Io(e.kind()),
-    };
     let work = dir.join(WORK);
     match work.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Leftover::Settled),
@@ -443,7 +445,11 @@ pub(crate) fn at_start(dir: &Path, _held: &StoreLock) -> Result<Leftover, Error>
     if holds_more(&work, dir) {
         return Ok(Leftover::Kept);
     }
-    let before = Originals::read(dir).map_err(original)?;
+    // A drive that cannot read the originals now must not keep the owner from the records that still read: the
+    // copy stays where it is, and the start goes on (DMG-02).
+    let Ok(before) = Originals::read(dir) else {
+        return Ok(Leftover::Settled);
+    };
     if before.db.is_none() {
         return Ok(Leftover::Settled);
     }

@@ -143,8 +143,14 @@ sequenceDiagram
             S-->>W: Started Opened (or Recovered with a fresh keychain key)
             W->>R: into_records: ReadWrite, then retry an owed checkpoint (D71-A)
         else HistoryBroken or Unreadable
-            S->>St: drop, copy the files into the private folder, read every record, open the copy read-only (T104)
-            S-->>W: Started, or refused when no record reads. No key stored (D78-A)
+            S->>St: drop, then hash the files and copy them into the private folder (T104)
+            alt the files read whole
+                S->>St: read every record of the copy, open the copy read-only
+                S-->>W: Started, or refused when no record reads. No key stored (D78-A)
+            else the drive returns an error for part of them (DMG-02)
+                S->>St: open the original read-only, no copy
+                S-->>W: Started, view only, on the original. No key stored (D78-A)
+            end
             W->>R: into_records: ReadOnly, every change refused
             W->>W: show warnings(): history-does-not-verify and store-read-only, or store-damaged-readonly-interim
         end

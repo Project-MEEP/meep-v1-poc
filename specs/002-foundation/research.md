@@ -103,7 +103,7 @@ Phase 0 output. Every technology choice is **Proposed** until the owner confirms
 | Sound, a restore's last step left | Restore record (Z5) | Opens read-only | Same | Viewing |
 | History does not verify, or records missing | The same check | Read-only on the original | Read-only on a private copy; every record is read once | Viewing, rescue backup |
 | A page does not verify, some record can be read | The same check | Read-only on the original | The same copy | Viewing, rescue backup |
-| Damage found, and the drive returns an error for part of the files, so no whole copy can be made | Hashing or copying the originals | Read-only on the original | Same, on the original: to be confirmed by the owner (DMG-02) | Viewing |
+| Damage found, and the drive returns an error for part of the files, so no whole copy can be made | Hashing or copying the originals | Read-only on the original | Same, on the original: to be confirmed by the owner (DMG-02). A copy left by an earlier check stays and does not block it | Viewing |
 | Damage found, and no record can be read | Reading every record of the copy | Read-only on the original | Refused, `store-unreadable` | Nothing |
 | The copy cannot be made | Full disk, folder not private (on macOS always, DMG-03), a copy that differs kept (#273) | Not possible | Refused, `work-copy-*` | Nothing |
 | Every page and the history pass, but a record does not decrypt | Not looked for at a start | Opens read-write; the record says so when it is read | Same: open question | Everything |

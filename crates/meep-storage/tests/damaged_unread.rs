@@ -1,6 +1,7 @@
 //! T104, FR-028, FR-029: the drive returns an error for part of a damaged store's files, so no whole copy of them
 //! can be made. The records that still read stay within reach: the store opens read-only on the original, which is
-//! not changed. One test, because it arms failpoints, which every test of a binary shares. Synthetic values only.
+//! not changed. The tests arm failpoints, which every test of a binary shares, so they run one at a time. Synthetic
+//! values only.
 #![cfg(feature = "failpoints")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,14 +13,17 @@ mod damaged;
 mod kit;
 mod support;
 
-use damage_kit::store_bytes;
+use damage_kit::{DB, store_bytes};
 use damaged::{Case, Fixture};
 use meep_core::errors::Error;
-use meep_core::failpoint::{self, Action};
+use meep_core::failpoint::{self, Action, armed};
 use meep_core::messages::MessageId;
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::startup::{Offered, OpenStore, Started};
+use std::fs;
 use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 fn start(f: &Fixture) -> OpenStore {
     match support::start(&f.kit.dir, &f.kit.keys, f.kit.clock.as_ref()) {
@@ -29,16 +33,35 @@ fn start(f: &Fixture) -> OpenStore {
     }
 }
 
+/// One test at a time in this binary, so an armed failpoint is never hit by another test.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Leave `bytes` as the data file of a copy whose check was cut off, in the folder as the check makes it.
+fn leave_copy(f: &Fixture, bytes: &[u8]) -> PathBuf {
+    let work = f.kit.dir.join(".meep-damaged");
+    if cfg!(target_os = "macos") {
+        fs::create_dir(&work).unwrap();
+    } else {
+        let _judged = meep_durable::private_folder(&work).unwrap();
+    }
+    fs::write(work.join(DB), bytes).unwrap();
+    work
+}
+
 /// (Breaks: the start refused; a rescue backup offered with no copy to make it from; the second read error,
 /// met as the part of a copy is removed, told in place of the first.)
 #[test]
 fn a_damaged_store_the_drive_cannot_read_whole_opens_on_the_original() {
+    let _serial = serial();
     let failed = Action::Error(ErrorKind::Other);
     for (case, warned) in [
         (Case::History, MessageId::HistoryDoesNotVerify),
         (Case::KeyIndex, MessageId::StoreDamagedReadonlyInterim),
     ] {
-        for armed in [
+        for points in [
             // While the files are hashed before the copy.
             vec![("damaged.hash", failed)],
             // While they are copied.
@@ -52,14 +75,14 @@ fn a_damaged_store_the_drive_cannot_read_whole_opens_on_the_original() {
             let f = Fixture::new(case);
             let work = f.kit.dir.join(".meep-damaged");
             let before = store_bytes(&f.kit.dir);
-            for (name, action) in &armed {
+            for (name, action) in &points {
                 failpoint::set(name, *action);
             }
             let open = start(&f);
-            for (name, _) in &armed {
+            for (name, _) in &points {
                 failpoint::remove(name);
             }
-            let told = format!("{case:?}, {armed:?}");
+            let told = format!("{case:?}, {points:?}");
             assert!(!work.exists(), "{told}");
             assert_eq!(open.warnings()[0].id, warned, "{told}");
             assert_eq!(open.offered(), Offered::ViewOnly, "{told}");
@@ -77,6 +100,46 @@ fn a_damaged_store_the_drive_cannot_read_whole_opens_on_the_original() {
 
             // Once the drive reads again, the start copies the store and the rescue backup is offered.
             assert_eq!(start(&f).offered(), Offered::RescueBackup, "{told}");
+        }
+    }
+}
+
+/// DMG-02, #273: the drive cannot read the originals, and a copy an earlier check left is still there: a part of
+/// them, or one that differs. Neither is touched, and neither keeps the owner from the view of the original; the
+/// one that differs is told. A later start that can read removes the part and copies anew. (Breaks: the start
+/// refused beside either copy; the copy removed unread.)
+#[test]
+fn a_leftover_copy_does_not_block_the_view_of_an_original_that_does_not_read() {
+    let _serial = serial();
+    for differs in [false, true] {
+        let f = Fixture::new(Case::History);
+        let before = store_bytes(&f.kit.dir);
+        let whole = before[DB].as_slice();
+        let left = if differs {
+            [whole, b"more"].concat()
+        } else {
+            whole[..whole.len() / 2].to_vec()
+        };
+        let work = leave_copy(&f, &left);
+        let open = {
+            let _armed = armed("damaged.hash", Action::Error(ErrorKind::Other));
+            start(&f)
+        };
+        let told: Vec<_> = open.warnings().iter().map(|m| m.id).collect();
+        assert!(told.contains(&MessageId::HistoryDoesNotVerify), "{told:?}");
+        assert_eq!(told.contains(&MessageId::WorkCopyKept), differs, "{told:?}");
+        assert_eq!(open.offered(), Offered::ViewOnly, "differs: {differs}");
+        let records = f.kit.records_of(open);
+        assert!(records.read(f.ids[0]).is_ok(), "differs: {differs}");
+        drop(records);
+        assert!(fs::read(work.join(DB)).unwrap() == left);
+        assert!(store_bytes(&f.kit.dir) == before);
+
+        if !differs {
+            let open = start(&f);
+            assert_eq!(open.offered(), Offered::RescueBackup);
+            drop(open);
+            assert!(!work.exists());
         }
     }
 }
