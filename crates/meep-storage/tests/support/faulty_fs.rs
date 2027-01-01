@@ -12,6 +12,8 @@ use std::path::Path;
 /// The one fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
+    /// Listing the folder fails.
+    ListFails,
     /// Hashing the file fails.
     HashFails,
     /// Hashing the file gives another file's hash.
@@ -88,6 +90,9 @@ impl FaultyFs {
 
 impl RestoreFs for FaultyFs {
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
+        if self.fault_at(dir, |f| f == Fault::ListFails).is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         StdFs.list(dir)
     }
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
