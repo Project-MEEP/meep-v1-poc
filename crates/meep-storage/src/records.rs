@@ -36,7 +36,7 @@ use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use meep_core::address::Address;
 use meep_core::alias::Alias;
-use meep_core::change_log::Registry;
+use meep_core::change_log::{HistoryHead, Registry};
 use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::envelope::AUTHORITY;
@@ -46,8 +46,8 @@ use meep_core::ids::{AccountId, RecordId};
 use meep_core::log::{self, DiagnosticCode};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{
-    Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
-    LogEntryView, Outcome, Provenance, Record, RecordStore,
+    Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
+    KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
 use meep_core::restore::{LiveStore, OldHistorySink, RestoredFrom};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -826,6 +826,18 @@ impl Records {
         log_store::verify_store(self.store()?.conn_mut())
     }
 
+    /// The change log's present head for the History view (FOUND-10, T158): the last entry's `seq` and
+    /// the first 12 hex characters of its hash, or `None` for an empty log. It only reads, so a view-only
+    /// store gives it too. The head is checked as every write checks it (D66-A): one that does not name the
+    /// last entry is `ChainBroken`, never shown as the newest. The chain before it is `verify`'s.
+    pub fn history_head(&self) -> Result<Option<HistoryHead>, Error> {
+        let head = log_store::head(self.store()?.conn())?;
+        Ok(head.map(|head| HistoryHead {
+            seq: head.seq,
+            hash: head.hash.short(),
+        }))
+    }
+
     fn count_left_out(&self) {
         self.session.left_out.fetch_add(1, Ordering::Relaxed);
     }
@@ -1218,6 +1230,33 @@ impl ChangeLog for Records {
 
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         Records::read_log(self, range)
+    }
+}
+
+/// The foundation's own entries over the same store (contracts/ports.md `append`; T136): one entry by the
+/// owner in one transaction, checked against the registry first.
+impl FoundationLog for Records {
+    fn append(
+        &self,
+        kind: EventKind,
+        record: Option<RecordId>,
+        details: Vec<DetailValue>,
+    ) -> Result<(), Error> {
+        self.writable()?;
+        self.registry()?.check_details(&kind, &details)?;
+        let now = self.now();
+        self.transact(false, |tx| {
+            let alias = record.map(|id| self.alias(tx, id)).transpose()?;
+            let new = NewEntry {
+                ts: now,
+                record_alias: alias.map(|alias| alias.as_str().to_string()),
+                actor: Actor::Owner,
+                outcome: Outcome::Ok,
+                kind,
+                details,
+            };
+            log_store::append(tx, new).map(|_| ())
+        })
     }
 }
 

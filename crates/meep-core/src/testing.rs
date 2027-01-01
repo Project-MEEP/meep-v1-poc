@@ -446,7 +446,8 @@ impl FoundationLog for FakeStore {
         }
         state.registry.check_details(&kind, &details)?;
         let alias = record
-            .and_then(|id| state.records.get(&id))
+            .map(|id| state.records.get(&id).ok_or(Error::NotFound))
+            .transpose()?
             .map(|r| r.alias.clone());
         let now = self.clock.now().to_offset(UtcOffset::UTC);
         state.push(now, alias.as_deref(), kind.as_str(), details);
