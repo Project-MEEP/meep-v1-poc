@@ -16,10 +16,12 @@
 //!
 //! Only a record that positively cannot be read is left out, and then it is told. Any other failure ends
 //! the backup, so a full disk or a locked file can never make a rescue backup smaller. The records come
-//! first: a history too large for the archive is left out, and told, rather than stop them.
+//! first: a history too large for the archive, or with a row that no store can hold, is left out, and told, rather
+//! than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
 use crate::fragment::json_bytes;
+use crate::history_check;
 use crate::history_file;
 use crate::layout::{self, BackupFileName};
 use crate::manifest::{
@@ -44,7 +46,8 @@ use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Envelope, Record};
 use meep_core::rescue::{
-    KeptArchive, Missing, OldArchive, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord,
+    KeptArchive, Missing, OLD_ROW_LIMIT, OldArchive, OldEntries, OldHistory, RescueSource, Unread,
+    UnreadRecord,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -99,7 +102,7 @@ pub enum HistoryKept {
     Whole,
     /// What could be read of it.
     Part,
-    /// None: it is over the size limit.
+    /// None: it is over the size limit, or has a row that no store can hold (`OLD_ROW_LIMIT`).
     TooLarge,
 }
 
@@ -143,6 +146,7 @@ fn write_within(
         fragments,
         &time_text::read_me(as_of, offset),
         limits,
+        OLD_ROW_LIMIT,
     )?;
     let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
@@ -242,14 +246,15 @@ impl Rescue {
 
 /// The archive in memory. Two things are given up on the way, and both are told: a record a feature finds it
 /// cannot read after all, and a history that does not fit beside the records. Each round gives up one more,
-/// so this ends.
+/// so this ends. A history with a row over `row_limit` bytes is given up from the start.
 fn build(
     source: &dyn RescueSource,
     fragments: &[&dyn BackupFragment],
     as_of: &str,
     limits: &SizeLimits,
+    row_limit: u64,
 ) -> Result<Rescue, Error> {
-    let mut readable = Readable::of(source);
+    let mut readable = Readable::of(source, row_limit);
     loop {
         match build_once(&readable, fragments, as_of, limits) {
             Err(Error::Unreadable { id }) if readable.drop_record(id) => {}
@@ -451,14 +456,21 @@ struct Readable<'a> {
     source: &'a dyn RescueSource,
     dropped: BTreeSet<RecordId>,
     history_dropped: bool,
+    row_limit: u64,
 }
 
 impl<'a> Readable<'a> {
-    fn of(source: &'a dyn RescueSource) -> Readable<'a> {
+    /// With a row over `row_limit` bytes the written file would fail its own check, and no record would be rescued.
+    fn of(source: &'a dyn RescueSource, row_limit: u64) -> Readable<'a> {
+        let fits = match source.old_history() {
+            OldHistory::Read(history) => history_check::fits_rows(history, row_limit),
+            OldHistory::TooLarge { .. } => true,
+        };
         Readable {
             source,
             dropped: BTreeSet::new(),
-            history_dropped: false,
+            history_dropped: !fits,
+            row_limit,
         }
     }
 
@@ -491,7 +503,8 @@ impl<'a> Readable<'a> {
                 ..
             })
             | OldHistory::TooLarge { imports } => {
-                Ok((HistoryKept::TooLarge, history_file::of_too_large(imports)?))
+                let file = history_file::of_too_large(imports, self.row_limit)?;
+                Ok((HistoryKept::TooLarge, file))
             }
         }
     }
@@ -585,9 +598,14 @@ mod tests {
     //! What another program does to a file between two looks at it. Synthetic values only.
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::rescue_source::Damaged;
+    use super::rescue_source::{Damaged, entry, import};
     use super::support;
-    use super::{RescueOutcome, content_hash, whole_with, whole_with_after, write_rescue};
+    use super::{
+        HistoryKept, RescueOutcome, build, content_hash, whole_with, whole_with_after, write_rescue,
+    };
+    use crate::history_check::{entry_size, read_within};
+    use crate::layout;
+    use crate::size::SizeLimits;
     use crate::writer::meanwhile;
     use crate::{build_archive, read_archive_manifest};
     use meep_core::address::Address;
@@ -595,7 +613,9 @@ mod tests {
     use meep_core::errors::{Cause, Error};
     use meep_core::fragment::BackupFragment;
     use meep_core::ports::{ChangeLog, Provenance, RecordStore};
+    use meep_core::rescue::OldImport;
     use meep_core::testing::{FakeStore, SampleFragment};
+    use serde_json::{Value, json};
     use std::fs;
     use std::io;
     use std::path::Path;
@@ -618,6 +638,35 @@ mod tests {
         let bytes = build_archive(&store.snapshot(), &[notes], "Synthetic read-me.\n").unwrap();
         let hash = content_hash(&read_archive_manifest(&bytes).unwrap()).unwrap();
         (bytes, hash)
+    }
+
+    /// A history with a row that no store can hold is left out as one that is too large, and the file then passes the
+    /// check under the same limit. (Breaks: the history kept, so that no backup is made; a measure that is not the
+    /// check's; an import over the limit kept as it is.)
+    #[test]
+    fn a_row_that_no_store_can_hold_never_stops_the_records() {
+        let mut source = Damaged::with_notes(1);
+        source.keep(Vec::new());
+        let (notes, tasks) = support::fragments();
+        let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+        let largest = entry_size(&entry(0));
+        let (known, unknown) = (json!([import(0, 0)]), json!([OldImport::unknown(0)]));
+        for (row_limit, kept, imports) in [
+            (largest, HistoryKept::Whole, &known),
+            (largest - 1, HistoryKept::TooLarge, &known),
+            // Too little for the two times of the import.
+            (39, HistoryKept::TooLarge, &unknown),
+        ] {
+            let rescue = build(&source, &fragments, "", &SizeLimits::REAL, row_limit).unwrap();
+            assert_eq!(rescue.history, kept, "{row_limit}");
+            assert_eq!(rescue.record_count(), 1, "{row_limit}");
+            let entries = support::entries(&rescue.built.bytes);
+            let (_, file) = entries.iter().find(|(n, _)| n == layout::HISTORY).unwrap();
+            let read = read_within(file.as_slice(), row_limit, &mut |_| ());
+            assert_eq!(read.map(|read| read.found.kept), Some(kept), "{row_limit}");
+            let file: Value = serde_json::from_slice(file).unwrap();
+            assert_eq!(&file["imports"], imports, "{row_limit}");
+        }
     }
 
     /// Break: the first read's manifest believed once whatever is at the path verifies.

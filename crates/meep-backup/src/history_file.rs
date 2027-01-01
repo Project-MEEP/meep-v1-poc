@@ -2,7 +2,7 @@
 //! it is `history_check`'s.
 
 use crate::fragment::{JsonSize, json_bytes, json_size};
-use crate::history_check::{LONGEST_MOMENT, Part};
+use crate::history_check::{self, LONGEST_MOMENT, Part};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
 use meep_core::rescue::{KeptArchive, OldEntries, OldEntry, OldImport};
@@ -79,11 +79,16 @@ pub(crate) fn of_damaged(history: &OldEntries) -> Result<Vec<u8>, Error> {
 }
 
 /// The file of a damaged store whose history was too large: no entry, and the earlier `imports` say so of
-/// themselves.
-pub(crate) fn of_too_large(imports: &[OldImport]) -> Result<Vec<u8>, Error> {
-    let emptied = |import: &OldImport| OldImport {
-        held: 0,
-        ..import.clone()
+/// themselves. One over `row_limit` bytes, which no store can hold, is given as an import of which nothing is known.
+pub(crate) fn of_too_large(imports: &[OldImport], row_limit: u64) -> Result<Vec<u8>, Error> {
+    let emptied = |import: &OldImport| {
+        if history_check::import_size(import) > row_limit {
+            return OldImport::unknown(0);
+        }
+        OldImport {
+            held: 0,
+            ..import.clone()
+        }
     };
     let imports: Vec<OldImport> = imports.iter().map(emptied).collect();
     json_bytes(&HistoryFile {
