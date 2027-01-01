@@ -9,13 +9,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_backup::format_docs::{
-    docs_dir, fragment_sections, normalize_line_endings, owner_backup_format, render_page,
-    section_of,
+    fragment_sections, normalize_line_endings, owner_backup_format, render_page, section_of,
 };
 use meep_backup::readme::TEMPLATE;
 use std::fs;
 
 const REGENERATE: &str = "run: cargo run -p meep-backup --bin gen_format_docs";
+
+/// `docs/format/`, as the generator finds it. Not in the library: a released program would hold the path of the
+/// computer that built it.
+fn docs_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/format")
+}
 
 fn published(name: &str) -> String {
     normalize_line_endings(&fs::read_to_string(docs_dir().join(name)).unwrap())
@@ -37,6 +42,10 @@ fn the_fixed_text_equals_the_published_read_me() {
 
 /// Each fragment file is plain text as a backup carries it, and its section is in the published page
 /// once, in fragment-ID order.
+///
+/// Today this loops over no file: no feature has a real fragment, so the code has no registry of them to
+/// compare with (only the test kit's fragments exist). When a feature adds its `BackupFragment`, add its
+/// file and compare it with `readme_section()` here; until then this checks only what files exist.
 #[test]
 fn each_fragment_file_is_in_the_published_page_in_order() {
     let page = published("owner-backup-format.md");
