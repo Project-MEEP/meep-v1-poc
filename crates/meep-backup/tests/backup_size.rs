@@ -1,5 +1,5 @@
 //! A backup that would pass the reader's size limit is refused before anything is written, with its
-//! own message, and one from half the limit on is written with a warning (issue #177 variant a;
+//! own message, and one from 80 percent of a limit on is written with a warning (issue #177 variant a;
 //! owner decision 2026-12-29, "warn now, raise later"; CWE-400 limits D159 and D168). Both limits count:
 //! the largest data part and the whole. The limits are small here, set one byte from the measured sizes of a
 //! synthetic backup, so no test needs gigabytes. Run with `--features failpoints`. Synthetic values only.
@@ -165,23 +165,59 @@ fn exactly_at_each_limit_passes_and_one_byte_over_fails() {
     );
 }
 
-/// Just under half a limit gives no warning; at half it does, for each limit on its own. (Planted
-/// fault: only one of the two limits looked at.)
+/// Whole percent of `limit` that `used` is, rounded down: the rule the warning states, written out again.
+fn percent(used: u64, limit: u64) -> String {
+    (u128::from(used) * 100 / u128::from(limit)).to_string()
+}
+
+/// A limit that `used` fills to exactly 80 percent or just above it (the largest limit that still warns).
+fn limit_at_80(used: u64) -> u64 {
+    used * 5 / 4
+}
+
+/// Just under 80 percent of a limit gives no warning; at 80 it does, for each limit on its own.
+/// (Planted fault: the old start at 50 percent, or only one of the two limits looked at.)
 #[test]
-fn the_warning_starts_at_half_of_either_limit() {
+fn the_warning_starts_at_80_percent_of_either_limit() {
     let (part, whole) = measured();
-    // `2 * part + 1` and `2 * whole + 1`: the backup is just under half.
-    for (under, at) in [
-        (within(2 * part + 1, HUGE), within(2 * part, HUGE)),
-        (within(HUGE, 2 * whole + 1), within(HUGE, 2 * whole)),
+    assert!(
+        part >= 20 && whole >= 20,
+        "big enough for the rounding below"
+    );
+    for (under, at, used, limit) in [
+        (
+            within(limit_at_80(part) + 1, HUGE),
+            within(limit_at_80(part), HUGE),
+            part,
+            limit_at_80(part),
+        ),
+        (
+            within(HUGE, limit_at_80(whole) + 1),
+            within(HUGE, limit_at_80(whole)),
+            whole,
+            limit_at_80(whole),
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let outcome = backup(dir.path(), under).unwrap();
         assert_eq!(warning(&outcome), None);
         let dir = tempfile::tempdir().unwrap();
         let outcome = backup(dir.path(), at).unwrap();
-        assert_eq!(warning(&outcome).as_deref(), Some("50"));
+        let said = warning(&outcome).unwrap();
+        assert_eq!(said, percent(used, limit));
+        assert!(said.parse::<u8>().unwrap() >= 80);
     }
+}
+
+/// Half of a limit, which used to warn, says nothing now. (Planted fault: the start left at 50 percent.)
+#[test]
+fn half_of_a_limit_gives_no_warning() {
+    let (part, whole) = measured();
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        warning(&backup(dir.path(), within(2 * part, 2 * whole)).unwrap()),
+        None
+    );
 }
 
 /// The warning goes with a backup that was written: the file is there and reads back. It is no
@@ -199,7 +235,8 @@ fn a_warned_backup_is_written() {
 }
 
 /// The percentage is of whichever limit is closest, rounded down, and a written backup never says
-/// 100. (Planted fault: the first limit or the last one used, rounding up.)
+/// 100. (Planted fault: the first limit or the last one used, rounding up; 99 and 100 are checked here and in
+/// `a_warned_backup_is_written`.)
 #[test]
 fn the_percentage_is_of_the_closest_limit_rounded_down_and_never_100() {
     let (part, whole) = measured();
@@ -207,14 +244,16 @@ fn the_percentage_is_of_the_closest_limit_rounded_down_and_never_100() {
         part >= 600 && whole >= 600,
         "the synthetic backup is big enough for the rounding below"
     );
-    // Data limit at about 67 percent used, total limit at about 34: the data limit is the closest.
+    // Data limit at about 90 percent used, total limit at about 30: the data limit is the closest.
+    let (data, total) = (part * 10 / 9, whole * 3);
     let dir = tempfile::tempdir().unwrap();
-    let outcome = backup(dir.path(), within(part * 3 / 2, whole * 3)).unwrap();
-    assert_eq!(warning(&outcome).as_deref(), Some("66"));
+    let outcome = backup(dir.path(), within(data, total)).unwrap();
+    assert_eq!(warning(&outcome), Some(percent(part, data)));
     // The other way round.
+    let (data, total) = (part * 3, whole * 10 / 9);
     let dir = tempfile::tempdir().unwrap();
-    let outcome = backup(dir.path(), within(part * 3, whole * 3 / 2)).unwrap();
-    assert_eq!(warning(&outcome).as_deref(), Some("66"));
+    let outcome = backup(dir.path(), within(data, total)).unwrap();
+    assert_eq!(warning(&outcome), Some(percent(whole, total)));
     // Exactly at both limits: 100 would say it is refused, and it was written.
     let dir = tempfile::tempdir().unwrap();
     let outcome = backup(dir.path(), within(part, whole)).unwrap();
