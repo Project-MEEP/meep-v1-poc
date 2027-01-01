@@ -12,7 +12,7 @@ use hkdf::Hkdf;
 use meep_core::errors::Error;
 use meep_storage::slots::SLOTS_FILE;
 use meep_storage::startup::{CREATING_FILE, Recovery, Refusal};
-use meep_storage::store::FORMAT_VERSION;
+use meep_storage::store::NEWEST_FORMAT_VERSION;
 use sha2::Sha256;
 use support::startup_kit::*;
 use support::{STORE_FILE, WAL_FILE};
@@ -53,7 +53,7 @@ fn a_newer_store_with_a_pending_log_is_refused_and_both_files_are_kept() {
     let conn = keyed(made.path());
     conn.execute(
         "UPDATE store_header SET format_version = ?1 WHERE id = 1",
-        [FORMAT_VERSION + 1],
+        [NEWEST_FORMAT_VERSION + 1],
     )
     .unwrap();
     let crashed = tempfile::tempdir().unwrap();

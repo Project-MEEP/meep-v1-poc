@@ -64,4 +64,4 @@ The chain must also end where the one-row `change_log_head` says (D66-A): every 
 
 ## After a rescue restore
 
-A store restored from a rescue backup starts a fresh chain: its genesis entry is `store_created`, and its first normal entry is `restored_from_rescue_backup` with the date. The old log is stored read-only in `unverified_log_archive` and is never linked into the new chain (FR-031, FOUND-03).
+A store restored from a rescue backup starts a fresh chain: its genesis entry is `store_created`, and its first normal entry is `restored_from_rescue_backup` with the date. `store_created` has `format_version` 2, because such a store keeps old history. The old log is stored read-only in `unverified_log_archive` and is never linked into the new chain (FR-031, FOUND-03).

@@ -656,27 +656,6 @@ fn an_ordinary_backups_schema_does_not_mention_a_rescue() {
     assert!(schema["$defs"].get("Rescue").is_none());
 }
 
-/// FR-031: old history in an ordinary backup is named and refused as well, never passed over. (Break: it is
-/// reported only for the rescue kind.)
-#[test]
-fn old_history_in_an_ordinary_backup_is_refused_by_name() {
-    let mut entries = support::entries(&ordinary());
-    entries.push((HISTORY.to_string(), b"{}".to_vec()));
-    let (notes, tasks) = support::fragments();
-    let checked =
-        check_backup(&mut Cursor::new(support::rezip(entries)), &[&notes, &tasks]).unwrap();
-    let Checked::Refused(report) = checked else {
-        panic!("refused")
-    };
-    let found: Vec<_> = report
-        .groups
-        .iter()
-        .flat_map(|(_, problems)| problems)
-        .map(|p| (p.rule_id.as_str(), p.location.as_str()))
-        .collect();
-    assert_eq!(found, [(RESCUE_UNSUPPORTED, HISTORY)]);
-}
-
 /// FR-031: a rescue backup without its history file is damaged; with it, the same archive is not. (Break: the
 /// check left out.)
 #[test]
@@ -733,7 +712,9 @@ fn a_history_too_large_never_stops_the_records() {
     assert_eq!(kept.unwrap().history, HistoryKept::Whole);
 
     let mut never_read = Damaged::with_notes(1);
-    never_read.history = meep_core::rescue::OldHistory::TooLarge;
+    never_read.history = meep_core::rescue::OldHistory::TooLarge {
+        imports: Vec::new(),
+    };
     for (what, (outcome, file)) in [
         ("one part", within(&source, size(HISTORY) - 1, u64::MAX)),
         ("the whole", within(&source, u64::MAX, whole - 1)),
@@ -772,7 +753,7 @@ fn records_over_the_limit_write_nothing() {
     };
     let fragments: [&dyn meep_core::fragment::BackupFragment; 2] = [&notes, &tasks];
     let result = write_rescue_within(&source, &fragments, &source.clock, dir.path(), limits);
-    assert_eq!(result, Err(Error::BackupTooLarge));
+    assert_eq!(result, Err(Error::BackupTooLarge { records_fit: false }));
     assert!(names(dir.path()).is_empty());
 }
 

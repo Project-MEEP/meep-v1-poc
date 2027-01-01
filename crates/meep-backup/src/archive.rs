@@ -4,6 +4,7 @@
 
 use crate::entry::Limits;
 use crate::fragment::{collect, json_bytes};
+use crate::history_file::{self, CarriedHistory};
 use crate::layout;
 use crate::manifest::{
     FORMAT_VERSION, Feature, FileEntry, Head, Kind, LeftOut, Manifest, RecordWarnings, Rescue,
@@ -16,7 +17,7 @@ use meep_core::fragment::{BackupFragment, Snapshot};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::io::{Cursor, Write};
-use time::UtcOffset;
+use time::{OffsetDateTime, UtcOffset};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
@@ -32,13 +33,19 @@ struct StoreData {
 /// Build the archive for `snapshot` with every fragment and the read-me text, all read from the
 /// one snapshot (FR-041). Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`,
 /// `data/<fragment_id>.json` by fragment ID, `schema/manifest.schema.json`,
-/// `schema/store.schema.json`, `schema/<fragment_id>.schema.json` by fragment ID.
+/// `schema/store.schema.json`, `schema/<fragment_id>.schema.json` by fragment ID, and the old history the store
+/// keeps from a rescue restore, when it does (FR-031).
 pub fn build_archive(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
     readme: &str,
 ) -> Result<Vec<u8>, Error> {
-    build_archive_within(snapshot, fragments, readme, &SizeLimits::REAL).map(|built| built.bytes)
+    let readme = OwnerReadMe {
+        plain: readme,
+        with_old_history: readme,
+    };
+    build_archive_within(snapshot, fragments, readme, &SizeLimits::REAL)
+        .map(|owner| owner.built.bytes)
 }
 
 /// An archive and how full it is against the size limits.
@@ -48,11 +55,32 @@ pub(crate) struct Built {
     pub(crate) manifest: Manifest,
 }
 
+/// An owner backup's read-me, without and with the paragraph on old history. Which of the two it is depends on
+/// whether the old history has entries, known only once it is read.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnerReadMe<'a> {
+    pub(crate) plain: &'a str,
+    pub(crate) with_old_history: &'a str,
+}
+
+/// An owner backup's archive, and what it carries of an old history, when its store keeps one.
+pub(crate) struct OwnerBuilt {
+    pub(crate) built: Built,
+    pub(crate) old_history: Option<CarriedHistory>,
+}
+
 /// What makes an archive an owner backup or a rescue backup.
 enum Nature {
-    /// The head of the history the backup belongs to (FOUND-10).
-    Owner(Head),
+    Owner(OwnerParts),
     Rescue(RescueParts),
+}
+
+/// What only an owner backup holds.
+struct OwnerParts {
+    /// The head of the history the backup belongs to (FOUND-10).
+    head: Head,
+    /// The bytes of `unverified-history/change-log.json`, when the store keeps an old history.
+    history: Option<Vec<u8>>,
 }
 
 /// What only a rescue backup holds (FR-030, FR-031).
@@ -65,19 +93,53 @@ pub(crate) struct RescueParts {
 }
 
 /// `build_archive` under `limits`: refused with `BackupTooLarge` before any entry is compressed, when the
-/// largest data part or the entries together are over their limit (issue #177).
+/// largest data part or the entries together are over their limit (issue #177). The old history is never left out
+/// to make it fit (owner, 2026-12-31).
 pub(crate) fn build_archive_within(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
-    readme: &str,
+    readme: OwnerReadMe<'_>,
     limits: &SizeLimits,
-) -> Result<Built, Error> {
+) -> Result<OwnerBuilt, Error> {
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
     let head = Head {
         seq: head.seq,
         hash: head.hash.to_hex(),
     };
-    assemble(snapshot, fragments, readme, Nature::Owner(head), limits)
+    let planned = |readme: &str, history| {
+        let head = head.clone();
+        let nature = Nature::Owner(OwnerParts { head, history });
+        plan(snapshot, fragments, readme, nature)
+    };
+    let with_history = match snapshot.old_archive(limits.data) {
+        Ok(None) => {
+            return Ok(OwnerBuilt {
+                built: pack(planned(readme.plain, None)?, limits)?,
+                old_history: None,
+            });
+        }
+        Ok(Some(kept)) => {
+            let text = if kept.archive.entries.is_empty() {
+                readme.plain
+            } else {
+                readme.with_old_history
+            };
+            history_file::of_archive(&kept)
+                .and_then(|history| pack(planned(text, Some(history))?, limits))
+                .map(|built| OwnerBuilt {
+                    built,
+                    old_history: Some(CarriedHistory::of(&kept)),
+                })
+        }
+        Err(e) => Err(e),
+    };
+    match with_history {
+        Err(Error::BackupTooLarge { .. }) => {
+            let records_fit = judge_size(&planned(readme.plain, None)?.entries, limits).is_ok();
+            Err(Error::BackupTooLarge { records_fit })
+        }
+        built => built,
+    }
 }
 
 /// A rescue backup's archive: as `build_archive_within`, with no head, the manifest's `rescue` section, and
@@ -89,16 +151,26 @@ pub(crate) fn build_rescue_within(
     parts: RescueParts,
     limits: &SizeLimits,
 ) -> Result<Built, Error> {
-    assemble(snapshot, fragments, readme, Nature::Rescue(parts), limits)
+    pack(
+        plan(snapshot, fragments, readme, Nature::Rescue(parts))?,
+        limits,
+    )
 }
 
-fn assemble(
+/// An archive's content, before its size is judged and anything is compressed.
+struct Plan {
+    as_of: OffsetDateTime,
+    manifest: Manifest,
+    /// Every entry in archive order, the manifest too.
+    entries: Vec<(String, Vec<u8>)>,
+}
+
+fn plan(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
     readme: &str,
     nature: Nature,
-    limits: &SizeLimits,
-) -> Result<Built, Error> {
+) -> Result<Plan, Error> {
     let as_of = snapshot.as_of().to_offset(UtcOffset::UTC);
     let account_id = snapshot.account_id().to_string();
     let collected = collect(snapshot, fragments)?;
@@ -130,7 +202,11 @@ fn assemble(
     }
 
     let (kind, change_log_head, rescue) = match nature {
-        Nature::Owner(head) => (Kind::OwnerBackup, Some(head), None),
+        Nature::Owner(parts) => {
+            let history = parts.history;
+            entries.extend(history.map(|bytes| (layout::HISTORY.to_string(), bytes)));
+            (Kind::OwnerBackup, Some(parts.head), None)
+        }
         Nature::Rescue(parts) => {
             entries.push((layout::HISTORY.to_string(), parts.history));
             let rescue = Rescue {
@@ -164,8 +240,21 @@ fn assemble(
         rescue,
     };
     entries.insert(1, (layout::MANIFEST.to_string(), json_bytes(&manifest)?));
-    let fullness = judge_size(&entries, limits)?;
+    Ok(Plan {
+        as_of,
+        manifest,
+        entries,
+    })
+}
 
+/// The archive of `plan`, unless it is over `limits`.
+fn pack(plan: Plan, limits: &SizeLimits) -> Result<Built, Error> {
+    let Plan {
+        as_of,
+        manifest,
+        entries,
+    } = plan;
+    let fullness = judge_size(&entries, limits)?;
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .last_modified_time(zip_time(as_of)?);
@@ -185,7 +274,8 @@ fn assemble(
 }
 
 /// The largest data part and the whole, as the reader counts them (uncompressed), against `limits`; and
-/// every other entry against the reader's own limit for it.
+/// every other entry against the reader's own limit for it. Whether the records alone would fit is for the caller
+/// to say.
 fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Fullness, Error> {
     let size = |bytes: &Vec<u8>| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let part = entries
@@ -201,9 +291,10 @@ fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Full
         !layout::has_data_limit(path) && size(bytes) > Limits::D159.for_path(path)
     });
     if small_one_over {
-        return Err(Error::BackupTooLarge);
+        return Err(Error::BackupTooLarge { records_fit: false });
     }
-    limits.judge(part, whole).map_err(|_| Error::BackupTooLarge)
+    let too_large = Error::BackupTooLarge { records_fit: false };
+    limits.judge(part, whole).map_err(|_| too_large)
 }
 
 /// An entry's path, size and the SHA-256 of its content (`layout::sha256_hex`).

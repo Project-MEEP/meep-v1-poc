@@ -82,7 +82,7 @@ fn ordinal(e: &Error) -> usize {
         // #180: appended after the damaged-store check's 49 to 54.
         Error::RestoreOtherAccount => 55,
         // #177: appended.
-        Error::BackupTooLarge => 57,
+        Error::BackupTooLarge { .. } => 57,
         // #173: appended.
         Error::RecordsMissing { .. } => 58,
         // T142: appended after 59.
@@ -152,7 +152,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::BackupDamaged => "E-BACKUP-DAMAGED",
         Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
         Error::BackupFailed { .. } => "E-BACKUP-FAILED",
-        Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
+        Error::BackupTooLarge { .. } => "E-BACKUP-TOO-LARGE",
         Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
         Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
         Error::BackupUnconfirmed { .. } => "E-BACKUP-UNCONFIRMED",
@@ -237,7 +237,7 @@ fn every_error() -> Vec<Error> {
         Error::BackupFailed {
             cause: Cause::Io(std::io::ErrorKind::StorageFull),
         },
-        Error::BackupTooLarge,
+        Error::BackupTooLarge { records_fit: false },
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
         Error::BackupUnconfirmed { cause: Cause::None },
@@ -379,7 +379,7 @@ fn backup_failures_map_to_their_messages() {
         Error::BackupTooNew,
         Error::BackupDamaged,
         Error::BackupBuildRefused,
-        Error::BackupTooLarge,
+        Error::BackupTooLarge { records_fit: false },
         Error::BackupRecordsLeftOut { count: 2 },
         Error::BackupRecordsUnclaimed { count: 1 },
     ] {

@@ -9,7 +9,7 @@
 #[path = "support/jargon.rs"]
 mod jargon;
 
-use meep_backup::readme::{TEMPLATE, render_owner};
+use meep_backup::readme::{TEMPLATE, render_owner, render_owner_with_old_history};
 use meep_backup::time_text;
 use meep_core::clock::parse_rfc3339;
 use sha2::{Digest, Sha256};
@@ -49,12 +49,33 @@ fn the_template_equals_the_published_copy_byte_for_byte() {
     assert_eq!(TEMPLATE.as_bytes(), published.as_slice());
 }
 
-/// T090, D104-A: the template is the text the owner approved, unchanged.
+/// T090, D104-A: the template is the text the owner approved, and the one block the owner added on 2026-12-31, word
+/// for word.
 #[test]
 fn the_template_equals_the_owner_approved_text() {
-    let digest = Sha256::digest(TEMPLATE.as_bytes());
+    let (start, end) = ("{{#old_history}}\n", "{{/old_history}}\n");
+    let (before, rest) = TEMPLATE.split_once(start).unwrap();
+    let (added, after) = rest.split_once(end).unwrap();
+    let digest = Sha256::digest([before, after].concat());
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, APPROVED_SHA256);
+    assert_eq!(
+        added.trim().replace('\n', " "),
+        "This backup also holds old history from a damaged store, in unverified-history/change-log.json. Meep could not verify it. It is kept only as a record."
+    );
+}
+
+/// FR-031, FR-037: a backup that carries old history has the same read-me with one paragraph more, after the list of
+/// its parts.
+#[test]
+fn old_history_adds_one_paragraph_to_the_read_me() {
+    let with = render_owner_with_old_history("1.0", &as_of(), &sections()).unwrap();
+    let paragraphs: Vec<&str> = with.split("\n\n").collect();
+    let is_added = |text: &str| text.starts_with("This backup also holds old history");
+    let at = paragraphs.iter().position(|p| is_added(p)).unwrap();
+    assert!(paragraphs[at - 1].starts_with("- READ-ME-FIRST.txt:"));
+    let others: Vec<&str> = paragraphs.into_iter().filter(|p| !is_added(p)).collect();
+    assert_eq!(others.join("\n\n"), owner());
 }
 
 /// T083, FR-037: every required topic, as the six section headings, in order.

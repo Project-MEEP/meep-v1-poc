@@ -129,7 +129,7 @@ erDiagram
     }
 ```
 
-`change_log` is append-only, and triggers refuse updates and deletes. `unverified_log_archive` exists only after a rescue restore and is outside the PoC.
+`change_log` is append-only, and triggers refuse updates and deletes. `unverified_log_import` and `unverified_log_archive` exist only in a store that keeps old history from a rescue restore, and are outside the PoC.
 
 ### Files beside the database
 

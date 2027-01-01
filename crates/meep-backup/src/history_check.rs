@@ -6,6 +6,7 @@
 //! nothing is kept but what is counted.
 
 use crate::rescue::HistoryKept;
+use meep_core::rescue::OldImport;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::fmt;
@@ -64,6 +65,8 @@ pub struct HistoryFound {
 /// A history file that reads.
 pub(crate) struct HistoryFile {
     pub(crate) found: HistoryFound,
+    /// The imports its earlier archive came from; `None` when the file does not say.
+    pub(crate) imports: Option<u64>,
     /// Whether it has members this Meep does not know. Their names and values are not kept.
     pub(crate) unknown_members: bool,
     /// Whether it has a whole number that no store can hold, in any member (`WholeNumbers`).
@@ -71,8 +74,8 @@ pub(crate) struct HistoryFile {
 }
 
 /// The history file in `reader`, or `None` when it is not in the shape Meep writes: a member that is missing or
-/// there twice, a value no stored value has, a claim that it is verified, or flags that
-/// contradict the lists.
+/// there twice, a value no stored value has, a claim that it is verified, or flags or imports that contradict the
+/// lists.
 pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
     let mut numbers = WholeNumbers::of(reader);
     let file = {
@@ -91,13 +94,19 @@ pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
         (true, false) if nothing_held => HistoryKept::TooLarge,
         (true, _) => return None,
     };
+    let imports = file.imports.unwrap_or_default();
+    if file.imports.is_some() && imports.held != Some(file.earlier_archive.count) {
+        return None;
+    }
     Some(HistoryFile {
+        imports: file.imports.map(|imports| imports.count),
         found: HistoryFound {
             kept,
             entries: file.entries.count,
             earlier_archive: file.earlier_archive.count,
         },
         unknown_members: file.unknown_members
+            || imports.unknown_members
             || file.entries.unknown_members
             || file.earlier_archive.unknown_members,
         unfit_number: numbers.unfit,
@@ -109,6 +118,7 @@ struct RawFile {
     verified: bool,
     too_large: bool,
     read_to_end: bool,
+    imports: Option<Imports>,
     entries: Tally,
     earlier_archive: Tally,
     unknown_members: bool,
@@ -119,6 +129,25 @@ struct RawFile {
 struct Tally {
     count: u64,
     unknown_members: bool,
+}
+
+/// The imports, counted.
+#[derive(Clone, Copy)]
+struct Imports {
+    count: u64,
+    /// The entries they hold together; `None` when one contradicts itself, or when no archive can hold as many.
+    held: Option<u64>,
+    unknown_members: bool,
+}
+
+impl Default for Imports {
+    fn default() -> Imports {
+        Imports {
+            count: 0,
+            held: Some(0),
+            unknown_members: false,
+        }
+    }
 }
 
 struct FileVisitor;
@@ -132,13 +161,16 @@ impl<'de> Visitor<'de> for FileVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RawFile, A::Error> {
         let (mut verified, mut too_large, mut read_to_end) = (None, None, None);
-        let (mut entries, mut earlier_archive) = (None, None);
+        let (mut imports, mut entries, mut earlier_archive) = (None, None, None);
         let mut unknown_members = false;
         while let Some(member) = map.next_key::<String>()? {
             match member.as_str() {
                 "verified" => set_once::<_, A::Error>(&mut verified, map.next_value()?)?,
                 "too_large" => set_once::<_, A::Error>(&mut too_large, map.next_value()?)?,
                 "read_to_end" => set_once::<_, A::Error>(&mut read_to_end, map.next_value()?)?,
+                "imports" => {
+                    set_once::<_, A::Error>(&mut imports, map.next_value_seed(ImportList)?)?
+                }
                 "entries" => {
                     set_once::<_, A::Error>(&mut entries, map.next_value_seed(EntryList(&LIVE))?)?
                 }
@@ -157,6 +189,7 @@ impl<'de> Visitor<'de> for FileVisitor {
             verified: verified.ok_or_else(|| missing("verified"))?,
             too_large: too_large.ok_or_else(|| missing("too_large"))?,
             read_to_end: read_to_end.ok_or_else(|| missing("read_to_end"))?,
+            imports,
             entries: entries.ok_or_else(|| missing("entries"))?,
             earlier_archive: earlier_archive.ok_or_else(|| missing("earlier_archive"))?,
             unknown_members,
@@ -169,6 +202,102 @@ fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
     match slot.replace(value) {
         None => Ok(()),
         Some(_) => Err(E::custom("a member is there twice")),
+    }
+}
+
+struct ImportList;
+
+impl<'de> DeserializeSeed<'de> for ImportList {
+    type Value = Imports;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, list: D) -> Result<Imports, D::Error> {
+        list.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ImportList {
+    type Value = Imports;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of imports")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Imports, A::Error> {
+        let mut imports = Imports::default();
+        while let Some(import) = list.next_element_seed(Import)? {
+            imports.count += 1;
+            imports.held = imports
+                .held
+                .zip(import.held)
+                .and_then(|(all, held)| all.checked_add(held));
+            imports.unknown_members |= import.unknown_members;
+        }
+        Ok(imports)
+    }
+}
+
+/// One import; its value is what it adds to the count.
+struct Import;
+
+struct FoundImport {
+    /// `None` when it contradicts itself.
+    held: Option<u64>,
+    unknown_members: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for Import {
+    type Value = FoundImport;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, import: D) -> Result<FoundImport, D::Error> {
+        import.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Import {
+    type Value = FoundImport;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an import")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<FoundImport, A::Error> {
+        let (mut source_as_of, mut imported_at) = (None, None);
+        let (mut read_to_end, mut too_large, mut entry_count) = (None, None, None);
+        let mut held = None;
+        let mut unknown_members = false;
+        while let Some(member) = map.next_key::<String>()? {
+            match member.as_str() {
+                "source_as_of" => {
+                    map.next_value::<Option<String>>()?;
+                    set_once::<_, A::Error>(&mut source_as_of, ())?;
+                }
+                "imported_at" => {
+                    map.next_value::<Option<String>>()?;
+                    set_once::<_, A::Error>(&mut imported_at, ())?;
+                }
+                "read_to_end" => set_once::<_, A::Error>(&mut read_to_end, map.next_value()?)?,
+                "too_large" => set_once::<_, A::Error>(&mut too_large, map.next_value()?)?,
+                "entry_count" => set_once::<_, A::Error>(&mut entry_count, map.next_value()?)?,
+                "held" => set_once::<_, A::Error>(&mut held, map.next_value()?)?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    unknown_members = true;
+                }
+            }
+        }
+        let missing = <A::Error as de::Error>::missing_field;
+        source_as_of.ok_or_else(|| missing("source_as_of"))?;
+        imported_at.ok_or_else(|| missing("imported_at"))?;
+        let import = OldImport {
+            read_to_end: read_to_end.ok_or_else(|| missing("read_to_end"))?,
+            too_large: too_large.ok_or_else(|| missing("too_large"))?,
+            entry_count: entry_count.ok_or_else(|| missing("entry_count"))?,
+            ..OldImport::unknown(held.ok_or_else(|| missing("held"))?)
+        };
+        Ok(FoundImport {
+            held: import.is_sound().then_some(import.held),
+            unknown_members,
+        })
     }
 }
 

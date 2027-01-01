@@ -1209,7 +1209,7 @@ fn open_checked(
         other => Refusal::Failed(other),
     })?;
     let header = store.header().map_err(Refusal::Failed)?;
-    if header.format_version > store::FORMAT_VERSION {
+    if header.format_version > store::NEWEST_FORMAT_VERSION {
         return Err(Refusal::Failed(Error::StoreTooNew));
     }
     if header.store_id != *store_id {
