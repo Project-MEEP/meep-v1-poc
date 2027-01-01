@@ -152,6 +152,22 @@ fn typed_twice_confirms_only_the_preview_it_was_typed_on() {
     }
 }
 
+/// "Replace everything" stays a whole phrase (owner, 2026-12-31): the verb alone, which confirms other actions
+/// (spec 010 Q2), or any other part of the phrase, replaces nothing.
+#[test]
+fn a_part_of_the_phrase_replaces_nothing() {
+    let pin = pin();
+    for part in ["Replace", "replace", "everything", ""] {
+        let typed = ReplaceConfirmation::Typed(part.to_string());
+        assert!(!typed.replaces_everything(&pin), "{part:?}");
+        assert_eq!(
+            ReplaceConfirmation::typed_twice(part, part, &pin),
+            None,
+            "{part:?}"
+        );
+    }
+}
+
 /// D167 C1 b: one answer replaces the owner's own data, never another account's.
 #[test]
 fn one_answer_does_not_replace_another_accounts_data() {
