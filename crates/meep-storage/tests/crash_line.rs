@@ -169,7 +169,13 @@ fn a_program_that_crashes() {
             crash();
             assert_eq!(boot_lines(dir), [""; 0]);
             assert_eq!(boot_lines(second_root.path()), [boom_line()]);
+            // The second folder is held again, and the first lock goes while it is: that must not clear it.
+            let again = lock_of(second_root.path());
             drop(first);
+            crash();
+            assert_eq!(boot_lines(dir), [""; 0]);
+            assert_eq!(boot_lines(second_root.path()), [boom_line(), boom_line()]);
+            drop(again);
         }
         #[cfg(feature = "failpoints")]
         "with a damaged store that is only viewed, beside unfinished work" => {
@@ -184,10 +190,13 @@ fn a_program_that_crashes() {
             else {
                 panic!("expected a damaged session");
             };
+            // Beside nothing unfinished the view's lock takes the line, so it is held.
+            crash();
+            assert_eq!(boot_lines(&f.kit.dir), [boom_line()]);
             // The view is over its restore check: what stands beside it now is unfinished work.
             std::fs::create_dir(f.kit.dir.join("restore.old")).unwrap();
             crash();
-            assert_eq!(boot_lines(&f.kit.dir), [""; 0]);
+            assert_eq!(boot_lines(&f.kit.dir), [boom_line()]);
             drop(session);
         }
         "while the log is in use" => {
