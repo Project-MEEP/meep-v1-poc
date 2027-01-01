@@ -89,6 +89,8 @@ The one archive check also decides whether a rescue backup agrees with itself, b
 
 The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason that a newer minor version added is kept, and told with a phrase of its own (**Confirmed**, owner, 2026-12-31: "something this version of Meep does not know about"). An entry, or a member of `manifest.json`, that such a version added is no damage either, in either kind of backup: the preview says that it will not be restored (`restore-unknown-parts`; **Confirmed**, owner, 2026-12-31). A member of the history file, or another file under `unverified-history/`, that such a version added is `BackupTooNew` (**Confirmed**, owner, 2026-12-31): a restore would lose it, and the old history is kept as found (FR-031) or not restored. In a file of this version each of these is damage.
 
+An entry whose name is in the ZIP twice makes the backup damaged, whatever both hold.
+
 A member that stands twice in one object of `manifest.json` or of a data file is not refused: the last one counts, for an owner backup too. Only the history file refuses it.
 
 ### When a rescue backup already exists (CHK024)

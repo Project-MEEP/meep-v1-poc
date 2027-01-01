@@ -10,7 +10,7 @@
 mod support;
 
 use std::collections::HashSet;
-use support::{Ask, Meep, Reply, launch, request_with_host, send};
+use support::{Ask, Meep, Reply, launch, request_with_host, send, with_body, with_method};
 
 const EXPECTED: [(&str, &str); 4] = [
     ("cache-control", "no-store"),
@@ -109,4 +109,49 @@ async fn the_refusal_has_no_location_and_never_shows_the_address() {
         .collect();
     assert!(!head.contains(&address.ip().to_string()));
     assert!(!head.contains("echo-me"));
+}
+
+/// Made-up number of the right form for the start-up check: 128 bits as 32 lowercase hex digits.
+const NUMBER: &str = "000102030405060708090a0b0c0d0e0f";
+
+/// One `Cache-Control: no-store` and no `Location`: the answer is not kept and leads nowhere else.
+fn assert_no_store_and_no_redirect(reply: &Reply, status: u16, what: &str) {
+    assert_eq!(reply.status, status, "{what}");
+    let values: Vec<&str> = reply
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "cache-control")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(values, ["no-store"], "{what}");
+    assert!(reply.header("location").is_none(), "{what}: a redirect");
+}
+
+/// T147, the routes that exist today. Meep's own routes are the launch address's two answers (the
+/// start-up check and the exchange, both given by the guard) and the refusals it gives there; no page
+/// returns record data yet (`main` starts nothing). The answers that the tests above and in
+/// `launch_page.rs` and `launch_token.rs` do not look at: each refusal at the launch address, and the
+/// exchange and the check, in the order a launch file makes them. The exchange "moves on" with a page
+/// and a refresh, never with a redirect status.
+#[tokio::test]
+async fn every_answer_at_the_launch_address_is_no_store() {
+    let meep = launch(&mut HashSet::new()).await;
+    let wrong = with_body(meep.sign_in(), "token=synthetic".to_string());
+    let get = with_method(meep.sign_in(), "GET");
+    let options = with_method(meep.sign_in(), "OPTIONS");
+    for (ask, what) in [
+        (&wrong, "a wrong token"),
+        (&get, "a GET"),
+        (&options, "an OPTIONS"),
+    ] {
+        assert_no_store_and_no_redirect(&meep.send(ask).await, 403, what);
+    }
+    let check = meep.send(&meep.check(NUMBER)).await;
+    assert_no_store_and_no_redirect(&check, 200, "the start-up check");
+    let exchange = meep.send(&meep.sign_in()).await;
+    assert_no_store_and_no_redirect(&exchange, 200, "the exchange");
+    let reused = meep.send(&meep.sign_in()).await;
+    assert_no_store_and_no_redirect(&reused, 403, "a reused token");
+    let late_check = meep.send(&meep.check(NUMBER)).await;
+    assert_no_store_and_no_redirect(&late_check, 403, "a check after the exchange");
 }
