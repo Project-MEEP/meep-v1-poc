@@ -126,6 +126,8 @@ struct Found {
 /// check hands it over, and so is the address of each of its records (T154). Only the problems and the
 /// warnings about members it does not know are kept (XDL11); the data is dropped here.
 struct Validate {
+    /// The problems of unknown addresses beyond what `AddressCheck` kept, of all fragments.
+    uncounted: u64,
     /// The addresses this version knows: what its fragments name.
     known: Registry,
     problems: BTreeMap<String, Vec<Problem>>,
@@ -141,7 +143,8 @@ impl ArchiveVisitor for Validate {
         self.warnings
             .insert(id.clone(), fragment.unknown_members(&data));
         let mut problems = fragment.validate(&data);
-        let (unknown, applied) = self.unknown_addresses(fragment, &data);
+        let (unknown, skipped, applied) = self.unknown_addresses(fragment, &data);
+        self.uncounted = self.uncounted.saturating_add(skipped);
         // A problem `validate` names explains a record that does not read. Without one, nothing else would
         // tell, and the restore would fail after the owner confirmed it.
         if let (Err(e), true) = (applied, problems.is_empty()) {
@@ -163,6 +166,7 @@ impl Validate {
             known.register_address(&address)?;
         }
         Ok(Validate {
+            uncounted: 0,
             known,
             problems: BTreeMap::new(),
             warnings: BTreeMap::new(),
@@ -177,30 +181,49 @@ impl Validate {
         &self,
         fragment: &dyn BackupFragment,
         data: &Value,
-    ) -> (Vec<Problem>, Result<(), Error>) {
-        let looking = AddressCheck {
-            known: &self.known,
-            problems: RefCell::default(),
-        };
+    ) -> (Vec<Problem>, u64, Result<(), Error>) {
+        let looking = AddressCheck::new(&self.known);
         let applied = fragment.apply(data, &looking);
-        (looking.problems.into_inner(), applied)
+        (
+            looking.problems.into_inner(),
+            looking.skipped.get(),
+            applied,
+        )
     }
 }
 
 /// A sink that writes nothing and keeps a problem for each record at an unknown address: the diagnostic
 /// code and the record's id, never the address, which could hold a name (FOUND-13).
+/// At most `PROBLEM_LIMIT` are kept and the rest counted, so a hostile backup of very many unknown addresses
+/// holds no long list.
 struct AddressCheck<'r> {
     known: &'r Registry,
     problems: RefCell<Vec<Problem>>,
+    skipped: std::cell::Cell<u64>,
+}
+
+impl<'r> AddressCheck<'r> {
+    fn new(known: &'r Registry) -> AddressCheck<'r> {
+        AddressCheck {
+            known,
+            problems: RefCell::default(),
+            skipped: std::cell::Cell::new(0),
+        }
+    }
 }
 
 impl RestoreSink for AddressCheck<'_> {
     fn restore(&self, record: RestoredRecord) -> Result<(), Error> {
         if let Err(unknown) = self.known.check_address(&record.address) {
-            self.problems.borrow_mut().push(Problem {
-                rule_id: unknown.to_string(),
-                location: format!("records[{}].address", record.id),
-            });
+            let mut problems = self.problems.borrow_mut();
+            if problems.len() < PROBLEM_LIMIT {
+                problems.push(Problem {
+                    rule_id: unknown.to_string(),
+                    location: format!("records[{}].address", record.id),
+                });
+            } else {
+                self.skipped.set(self.skipped.get().saturating_add(1));
+            }
         }
         Ok(())
     }
@@ -256,7 +279,7 @@ fn check_once(
         checked: if all.is_empty() {
             Checked::Ready
         } else {
-            Checked::Refused(limit(all))
+            Checked::Refused(limit(all, validated.uncounted))
         },
         manifest: checked.manifest,
         store: checked.store.ok(),
@@ -268,10 +291,11 @@ fn check_once(
     })
 }
 
-/// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest.
-fn limit(all: Vec<(String, Vec<Problem>)>) -> ProblemReport {
+/// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest, with `uncounted` the ones
+/// that were never held.
+fn limit(all: Vec<(String, Vec<Problem>)>, uncounted: u64) -> ProblemReport {
     let mut room = PROBLEM_LIMIT;
-    let mut more: u64 = 0;
+    let mut more: u64 = uncounted;
     let mut groups = Vec::new();
     for (id, problems) in all {
         let take = problems.len().min(room);
@@ -535,4 +559,37 @@ fn known_data_bytes(manifest: &Manifest, fragments: &[&dyn BackupFragment]) -> u
                     .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
         })
         .fold(0u64, |sum, f| sum.saturating_add(f.size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meep_core::address::Address;
+    use meep_core::ids::RecordId;
+    use meep_core::ports::Provenance;
+    use time::OffsetDateTime;
+
+    fn record() -> RestoredRecord {
+        RestoredRecord {
+            id: RecordId::new(),
+            address: Address::parse("Alpha.Meep.Sample.Notes.Unknown").unwrap(),
+            provenance: Provenance::Entered,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            content: Vec::new(),
+        }
+    }
+
+    /// FR-017 (break: the check's own limit removed): records at unknown addresses are held up to
+    /// `PROBLEM_LIMIT` and every other one is counted.
+    #[test]
+    fn the_address_check_holds_at_most_the_limit_and_counts_the_rest() {
+        let known = Registry::new();
+        let check = AddressCheck::new(&known);
+        for _ in 0..PROBLEM_LIMIT + 7 {
+            check.restore(record()).unwrap();
+        }
+        assert_eq!(check.problems.borrow().len(), PROBLEM_LIMIT);
+        assert_eq!(check.skipped.get(), 7);
+    }
 }
