@@ -69,8 +69,10 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262), 108 with
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
-    // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155), 117 with `notice-not-saved` and `notice-unknown` (spec 010 T038).
-    assert_eq!(MessageId::ALL.len(), 117);
+    // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
+    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273), 119 with `notice-not-saved` and
+    // `notice-unknown` (spec 010 T038).
+    assert_eq!(MessageId::ALL.len(), 119);
 }
 
 #[test]
@@ -497,7 +499,8 @@ fn the_remove_leftover_label_is_the_same_in_both_texts() {
 
 /// 7c2b3 (directive 7c2b sections 4 and 9; addendum 7c2b3 section 4): the texts commit, the safety copy,
 /// Done and start recovery show, with the three D197 adds for damaged live data. The owner
-/// confirmed each word for word on 2026-12-10 (D199).
+/// confirmed each word for word on 2026-12-10 (D199), and `restore-finished-read-only` anew on 2026-12-31,
+/// without a reason Meep does not know (TIDY-01).
 #[test]
 fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
     let c = catalog();
@@ -536,7 +539,7 @@ fn the_owner_confirmed_7c2b3_restore_texts_are_exact() {
         ),
         (
             "restore-finished-read-only",
-            "Meep restored your backup, but could not finish tidying up because there is not enough free space, so your data is open read-only for now. Free up some space, then close Meep and open it again.",
+            "Meep restored your backup, but could not finish tidying up, so your data is open read-only for now. Close Meep and open it again. If this comes back, check that your disk has free space.",
         ),
         (
             "restore-safety-folder-exists",
@@ -585,11 +588,12 @@ fn no_text_shown_after_a_restore_moved_files_says_nothing_was_changed() {
 }
 
 /// The words with which a text tells the owner that their data was not changed.
-const CLAIMS: [&str; 7] = [
+const CLAIMS: [&str; 8] = [
     "did not open, change or delete",
     "your data has not been changed",
     "nothing was changed",
     "nothing has been changed",
+    "changed nothing",
     "not changed",
     "unchanged",
     "as it was",
@@ -614,6 +618,16 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "store-missing-with-copy",
         "../meep-storage/src/startup.rs",
         "return Err(Error::StoreMissingWithCopy { folder });",
+    ),
+    (
+        "work-copy-kept",
+        "../meep-storage/src/damaged.rs",
+        "return Ok(Leftover::Kept);",
+    ),
+    (
+        "store-folder-unreadable",
+        "../meep-storage/src/restore/at_start.rs",
+        "NotRead::Folder(e) => Error::StoreFolderUnreadable {",
     ),
     (
         "store-first-run-unproven",
@@ -857,5 +871,23 @@ fn the_approved_newer_history_text_is_exact() {
     assert_eq!(
         catalog()["history-from-newer-version"],
         "Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it."
+    );
+}
+
+/// LIST-01, the owner's words of 2026-12-31 for a store folder that cannot be listed. Exact; do not reword.
+#[test]
+fn the_confirmed_unreadable_folder_text_is_exact() {
+    assert_eq!(
+        catalog()["store-folder-unreadable"],
+        "Meep could not look into the folder where your data is kept, so it did not start. Meep itself changed nothing. Check that the folder is there and that your account may open it, then start Meep again."
+    );
+}
+
+/// #273, the owner's words of 2026-12-31 for a working copy that is kept. Exact; do not reword.
+#[test]
+fn the_confirmed_kept_working_copy_text_is_exact() {
+    assert_eq!(
+        catalog()["work-copy-kept"],
+        "Meep found a working copy from an earlier check that may hold newer records than your data file. Meep kept it in the folder { $folder }. Nothing was changed."
     );
 }

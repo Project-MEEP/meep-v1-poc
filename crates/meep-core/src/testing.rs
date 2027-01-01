@@ -760,6 +760,8 @@ impl OldHistorySink for FakeOldHistory {
 pub struct SampleFragment {
     id: &'static str,
     prefix: &'static str,
+    /// The one address it keeps records at (FOUND-13).
+    address: &'static str,
     version: FormatVersion,
 }
 
@@ -769,6 +771,7 @@ impl SampleFragment {
         SampleFragment {
             id: "sample-notes",
             prefix: "Alpha.Meep.Sample.Notes",
+            address: "Alpha.Meep.Sample.Notes.Item",
             version: FormatVersion::new(1, 0),
         }
     }
@@ -778,6 +781,7 @@ impl SampleFragment {
         SampleFragment {
             id: "sample-tasks",
             prefix: "Alpha.Meep.Sample.Tasks",
+            address: "Alpha.Meep.Sample.Tasks.Item",
             version: FormatVersion::new(1, 0),
         }
     }
@@ -815,6 +819,11 @@ impl BackupFragment for SampleFragment {
 
     fn fragment_version(&self) -> FormatVersion {
         self.version
+    }
+
+    /// An address that does not parse would be left out, and every restore of its records refused.
+    fn addresses(&self) -> Vec<Address> {
+        Address::parse(self.address).into_iter().collect()
     }
 
     fn record_count(&self, data: &Value) -> Option<u64> {

@@ -25,9 +25,14 @@ use crate::store::{STORE_FILE as DB, STORE_SHM_FILE as SHM, STORE_WAL_FILE as WA
 use meep_core::errors::{Cause, Error, WORK_COPY_FOLDER as WORK};
 use std::{
     fs,
-    io::{self, ErrorKind},
+    io::{self, BufRead, ErrorKind},
     path::Path,
 };
+
+/// The database's rollback journal. Meep's stores use a log instead, so there is normally none.
+const JOURNAL: &str = "store.db-journal";
+/// How much of a file is compared at a time.
+const BLOCK: usize = 64 * 1024;
 
 type Hash = [u8; 32];
 type Guard = Option<meep_durable::JudgedFolder>;
@@ -87,6 +92,7 @@ enum Step {
     Lock,
     Source,
     Leftover,
+    Kept,
     Folder,
     Copy,
     Remove,
@@ -107,6 +113,7 @@ impl Failure {
             Step::Source if self.io.kind() == ErrorKind::NotFound => Error::StoreMissing,
             Step::Source => Error::StoreOpenFailed { cause },
             Step::Leftover => Error::WorkCopyCleanupFailed { cause },
+            Step::Kept => Error::WorkCopyKept { cause: Cause::None },
             Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
                 Error::WorkCopyNoSpace { cause }
             }
@@ -164,6 +171,13 @@ impl WorkingCopy {
         check: CheckFolder,
     ) -> Result<Self, Failure> {
         let path = dir.join(WORK);
+        // Asked before the live files are read, so a copy is named also when they do not read.
+        if holds_more(&path, &dir) {
+            return Err(Failure {
+                step: Step::Kept,
+                io: ErrorKind::AlreadyExists.into(),
+            });
+        }
         let before = Originals::read(&dir).map_err(|io| Failure {
             step: Step::Source,
             io,
@@ -292,8 +306,59 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
     StdFs.sha256(path).map(Some)
 }
 
+/// What a start did with the working copy an earlier check left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leftover {
+    /// There was none, it was removed, or there is no live data to compare it with.
+    Settled,
+    /// It holds something the live data does not, or cannot be read, so it stays and the owner is told (#273).
+    Kept,
+}
+
+/// Whether the working copy in `work` holds anything that the live data in `dir` does not (#273; owner,
+/// 2026-12-31). Each of its files must be the same as the live file, or a beginning of it as a check that was
+/// cut off while copying leaves it. Lengths say too little: after later saves, or damage at equal length, the
+/// live file is as long and not the same. What cannot be read counts as more, so it is kept. The shared
+/// index is not compared: it holds no data, and SQLite rebuilds it (D77-A).
+fn holds_more(work: &Path, dir: &Path) -> bool {
+    // `sweep` answers for anything but a folder. Without live data there is nothing to compare with.
+    let is_folder = work.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+    let no_live_data = matches!(regular(&dir.join(DB)), Ok(None));
+    is_folder
+        && !no_live_data
+        && ![DB, WAL, JOURNAL]
+            .iter()
+            .all(|name| is_beginning_of(&work.join(name), &dir.join(name)).unwrap_or(false))
+}
+
+/// Whether the live file begins with all that the copy holds. A file that is not there holds nothing. Both are
+/// read a block at a time, and a link is an error, never followed.
+fn is_beginning_of(copy: &Path, live: &Path) -> io::Result<bool> {
+    let Some(found) = regular(copy)? else {
+        return Ok(true);
+    };
+    if regular(live)?.is_none() {
+        return Ok(found.len() == 0);
+    }
+    let mut copy = io::BufReader::with_capacity(BLOCK, fs::File::open(copy)?);
+    let mut live = io::BufReader::with_capacity(BLOCK, fs::File::open(live)?);
+    loop {
+        let wanted = copy.fill_buf()?;
+        if wanted.is_empty() {
+            return Ok(true);
+        }
+        let there = live.fill_buf()?;
+        let both = wanted.len().min(there.len());
+        if both == 0 || wanted.get(..both) != there.get(..both) {
+            return Ok(false);
+        }
+        copy.consume(both);
+        live.consume(both);
+    }
+}
+
 /// After restore routing, before opening. The working copy may be the last database.
-pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
+pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<Leftover, Error> {
     let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
         cause: Cause::Io(e.kind()),
     };
@@ -302,14 +367,17 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
     };
     let work = dir.join(WORK);
     match work.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Leftover::Settled),
         other => {
             other.map_err(cleanup)?;
         }
     }
+    if holds_more(&work, dir) {
+        return Ok(Leftover::Kept);
+    }
     let before = Originals::read(dir).map_err(original)?;
     if before.db.is_none() {
-        return Ok(());
+        return Ok(Leftover::Settled);
     }
     let result = sweep(&work, private, lock, None).map_err(cleanup);
     before
@@ -317,7 +385,7 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
         .map_err(|e| Error::StoreOriginalChanged {
             cause: Cause::Io(e.kind()),
         })?;
-    result
+    result.map(|()| Leftover::Settled)
 }
 
 // Only the exact empty probes made by older meep-durable builds. Both
@@ -353,7 +421,7 @@ fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock, held: Guard) -> io:
         if !entry.file_type()?.is_file() {
             return Err(ErrorKind::InvalidData.into());
         }
-        if !(matches!(name, DB | WAL | SHM | "store.db-journal")
+        if !(matches!(name, DB | WAL | SHM | JOURNAL)
             || legacy_probe(name) && entry.metadata()?.len() == 0)
         {
             return Err(ErrorKind::InvalidData.into());

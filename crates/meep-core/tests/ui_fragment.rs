@@ -70,6 +70,17 @@ fn registering_makes_the_address_storable_and_a_second_call_is_refused() {
     assert!(register_addresses(&store).is_err());
 }
 
+/// T154: a restore refuses a record at an address no part names, so this part names what it registers.
+#[test]
+fn the_part_names_the_addresses_it_registers() {
+    let named = InterfaceFragment.addresses();
+    let registered = [ADDRESS, notices::ADDRESS].map(|address| Address::parse(address).unwrap());
+    assert_eq!(named, registered);
+    for address in named {
+        assert!(store().register_address(address).is_err());
+    }
+}
+
 #[test]
 fn made_checked_restored_and_equal_again() {
     let source = store();
