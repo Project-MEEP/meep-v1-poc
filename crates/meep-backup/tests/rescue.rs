@@ -12,7 +12,7 @@ mod rescue_source;
 mod support;
 
 use meep_backup::manifest::Kind;
-use meep_backup::restore_check::{Checked, RESCUE_UNSUPPORTED, check_backup, restore_preview};
+use meep_backup::restore_check::{Checked, check_backup};
 use meep_backup::{
     HistoryKept, RescueOutcome, Rescued, build_archive, read_archive_manifest, verify::verify_file,
     write_rescue,
@@ -594,36 +594,6 @@ fn no_content_is_in_the_outcome_an_error_or_what_the_backup_says_of_itself() {
     assert!(!format!("{error:?} {error} {:?}", error.message()).contains(MARK));
 }
 
-/// Until the import exists, today's restore refuses a rescue backup and says why, before anything is
-/// confirmed; and the import itself takes nothing from one. (Breaks: the kind not looked at; the history
-/// read as any other file, so its loss would be silent.)
-#[test]
-fn todays_restore_refuses_a_rescue_backup_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, bytes) = made(&Damaged::with_notes(2), dir.path());
-    let (notes, tasks) = support::fragments();
-    let source = || Cursor::new(bytes.clone());
-    let Checked::Refused(report) = check_backup(&mut source(), &[&notes, &tasks]).unwrap() else {
-        panic!("refused")
-    };
-    let [(group, problems)] = report.groups.as_slice() else {
-        panic!("{report:?}")
-    };
-    assert_eq!(group, "manifest");
-    let found: Vec<_> = problems
-        .iter()
-        .map(|p| (p.rule_id.as_str(), p.location.as_str()))
-        .collect();
-    assert_eq!(
-        found,
-        [(RESCUE_UNSUPPORTED, "kind"), (RESCUE_UNSUPPORTED, HISTORY)]
-    );
-    let (live, _) = support::store(0);
-    let snapshot = live.snapshot();
-    let preview = restore_preview(&snapshot, &mut source(), &[&notes, &tasks]).unwrap();
-    assert!(preview.pin.is_none(), "no pin, so prepare cannot run");
-}
-
 /// Its manifest reads against the schema it carries.
 #[test]
 fn the_manifest_follows_its_schema() {
@@ -659,7 +629,7 @@ fn a_rescue_backup_without_its_history_file_is_damaged() {
     let check =
         |entries| check_backup(&mut Cursor::new(support::rezip(entries)), &[&notes, &tasks]);
     let mut entries = support::entries(&bytes);
-    assert!(matches!(check(entries.clone()), Ok(Checked::Refused(_))));
+    assert_eq!(check(entries.clone()), Ok(Checked::Ready));
     entries.retain(|(name, _)| name != HISTORY);
     assert_eq!(check(entries), Err(Error::BackupDamaged));
 }

@@ -110,9 +110,6 @@ pub(crate) struct Checked {
     /// The store data's members this Meep does not know, as one named warning (`STOREVAL-06`, N1f);
     /// empty when there are none.
     pub(crate) warnings: Vec<Problem>,
-    /// The old, unverified history files it holds (FR-031), read and checked against the manifest: never
-    /// passed over in silence, since nothing here imports them yet.
-    pub(crate) old_history: Vec<String>,
     /// What a rescue backup holds and what it does not, checked; `None` for an owner backup.
     pub(crate) rescue: Option<RescueReport>,
     /// A newer Meep added an entry, or a member of the manifest, that this one does not know and a restore leaves
@@ -343,7 +340,6 @@ fn check_watched(
         entries,
         store,
         warnings,
-        old_history: read.old_history,
         rescue,
         unknown_parts,
         file_sha256,
@@ -448,8 +444,6 @@ struct InOrder {
     store: Option<StoreChecked>,
     /// The known fragments whose data was read, checked and handed to the visitor.
     visited: BTreeSet<String>,
-    /// The old history files read and checked, by path.
-    old_history: Vec<String>,
     /// The one history file this Meep knows, `layout::HISTORY`.
     history: Option<HistoryFile>,
     /// What only a rescue backup is checked for; `None` for an owner backup.
@@ -493,8 +487,8 @@ enum Kind<'f> {
     Store(&'f Manifest),
     /// A known fragment's data, and its listing.
     Fragment(&'f dyn BackupFragment, &'f Feature),
-    /// Old, unverified history (FR-031), by its path.
-    History(&'f Manifest, String),
+    /// The old, unverified history (FR-031).
+    History(&'f Manifest),
     /// A schema, or a fragment's data this Meep does not know: read, checked and kept nowhere.
     Other,
 }
@@ -508,7 +502,7 @@ fn kind_of<'f>(
         layout::README => Kind::ReadMe,
         layout::MANIFEST => Kind::Manifest,
         STORE_DATA_PATH => Kind::Store(manifest),
-        p if layout::is_history(p) => Kind::History(manifest, p.to_string()),
+        layout::HISTORY => Kind::History(manifest),
         _ => {
             let known = layout::data_id(path).and_then(|id| {
                 let feature = manifest.features.iter().find(|f| f.fragment_id == id)?;
@@ -540,7 +534,6 @@ fn read_in_order(
     let mut found = InOrder {
         store: None,
         visited: BTreeSet::new(),
-        old_history: Vec::new(),
         history: None,
         rescue: (manifest.kind == BackupKind::RescueBackup).then(RescueFound::default),
     };
@@ -580,19 +573,13 @@ fn read_entry(
                 return Err(Fault::Damaged);
             }
         }
-        Kind::History(manifest, path) => {
-            // Only the file this Meep knows has a shape to check; any other is only named.
-            let known = path == layout::HISTORY;
-            let history = known.then(|| {
-                history_check::read(&mut reader, &mut |part| visitor.old_history(manifest, part))
-            });
+        Kind::History(manifest) => {
+            let history =
+                history_check::read(&mut reader, &mut |part| visitor.old_history(manifest, part));
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
             }
-            if let Some(history) = history {
-                found.history = Some(history.ok_or(Fault::Damaged)?);
-            }
-            found.old_history.push(path);
+            found.history = Some(history.ok_or(Fault::Damaged)?);
         }
         Kind::Store(manifest) => {
             let parsed = parse(&mut reader).ok();

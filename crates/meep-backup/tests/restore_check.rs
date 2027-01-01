@@ -769,7 +769,6 @@ fn another_accounts_backup_is_named() {
 
 /// D167 C1 b, 7c2a Q9 (break 5: the account compared only where the histories are): a rescue backup, with
 /// no head to compare, is still named when it is another account's. The owner's own cannot be compared.
-/// Asked of the comparison itself: the preview refuses a rescue backup until its import exists (T105).
 #[test]
 fn a_backup_with_no_head_still_names_another_account() {
     let (store, _) = support::store(2);

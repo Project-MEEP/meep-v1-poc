@@ -34,13 +34,6 @@ pub const PROBLEM_LIMIT: usize = 100;
 /// The rule id for a fragment this Meep does not know: reported by name, never dropped (FR-019).
 pub const UNKNOWN_FRAGMENT: &str = "RESTORE-FRAGMENT-UNKNOWN";
 
-/// The rule id for a rescue backup, or for old history in any backup: this Meep cannot restore either yet,
-/// and restoring the rest would leave out the warning and the history in silence (FR-030, FR-031, T105).
-pub const RESCUE_UNSUPPORTED: &str = "RESTORE-RESCUE-UNSUPPORTED";
-
-/// The group those problems are listed under; no fragment can have this id (`layout::is_reserved_id`).
-const MANIFEST_GROUP: &str = "manifest";
-
 /// Every problem found, grouped by fragment in manifest order, at most `PROBLEM_LIMIT` listed in
 /// all; `more` counts the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,8 +92,6 @@ pub enum Checked {
 ///   (D170 B3 a), and so is an archive another program saved again, not in the shape Meep writes (D185);
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
 /// - a fragment this Meep does not know is a problem named by its id (FR-019);
-/// - a rescue backup, and old history in any backup, is a problem named `RESCUE_UNSUPPORTED`, until the
-///   import that keeps both exists (T105);
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
 ///   shared address checker for every address it holds.
 pub fn check_backup(
@@ -169,10 +160,6 @@ fn check_once(
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).
     let mut all: Vec<(String, Vec<Problem>)> = Vec::new();
-    let rescue = rescue_problems(&checked.manifest, &checked.old_history);
-    if !rescue.is_empty() {
-        all.push((MANIFEST_GROUP.to_string(), rescue));
-    }
     if let Err(store_problems) = &checked.store {
         all.push((STORE_DATA.to_string(), store_problems.clone()));
     }
@@ -208,18 +195,6 @@ fn check_once(
         later_history: validated.later_history.bytes(),
         file_sha256: checked.file_sha256,
     })
-}
-
-/// What of a rescue backup this Meep cannot restore: its kind, and each old history file.
-pub(crate) fn rescue_problems(manifest: &Manifest, old_history: &[String]) -> Vec<Problem> {
-    let kind = (manifest.kind == Kind::RescueBackup).then(|| "kind".to_string());
-    kind.into_iter()
-        .chain(old_history.iter().cloned())
-        .map(|location| Problem {
-            rule_id: RESCUE_UNSUPPORTED.to_string(),
-            location,
-        })
-        .collect()
 }
 
 /// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest.

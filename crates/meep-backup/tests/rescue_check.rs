@@ -10,9 +10,7 @@
 mod rescue_source;
 mod support;
 
-use meep_backup::restore_check::{
-    Checked, Preview, RESCUE_UNSUPPORTED, UNKNOWN_FRAGMENT, restore_preview,
-};
+use meep_backup::restore_check::{Checked, Preview, UNKNOWN_FRAGMENT, restore_preview};
 use meep_backup::{HistoryFound, HistoryKept, Omission, build_archive, write_rescue};
 use meep_core::address::Address;
 use meep_core::errors::Error;
@@ -20,6 +18,7 @@ use meep_core::fragment::BackupFragment;
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::MessageId;
 use meep_core::rescue::{Missing, OldArchive, OldHistory, UnreadRecord};
+use meep_core::restore::RestoredFrom;
 use rescue_source::{Damaged, entry, import};
 use serde_json::{Value, json};
 use std::io::Cursor;
@@ -121,24 +120,21 @@ fn problems(preview: &Preview) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Until the import exists a sound rescue backup is refused by name alone, and never gets a pin.
-fn assert_only_unsupported(preview: &Preview) {
-    let unsupported = |location: &str| (RESCUE_UNSUPPORTED.to_string(), location.to_string());
-    assert_eq!(
-        problems(preview),
-        [unsupported("kind"), unsupported(HISTORY)]
-    );
-    assert!(preview.pin.is_none());
+/// A sound rescue backup can be restored, and its restore will look for old history.
+fn assert_ready(preview: &Preview) {
+    assert_eq!(preview.checked, Checked::Ready);
+    let pin = preview.pin.as_ref().expect("a ready backup is pinned");
+    assert_eq!(pin.restored_from, RestoredFrom::RescueBackup);
 }
 
-/// FR-030, FOUND-03 (breaks: the report left out because the import is not built; a total or a record missing
+/// FR-030, FOUND-03 (breaks: the report left out of a backup that can be restored; a total or a record missing
 /// from it): everything the file says it does not hold is in the report, and the warning is the catalog's with
 /// the phrase the writer's own messages have.
 #[test]
 fn a_partial_rescue_backup_reports_what_it_does_not_hold() {
     let source = partial();
     let preview = preview(&rescue_file(&source)).unwrap();
-    assert_only_unsupported(&preview);
+    assert_ready(&preview);
     let report = preview.rescue.unwrap();
     assert_eq!(report.as_of, support::taken_at());
     assert_eq!(report.record_count, 3);
@@ -254,7 +250,7 @@ fn the_files_own_sentence_is_never_told() {
 fn a_file_sealed_again_unchanged_is_sound() {
     for source in [partial(), Damaged::with_notes(2)] {
         let bytes = resealed(&rescue_file(&source), |_| {});
-        assert_only_unsupported(&preview(&bytes).unwrap());
+        assert_ready(&preview(&bytes).unwrap());
     }
 }
 
@@ -427,7 +423,7 @@ fn imports_that_do_not_divide_the_earlier_archive_are_damaged() {
         entries: vec![archived(1), archived(1), archived(5)],
     };
     let bytes = rescue_file(&source);
-    assert_only_unsupported(&preview(&bytes).unwrap());
+    assert_ready(&preview(&bytes).unwrap());
     let sound: [Case<'_, Value>; 2] = [
         ("an import nothing is known of", &|h| {
             h["imports"][1] = json!({"source_as_of": null, "imported_at": null, "read_to_end": null,
@@ -440,7 +436,7 @@ fn imports_that_do_not_divide_the_earlier_archive_are_damaged() {
     ];
     for (case, change) in sound {
         let changed = preview(&edited(&bytes, HISTORY, change));
-        assert_only_unsupported(&changed.unwrap_or_else(|e| panic!("{case}: {e:?}")));
+        assert_ready(&changed.unwrap_or_else(|e| panic!("{case}: {e:?}")));
     }
     let damaged: [Case<'_, Value>; 13] = [
         ("no word on the imports", &|h| {
@@ -506,7 +502,7 @@ fn the_earlier_imports_stay_when_the_entries_are_too_large() {
         imports: vec![import(4, 0), import(2, 0)],
     };
     let bytes = rescue_file(&source);
-    assert_only_unsupported(&preview(&bytes).unwrap());
+    assert_ready(&preview(&bytes).unwrap());
     let history: Value = serde_json::from_slice(&entry_of(&bytes, HISTORY)).unwrap();
     assert_eq!(history["imports"], json!([import(4, 0), import(2, 0)]));
     assert_eq!(history["too_large"], json!(true));
@@ -550,7 +546,7 @@ fn a_history_is_taken_as_it_was_found() {
     };
     source.keep(vec![archived(0), archived(0), with_who]);
     let preview = preview(&rescue_file(&source)).unwrap();
-    assert_only_unsupported(&preview);
+    assert_ready(&preview);
     assert_eq!(
         preview.rescue.unwrap().history,
         HistoryFound {
@@ -578,7 +574,7 @@ fn a_whole_number_no_store_can_hold_is_damaged() {
         })
     };
     for number in ["9223372036854775807", "-9223372036854775808", "1e300"] {
-        assert_only_unsupported(&preview(&with_seq(number)).unwrap());
+        assert_ready(&preview(&with_seq(number)).unwrap());
     }
     for number in [
         "9223372036854775808",
@@ -716,7 +712,7 @@ fn additions_of_a_newer_minor_version_are_said() {
             assert!(newer.unknown_parts, "{kind}: {case}");
             let message = newer.unknown_parts_message().unwrap();
             assert_eq!(message.id, MessageId::RestoreUnknownParts);
-            assert_eq!(newer.checked == Checked::Ready, kind == "owner", "{case}");
+            assert_eq!(newer.checked, Checked::Ready, "{kind}: {case}");
             assert_damaged(&as_version(&bytes, "1.0", change), case);
         }
     }

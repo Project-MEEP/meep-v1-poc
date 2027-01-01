@@ -9,7 +9,7 @@
 mod rescue_source;
 mod support;
 
-use meep_backup::restore_check::{Checked, RESCUE_UNSUPPORTED, check_backup};
+use meep_backup::restore_check::{Checked, check_backup};
 use meep_backup::restore_import::StreamingImport;
 use meep_backup::{build_archive, write_rescue};
 use meep_core::clock::parse_rfc3339;
@@ -88,8 +88,8 @@ fn changed(bytes: &[u8], version: &str, change: &dyn Fn(&mut Value)) -> Vec<u8> 
     support::rezip(entries)
 }
 
-/// FR-031: the archive is the last entry, as it is in the store, and never passes for the store's own history;
-/// a restore still refuses it by name. (Breaks: left out; its entries given as the store's own; its imports or
+/// FR-031: the archive is the last entry, as it is in the store, and never passes for the store's own history.
+/// (Breaks: left out; its entries given as the store's own; its imports or
 /// the entries lost since not told.)
 #[test]
 fn an_owner_backup_carries_the_old_history_along() {
@@ -107,14 +107,7 @@ fn an_owner_backup_carries_the_old_history_along() {
     let schema = support::json(&bytes, "schema/manifest.schema.json");
     let validator = jsonschema::draft202012::new(&schema).unwrap();
     assert!(validator.is_valid(&support::json(&bytes, "manifest.json")));
-    let Checked::Refused(report) = check(&bytes).unwrap() else {
-        panic!("refused")
-    };
-    let problems = report.groups.iter().flat_map(|(_, problems)| problems);
-    let found: Vec<_> = problems
-        .map(|p| (p.rule_id.as_str(), p.location.as_str()))
-        .collect();
-    assert_eq!(found, [(RESCUE_UNSUPPORTED, HISTORY)]);
+    assert_eq!(check(&bytes).unwrap(), Checked::Ready);
 }
 
 /// A store that keeps no old history has the backup it always had.
