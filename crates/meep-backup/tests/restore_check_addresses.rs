@@ -4,7 +4,7 @@
 //! "Refuse and list each"). Synthetic values only.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
