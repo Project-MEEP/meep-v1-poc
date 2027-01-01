@@ -107,7 +107,7 @@ struct ReadyStore {
     /// The call that opened this store tells the owner how its restore ended, so `warnings` does not.
     restore_told: bool,
     wal_copies: Vec<PathBuf>,
-    /// A working copy of an earlier check holds more than this store and was kept (#273).
+    /// A working copy of an earlier check holds something this store does not, and was kept (#273).
     work_copy: Leftover,
     /// An earlier kept copy could not be checked; for the Diagnostic log.
     wal_reminder_skipped: bool,
@@ -940,7 +940,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | No database or live slots, store.keys.new | StoreMissing | None |
 /// | Absent database with leftover slots, WAL or SHM | Refuse incomplete store | None |
 /// | No evidence, including empty copy folders alone | First creation | None |
-/// | Live database | Open with slots or refuse | A work copy that holds no more than the live files (#273), eligible restore keys under M6b |
+/// | Live database | Open with slots or refuse | A work copy whose files are the live ones or a beginning of them (#273), eligible restore keys under M6b |
 fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     use meep_core::errors::{CopyFolder, RestoreFolder};
     let marker = entry(&dir.join(CREATING_FILE))?;

@@ -12,11 +12,13 @@ mod support;
 
 use damage_kit::{DB, KEYS, LOG};
 use damaged::{Case, Fixture};
+use meep_core::clock::Clock;
+use meep_core::ports::Provenance;
 use meep_storage::damaged::{Unlock, view_fixture, with_fixture_copy};
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::startup::{self, FolderOutcome, Started};
 use sha2::{Digest, Sha256};
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::Arc};
 
 fn hashes(dir: &Path) -> [Option<[u8; 32]>; 4] {
     [DB, LOG, KEYS, "store.keys.new"].map(|name| {
@@ -161,6 +163,127 @@ fn a_copy_whose_database_is_longer_survives_and_the_owner_is_told() {
         );
         assert!(hashes(&work) == copied, "{cut}");
         assert!(hashes(&kit.dir) == before, "{cut}");
+    }
+}
+
+/// #273, the first state again, later: the copy holds saves the live data lost, the owner goes on working, and a
+/// hard stop leaves a live log as long as the copy's. The copy still stays.
+#[test]
+fn a_copy_survives_later_saves_and_a_hard_stop() {
+    let fixture = Fixture::new(Case::PendingLog);
+    let kit = &fixture.kit;
+    let work = leave_copy(&kit.dir);
+    let copied = hashes(&work);
+    fs::remove_file(kit.dir.join(LOG)).unwrap();
+    let clock: Arc<dyn Clock> = kit.clock.clone();
+    damage_kit::leave_log(&kit.dir, &kit.keys, &clock, |open| {
+        kit::register(open);
+        for i in 0..10 {
+            let text = format!("synthetic later note {i}").into_bytes();
+            open.save(kit::NOTES, text, Provenance::Entered, vec![])
+                .unwrap();
+        }
+    });
+    let length = |dir: &Path, name: &str| fs::metadata(dir.join(name)).unwrap().len();
+    for name in [DB, LOG] {
+        assert!(
+            length(&kit.dir, name) >= length(&work, name),
+            "{name}: the live file must be at least as long for this case"
+        );
+    }
+    assert!(start_tells(kit).contains(&kept_copy()));
+    assert!(hashes(&work) == copied);
+}
+
+/// #273: a live file that was zeroed or overwritten is as long as the copy's, and not the same.
+#[test]
+fn a_copy_of_equal_length_with_other_content_survives() {
+    for name in [DB, LOG] {
+        let fixture = Fixture::new(Case::PendingLog);
+        let kit = &fixture.kit;
+        let work = leave_copy(&kit.dir);
+        let copied = hashes(&work);
+        let live = kit.dir.join(name);
+        fs::write(&live, vec![0; fs::read(&live).unwrap().len()]).unwrap();
+        let told = start_tells(kit);
+        assert!(told.contains(&kept_copy()), "{name}: {told:?}");
+        assert!(hashes(&work) == copied, "{name}");
+    }
+}
+
+/// #273: a copy that cannot be read is kept and told, and so is one whose live file cannot be read.
+#[test]
+fn a_copy_that_cannot_be_compared_survives() {
+    for unreadable in ["the copy", "the live file"] {
+        let fixture = Fixture::new(Case::Healthy);
+        let kit = &fixture.kit;
+        let work = leave_copy(&kit.dir);
+        let (spoilt, other) = match unreadable {
+            "the copy" => (work.join(DB), kit.dir.join(DB)),
+            _ => (kit.dir.join(DB), work.join(DB)),
+        };
+        // A folder at the file's name is no plain file to anyone.
+        fs::remove_file(&spoilt).unwrap();
+        fs::create_dir(&spoilt).unwrap();
+        let told = start_tells(kit);
+        assert!(told.contains(&kept_copy()), "{unreadable}: {told:?}");
+        assert!(spoilt.is_dir() && other.is_file(), "{unreadable}");
+    }
+}
+
+/// What a check that was cut off leaves while the live files stay as they were: the whole copy with the index
+/// SQLite made beside it, or as much as was copied by then.
+fn leave_cut_off_copy(dir: &Path, how: &str) -> std::path::PathBuf {
+    let work = leave_copy(dir);
+    let halve = |name: &str| {
+        let whole = fs::read(work.join(name)).unwrap();
+        fs::write(work.join(name), &whole[..whole.len() / 2]).unwrap();
+    };
+    match how {
+        "whole" => fs::write(work.join("store.db-shm"), b"temporary index").unwrap(),
+        "half the log" => halve(LOG),
+        _ => {
+            halve(DB);
+            fs::remove_file(work.join(LOG)).unwrap();
+        }
+    }
+    work
+}
+
+const CUT_OFF: [&str; 3] = ["whole", "half the log", "half the database"];
+
+/// FR-045: the ordinary leftover, whole or half-made, makes room for the next check.
+#[test]
+fn a_cut_off_copy_makes_room_for_the_next_check() {
+    for how in CUT_OFF {
+        let fixture = Fixture::new(Case::PendingLog);
+        let dir = &fixture.kit.dir;
+        let before = hashes(dir);
+        let work = leave_cut_off_copy(dir, how);
+        with_fixture_copy(dir, |copy| {
+            assert!(hashes(copy) == [before[0], before[1], None, None], "{how}");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!work.exists(), "{how}");
+        assert!(hashes(dir) == before, "{how}");
+    }
+}
+
+/// FR-045: the ordinary leftover is gone after the next start, and the owner is told nothing about it.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_cut_off_copy_is_swept_at_the_next_start_without_a_word() {
+    for how in CUT_OFF {
+        let fixture = Fixture::new(Case::PendingLog);
+        let kit = &fixture.kit;
+        let work = leave_cut_off_copy(&kit.dir, how);
+        // The folder as the check makes it: for this account only.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+        let told = start_tells(kit);
+        assert!(!told.contains(&kept_copy()), "{how}: {told:?}");
+        assert!(!work.exists(), "{how}");
     }
 }
 

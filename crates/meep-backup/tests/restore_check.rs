@@ -484,6 +484,28 @@ fn an_unknown_address_is_listed_beside_the_fragments_own_problems() {
     assert_eq!(rules, ["SAMPLE-09", "E-ADDRESS-UNREGISTERED"]);
 }
 
+/// D152: a record that no rule objects to and that still does not read refuses the backup at the check, not
+/// after the owner confirmed. Where a rule names a problem, the problems are listed.
+#[test]
+fn a_record_that_cannot_be_applied_is_never_called_ready() {
+    let bytes = sample();
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    let first = data["records"][0].as_object_mut().unwrap();
+    first.remove("text").unwrap();
+    let content = serde_json::to_vec(&data).unwrap();
+    let bytes = rewrite_entry(&bytes, "data/sample-notes.json", &content);
+    let check = |n| {
+        let strict = Strict {
+            inner: SampleFragment::notes(),
+            n,
+        };
+        let tasks = SampleFragment::tasks();
+        check_backup(&mut source(&bytes), &[&strict, &tasks])
+    };
+    assert_eq!(check(0), Err(Error::BackupDamaged));
+    assert!(matches!(check(1), Ok(Checked::Refused(report)) if report.total() == 1));
+}
+
 /// D91-B (break: a damaged archive reported as a refusal): a damaged archive is
 /// `BackupDamaged`, never a problem list.
 #[test]
