@@ -280,7 +280,7 @@ impl State {
             }
             Change::Delete { id, events } => {
                 let stored = self.records.get(&id).ok_or(Error::NotFound)?;
-                self.registry.check_events(&events)?;
+                self.registry.check_delete_events(&events)?;
                 let alias = stored.alias.clone();
                 let last = stored.envelope.clone();
                 // Only the date is kept for a deletion (R8, FR-048).
@@ -636,6 +636,18 @@ impl Snapshot for FakeSnapshot {
 
     fn opened_read_only_for_damage(&self) -> bool {
         false
+    }
+
+    /// The fake's whole log after its genesis entry, which it always holds (WDP-7c N2).
+    fn log_entries_after_first(&self) -> Option<Vec<LogEntryView>> {
+        Some(
+            self.state
+                .log
+                .iter()
+                .filter(|entry| entry.seq > 0)
+                .cloned()
+                .collect(),
+        )
     }
 
     fn key_destroyed(&self) -> &[RecordId] {

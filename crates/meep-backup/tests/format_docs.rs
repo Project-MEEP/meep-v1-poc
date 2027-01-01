@@ -43,9 +43,7 @@ fn the_fixed_text_equals_the_published_read_me() {
 /// Each fragment file is plain text as a backup carries it, and its section is in the published page
 /// once, in fragment-ID order.
 ///
-/// Today this loops over no file: no feature has a real fragment, so the code has no registry of them to
-/// compare with (only the test kit's fragments exist). When a feature adds its `BackupFragment`, add its
-/// file and compare it with `readme_section()` here; until then this checks only what files exist.
+/// The real fragments are compared with their files in `every_real_fragment_has_its_file_and_no_file_lacks_one`.
 #[test]
 fn each_fragment_file_is_in_the_published_page_in_order() {
     let page = published("owner-backup-format.md");
@@ -122,4 +120,18 @@ fn a_missing_or_doubled_placeholder_is_refused() {
             "{page:?} {template:?}"
         );
     }
+}
+
+/// The real backup parts, each with its section, and the files under `docs/format/fragments/` are the same
+/// set, and each file is what `readme_section()` returns (T106). A new part is added to this list.
+#[test]
+fn every_real_fragment_has_its_file_and_no_file_lacks_one() {
+    use meep_core::fragment::BackupFragment;
+    let real: Vec<(String, String)> = vec![(
+        meep_core::ui::fragment::InterfaceFragment
+            .fragment_id()
+            .to_string(),
+        meep_core::ui::fragment::InterfaceFragment.readme_section(),
+    )];
+    assert_eq!(fragment_sections(&fragments_dir()).unwrap(), real);
 }

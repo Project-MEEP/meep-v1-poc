@@ -165,7 +165,7 @@ Destroying a record's wrapped key makes its content and every purpose subkey unr
 5. The change log accepts only appends, never carries content or keys, and verifies by recomputing every hash from the genesis entry (FR-013, FR-014).
 6. A record's content can be read only with its own key; deleting the key destroys the record (FR-009, FR-010).
 7. A store opens only with the unwrapped data key, through the keychain slot or the recovery slot; the file alone reveals nothing (FR-001, FR-003, FR-004).
-8. A restore targets an empty store unless the owner chooses "Replace everything"; any breached rule refuses the whole restore (FR-017).
+8. A restore targets an empty store unless the owner chooses "Replace everything"; any breached rule refuses the whole restore (FR-017). "Empty" ignores settings and notices and the log entries they make themselves (spec 010 FR-042, D208): the change log names a record by alias, and only `record_created` and `record_updated` carry the address, so a deleted notice is proven by its `record_created` of the same alias; anything that cannot be proven is not empty.
 
 ## State transitions
 

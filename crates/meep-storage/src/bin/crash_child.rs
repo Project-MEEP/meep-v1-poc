@@ -21,9 +21,11 @@
 
 use meep_core::address::Address;
 use meep_core::clock::SystemClock;
+use meep_core::detail::NoticeId;
 use meep_core::errors::Error;
 use meep_core::ids::RecordId;
 use meep_core::ports::{ApplyError, Change, Provenance, RecordStore};
+use meep_core::ui::notices;
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::{DbKey, Store};
@@ -111,6 +113,26 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_USAGE);
             };
             return rescue(dir, Path::new(target), as_of, Path::new(keychain));
+        }
+        "notice-raise" => {
+            let Some(update) = id(4) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            return match notice_raise(dir, fill, update) {
+                Ok(()) => ExitCode::from(EXIT_OK),
+                Err(ApplyError {
+                    index: None,
+                    error: Error::StoreFailed { .. },
+                }) => ExitCode::from(EXIT_STORE_ERROR),
+                Err(_) => ExitCode::from(EXIT_REFUSED),
+            };
+        }
+        "notice-dismiss" => {
+            let Some(notice) = id(4) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            let done = notice_records(dir, fill).and_then(|r| notices::dismiss(&r, notice));
+            return exit(done);
         }
         "apply" => {
             let (Some(update), Some(delete)) = (id(4), id(5)) else {
@@ -410,6 +432,32 @@ fn apply(dir: &Path, fill: u8, update: RecordId, delete: RecordId) -> Result<(),
             },
         ])
         .map(|_| ())
+}
+
+/// `crash_child notice-raise <dir> <fill> <record id to update>` runs one batch that updates that record and
+/// raises a notice with it; `crash_child notice-dismiss <dir> <fill> <notice record id>` dismisses a notice.
+/// The record store with the fixture address and the notices address registered (spec 010 T037).
+fn notice_records(dir: &Path, fill: u8) -> Result<Records, Error> {
+    let records = records(dir, fill)?;
+    records.register_address(Address::parse(notices::ADDRESS)?)?;
+    Ok(records)
+}
+
+/// One batch: update `update`, and raise a notice in the same transaction (spec 010 T037).
+fn notice_raise(dir: &Path, fill: u8, update: RecordId) -> Result<(), ApplyError> {
+    let whole = |error| ApplyError { index: None, error };
+    let records = notice_records(dir, fill).map_err(whole)?;
+    let expected_updated_at = records.read(update).map_err(whole)?.envelope.updated_at;
+    let Ok(notice) = notices::Notice::new(NoticeId::SaveFailed, Vec::new()) else {
+        return Err(whole(Error::NotFound));
+    };
+    let change = Change::Update {
+        id: update,
+        expected_updated_at,
+        content: b"Synthetic content updated with a notice.".to_vec(),
+        events: Vec::new(),
+    };
+    notices::raise_with(&records, &SystemClock, vec![change], &notice).map(|_| ())
 }
 
 /// The exit code for `save`: a store failure is told apart from a refusal.

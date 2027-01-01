@@ -163,7 +163,7 @@ If the file itself fails while it is read, for example because its drive was unp
 ## Restoring (FR-017, FR-029 to FR-032)
 
 1. Read `manifest.json`; refuse a newer major version (FR-039).
-2. Check the store: restore into an empty store, or require the owner to choose "Replace everything" (FR-017). Before the owner confirms, say how the backup's history compares with the live store's: the same history, how many changes back, or that it cannot be compared; an empty store shows no comparison (FOUND-10, T159; D153).
+2. Check the store ("empty" is the rule of spec 010 FR-042: settings and notices and the entries they make themselves do not count; see ports.md `store_is_empty`): restore into an empty store, or require the owner to choose "Replace everything" (FR-017). Before the owner confirms, say how the backup's history compares with the live store's: the same history, how many changes back, or that it cannot be compared; an empty store shows no comparison (FOUND-10, T159; D153).
 3. Validate **everything first** without writing: each fragment through `BackupFragment::validate`, every address through the shared checker, every limit; collect every problem.
 4. If any problem exists, refuse the whole restore and list every problem; nothing is written (FR-017).
 5. Otherwise apply all fragments in one transaction, adopt the backup's `account_id`, create a new store key and a **new recovery key** shown once, and tell the owner plainly that the old recovery key does not open the new store (FR-032).

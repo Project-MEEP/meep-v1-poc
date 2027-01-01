@@ -188,7 +188,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 **Error surfaces and severity (ERR-01 item 7, Confirmed)**
 
-- **FR-032**: Each failure appears on the surface that fits it: validation failures inline per field, all at once, with their rule IDs; a transient save or backup failure as a toast plus a tray entry; a store-level failure (wrong key, damaged store, read-only store) as a blocking screen.
+- **FR-032**: Each failure appears on the surface that fits it: validation failures inline per field, all at once, with their rule IDs; a transient save or backup failure as a toast plus a tray entry; a store that cannot be opened (wrong key, unreadable store) as a blocking screen; a store that can only be read (a damaged store among them) as a line at the top of every page, which stays and says why. Changed 2026-12-31 (owner, button card): before, a damaged and a read-only store were blocking screens too.
 - **FR-033**: Every catalog message carries a severity: info, warning, error or blocking. The severity decides the surface, the announcement to assistive technology (blocking and error are announced assertively) and the styling, and is never shown by color alone (FR-004).
 
 **Language (LANG-02, Confirmed)**
