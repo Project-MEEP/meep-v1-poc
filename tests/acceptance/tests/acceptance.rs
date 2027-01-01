@@ -33,6 +33,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake};
 use tempfile::TempDir;
 
+/// The steps of the backup, restore and damaged-store features (Story 5, T108).
+#[path = "acceptance/backup_steps.rs"]
+mod backup_steps;
+
 /// The tag of scenarios that need the shell's first-run page (T161).
 const NEEDS_FIRST_RUN_PAGE: &str = "needs-first-run-page";
 /// The first 16 bytes of every unencrypted SQLite file.
@@ -106,6 +110,8 @@ struct Computer {
     /// The number of log entries before a step's attempt, and the attempt's refusal.
     log_before: usize,
     refusal: Option<Error>,
+    /// What the backup, restore and damaged-store steps keep from step to step.
+    backup: backup_steps::BackupWorld,
 }
 
 impl fmt::Debug for Computer {
@@ -134,6 +140,7 @@ impl Computer {
             warnings: Vec::new(),
             log_before: 0,
             refusal: None,
+            backup: backup_steps::BackupWorld::default(),
         }
     }
 
