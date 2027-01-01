@@ -447,6 +447,27 @@ fn records_at_an_unknown_address_refuse_the_backup_and_are_each_listed() {
     assert!(!message.args[0].1.contains("Later"), "the address is told");
 }
 
+/// T154, FR-017 (break: the rest not counted): a backup of very many records at an unknown address lists
+/// `PROBLEM_LIMIT` and counts every other one.
+#[test]
+fn very_many_unknown_addresses_are_listed_up_to_the_limit_and_counted() {
+    let many = PROBLEM_LIMIT * 2 + 50;
+    let (store, _) = support::store(many);
+    let bytes = backup_of(&store);
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    for note in data["records"].as_array_mut().unwrap() {
+        note["address"] = json!(LATER_ADDRESS);
+    }
+    let content = serde_json::to_vec(&data).unwrap();
+    let bytes = rewrite_entry(&bytes, "data/sample-notes.json", &content);
+    let Ok(Checked::Refused(report)) = check_of(&bytes) else {
+        panic!("unknown addresses must refuse the restore");
+    };
+    let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
+    assert_eq!(listed, PROBLEM_LIMIT);
+    assert_eq!(report.total(), u64::try_from(many).unwrap());
+}
+
 /// T154: one record at an unknown address is enough, whatever else the backup holds.
 #[test]
 fn one_record_at_an_unknown_address_refuses_the_whole_backup() {
