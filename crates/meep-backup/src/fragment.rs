@@ -6,6 +6,7 @@ use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Snapshot};
 use meep_core::ids::RecordId;
 use std::collections::BTreeMap;
+use std::io;
 
 /// One fragment as it goes into the archive.
 pub(crate) struct Collected {
@@ -115,7 +116,53 @@ pub(crate) fn json_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, Error
     serde_json::to_vec_pretty(value).map_err(|_| Error::BackupBuildRefused)
 }
 
-/// The size of `json_bytes(value)`. JSON Meep makes itself always writes; 0 stands for none.
-pub(crate) fn json_size(value: &impl serde::Serialize) -> u64 {
-    json_bytes(value).map_or(0, |json| u64::try_from(json.len()).unwrap_or(u64::MAX))
+/// How large JSON is. It counts what is written to it and keeps none of it.
+#[derive(Default)]
+pub(crate) struct JsonSize {
+    pub(crate) bytes: u64,
+    pub(crate) line_breaks: u64,
+}
+
+impl io::Write for JsonSize {
+    fn write(&mut self, json: &[u8]) -> io::Result<usize> {
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let line_breaks = json.iter().filter(|byte| **byte == b'\n').count();
+        self.bytes = self.bytes.saturating_add(count(json.len()));
+        self.line_breaks = self.line_breaks.saturating_add(count(line_breaks));
+        Ok(json.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The size of `json_bytes(value)`, which is not built for it. JSON Meep makes itself always writes; no size stands
+/// for none.
+pub(crate) fn json_size(value: &impl serde::Serialize) -> JsonSize {
+    let mut size = JsonSize::default();
+    match serde_json::to_writer_pretty(&mut size, value) {
+        Ok(()) => size,
+        Err(_) => JsonSize::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // ERR-01: tests may unwrap and expect.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::{json_bytes, json_size};
+    use serde_json::json;
+
+    /// (Breaks: the size of the compact form; an escaped line break in a text counted as a line.)
+    #[test]
+    fn the_size_is_that_of_the_bytes() {
+        let value =
+            json!({"a": ["line\nbreak", {"b": null}, 1.5], "p\u{e9}ch\u{e9}": {}, "\u{1}": []});
+        let bytes = json_bytes(&value).unwrap();
+        let size = json_size(&value);
+        assert_eq!(size.bytes, bytes.len() as u64);
+        let lines = std::str::from_utf8(&bytes).unwrap().lines().count();
+        assert_eq!(size.line_breaks + 1, lines as u64);
+    }
 }

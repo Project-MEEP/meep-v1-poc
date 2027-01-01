@@ -25,7 +25,7 @@ pub(crate) fn is_too_large(
     limits: &SizeLimits,
 ) -> Result<bool, Error> {
     let readme = readme_size(fragments)?;
-    let schema = json_size(&manifest_schema());
+    let schema = json_size(&manifest_schema()).bytes;
     // A rescue backup has a read-me and a manifest schema of its own.
     let later = |file: &FileEntry| FileEntry {
         size: match file.path.as_str() {
@@ -50,7 +50,7 @@ pub(crate) fn is_too_large(
         rescue: None,
     };
     // The manifest does not list itself.
-    let mut entries = vec![(layout::MANIFEST, json_size(&manifest))];
+    let mut entries = vec![(layout::MANIFEST, json_size(&manifest).bytes)];
     entries.extend(manifest.files.iter().map(|f| (f.path.as_str(), f.size)));
     Ok(limits.judge_entries(&entries).is_err())
 }

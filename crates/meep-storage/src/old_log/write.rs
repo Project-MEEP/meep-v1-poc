@@ -8,8 +8,8 @@ use data_encoding::HEXLOWER;
 use meep_core::errors::Error;
 use meep_core::rescue::{OldEntry, OldImport};
 use meep_core::restore::OldHistorySink;
-use rusqlite::types::Value as Stored;
-use rusqlite::{Transaction, params};
+use rusqlite::types::Null;
+use rusqlite::{ToSql, Transaction, params};
 use serde_json::Value;
 use std::cell::{RefCell, RefMut};
 use time::OffsetDateTime;
@@ -200,8 +200,6 @@ fn write_import(tx: &Transaction<'_>, id: i64, import: &OldImport) -> Result<(),
 }
 
 fn write_entry(tx: &Transaction<'_>, import_id: i64, entry: &OldEntry) -> Result<(), Error> {
-    let absent = Value::Null;
-    let or_null = |value: &'_ Option<Value>| stored(value.as_ref().unwrap_or(&absent));
     sql::execute(
         tx,
         INSERT_ENTRY,
@@ -214,30 +212,41 @@ fn write_entry(tx: &Transaction<'_>, import_id: i64, entry: &OldEntry) -> Result
             stored(&entry.details)?,
             stored(&entry.stored_prev_hash)?,
             stored(&entry.stored_hash)?,
-            or_null(&entry.actor)?,
-            or_null(&entry.outcome)?,
-            or_null(&entry.source_as_of)?,
-            or_null(&entry.imported_at)?
+            stored_or_null(entry.actor.as_ref())?,
+            stored_or_null(entry.outcome.as_ref())?,
+            stored_or_null(entry.source_as_of.as_ref())?,
+            stored_or_null(entry.imported_at.as_ref())?
         ],
     )
     .map_err(|e| store_failed(&e))?;
     Ok(())
 }
 
+/// A value for its column. A text is not copied for it: SQLite makes its own copy.
+type Stored<'v> = Box<dyn ToSql + 'v>;
+
+fn boxed<'v>(value: impl ToSql + 'v) -> Stored<'v> {
+    Box::new(value)
+}
+
+fn stored_or_null(value: Option<&Value>) -> Result<Stored<'_>, Error> {
+    value.map_or_else(|| Ok(boxed(Null)), stored)
+}
+
 /// The value `old_log::found` gave as `value`. Text that is no UTF-8 comes back as bytes, because both are given
 /// in hexadecimal.
-fn stored(value: &Value) -> Result<Stored, Error> {
+fn stored(value: &Value) -> Result<Stored<'_>, Error> {
     let stored = match value {
-        Value::Null => Some(Stored::Null),
-        Value::String(text) => Some(Stored::Text(text.clone())),
-        Value::Number(n) if n.is_f64() => n.as_f64().map(Stored::Real),
-        Value::Number(n) => n.as_i64().map(Stored::Integer),
+        Value::Null => Some(boxed(Null)),
+        Value::String(text) => Some(boxed(text.as_str())),
+        Value::Number(n) if n.is_f64() => n.as_f64().map(boxed),
+        Value::Number(n) => n.as_i64().map(boxed),
         Value::Object(members) if members.len() == 1 => {
             let member = |name: &str| members.get(name).and_then(Value::as_str);
             match (member("hex"), member("real")) {
-                (Some(hex), _) => HEXLOWER.decode(hex.as_bytes()).ok().map(Stored::Blob),
-                (_, Some("inf")) => Some(Stored::Real(f64::INFINITY)),
-                (_, Some("-inf")) => Some(Stored::Real(f64::NEG_INFINITY)),
+                (Some(hex), _) => HEXLOWER.decode(hex.as_bytes()).ok().map(boxed),
+                (_, Some("inf")) => Some(boxed(f64::INFINITY)),
+                (_, Some("-inf")) => Some(boxed(f64::NEG_INFINITY)),
                 _ => None,
             }
         }

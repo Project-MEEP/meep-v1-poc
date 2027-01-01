@@ -434,7 +434,9 @@ impl<'de> Visitor<'de> for StoredVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Stored, A::Error> {
         let known = match map.next_entry::<String, String>()? {
-            Some((member, bytes)) if member == "hex" && is_hex(&bytes) => json!({"hex": bytes}),
+            Some((member, bytes)) if member == "hex" && is_hex(&bytes) => {
+                Value::Object(Map::from_iter([(member, Value::String(bytes))]))
+            }
             Some((member, number)) if member == "real" && (number == "inf" || number == "-inf") => {
                 json!({"real": number})
             }

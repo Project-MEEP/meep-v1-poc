@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Row, types::ValueRef};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::io;
 
 pub(crate) mod write;
 
@@ -222,24 +223,25 @@ fn hex(bytes: &[u8]) -> Value {
 
 /// A row that takes room in a backup.
 pub(crate) trait Json {
-    fn json(&self) -> serde_json::Result<Vec<u8>>;
+    /// Write it as JSON. It is never held as JSON, because one row can be very large.
+    fn write_json(&self, to: &mut dyn io::Write) -> serde_json::Result<()>;
 }
 
 impl Json for OldEntry {
-    fn json(&self) -> serde_json::Result<Vec<u8>> {
-        serde_json::to_vec(self)
+    fn write_json(&self, to: &mut dyn io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer(to, self)
     }
 }
 
 impl Json for ArchivedRow {
-    fn json(&self) -> serde_json::Result<Vec<u8>> {
-        self.1.json()
+    fn write_json(&self, to: &mut dyn io::Write) -> serde_json::Result<()> {
+        self.1.write_json(to)
     }
 }
 
 impl Json for OldImport {
-    fn json(&self) -> serde_json::Result<Vec<u8>> {
-        serde_json::to_vec(self)
+    fn write_json(&self, to: &mut dyn io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer(to, self)
     }
 }
 
@@ -251,13 +253,22 @@ pub(crate) struct Room {
 impl Room {
     /// Take the room `row` needs; `false` when there is not enough.
     pub(crate) fn take(&mut self, row: &impl Json) -> bool {
-        let size = row
-            .json()
-            .ok()
-            .and_then(|json| u64::try_from(json.len()).ok());
+        row.write_json(self).is_ok()
+    }
+}
+
+/// What is written takes its room. Once something does not fit, none is left.
+impl io::Write for Room {
+    fn write(&mut self, json: &[u8]) -> io::Result<usize> {
+        let size = u64::try_from(json.len()).ok();
         let left = size.and_then(|size| self.left.checked_sub(size));
         self.left = left.unwrap_or(0);
-        left.is_some()
+        left.map(|_| json.len())
+            .ok_or_else(|| io::ErrorKind::StorageFull.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -301,9 +312,23 @@ impl RowSums {
     }
 }
 
+/// Adds to a sum what is written.
+struct Summed<'s>(&'s mut Sha256);
+
+impl io::Write for Summed<'_> {
+    fn write(&mut self, json: &[u8]) -> io::Result<usize> {
+        self.0.update(json);
+        Ok(json.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn add(sum: &mut Sha256, id: i64, row: &impl Json) -> serde_json::Result<()> {
     sum.update(id.to_be_bytes());
-    sum.update(row.json()?);
+    row.write_json(&mut Summed(sum))?;
     // JSON as written has no line break of its own.
     sum.update(b"\n");
     Ok(())
