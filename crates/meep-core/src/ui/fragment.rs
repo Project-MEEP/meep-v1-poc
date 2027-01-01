@@ -133,7 +133,7 @@ impl BackupFragment for InterfaceFragment {
         })
     }
 
-    /// Proposed: the owner has not read this text yet (spec 010 T020).
+    /// Confirmed word for word (owner, 2027-01-01, button card; spec 010 T020).
     fn readme_section(&self) -> String {
         README_SECTION.to_string()
     }
@@ -205,8 +205,8 @@ impl BackupFragment for InterfaceFragment {
     }
 }
 
-/// Proposed: the part of READ-ME-FIRST.txt for the settings (ASCII; the same text is
-/// `docs/format/fragments/interface.txt`).
+/// The part of READ-ME-FIRST.txt for the settings, Confirmed word for word (owner, 2027-01-01, button card).
+/// ASCII; the same text is `docs/format/fragments/interface.txt`.
 const README_SECTION: &str = "\
 Interface settings (data/interface.json)
 Your choices of theme and language. They are there only after you change one. \
