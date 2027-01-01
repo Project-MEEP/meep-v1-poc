@@ -168,10 +168,10 @@ impl<'r> Validate<'r> {
     /// defined. An error of `apply` on data that passed is kept, and is the answer of the check.
     fn unregistered(&mut self, fragment: &dyn BackupFragment, data: &Value) -> Vec<Problem> {
         let probe = AddressProbe::new(self.registry);
-        if let Err(e) = fragment.apply(data, &probe) {
-            if self.failed.is_none() {
-                self.failed = Some(e);
-            }
+        if let Err(e) = fragment.apply(data, &probe)
+            && self.failed.is_none()
+        {
+            self.failed = Some(e);
         }
         self.uncounted = self.uncounted.saturating_add(probe.skipped.get());
         probe.found.into_inner()
@@ -584,4 +584,37 @@ fn known_data_bytes(manifest: &Manifest, fragments: &[&dyn BackupFragment]) -> u
                     .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
         })
         .fold(0u64, |sum, f| sum.saturating_add(f.size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meep_core::address::Address;
+    use meep_core::ids::RecordId;
+    use meep_core::ports::Provenance;
+    use time::OffsetDateTime;
+
+    fn record() -> RestoredRecord {
+        RestoredRecord {
+            id: RecordId::new(),
+            address: Address::parse("Alpha.Meep.Sample.Notes.Unknown").unwrap(),
+            provenance: Provenance::Entered,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            content: Vec::new(),
+        }
+    }
+
+    /// FR-017 (break: the probe's own limit removed): a probe given many refused records holds at most
+    /// `PROBLEM_LIMIT` and counts every other one.
+    #[test]
+    fn the_probe_holds_at_most_the_limit_and_counts_the_rest() {
+        let registry = Registry::new();
+        let probe = AddressProbe::new(&registry);
+        for _ in 0..PROBLEM_LIMIT + 7 {
+            probe.restore(record()).unwrap();
+        }
+        assert_eq!(probe.found.borrow().len(), PROBLEM_LIMIT);
+        assert_eq!(probe.skipped.get(), 7);
+    }
 }

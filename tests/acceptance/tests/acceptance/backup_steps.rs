@@ -454,8 +454,9 @@ pub(super) fn preview_of(
     installed: &[&str],
 ) -> Result<Preview, Error> {
     let mut source = File::open(file).expect("the backup file");
+    let registry = records.registry_copy()?;
     with_installed(installed, |fragments| {
-        records.read_live(|live| restore_preview(live, &mut source, fragments))
+        records.read_live(|live| restore_preview(live, &mut source, fragments, &registry))
     })
 }
 
