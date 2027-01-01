@@ -367,11 +367,10 @@ fn a_history_that_is_not_the_listed_one_is_refused_after_it_was_handed_on() {
     let (bytes, _) = rescue_of(read(true, vec![entry(3)]));
     let mut entries = support::entries(&bytes);
     let (_, content) = entries.last_mut().unwrap();
-    let mut history: Value = serde_json::from_slice(content).unwrap();
-    history["entries"][0]["seq"] = json!(4);
-    let size = content.len();
-    *content = support::history_json(&history);
-    assert_eq!(content.len(), size);
+    // One digit, so that only the SHA-256 tells.
+    let history = std::str::from_utf8(content).unwrap();
+    assert_eq!(history.matches("\"seq\": 3").count(), 1);
+    *content = history.replace("\"seq\": 3", "\"seq\": 4").into_bytes();
     let (notes, tasks) = support::fragments();
     let given = Given::default();
     let mut source = Cursor::new(support::zipped(&entries));
