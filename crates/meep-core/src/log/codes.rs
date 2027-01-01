@@ -44,6 +44,8 @@ impl DiagnosticCode {
     /// With a count: rows that lists and log reads left out because they could not be read (D51-C,
     /// D54-A). The code of one unreadable record, because D54-A adds none.
     pub const ROWS_LEFT_OUT: DiagnosticCode = DiagnosticCode("E-RECORD-UNREADABLE");
+    /// History entries a newer Meep wrote: kept unchanged, reported once for each opened store (T155).
+    pub const HISTORY_NEWER: DiagnosticCode = DiagnosticCode("E-HISTORY-NEWER");
     /// With a count: checkpoints after a deletion that could not finish (D56-A). Proposed.
     pub const CHECKPOINTS_FAILED: DiagnosticCode = DiagnosticCode("W-STORE-CHECKPOINT-FAILED");
 
@@ -91,6 +93,7 @@ const REGISTERED: &[&str] = &[
     "E-BUILD-TEST-FEATURES",
     "E-CLOCK-NO-LOCAL-OFFSET",
     "E-DETAIL-REFUSED",
+    "E-HISTORY-NEWER",
     "E-HISTORY-UNVERIFIED",
     "E-KIND-EXISTS",
     "E-KIND-UNKNOWN",

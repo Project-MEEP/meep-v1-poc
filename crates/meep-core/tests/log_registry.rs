@@ -231,3 +231,31 @@ fn the_fakes_refuse_a_repeated_detail_key_too() {
     assert!(store.list(None).is_empty());
     assert_eq!(store.read_log(0..u64::MAX).len(), before);
 }
+
+// T155: a kind name must be one that a stored entry can be read back under, so it is refused when it is
+// registered: a feature's kind that read back as damage would be left out of the history.
+#[test]
+fn a_kind_that_is_not_a_well_formed_name_is_refused() {
+    let too_long = "a".repeat(65);
+    for bad in [
+        "Bad-Kind",
+        "has space",
+        "9lives",
+        "",
+        "a.b",
+        "_a",
+        too_long.as_str(),
+    ] {
+        let mut registry = registry();
+        assert_eq!(
+            registry.register_kind(&kind(bad), &[]),
+            Err(Error::UnknownKind),
+            "{bad:?}"
+        );
+        assert!(registry.kinds().all(|(name, _)| name != bad), "{bad:?}");
+    }
+    let longest = "a".repeat(64);
+    for good in ["name_noted", "a", "a1_b2", longest.as_str()] {
+        assert_eq!(registry().register_kind(&kind(good), &[]), Ok(()), "{good}");
+    }
+}

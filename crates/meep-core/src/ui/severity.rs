@@ -43,6 +43,7 @@ pub const fn severity_of(message: MessageId) -> Severity {
         MessageId::StoreDamagedReadonlyInterim => Severity::Warning,
         MessageId::WalCopyKept => Severity::Warning,
         MessageId::HistoryDoesNotVerify => Severity::Warning,
+        MessageId::HistoryFromNewerVersion => Severity::Warning,
         MessageId::RecordsMissingReadonly => Severity::Warning,
         MessageId::BackupNotEncryptedWarning => Severity::Warning,
         MessageId::RescueBackupMade => Severity::Warning,

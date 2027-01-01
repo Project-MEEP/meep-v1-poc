@@ -19,7 +19,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
   - Note 2026-12-31: the engine itself is confirmed (PLAN-07, D210). This card covers only the packages in the product
 - [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
-  - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so all 114 rows are Proposed and wait for the owner. First run on GitHub (#299): passed, and not seen to fail
+  - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so all 115 rows are Proposed and wait for the owner. First run on GitHub (#299): passed, and not seen to fail
 - [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
   - Note 2026-12-31: written; a lint refuses a default case added later. First compiled on GitHub (#299). One question stands in the table's file: how long a warning toast stays. The other, a store that can only be read, the owner answered on 2026-12-31 (FR-032)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)

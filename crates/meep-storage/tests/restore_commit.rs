@@ -167,6 +167,28 @@ fn a_confirmed_restore_replaces_the_store_and_keeps_a_safety_copy() {
     }
 }
 
+/// A whole restore (prepare, key typed back, commit) on a thread with a stack of 1 MB, which is what
+/// Windows gives the main thread of the real program: the large `Err` of a refusal and the prepared
+/// restore must not need more (T108: the acceptance program overflowed that stack, cause not measured,
+/// and runs on a larger one, so this keeps the product honest about it).
+#[test]
+fn a_whole_restore_fits_the_stack_of_a_main_thread_on_windows() {
+    let _serial = serial();
+    let ran = std::thread::Builder::new()
+        .name("one-megabyte".to_string())
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let (kit, records, bytes, in_backup) = kit_with_backup();
+            let prepared = prepare(&kit, records, &bytes).expect("prepared");
+            let restored = commit(prepared).expect("restored");
+            let records = kit.records_of(restored.open.expect("the new store opens"));
+            assert_eq!(kit::all(&records), in_backup);
+        })
+        .expect("the thread")
+        .join();
+    assert!(ran.is_ok(), "the restore overflowed or failed on 1 MB");
+}
+
 /// DL31, M13 (break SC2: only one of the two files moved into the copy): the safety copy opens with the
 /// earlier store's own keychain entry and holds the earlier records, the note saved after the backup
 /// included, and its files are the earlier store's, byte for byte.

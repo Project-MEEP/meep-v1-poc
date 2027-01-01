@@ -7,7 +7,7 @@
 | Level | Rule used here (Proposed) | Messages |
 |---|---|---|
 | info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 31 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 32 |
 | error | What was asked for did not happen. Meep itself goes on. | 37 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 34 |
 
@@ -46,6 +46,7 @@
 | `store-damaged-readonly-interim` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `wal-copy-kept` | warning | Proposed | The store is open, but newest changes may be missing |
 | `history-does-not-verify` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
+| `history-from-newer-version` | warning | Proposed | Meep goes on, but this version cannot show some of the history |
 | `records-missing-readonly` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `backup-not-encrypted-warning` | warning | Proposed | Before a backup: anyone with the file can read it |
 | `rescue-backup-made` | warning | Proposed | It worked, but something is not in it |

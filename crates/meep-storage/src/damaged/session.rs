@@ -40,7 +40,7 @@ pub fn view(
     open(folder, private, unlock, validate)
 }
 
-#[cfg(feature = "failpoints")]
+#[cfg(any(feature = "failpoints", feature = "in-memory-key-store"))]
 pub fn view_fixture(
     folder: LockedFolder,
     unlock: Unlock<'_>,
