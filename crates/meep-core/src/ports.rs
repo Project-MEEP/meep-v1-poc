@@ -32,6 +32,19 @@ impl EventKind {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The most characters a kind name has (T155).
+    pub const MOST_CHARS: usize = 64;
+
+    /// Whether `name` is a well-formed kind name: `^[a-z][a-z0-9_]*$`, at most [`EventKind::MOST_CHARS`]
+    /// long. Registering a kind and reading a stored entry ask the same question, so a kind that cannot be
+    /// registered is never taken for one a newer Meep wrote (T155).
+    pub fn is_well_formed(name: &str) -> bool {
+        let mut chars = name.chars();
+        name.len() <= Self::MOST_CHARS
+            && matches!(chars.next(), Some('a'..='z'))
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
 }
 
 /// One feature event to log with a record change (FOUND-08): a registered kind and details whose
@@ -161,8 +174,10 @@ pub trait ChangeLog {
 }
 
 /// Foundation-internal appends for store-level kinds (`store_created`, `backup_made`,
-/// `restored_from_rescue_backup`). Features do not call this (FOUND-08).
+/// `restored_from_rescue_backup`, `notice_dismissed`). Features do not call this (FOUND-08).
 pub trait FoundationLog {
+    /// Append one entry in a transaction of its own. `record` is stored by its alias (FR-048); an id the
+    /// store does not have is `NotFound`.
     fn append(
         &self,
         kind: EventKind,

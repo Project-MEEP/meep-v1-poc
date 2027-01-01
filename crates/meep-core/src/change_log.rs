@@ -11,12 +11,13 @@
 
 use crate::address::Address;
 use crate::clock::to_rfc3339;
-use crate::detail::{DetailKey, DetailValue};
+use crate::detail::{DetailKey, DetailValue, NoticeId};
 use crate::errors::{AddressReason, Cause, Error};
-use crate::ports::{Actor, Event, EventKind, LogEntryView, Outcome};
+use crate::ports::{Actor, Event, EventKind, FoundationLog, LogEntryView, Outcome};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// D9: the layout version a new store starts at; meep-storage knows the newest one this Meep opens (T051). Its
 /// genesis entry `store_created` carries it as `format_version` (contracts/change-log-entry.md).
@@ -49,6 +50,31 @@ impl ChainHash {
         }
         Some(ChainHash(out))
     }
+
+    /// The start of this hash, as the History view shows it (FOUND-10).
+    pub fn short(&self) -> ShortHash {
+        let [a, b, c, d, e, f, ..] = self.0;
+        ShortHash([a, b, c, d, e, f])
+    }
+}
+
+/// The start of a chain hash: 6 bytes, shown as 12 lowercase hex characters (FOUND-10, T158). It holds
+/// only what it shows, so no text made from it can show more of the hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShortHash([u8; 6]);
+
+impl fmt::Display for ShortHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// The change log's present head as the History view shows it (FOUND-10, T158): the last entry's number
+/// and the start of its hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryHead {
+    pub seq: u64,
+    pub hash: ShortHash,
 }
 
 fn nibble(c: u8) -> Option<u8> {
@@ -302,6 +328,18 @@ const FOUNDATION_KINDS: &[(&str, &[DetailKey])] = &[
     ("notice_dismissed", &[DetailKey::NoticeId]),
 ];
 
+/// Record in the History log that the owner dismissed a tray notice (T136; LOG-01 item 7, UI-03): one
+/// `notice_dismissed` entry with the notice's registered ID and nothing else, about no record. Each call is
+/// one dismissal: the ID names the kind of notice, so the same ID again is another notice. A view-only
+/// store refuses it with `StoreReadOnly`, and the caller tells the owner (spec 010 FR-015).
+pub fn record_notice_dismissed(log: &dyn FoundationLog, notice: NoticeId) -> Result<(), Error> {
+    log.append(
+        EventKind::new("notice_dismissed"),
+        None,
+        vec![DetailValue::NoticeId(notice)],
+    )
+}
+
 /// The registry of event kinds and addresses (the part of T078 the record store needs, D47-A;
 /// FR-014, FOUND-08, FOUND-13). Features register their kinds and addresses when the program
 /// starts; nothing here is stored. The in-memory fakes and the real record store both check
@@ -343,8 +381,13 @@ impl Registry {
         }
     }
 
-    /// Declare an event kind and the only detail keys it may carry.
+    /// Declare an event kind and the only detail keys it may carry. A name that is not a well-formed
+    /// kind name (`EventKind::is_well_formed`) is refused as `UnknownKind`: it could never be read
+    /// back, and would read as damage (T155). A kind a later Meep retires must stay registered.
     pub fn register_kind(&mut self, kind: &EventKind, allowed: &[DetailKey]) -> Result<(), Error> {
+        if !EventKind::is_well_formed(kind.as_str()) {
+            return Err(Error::UnknownKind);
+        }
         if self.kinds.contains_key(kind.as_str()) {
             return Err(Error::KindExists);
         }

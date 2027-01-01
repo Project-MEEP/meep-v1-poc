@@ -69,8 +69,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262), 108 with
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
-    // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105).
-    assert_eq!(MessageId::ALL.len(), 114);
+    // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155).
+    assert_eq!(MessageId::ALL.len(), 115);
 }
 
 #[test]
@@ -786,6 +786,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "id: MessageId::RecoveryKeyMismatchGroup,",
     ),
     (
+        "history-from-newer-version",
+        "../meep-storage/src/log_store.rs",
+        "Details::Newer => return Some(Reading::Newer),",
+    ),
+    (
         "save-failed",
         "../meep-storage/src/restore/at_start.rs",
         "outcome.map_err(failed_at_start)",
@@ -843,5 +848,14 @@ fn first_run_confirmation_uses_the_owner_words_175() {
     assert_eq!(
         c["recovery-key-mismatch-group"],
         "Group { $group } does not match the key shown. Check that group and type it again. Nothing was changed."
+    );
+}
+
+/// T155, the owner's approved wording for history a newer Meep wrote. Exact; do not reword.
+#[test]
+fn the_approved_newer_history_text_is_exact() {
+    assert_eq!(
+        catalog()["history-from-newer-version"],
+        "Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it."
     );
 }

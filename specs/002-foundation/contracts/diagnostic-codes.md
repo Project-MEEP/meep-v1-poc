@@ -22,7 +22,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-RECORD-UNREADABLE` | `Unreadable` | One record cannot be decrypted or validated | `record-unreadable` |
 | `E-RECORD-DELETED` | `RecordKeyDestroyed` | The record's key was lost or destroyed while the record is still there (a deleted record is `NotFound`) | `record-unreadable` |
 | `E-KIND-EXISTS` | `KindExists` | The event kind is already registered, or a feature sent one of the foundation's own kinds as its event (programmer error, #173) | `internal-error` |
-| `E-KIND-UNKNOWN` | `UnknownKind` | The event kind is not registered (programmer error) | `internal-error` |
+| `E-KIND-UNKNOWN` | `UnknownKind` | The event kind is not registered, or a kind to register is not a well-formed kind name (`[a-z][a-z0-9_]*`, at most 64 characters; T155) (programmer error) | `internal-error` |
 | `E-DETAIL-REFUSED` | `DetailRefused` | A detail key is not allowed for this event kind; the `DetailKey` goes to the Diagnostic log only (programmer error) | `internal-error` |
 | `E-HISTORY-UNVERIFIED` | `ChainBroken` | The history chain does not verify; carries the first broken entry number | `history-does-not-verify` |
 | `E-RECORDS-MISSING` | `RecordsMissing` | The history says records should exist whose rows are gone: a created or updated alias with no deletion and no row, or fewer rows than a restore plus the entries since it account for (#173, FR-028). Carries how many. The pages and the history both verified first. The store opens for viewing only and no ordinary backup is made from it | `records-missing-readonly` (Confirmed text) |
@@ -90,6 +90,8 @@ A start refused because the keychain could not be read is `Refusal::KeychainUnre
 Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-01 item 1), followed by a repository path and line, or `<dep>` for a panic outside the repository. Where the line goes: contracts/logging.md, "A panic".
 
 Not an `Error` variant: `E-LOG-ENTRIES-LOST` (**Proposed**, T133) is an entry of the Diagnostic log, or a line of the boot log, about the log itself. It stands where entries are missing: one or more could not be written, or the earlier log could not be read with this store's key or was damaged and a new one was started, or part of the boot log did not read. It has no owner message.
+
+Not an `Error` variant: `E-HISTORY-NEWER` (T155) is an entry of the Diagnostic log, written once as a record store closes when history entries were read that a newer Meep wrote: a kind this version has not registered, or a detail key or value code it does not know, each well formed (a kind is `[a-z][a-z0-9_]*`, at most 64 characters; anything else is damage and counts as left out). The entries stay unchanged and still verify. Its owner message is `history-from-newer-version`. E-HISTORY-UNVERIFIED stays for integrity failures.
 
 Not an `Error` variant: `W-STORE-CHECKPOINT-FAILED` (**Proposed**, T133) is logged as a store closes, with the number of checkpoints after a deletion that could not finish (D56-A). Each was owed and tried again. It has no owner message.
 

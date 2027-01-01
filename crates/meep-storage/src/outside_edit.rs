@@ -31,6 +31,9 @@ const MOVE_PAST_END: &str =
 const MOVE_NEXT_DOWN: &str = "UPDATE change_log SET seq = ?1 WHERE seq = ?1 + 1";
 const MOVE_BACK_UP: &str =
     "UPDATE change_log SET seq = ?1 + 1 WHERE seq = (SELECT max(seq) FROM change_log)";
+/// Zeroes the sealed content of one record, so it no longer decrypts; its envelope and the history stay.
+const DAMAGE_RECORD: &str =
+    "UPDATE records SET content_ct = zeroblob(length(content_ct)) WHERE id = ?1";
 /// Folds the write-ahead log into the store file, so the file holds every page.
 const FOLD_IN: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
 /// One SQLCipher page (PLAN-14), and where in the last page a byte is flipped: inside its
@@ -97,6 +100,11 @@ impl OutsideEdit {
         one_row(sql::execute(conn, MOVE_PAST_END, [seq]))?;
         one_row(sql::execute(conn, MOVE_NEXT_DOWN, [seq]))?;
         one_row(sql::execute(conn, MOVE_BACK_UP, [seq]))
+    }
+
+    /// Damage the sealed content of record `id` (its text form), as damage on disk to that record would.
+    pub fn damage_record(&mut self, id: &str) -> Result<(), Error> {
+        one_row(sql::execute(self.store.conn_mut(), DAMAGE_RECORD, [id]))
     }
 
     /// Fold every pending change into the store file, close it, then flip one byte in its last

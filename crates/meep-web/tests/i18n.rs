@@ -179,3 +179,16 @@ fn rendered_text_is_exact_and_values_are_isolated() {
         assert_eq!(text.matches(PDI).count(), values, "{}", id.as_str());
     }
 }
+
+/// T155: the approved wording for history a newer Meep wrote renders letter for letter.
+#[test]
+fn newer_history_renders_its_approved_text() {
+    let message = OwnerMessage {
+        id: MessageId::HistoryFromNewerVersion,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&message).unwrap(),
+        "Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it."
+    );
+}
