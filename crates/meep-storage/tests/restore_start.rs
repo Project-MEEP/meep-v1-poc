@@ -4,6 +4,8 @@
 //! finds none. On the real file system, through the public start. Synthetic values only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/damage_kit.rs"]
+mod damage_kit;
 #[path = "support/faulty_fs.rs"]
 mod faulty_fs;
 #[path = "support/restore_kit.rs"]
