@@ -10,6 +10,7 @@ members = [
   "crates/meep-web",
   "crates/meep-windows-access",
   "tests/acceptance",
+  "tests/template-trial",
 ]
 
 [workspace.package]
