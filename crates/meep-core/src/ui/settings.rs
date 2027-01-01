@@ -1,8 +1,8 @@
 //! The owner's choices of theme and language (spec 010 T020; data-model.md "Settings", FR-008, FR-034, FR-038).
 //! They are one ordinary record, which is not there until the owner changes something.
-//!
-//! The product does not register [`ADDRESS`] yet, so it cannot store a setting. That comes with the backup
-//! part `interface` (T019, T020): a record that no part claims makes every backup refuse.
+//! The product registers `fragment::register_addresses` where the store registers its addresses at start (T020).
+//! Nothing calls it yet: no start-up code opens the store and registers addresses today. Until it does, the
+//! product cannot store a setting. The backup part `interface` (`fragment.rs`) claims the record.
 
 use crate::detail::{StoredValueError, closed_set, code_grammar};
 use crate::errors::Error;
