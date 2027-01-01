@@ -401,6 +401,8 @@ impl Newer {
     }
 
     /// Whether any of it is newer: an unknown code, or a remembered name that `registered` does not know.
+    /// Asked again here on purpose: a kind registered between `read_log`'s look and its `unregistered` is remembered
+    /// after `registered` ran.
     fn seen(&self, registered: impl Fn(&str) -> bool) -> bool {
         self.unknown_code.load(Ordering::Relaxed)
             || self

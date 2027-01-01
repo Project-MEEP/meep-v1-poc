@@ -22,6 +22,7 @@
 //! run(&conn, "CREATE TABLE sample (v TEXT)").unwrap();
 //! ```
 
+use meep_core::errors::Cause;
 use rusqlite::{Connection, Params, Row};
 
 /// Run one statement with bound parameters and return the number of rows it changed.
@@ -70,4 +71,37 @@ where
         mapped.push(f(row)?);
     }
     Ok(mapped)
+}
+
+/// What a rusqlite error says about the failure, for the diagnostic log: SQLite's extended result code,
+/// or nothing when the error did not come from SQLite. The one place that maps it (issue #189).
+pub(crate) fn cause_of(e: &rusqlite::Error) -> Cause {
+    match e {
+        rusqlite::Error::SqliteFailure(err, _) => Cause::Sqlite(err.extended_code.get()),
+        rusqlite::Error::SqlInputError { error, .. } => Cause::Sqlite(error.extended_code.get()),
+        _ => Cause::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cause_of;
+    use meep_core::errors::Cause;
+    use rusqlite::ffi;
+
+    /// Planted fault: one of the two SQLite variants left to `Cause::None`, or the primary code kept
+    /// instead of the extended one (267 is one kind of 11).
+    #[test]
+    fn a_rusqlite_error_maps_to_its_extended_result_code() {
+        let failure = rusqlite::Error::SqliteFailure(ffi::Error::new(267), None);
+        assert_eq!(cause_of(&failure), Cause::Sqlite(267));
+        let input = rusqlite::Error::SqlInputError {
+            error: ffi::Error::new(1),
+            msg: "synthetic".to_string(),
+            sql: "synthetic".to_string(),
+            offset: 0,
+        };
+        assert_eq!(cause_of(&input), Cause::Sqlite(1));
+        assert_eq!(cause_of(&rusqlite::Error::QueryReturnedNoRows), Cause::None);
+    }
 }
