@@ -184,6 +184,49 @@ fn a_hostile_part_in_a_file_refuses_the_restore_with_codes_only() {
     assert!(!text.contains("SECRETMARK"));
 }
 
+/// The most bytes of `data/interface.json` (data-model.md, "In the backup").
+const PART_LIMIT: usize = 4 * 1024 * 1024;
+
+/// CWE-400: a made-up part that is small in the file and huge once unpacked is refused by its size, before it is
+/// parsed, so the preview never holds it. (Break: the reader does not ask the part for its limit.)
+#[test]
+fn a_part_over_its_limit_is_refused_and_one_at_the_limit_is_not() {
+    let store = with_settings();
+    settings::change(&store, Choice::Theme(Theme::Dark)).unwrap();
+    let notes = SampleFragment::notes();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &InterfaceFragment];
+    let archive = build_archive(&store.snapshot(), &fragments, README).unwrap();
+    let padded_to = |size: usize| {
+        let mut all = entries(&archive);
+        for (name, content) in &mut all {
+            if name == "data/interface.json" {
+                content.resize(size, b' ');
+            }
+        }
+        check_backup(&mut Cursor::new(rezip(all)), &fragments)
+    };
+    assert_eq!(padded_to(PART_LIMIT), Ok(Checked::Ready));
+    assert_eq!(padded_to(PART_LIMIT + 1), Err(Error::BackupDamaged));
+}
+
+/// As for the limits of every backup (D159): what the reader would refuse is never made. (Break: the writer does
+/// not ask the part for its limit, and the backup can never be restored.)
+#[test]
+fn a_backup_whose_part_would_be_over_its_limit_is_not_made() {
+    let store = with_settings();
+    save_settings(
+        &store,
+        json!({ "x": "x".repeat(PART_LIMIT) })
+            .to_string()
+            .as_bytes(),
+    );
+    let notes = SampleFragment::notes();
+    assert_eq!(
+        build_archive(&store.snapshot(), &[&notes, &InterfaceFragment], README),
+        Err(Error::BackupTooLarge { records_fit: false })
+    );
+}
+
 /// Make the archive of `store`, check it, and restore its interface data through the file's JSON text:
 /// each record comes back with its id, times and content equal (SC-004).
 fn comes_back_equal(store: &FakeStore) {

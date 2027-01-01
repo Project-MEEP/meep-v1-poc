@@ -133,6 +133,13 @@ pub trait BackupFragment {
     /// The version of this fragment's data, kept in the manifest (CHK042).
     fn fragment_version(&self) -> FormatVersion;
 
+    /// The most bytes this feature's data may take in a backup, as written there. A reader refuses a larger one
+    /// before it parses it, so a made-up backup cannot fill memory (CWE-400), and the writer makes no backup the
+    /// reader would refuse. The archive's own limit for a part (D159) holds for every feature.
+    fn data_limit(&self) -> u64 {
+        u64::MAX
+    }
+
     /// Every address this version of the feature keeps records at, the same ones it registers when the
     /// program starts (`ChangeLog::register_address`, FOUND-13). A restore refuses a backup that holds a
     /// record at any other address (T154). Two features never name the same address.

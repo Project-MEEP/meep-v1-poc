@@ -11,7 +11,8 @@
 //!
 //! `validate` refuses only what no store can hold. A state a store can hold, such as two settings records
 //! or a very long value, is no problem: the writer never calls `validate`, so refusing it would make a
-//! backup that succeeds and can never be restored (ports.md, `validate`).
+//! backup that succeeds and can never be restored (ports.md, `validate`). The one limit, `DATA_LIMIT`, is asked
+//! by the writer and the reader alike.
 //!
 //! A problem names its rule and a fixed field path, never a value and never a member name taken from
 //! the data (the `Problem` contract).
@@ -33,6 +34,9 @@ pub const FRAGMENT_ID: &str = "interface";
 
 /// The version of this part's data.
 pub const VERSION: FormatVersion = FormatVersion::new(1, 0);
+
+/// The most bytes of this part's data in a backup. Settings are a few hundred.
+const DATA_LIMIT: u64 = 4 * 1024 * 1024;
 
 const SETTINGS: &str = "settings";
 const VALUES: &str = "values";
@@ -91,6 +95,10 @@ impl BackupFragment for InterfaceFragment {
 
     fn fragment_version(&self) -> FormatVersion {
         VERSION
+    }
+
+    fn data_limit(&self) -> u64 {
+        DATA_LIMIT
     }
 
     /// The same addresses as `register_addresses`. One that does not parse would be left out, and every restore
@@ -362,9 +370,7 @@ fn restored(record: &Value) -> Option<RestoredRecord> {
     }
     let content = match (record.get(VALUES), record.get(TEXT)) {
         // The form `settings` writes: compact JSON, so an unknown member is as it was.
-        (Some(Value::Object(values)), None) => {
-            Value::Object(values.clone()).to_string().into_bytes()
-        }
+        (Some(Value::Object(values)), None) => serde_json::to_vec(values).ok()?,
         (None, Some(Value::String(text))) => text.clone().into_bytes(),
         _ => return None,
     };
