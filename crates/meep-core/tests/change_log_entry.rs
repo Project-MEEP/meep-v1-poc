@@ -3,7 +3,7 @@
 //! (spec 002 T029; contracts/change-log-entry.md, PLAN-17, FR-013, FR-014, ERR-01).
 
 use meep_core::address::Address;
-use meep_core::change_log::{ChainHash, ChainedEntry, canonical_body};
+use meep_core::change_log::{ChainHash, ChainedEntry, ShortHash, canonical_body};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::errors::{Cause, Error};
 use meep_core::ports::{Actor, EventKind, LogEntryView, Outcome};
@@ -215,4 +215,27 @@ fn t131_history_actor_and_outcome_have_closed_stored_spellings() {
             assert_eq!(body["outcome"], result);
         }
     }
+}
+
+/// FOUND-10, T158: the History view shows the first 12 hex characters of a hash, zeros included. (Break: the last
+/// characters; a byte below 16 as one character.)
+#[test]
+fn a_short_hash_is_the_first_12_characters() {
+    let with_zeros = format!("000a0b{}", &SECOND_HASH[6..]);
+    for whole in [GENESIS_HASH, SECOND_HASH, with_zeros.as_str()] {
+        let short = ChainHash::from_hex(whole).unwrap().short();
+        assert_eq!(short.to_string(), whole[..12]);
+    }
+}
+
+/// A short hash holds the 6 bytes it shows and no others, so no text made from it can show more than 12 characters.
+/// (Break: it keeps the whole hash and cuts it only when it is shown.)
+#[test]
+fn a_short_hash_holds_no_more_than_it_shows() {
+    assert_eq!(std::mem::size_of::<ShortHash>(), 6);
+    let same_start = format!("{}{}", &GENESIS_HASH[..12], &SECOND_HASH[12..]);
+    assert_eq!(
+        ChainHash::from_hex(&same_start).unwrap().short(),
+        genesis_hash().short()
+    );
 }

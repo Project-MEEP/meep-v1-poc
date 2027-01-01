@@ -372,7 +372,7 @@ fn a_genesis_entry_that_does_not_link_to_zero_breaks_at_zero() {
 }
 
 // T077, T080, LOG-02 item B: an entry with a detail key or notice this version does not know
-// still verifies when its hash is right; reading it leaves it out, verifying does not.
+// still verifies when its hash is right; reading it leaves it out, as one a newer Meep wrote (T155), not as damage.
 #[test]
 fn an_entry_from_a_newer_meep_still_verifies() {
     let conn = four();
@@ -398,6 +398,10 @@ fn an_entry_from_a_newer_meep_still_verifies() {
     .unwrap();
     assert_eq!(log_store::verify(&conn), Ok(5));
     assert_eq!(log_store::read(&conn, 4..5).unwrap(), vec![None]);
+    assert_eq!(
+        log_store::read_rows(&conn, 4..5).unwrap(),
+        vec![log_store::Reading::Newer]
+    );
 }
 
 // FR-015, PL-63: an append that is rolled back moves neither the log nor its head.
@@ -468,4 +472,43 @@ fn a_started_stores_log_verifies() {
         .unwrap();
     records.delete(saved.id, vec![]).unwrap();
     assert_eq!(records.verify(), Ok(3));
+}
+
+// T155: a row whose details are damaged is `Damaged` even with an unknown key beside, and a kind
+// that is not a well-formed name is `Damaged`, never `Newer`.
+#[test]
+fn damage_is_never_read_as_newer() {
+    for (kind, details) in [
+        (
+            "a_future_kind",
+            r#"{"a_future_key":"x","date":"not-a-date"}"#,
+        ),
+        ("a_future_kind", "not json"),
+        ("Bad-Kind", r#"{"a_future_key":"x"}"#),
+    ] {
+        let conn = four();
+        drop_triggers(&conn);
+        conn.execute(
+            "INSERT INTO change_log SELECT 4, ts, record_alias, actor, outcome, ?1, ?2, prev_hash, hash
+             FROM change_log WHERE seq = 3",
+            [kind, details],
+        )
+        .unwrap();
+        assert_eq!(
+            log_store::read_rows(&conn, 4..5).unwrap(),
+            vec![log_store::Reading::Damaged],
+            "{kind} {details}"
+        );
+    }
+}
+
+// T155: the shape of a kind name, shared with registering a kind: lower case letters, digits and underscores from a letter, at most 64.
+#[test]
+fn a_kind_name_has_one_shape() {
+    assert!(EventKind::is_well_formed("record_created"));
+    assert!(EventKind::is_well_formed(&"a".repeat(64)));
+    for bad in ["", "Record", "9a", "a-b", "a b", "_a"] {
+        assert!(!EventKind::is_well_formed(bad), "{bad:?}");
+    }
+    assert!(!EventKind::is_well_formed(&"a".repeat(65)));
 }

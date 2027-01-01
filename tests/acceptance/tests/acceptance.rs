@@ -33,8 +33,19 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake};
 use tempfile::TempDir;
 
+/// The steps of the backup, restore and damaged-store features (Story 5, T108).
+#[path = "acceptance/backup_steps.rs"]
+mod backup_steps;
+#[path = "acceptance/damaged_steps.rs"]
+mod damaged_steps;
+/// The steps of the local-access feature (Story 6, T116).
+#[path = "acceptance/local_access_steps.rs"]
+mod local_access_steps;
+
 /// The tag of scenarios that need the shell's first-run page (T161).
 const NEEDS_FIRST_RUN_PAGE: &str = "needs-first-run-page";
+/// The tag of scenarios that need Meep's server to listen; Meep opens no listener on a Mac (D203, Q7).
+const NEEDS_A_LISTENER: &str = "needs-a-listener";
 /// The first 16 bytes of every unencrypted SQLite file.
 const PLAIN_SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// The address the deletion scenarios save at (a fixture address).
@@ -106,6 +117,11 @@ struct Computer {
     /// The number of log entries before a step's attempt, and the attempt's refusal.
     log_before: usize,
     refusal: Option<Error>,
+    /// What the backup, restore and damaged-store steps keep from step to step.
+    // Boxed: the world is moved by value through the runner, and Windows gives the main thread 1 MB.
+    backup: Box<backup_steps::BackupWorld>,
+    /// What the local-access steps keep: a running server, the owner's cookie, the last requests' answers.
+    access: Box<local_access_steps::LocalAccessWorld>,
 }
 
 impl fmt::Debug for Computer {
@@ -134,6 +150,8 @@ impl Computer {
             warnings: Vec::new(),
             log_before: 0,
             refusal: None,
+            backup: Box::default(),
+            access: Box::default(),
         }
     }
 
@@ -1231,8 +1249,8 @@ fn files_unchanged_but_the_index(computer: &mut Computer) {
     assert_eq!(after, before);
 }
 
-/// Runs a future to completion on this thread. Every step is synchronous, so no async runtime is
-/// needed and none is added (no new crate).
+/// Runs a future to completion on this thread. Every step is synchronous, so the
+/// runner needs no async runtime.
 fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
@@ -1251,13 +1269,30 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// The acceptance program overflowed the 1 MB that Windows gives the main thread before its first scenario;
+/// the cause is not measured (cucumber boxes each step's future). It runs on a thread with a stack of its own.
+/// So that this hides no large value of the product, a whole restore runs on a 1 MB thread in
+/// crates/meep-storage/tests/restore_commit.rs. CI runs that test on Linux only;
+/// frames differ on Windows, so there it is not shown.
+const RUNNER_STACK: usize = 64 * 1024 * 1024;
+
 fn main() {
-    let features = concat!(env!("CARGO_MANIFEST_DIR"), "/features");
-    block_on(
-        Computer::cucumber()
-            .fail_on_skipped()
-            .filter_run_and_exit(features, |_, _, scenario| {
-                !scenario.tags.iter().any(|tag| tag == NEEDS_FIRST_RUN_PAGE)
-            }),
-    );
+    let runner = std::thread::Builder::new()
+        .name("acceptance".to_string())
+        .stack_size(RUNNER_STACK)
+        .spawn(|| {
+            let features = concat!(env!("CARGO_MANIFEST_DIR"), "/features");
+            block_on(Computer::cucumber().fail_on_skipped().filter_run_and_exit(
+                features,
+                |_, _, scenario| {
+                    !scenario.tags.iter().any(|tag| {
+                        tag == NEEDS_FIRST_RUN_PAGE
+                            || (cfg!(target_os = "macos") && tag == NEEDS_A_LISTENER)
+                    })
+                },
+            ));
+        })
+        .expect("the runner thread");
+    // `filter_run_and_exit` ends the process itself; a panic in the thread is the failure.
+    assert!(runner.join().is_ok(), "the acceptance runner panicked");
 }

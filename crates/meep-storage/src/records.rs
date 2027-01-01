@@ -24,7 +24,7 @@
 use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
-use crate::log_store::{self, NewEntry, store_failed};
+use crate::log_store::{self, NewEntry, Reading, store_failed};
 use crate::old_log;
 pub use crate::old_log::WrittenHistory;
 use crate::shred;
@@ -36,7 +36,7 @@ use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use meep_core::address::Address;
 use meep_core::alias::Alias;
-use meep_core::change_log::Registry;
+use meep_core::change_log::{HistoryHead, Registry};
 use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
 use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::envelope::AUTHORITY;
@@ -44,13 +44,15 @@ use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{RestoreSink, RestoredRecord};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::log::{self, DiagnosticCode};
+use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{
-    Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
-    LogEntryView, Outcome, Provenance, Record, RecordStore,
+    Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
+    KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
 use meep_core::restore::{LiveStore, OldHistorySink, RestoredFrom};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -350,8 +352,62 @@ pub struct Records {
 /// entry for each count that is not zero: a list of a damaged store may be asked for many times.
 struct Session {
     left_out: AtomicU64,
+    /// What history read so far says about a newer Meep (T155); reported once, as the store closes.
+    newer: Newer,
     checkpoints_failed: AtomicU64,
     diagnostics: DiagnosticLog,
+}
+
+/// The most unregistered kind names remembered. More than that is taken as a newer Meep's.
+const MOST_UNREGISTERED_KINDS: usize = 16;
+
+/// Whether history read so far was written by a newer Meep (T155). A detail key or value code this
+/// version does not know is newer at once. A kind that is not registered is not judged at the read:
+/// a feature registers its kinds after the store opens, so the name is remembered, and it counts
+/// only while it is still unregistered when the question is asked or the store closes. A kind a
+/// later Meep retires must stay registered, or its old entries would read as newer.
+#[derive(Default)]
+struct Newer {
+    unknown_code: AtomicBool,
+    unregistered: Mutex<BTreeSet<String>>,
+}
+
+impl Newer {
+    fn unknown_code(&self) {
+        self.unknown_code.store(true, Ordering::Relaxed);
+    }
+
+    /// Remember a kind name that was read and is not registered yet. Past the most names, the history
+    /// is taken as newer, since no feature has that many kinds to register late.
+    fn unregistered(&self, name: &str) {
+        let Ok(mut names) = self.unregistered.lock() else {
+            return;
+        };
+        if names.contains(name) {
+            return;
+        }
+        if names.len() < MOST_UNREGISTERED_KINDS {
+            names.insert(name.to_owned());
+        } else {
+            self.unknown_code();
+        }
+    }
+
+    /// Forget the names that `is_registered` says a feature has registered since.
+    fn registered(&self, is_registered: impl Fn(&str) -> bool) {
+        if let Ok(mut names) = self.unregistered.lock() {
+            names.retain(|name| !is_registered(name));
+        }
+    }
+
+    /// Whether any of it is newer: an unknown code, or a remembered name that `registered` does not know.
+    fn seen(&self, registered: impl Fn(&str) -> bool) -> bool {
+        self.unknown_code.load(Ordering::Relaxed)
+            || self
+                .unregistered
+                .lock()
+                .is_ok_and(|names| names.iter().any(|name| !registered(name)))
+    }
 }
 
 impl Drop for Session {
@@ -364,6 +420,13 @@ impl Drop for Session {
             if count > 0 {
                 log::write_count(|entry| self.diagnostics.append(entry), code, count);
             }
+        }
+        // The names still remembered are the ones no feature registered: registering forgets one.
+        if self.newer.seen(|_| false) {
+            log::write_code(
+                |entry| self.diagnostics.append(entry),
+                DiagnosticCode::HISTORY_NEWER,
+            );
         }
     }
 }
@@ -411,6 +474,7 @@ impl Records {
             failed_check: false,
             session: Session {
                 left_out: AtomicU64::new(0),
+                newer: Newer::default(),
                 checkpoints_failed: AtomicU64::new(0),
                 diagnostics,
             },
@@ -624,6 +688,8 @@ impl Records {
 
     /// The same record store with `registry` in place of its own.
     pub(crate) fn with_registry(self, registry: Registry) -> Records {
+        let known: BTreeSet<String> = registry.kinds().map(|(name, _)| name.to_owned()).collect();
+        self.session.newer.registered(|name| known.contains(name));
         Records {
             registry: Mutex::new(registry),
             ..self
@@ -679,7 +745,9 @@ impl Records {
 
     /// Declare an event kind and the only detail keys it may carry (FR-014).
     pub fn register_kind(&self, kind: EventKind, allowed: &[DetailKey]) -> Result<(), Error> {
-        self.registry()?.register_kind(&kind, allowed)
+        self.registry()?.register_kind(&kind, allowed)?;
+        self.session.newer.registered(|name| name == kind.as_str());
+        Ok(())
     }
 
     /// How many times `list` or `read_log` has left something out since this record store was
@@ -694,10 +762,14 @@ impl Records {
     /// The change log's entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md
     /// `read`; T077, D63-A). An entry that cannot be read is left out, and a log that cannot be
     /// queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). An entry left out
-    /// here is still checked by `verify`.
+    /// here is still checked by `verify`. An entry a newer Meep wrote (a kind this record store has
+    /// not registered, or a detail key or value code it does not know, each well formed) is kept
+    /// unchanged and is not counted: it is reported once for the record store (`E-HISTORY-NEWER`,
+    /// `history_from_newer`, T155). A kind that is not a well-formed name is damage. A kind not registered
+    /// yet is remembered, not judged (`Newer`).
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         let rows = match self.store() {
-            Ok(mut store) => log_store::read(store.conn_mut(), range),
+            Ok(mut store) => log_store::read_rows(store.conn_mut(), range),
             Err(e) => Err(e),
         };
         let Ok(rows) = rows else {
@@ -705,13 +777,46 @@ impl Records {
             return Vec::new();
         };
         rows.into_iter()
-            .filter_map(|entry| {
-                if entry.is_none() {
-                    self.count_left_out();
+            .filter_map(|row| match row {
+                Reading::Entry(entry) => {
+                    if !self.kind_is_registered(entry.kind.as_str()) {
+                        self.session.newer.unregistered(entry.kind.as_str());
+                    }
+                    Some(entry)
                 }
-                entry
+                Reading::Newer => {
+                    self.session.newer.unknown_code();
+                    None
+                }
+                Reading::Damaged => {
+                    self.count_left_out();
+                    None
+                }
             })
             .collect()
+    }
+
+    /// The owner's message when entries written by a newer Meep were read since this record
+    /// store was made, else `None`; it names no entry and no count (T155). A kind is judged now, against
+    /// what features have registered by now, so a feature that registers late does not make its own
+    /// entries newer. Ask after the features have registered their kinds.
+    pub fn history_from_newer(&self) -> Option<OwnerMessage> {
+        self.session
+            .newer
+            .seen(|name| self.kind_is_registered(name))
+            .then(|| OwnerMessage {
+                id: MessageId::HistoryFromNewerVersion,
+                args: Vec::new(),
+            })
+    }
+
+    /// Whether a feature, or the foundation, registered this kind name. A registry that cannot be read
+    /// says yes, so a poisoned lock never reports history as newer.
+    fn kind_is_registered(&self, name: &str) -> bool {
+        match self.registry() {
+            Ok(registry) => registry.kinds().any(|(known, _)| known == name),
+            Err(_) => true,
+        }
     }
 
     /// Recompute the change log's chain from its genesis entry (contracts/ports.md `verify`; T077,
@@ -719,6 +824,21 @@ impl Records {
     /// position where it deviates (D66-A, D67-A). Integrity only (T080).
     pub fn verify(&self) -> Result<u64, Error> {
         log_store::verify_store(self.store()?.conn_mut())
+    }
+
+    /// The change log's present head for the History view (FOUND-10, T158): the last entry's `seq` and
+    /// the first 12 hex characters of its hash. It only reads, so a view-only store gives it too. The head
+    /// is checked as every write checks it (D66-A): one that does not name the last entry is `ChainBroken`,
+    /// never shown as the newest. An empty log has lost its whole history, so it is `ChainBroken` at 0, as
+    /// `verify` says (D152). A break before the last entry is not seen here: the head then reads as any
+    /// other, so the page must show the history warning beside it.
+    pub fn history_head(&self) -> Result<HistoryHead, Error> {
+        let head = log_store::head(self.store()?.conn())?;
+        let head = head.ok_or(Error::ChainBroken { first_seq: 0 })?;
+        Ok(HistoryHead {
+            seq: head.seq,
+            hash: head.hash.short(),
+        })
     }
 
     fn count_left_out(&self) {
@@ -1113,6 +1233,33 @@ impl ChangeLog for Records {
 
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         Records::read_log(self, range)
+    }
+}
+
+/// The foundation's own entries over the same store (contracts/ports.md `append`; T136): one entry by the
+/// owner in one transaction, checked against the registry first.
+impl FoundationLog for Records {
+    fn append(
+        &self,
+        kind: EventKind,
+        record: Option<RecordId>,
+        details: Vec<DetailValue>,
+    ) -> Result<(), Error> {
+        self.writable()?;
+        self.registry()?.check_details(&kind, &details)?;
+        let now = self.now();
+        self.transact(false, |tx| {
+            let alias = record.map(|id| self.alias(tx, id)).transpose()?;
+            let new = NewEntry {
+                ts: now,
+                record_alias: alias.map(|alias| alias.as_str().to_string()),
+                actor: Actor::Owner,
+                outcome: Outcome::Ok,
+                kind,
+                details,
+            };
+            log_store::append(tx, new).map(|_| ())
+        })
     }
 }
 
