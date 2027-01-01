@@ -142,3 +142,21 @@ fn a_rescue_backup_at_named_addresses_carries_no_code() {
     };
     assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
 }
+
+/// T154 (break: the code worked out from the source's listing): a record at an unnamed address that the rescue
+/// leaves out as unreadable is not in the file, so the file carries no code for it.
+#[test]
+fn an_unnamed_record_left_out_as_unreadable_gives_no_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = Damaged::with_notes(2);
+    for id in source.ids() {
+        source.inner.set_unreadable(id);
+    }
+    let notes = notes_naming(Vec::new());
+    let tasks = SampleFragment::tasks();
+    let made = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+    let RescueOutcome::Made(outcome) = made else {
+        panic!("{made:?}");
+    };
+    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+}
