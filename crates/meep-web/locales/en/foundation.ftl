@@ -54,6 +54,8 @@ backup-too-large-old-history = Your data and its old, unverified history are tog
 backup-nearly-too-large = Your backup was saved, but it has reached { $percent } percent of the most a Meep backup can hold. Past that, Meep cannot make new backups. Check for a newer version of Meep.
 # Confirmed (T105; owner, 2026-12-31, word for word)
 backup-old-history-unknown = Meep can no longer tell where part of your old, unverified history came from, so this backup marks that part as from an unknown import. Your current records are in the backup and are not affected.
+# Confirmed (T105; owner, 2026-12-31, word for word)
+backup-old-history-missing = Part of the old, unverified history that Meep kept is missing, so it is not in this backup. Your current records are in the backup and are not affected.
 backup-records-unreadable = { $count } of your records could not be read, so no backup file was made. Your data is unchanged. You can make a rescue backup of what can be read.
 backup-records-unreadable-interim = { $count } of your records could not be read, so no backup file was made. Your data is unchanged.
 last-successful-backup = Last successful backup: { $time }

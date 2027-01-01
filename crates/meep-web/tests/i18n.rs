@@ -114,6 +114,14 @@ fn rendered_text_is_exact_and_values_are_isolated() {
         render(&unknown_import).unwrap(),
         "Meep can no longer tell where part of your old, unverified history came from, so this backup marks that part as from an unknown import. Your current records are in the backup and are not affected."
     );
+    let missing_entries = OwnerMessage {
+        id: MessageId::BackupOldHistoryMissing,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&missing_entries).unwrap(),
+        "Part of the old, unverified history that Meep kept is missing, so it is not in this backup. Your current records are in the backup and are not affected."
+    );
     let unknown_parts = OwnerMessage {
         id: MessageId::RestoreUnknownParts,
         args: Vec::new(),

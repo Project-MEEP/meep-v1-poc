@@ -172,8 +172,13 @@ impl ReadyStore {
         })
     }
 
+    /// The start is over. A restore with a step left is not: only the next start finishes it.
     fn holding(self, lock: StoreLock) -> OpenStore {
-        OpenStore { ready: self, lock }
+        let open = OpenStore { ready: self, lock };
+        if !open.restore_finish_pending() {
+            open.lock.store_opened();
+        }
+        open
     }
 
     /// Record what the restore's part of this start did.
@@ -639,16 +644,25 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
 
 /// Whether a first run or a restore is unfinished in `dir`, or that cannot be told. Such a folder is
 /// evidence for the next start, so nothing is added to it (contracts/ports.md, start-up).
-fn is_unfinished(dir: &Path) -> bool {
+pub(crate) fn is_unfinished(dir: &Path) -> bool {
+    lists_any(dir, is_of_unfinished_work)
+}
+
+/// Whether a first run is unfinished in `dir`, or that cannot be told. The new store is open while the owner
+/// is still to type its key back.
+pub(crate) fn is_first_run_unfinished(dir: &Path) -> bool {
+    lists_any(dir, |name| name.eq_ignore_ascii_case(CREATING_FILE))
+}
+
+/// Whether `dir` lists a name that is `wanted`, or cannot be listed.
+fn lists_any(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
     let names: std::io::Result<Vec<_>> = std::fs::read_dir(dir).and_then(|items| {
         items
             .map(|item| item.map(|item| item.file_name()))
             .collect()
     });
     match names {
-        Ok(names) => names
-            .iter()
-            .any(|name| is_of_unfinished_work(&name.to_string_lossy())),
+        Ok(names) => names.iter().any(|name| wanted(&name.to_string_lossy())),
         Err(_) => true,
     }
 }

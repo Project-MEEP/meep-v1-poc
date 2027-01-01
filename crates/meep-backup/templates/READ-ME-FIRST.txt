@@ -24,6 +24,12 @@ any program that opens zip files. Inside are these parts:
   data/names.json.
 - schema/: files that describe the layout of manifest.json and of each data
   file, so that other programs can read your data correctly.
+{{#old_history}}
+
+This backup also holds old history from a damaged store, in
+unverified-history/change-log.json. Meep could not verify it. It is kept only
+as a record.
+{{/old_history}}
 
 The files in data/ are plain text in JSON, a common format that many programs
 can read. You can open them in any text editor.

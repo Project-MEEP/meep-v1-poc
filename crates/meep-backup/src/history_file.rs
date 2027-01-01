@@ -4,6 +4,7 @@
 use crate::fragment::json_bytes;
 use crate::history_check::Part;
 use meep_core::errors::Error;
+use meep_core::messages::MessageId;
 use meep_core::rescue::{KeptArchive, OldEntries, OldEntry, OldImport};
 use serde::Serialize;
 use serde_json::Value;
@@ -49,9 +50,13 @@ impl CarriedHistory {
         }
     }
 
-    /// Whether `backup-old-history-unknown` is true: an import is lost, and the backup marks entries for it.
-    pub(crate) fn marks_a_part_as_unknown(&self) -> bool {
-        self.import_lost && self.entries_of_unknown > 0
+    /// What the owner is told of it: that an import is lost, when the backup marks entries for it, and that entries
+    /// are missing. Each is a fact of its own.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = MessageId> + use<> {
+        let marks_a_part = self.import_lost && self.entries_of_unknown > 0;
+        let unknown = marks_a_part.then_some(MessageId::BackupOldHistoryUnknown);
+        let missing = (self.entries_missing > 0).then_some(MessageId::BackupOldHistoryMissing);
+        unknown.into_iter().chain(missing)
     }
 }
 

@@ -6,7 +6,7 @@ use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_storage::keychain::KeyStore;
 use meep_storage::startup::{self, Recovery, Refusal, Started};
 use meep_storage::store::{DbKey, Store};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -47,22 +47,27 @@ pub fn in_own_process(name: &str) -> bool {
     if std::env::var_os(ALONE).is_some() {
         return true;
     }
-    let mut child = Command::new(std::env::current_exe().expect("this program"))
+    let child = Command::new(std::env::current_exe().expect("this program"))
         .args(["--exact", name])
         .env(ALONE, "1")
         .stdout(Stdio::piped())
         .spawn()
         .expect("start this program again");
+    let output = ended_in_time(child);
+    let told = String::from_utf8_lossy(&output.stdout);
+    // A name that is no test runs nothing, and that is no pass.
+    assert!(told.contains("1 passed"), "{name}: {told}");
+    false
+}
+
+/// What `child` wrote to its pipes and how it ended: by itself, or by force after 60 seconds.
+pub fn ended_in_time(mut child: Child) -> Output {
     let end = Instant::now() + Duration::from_secs(60);
     while child.try_wait().expect("its state").is_none() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = child.kill();
-    let output = child.wait_with_output().expect("its output");
-    let told = String::from_utf8_lossy(&output.stdout);
-    // A name that is no test runs nothing, and that is no pass.
-    assert!(told.contains("1 passed"), "{name}: {told}");
-    false
+    child.wait_with_output().expect("its output")
 }
 
 /// A named pipe at `at` that nobody writes to. Its owner may read and write it (mode `600`), or only read it

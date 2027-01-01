@@ -1,29 +1,20 @@
-//! ERR-01 item 1: the panic hook writes a fixed code and a source location, never the payload,
-//! and never a path outside the repository (a dependency's path holds the OS user name).
+//! ERR-01 item 1: the place of a panic is a file of the repository and a line, never a path outside the
+//! repository (a dependency's path holds the OS user name). The hook itself: `panic_hook_install.rs`.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use meep_core::panic_hook::{PANIC_CODE, describe, describe_location, install};
-use std::sync::Mutex;
+use meep_core::log::{DiagnosticCode, Place};
 
-static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const PANIC_CODE: &str = DiagnosticCode::PANIC.as_str();
 
-fn sink(line: &str) {
-    SEEN.lock().unwrap().push(line.to_string());
+/// A crash line without its time.
+fn describe_location(location: Option<(&str, u32)>) -> String {
+    format!("{PANIC_CODE} {}", Place::of(location).as_str())
 }
 
-#[test]
-fn the_hook_writes_a_fixed_code_and_never_the_panic_message() {
-    install(sink);
-    let _ = std::panic::catch_unwind(|| {
-        panic!("owner-content-canary-4711");
-    });
-    let seen = SEEN.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert!(seen[0].starts_with(PANIC_CODE), "{}", seen[0]);
-    assert!(seen[0].contains("panic_hook.rs"), "{}", seen[0]);
-    assert!(!seen[0].contains("canary"), "{}", seen[0]);
+fn describe(file: &str, line: u32) -> String {
+    describe_location(Some((file, line)))
 }
 
 #[test]
@@ -103,4 +94,40 @@ fn a_windows_toolchain_path_is_never_shown() {
 #[test]
 fn a_panic_without_location_is_dep() {
     assert_eq!(describe_location(None), format!("{PANIC_CODE} <dep>"));
+}
+
+/// A place is read back from the plain boot log, which anyone can write to, so only the text that a
+/// panic's own location gives is one.
+#[test]
+fn only_a_place_that_meep_writes_is_found() {
+    for text in [
+        "<dep>",
+        "crates/meep-core/src/clock.rs:40",
+        "tests/a_b.rs:1",
+    ] {
+        let found = Place::find(text).unwrap();
+        assert_eq!(found.as_str(), text);
+    }
+    let long = format!("crates/{}.rs:1", "a".repeat(200));
+    for text in [
+        "",
+        "<dep>:1",
+        "crates/meep-core/src/clock.rs",
+        "crates/meep-core/src/clock.rs:",
+        "crates/meep-core/src/clock.rs:040",
+        "crates/meep-core/src/clock.rs:+4",
+        "crates/meep-core/src/clock.rs:4294967296",
+        "crates/meep-core/src/clock.rs:40 ",
+        r"crates\meep-core\src\clock.rs:40",
+        "crates/bob smith.rs:1",
+        "crates/bob@example.com:1",
+        "crates/../../home/bob/x.rs:1",
+        "crates//home/bob/x.rs:1",
+        "crates/Mu\u{0308}ller.rs:1",
+        "/home/bob/crates/x.rs:1",
+        "C:/Users/bob/crates/x.rs:1",
+        long.as_str(),
+    ] {
+        assert_eq!(Place::find(text), None, "{text:?}");
+    }
 }

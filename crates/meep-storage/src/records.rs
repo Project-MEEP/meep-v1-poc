@@ -646,14 +646,14 @@ impl Records {
     /// Close the store and keep its lock, so that a last step can still happen under it (SEC-08, "The
     /// order at the end"). The caller releases the store by dropping the lock.
     pub fn close(mut self) -> Option<StoreLock> {
-        let lock = self.take_lock();
+        let lock = self._lock.take();
         drop(self);
-        lock
+        lock.inspect(StoreLock::store_closed)
     }
 
     /// The one-running-copy lock, taken out for a restore, which keeps it past this record store.
     pub(crate) fn take_lock(&mut self) -> Option<StoreLock> {
-        self._lock.take()
+        self._lock.take().inspect(StoreLock::store_closed)
     }
 
     /// The open store, for a restore's P2 (WDP-7c V6), to be checkpointed and closed.
