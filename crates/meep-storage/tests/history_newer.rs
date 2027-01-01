@@ -9,8 +9,10 @@
 
 mod support;
 
+use meep_core::address::Address;
+use meep_core::errors::Error;
 use meep_core::messages::MessageId;
-use meep_core::ports::EventKind;
+use meep_core::ports::{EventKind, Provenance, RecordStore};
 use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
 use meep_storage::records::Records;
@@ -227,6 +229,12 @@ fn a_view_only_store_keeps_and_reports_a_newer_entry() {
     let before = row(root.path(), seq);
     let records = opened(root.path(), &keys);
     assert!(records.verify().is_err());
+    let address = "Alpha.Meep.Personal.Notes.Sample";
+    records
+        .register_address(Address::parse(address).unwrap())
+        .unwrap();
+    let saved = records.save(address, b"synthetic".to_vec(), Provenance::Entered, vec![]);
+    assert_eq!(saved, Err(Error::StoreReadOnly));
     assert_eq!(records.read_log(0..u64::MAX).len(), 2);
     assert_eq!(records.left_out(), 0);
     assert_eq!(

@@ -1029,10 +1029,9 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
     let one = restored_from(&first, RestoredFrom::RescueBackup, kit::AT);
     // Every earlier archive row has null times. The owner backup and the second rescue carry them, and a later backup
     // writes both times as null. Broken, `Entry` in history_check.rs reads a null time as absent and the estimate
-    // leaves out `"source_as_of": null,` and `"imported_at": null`: 55 bytes a row (two lines of 28 and 26 bytes with
-    // their list indent, and the comma the last member then lacks), 220 for the four rows, against about 59 bytes of
-    // slack in the owner backup's estimate (the newest import counted at its longest), so one entry is expected
-    // shorter than it is.
+    // leaves out `"source_as_of": null,` and `"imported_at": null`: 55 bytes a row, 220 for the four rows. The second
+    // rescue's estimate has about 90 bytes of slack, so it is short by about 130 and one entry is expected shorter
+    // than it is. The owner backup's estimate has 255 bytes of slack and still passes: only the second rescue catches it.
     edit(
         &one,
         "UPDATE unverified_log_archive SET source_as_of = NULL, imported_at = NULL;",
