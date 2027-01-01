@@ -18,7 +18,7 @@ use crate::named_file::{self, FileId};
 use crate::readme::{render_owner, render_owner_with_old_history};
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
-use crate::verify::{NotVerified, check_file};
+use crate::verify::check_file;
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, Snapshot};
@@ -288,7 +288,7 @@ pub(crate) fn write_verify_publish(
                 named_file::names_no_file(partial)
             }
         };
-        return Err(not_finished(e.cause(), none_left));
+        return Err(not_finished(e, none_left));
     }
     match publish(partial, final_path) {
         Ok(moved) => {
@@ -350,7 +350,7 @@ fn verify_as_built(
     path: &Path,
     fragments: &[&dyn BackupFragment],
     built: &Manifest,
-) -> Result<(), NotVerified> {
+) -> Result<(), Cause> {
     check_file(path, fragments, |found| found == built).map(|_| ())
 }
 

@@ -2,8 +2,7 @@
 //! FR-043, FOUND-06 item 3; the streaming design). One check, `check_archive`, serves two callers
 //! that report its faults differently:
 //! - the writer (`check_file`) takes no file with a fault, because a file it just wrote must be perfect. It is
-//!   `BackupFailed` (`verify_file`, `verify_bytes`); one that could not be read, and one known to be wrong, are
-//!   different answers (`NotVerified`);
+//!   `BackupFailed` (`verify_file`, `verify_bytes`), with the `Cause` of what stopped it;
 //! - a restore (`restore_check`) calls a broken archive `BackupDamaged`, a newer one `BackupTooNew`
 //!   (owner decision D91-B) and one whose source failed `BackupUnreadable` (D170 B3 a), and reports a
 //!   fragment this Meep does not know as a problem by name (FR-019) instead of failing.
@@ -125,40 +124,15 @@ pub(crate) struct Checked {
 /// handle decides, and only a regular file that still has the name afterwards passes, never a link
 /// (`named_file`).
 pub fn verify_file(path: &Path, fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
-    check_file(path, fragments, |_| true).map_err(NotVerified::failed)
+    check_file(path, fragments, |_| true).map_err(|cause| Error::BackupFailed { cause })
 }
 
-/// Why a file does not pass as the backup it should be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NotVerified {
-    /// This is known: the file is not whole, or something else or nothing has its name.
-    Refused(Cause),
-    /// Nothing is known against the file: it could not be opened or read, or it cannot be told what has its name.
-    Unconfirmed(Cause),
-}
-
-impl NotVerified {
-    pub(crate) fn cause(self) -> Cause {
-        match self {
-            NotVerified::Refused(cause) | NotVerified::Unconfirmed(cause) => cause,
-        }
-    }
-
-    /// Either way, a file that is not a backup.
-    fn failed(self) -> Error {
-        Error::BackupFailed {
-            cause: self.cause(),
-        }
-    }
-}
-
-/// `verify_file` of a file whose manifest is `wanted`, saying whether what stopped it is known to be wrong with
-/// the file.
+/// `verify_file` of a file whose manifest is `wanted`, saying what stopped it.
 pub(crate) fn check_file(
     path: &Path,
     fragments: &[&dyn BackupFragment],
     wanted: impl FnOnce(&Manifest) -> bool,
-) -> Result<Manifest, NotVerified> {
+) -> Result<Manifest, Cause> {
     check_open(opened(path)?, fragments, wanted, |file, _| {
         named_file::is_still_at(file, path)
     })
@@ -173,7 +147,7 @@ pub(crate) fn check_finished_rescue(
     path: &Path,
     fragments: &[&dyn BackupFragment],
     built: &Built,
-) -> Result<(), NotVerified> {
+) -> Result<(), Cause> {
     let file = opened(path)?;
     let all_here = named_file::is_all_here(&file);
     let same_manifest = |found: &Manifest| *found == built.manifest;
@@ -188,15 +162,8 @@ pub(crate) fn check_finished_rescue(
     .map(|_| ())
 }
 
-fn opened(path: &Path) -> Result<File, NotVerified> {
-    named_file::open(path).map_err(|e| {
-        let cause = Cause::Io(e.kind());
-        if named_file::names_no_file(path) {
-            NotVerified::Refused(cause)
-        } else {
-            NotVerified::Unconfirmed(cause)
-        }
-    })
+fn opened(path: &Path) -> Result<File, Cause> {
+    named_file::open(path).map_err(|e| Cause::Io(e.kind()))
 }
 
 /// `check_file` once the file is open. The manifest is compared before `still` counts, so another content is
@@ -207,28 +174,21 @@ fn check_open<S: ArchiveSource>(
     fragments: &[&dyn BackupFragment],
     wanted: impl FnOnce(&Manifest) -> bool,
     still: impl FnOnce(&S, Option<&str>) -> io::Result<bool>,
-) -> Result<Manifest, NotVerified> {
+) -> Result<Manifest, Cause> {
     let read = verify_source(&mut source, fragments).and_then(|whole| {
         if wanted(&whole.manifest) {
             Ok(whole)
         } else {
-            Err(NotVerified::Refused(Cause::None))
+            Err(Cause::None)
         }
     });
     let sha256 = read.as_ref().ok().map(|whole| whole.sha256.as_str());
     let still = still(&source, sha256);
-    judge(read, still).map(|whole| whole.manifest)
-}
-
-/// The answer from what was read and, asked afterwards, whether the name still means that file.
-fn judge<T>(read: Result<T, NotVerified>, still: io::Result<bool>) -> Result<T, NotVerified> {
-    match (read, still) {
-        (Ok(whole), Ok(true)) => Ok(whole),
-        (Ok(_), Ok(false)) => Err(NotVerified::Refused(Cause::None)),
-        (Ok(_), Err(e)) => Err(NotVerified::Unconfirmed(Cause::Io(e.kind()))),
-        // It could not be read, but it is not at the name any more either.
-        (Err(NotVerified::Unconfirmed(cause)), Ok(false)) => Err(NotVerified::Refused(cause)),
-        (Err(e), _) => Err(e),
+    let whole = read?;
+    match still {
+        Ok(true) => Ok(whole.manifest),
+        Ok(false) => Err(Cause::None),
+        Err(e) => Err(Cause::Io(e.kind())),
     }
 }
 
@@ -236,7 +196,7 @@ fn judge<T>(read: Result<T, NotVerified>, still: io::Result<bool>) -> Result<T, 
 pub fn verify_bytes(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Manifest, Error> {
     verify_source(&mut Cursor::new(bytes), fragments)
         .map(|whole| whole.manifest)
-        .map_err(NotVerified::failed)
+        .map_err(|cause| Error::BackupFailed { cause })
 }
 
 /// An archive that passed as the writer must see it.
@@ -254,21 +214,20 @@ struct Whole {
 fn verify_source(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
-) -> Result<Whole, NotVerified> {
-    let refused = NotVerified::Refused(Cause::None);
+) -> Result<Whole, Cause> {
     let checked = check_archive(source, fragments, &mut Discard).map_err(|fault| match fault {
-        Fault::Unreadable(kind) => NotVerified::Unconfirmed(Cause::Io(kind)),
-        Fault::Damaged | Fault::TooNew | Fault::Foreign => refused,
+        Fault::Unreadable(kind) => Cause::Io(kind),
+        Fault::Damaged | Fault::TooNew | Fault::Foreign => Cause::None,
     })?;
     if checked
         .entries
         .iter()
         .any(|e| matches!(e, Entry::Unknown(_)))
     {
-        return Err(refused);
+        return Err(Cause::None);
     }
     if checked.store.is_err() || !checked.warnings.is_empty() {
-        return Err(refused);
+        return Err(Cause::None);
     }
     Ok(Whole {
         manifest: checked.manifest,
@@ -768,10 +727,9 @@ fn problem(rule_id: &str, location: &str) -> Problem {
 mod tests {
     //! D159 and D168: each limit decides on its own. The limits are set one under a real archive's sizes, so
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
-    use super::NotVerified::{Refused, Unconfirmed};
     use super::{
-        Discard, Fault, check_archive_within, check_finished_rescue, check_open, judge,
-        read_in_order, verify_source,
+        Discard, Fault, check_archive_within, check_finished_rescue, check_open, read_in_order,
+        verify_source,
     };
     use crate::archive::Built;
     use crate::build_archive;
@@ -814,35 +772,14 @@ mod tests {
 
     /// Break: a source that failed taken for a file with a fault. One read to its end with a fault is refused.
     #[test]
-    fn a_source_that_failed_leaves_the_file_unconfirmed_and_a_fault_refuses_it() {
+    fn a_source_that_failed_gives_its_kind_as_the_cause_and_a_fault_gives_none() {
         for len in [None, Some(4096)] {
             let read = verify_source(&mut Removed { len }, &[]).unwrap_err();
             let cause = Cause::Io(io::ErrorKind::NotConnected);
-            assert_eq!(read, Unconfirmed(cause), "{len:?}");
+            assert_eq!(read, cause, "{len:?}");
         }
         let read = verify_source(&mut io::Cursor::new(vec![0u8; 4096]), &[]).unwrap_err();
-        assert_eq!(read, Refused(Cause::None));
-    }
-
-    /// Every way two looks at a file end, one break each: what is known decides over what could not be told.
-    #[test]
-    fn what_is_known_decides_over_what_could_not_be_told() {
-        let (gone, denied) = (
-            Cause::Io(io::ErrorKind::NotConnected),
-            Cause::Io(io::ErrorKind::PermissionDenied),
-        );
-        let no_answer = || -> io::Result<bool> { Err(io::ErrorKind::PermissionDenied.into()) };
-        assert_eq!(judge(Ok(1), Ok(true)), Ok(1));
-        assert_eq!(judge(Ok(1), Ok(false)), Err(Refused(Cause::None)));
-        assert_eq!(judge(Ok(1), no_answer()), Err(Unconfirmed(denied)));
-        let unread = || Err::<u8, _>(Unconfirmed(gone));
-        assert_eq!(judge(unread(), Ok(true)), unread());
-        assert_eq!(judge(unread(), Ok(false)), Err(Refused(gone)));
-        assert_eq!(judge(unread(), no_answer()), unread());
-        let damaged = || Err::<u8, _>(Refused(Cause::None));
-        assert_eq!(judge(damaged(), Ok(true)), damaged());
-        assert_eq!(judge(damaged(), Ok(false)), damaged());
-        assert_eq!(judge(damaged(), no_answer()), damaged());
+        assert_eq!(read, Cause::None);
     }
 
     /// Break: the manifest compared only after the name was looked at, so a whole file of another content, at a name
@@ -858,9 +795,9 @@ mod tests {
         let no_answer = || -> io::Result<bool> { Err(io::ErrorKind::PermissionDenied.into()) };
         let denied = Cause::Io(io::ErrorKind::PermissionDenied);
         assert_eq!(check(true, || Ok(true)), Ok(()));
-        assert_eq!(check(true, no_answer), Err(Unconfirmed(denied)));
-        assert_eq!(check(false, || Ok(true)), Err(Refused(Cause::None)));
-        assert_eq!(check(false, no_answer), Err(Refused(Cause::None)));
+        assert_eq!(check(true, no_answer), Err(denied));
+        assert_eq!(check(false, || Ok(true)), Err(Cause::None));
+        assert_eq!(check(false, no_answer), Err(Cause::None));
     }
 
     /// The file of `archive`, and what it was written from with one byte more: the manifest is the same, the bytes
@@ -902,7 +839,7 @@ mod tests {
             result
         };
         let unsupported = Cause::Io(io::ErrorKind::Unsupported);
-        assert_eq!(marked(&built), Err(Unconfirmed(unsupported)));
+        assert_eq!(marked(&built), Err(unsupported));
         built.bytes.pop();
         assert_eq!(marked(&built), Ok(()));
     }

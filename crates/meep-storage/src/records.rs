@@ -400,13 +400,14 @@ impl Newer {
         }
     }
 
-    /// Whether any of it is newer: an unknown code, or a remembered name that `registered` does not know.
-    fn seen(&self, registered: impl Fn(&str) -> bool) -> bool {
+    /// Whether any of it is newer: an unknown code, or a remembered name. A name leaves the list when a feature
+    /// registers it (`registered`), so those left are the ones no feature registered.
+    fn seen(&self) -> bool {
         self.unknown_code.load(Ordering::Relaxed)
             || self
                 .unregistered
                 .lock()
-                .is_ok_and(|names| names.iter().any(|name| !registered(name)))
+                .is_ok_and(|names| !names.is_empty())
     }
 }
 
@@ -422,7 +423,7 @@ impl Drop for Session {
             }
         }
         // The names still remembered are the ones no feature registered: registering forgets one.
-        if self.newer.seen(|_| false) {
+        if self.newer.seen() {
             log::write_code(
                 |entry| self.diagnostics.append(entry),
                 DiagnosticCode::HISTORY_NEWER,
@@ -801,13 +802,10 @@ impl Records {
     /// what features have registered by now, so a feature that registers late does not make its own
     /// entries newer. Ask after the features have registered their kinds.
     pub fn history_from_newer(&self) -> Option<OwnerMessage> {
-        self.session
-            .newer
-            .seen(|name| self.kind_is_registered(name))
-            .then(|| OwnerMessage {
-                id: MessageId::HistoryFromNewerVersion,
-                args: Vec::new(),
-            })
+        self.session.newer.seen().then(|| OwnerMessage {
+            id: MessageId::HistoryFromNewerVersion,
+            args: Vec::new(),
+        })
     }
 
     /// Whether a feature, or the foundation, registered this kind name. A registry that cannot be read
