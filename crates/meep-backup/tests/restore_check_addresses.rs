@@ -15,7 +15,7 @@ use meep_backup::restore_check::{
 use meep_core::address::Address;
 use meep_core::errors::{AddressReason, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem, RestoreSink, Snapshot};
-use meep_core::ports::RecordStore;
+use meep_core::ports::ChangeLog;
 use meep_core::testing::{FakeStore, SampleFragment};
 use serde_json::Value;
 use std::io::Cursor;
