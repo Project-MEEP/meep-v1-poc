@@ -278,7 +278,7 @@ pub(crate) fn write_verify_publish(
         return Err(not_finished(e.cause(), owned.remove()));
     }
 
-    if let Err(e) = verify_as_built(partial, fragments, &built.manifest) {
+    if let Err(cause) = verify_as_built(partial, fragments, &built.manifest) {
         let none_left = match built.manifest.kind {
             // The file is not encrypted, and the next ordinary backup would sweep the name anyway (D103-A).
             Kind::OwnerBackup => owned.remove(),
@@ -288,7 +288,7 @@ pub(crate) fn write_verify_publish(
                 named_file::names_no_file(partial)
             }
         };
-        return Err(not_finished(e, none_left));
+        return Err(not_finished(cause, none_left));
     }
     match publish(partial, final_path) {
         Ok(moved) => {
