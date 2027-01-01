@@ -5,7 +5,7 @@
 //! which takes the resolver. [`DebugView::export`] takes none, so the text it gives has no way to
 //! reach a value. A record that is deleted resolves to nothing, so its line shows the alias alone.
 
-use super::Entry;
+use super::{Entry, StoredEntry};
 use crate::alias::Alias;
 
 /// Gives the value a record alias stands for, at the moment a line is displayed. The store
@@ -94,15 +94,42 @@ impl DebugView {
 }
 
 /// `level code`, then each member the entry has as `name=text`, from the stored form so the words
-/// are the log's own.
+/// are the log's own. The stored form is taken apart whole: a member added to it later does not
+/// compile here until it has its place in the line.
 fn line_text(entry: &Entry) -> String {
-    let stored = entry.to_stored();
-    let mut text = format!("{} {}", stored.level, stored.code);
+    let StoredEntry {
+        level,
+        code,
+        cause,
+        detail_key,
+        field,
+        record_alias,
+        rule,
+        grapheme_count,
+        byte_count,
+        script,
+        nfc_changed,
+        count,
+        place,
+    } = entry.to_stored();
+    let number = |member: Option<i64>| member.map(|n| n.to_string());
     let members = [
-        ("field", &stored.field),
-        ("alias", &stored.record_alias),
-        ("rule", &stored.rule),
+        ("cause", Some(cause)),
+        ("detail", detail_key),
+        ("field", field),
+        ("alias", record_alias),
+        ("rule", rule),
+        ("graphemes", number(grapheme_count)),
+        ("bytes", number(byte_count)),
+        ("script", script),
+        (
+            "nfc_changed",
+            nfc_changed.map(|changed| changed.to_string()),
+        ),
+        ("count", number(count)),
+        ("place", place),
     ];
+    let mut text = format!("{level} {code}");
     for (name, member) in members {
         if let Some(member) = member {
             text.push_str(&format!(" {name}={member}"));
@@ -115,7 +142,7 @@ fn line_text(entry: &Entry) -> String {
 mod tests {
     use super::*;
     use crate::errors::Error;
-    use crate::log::{Level, RuleId, write};
+    use crate::log::{Level, Place, RuleId, ScriptClass, Shape, write};
     use std::cell::Cell;
     use std::collections::HashMap;
 
@@ -150,6 +177,34 @@ mod tests {
             Some(RuleId::NameVal03),
             None,
         )
+    }
+
+    /// A panic's place, a count and a cause are what an owner needs to look into an event, and none
+    /// of them holds a value, so the export has them too.
+    #[test]
+    fn a_line_holds_every_member_of_its_entry() {
+        let mut whole = entry_for(Some(Alias::new()));
+        whole.count = Some(7);
+        whole.place = Place::find("crates/meep-core/src/clock.rs:12");
+        whole.shape = Some(Shape {
+            grapheme_count: 3,
+            byte_count: 5,
+            script: ScriptClass::Latin,
+            nfc_changed: true,
+        });
+        let stored = whole.to_stored();
+        let text = DebugView::new(vec![whole]).export();
+        for member in [
+            format!("cause={}", stored.cause),
+            "graphemes=3".to_string(),
+            "bytes=5".to_string(),
+            format!("script={}", stored.script.expect("a script")),
+            "nfc_changed=true".to_string(),
+            "count=7".to_string(),
+            "place=crates/meep-core/src/clock.rs:12".to_string(),
+        ] {
+            assert!(text.contains(&member), "{member} is missing in {text}");
+        }
     }
 
     struct Records {
