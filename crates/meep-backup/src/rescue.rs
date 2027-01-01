@@ -90,7 +90,7 @@ pub struct Rescued {
     pub record_warnings: u64,
     pub history: HistoryKept,
     /// For a new file: `backup-not-encrypted-warning`; `rescue-backup-made` with `count`, `time` and
-    /// `unreadable`; then, from half of a size limit on, `backup-nearly-too-large`. Otherwise
+    /// `unreadable`; then, from 80 percent of a size limit on, `backup-nearly-too-large`. Otherwise
     /// `rescue-backup-already-there` with `file` and `unreadable`.
     pub messages: Vec<OwnerMessage>,
     /// Codes from `crate::codes`, as `BackupOutcome::diagnostics`.
@@ -180,10 +180,7 @@ fn write_within(
     // Told only of a file that was read back under its final name. Anything else there stays.
     check_finished_rescue(&in_place, fragments, &rescue.built).map_err(|e| {
         // The naming may have kept the partial name too.
-        not_finished(
-            e.cause(),
-            names_no_file(&in_place) && names_no_file(&partial),
-        )
+        not_finished(e, names_no_file(&in_place) && names_no_file(&partial))
     })?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(

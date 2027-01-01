@@ -614,7 +614,7 @@ fn prove(conn: &Connection, key: Option<&DbKey>) -> Result<(), Start> {
     })
     .map_err(|e| {
         if is_not_a_database(&e) {
-            Start::NotADatabase(sqlite_cause(&e))
+            Start::NotADatabase(sql::cause_of(&e))
         } else {
             Start::Failed(cause_at(OpenStep::FirstRead, &e))
         }
@@ -966,7 +966,7 @@ fn store_step<T>(at: OpenStep, f: impl FnOnce() -> Result<T, Error>) -> Result<T
 
 /// A SQLite failure at `at`, as the content-free cause the diagnostic log gets (STORE-CREATE-01).
 fn cause_at(at: OpenStep, e: &rusqlite::Error) -> Cause {
-    match sqlite_cause(e) {
+    match sql::cause_of(e) {
         Cause::Sqlite(code) => Cause::SqliteAt { step: at, code },
         other => other,
     }
@@ -978,14 +978,6 @@ fn exists(path: &Path) -> Result<bool, Error> {
     })
 }
 
-fn sqlite_cause(e: &rusqlite::Error) -> Cause {
-    match e {
-        rusqlite::Error::SqliteFailure(err, _) => Cause::Sqlite(err.extended_code.get()),
-        rusqlite::Error::SqlInputError { error, .. } => Cause::Sqlite(error.extended_code.get()),
-        _ => Cause::None,
-    }
-}
-
 fn is_not_a_database(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(err, _)
         if err.code == rusqlite::ErrorCode::NotADatabase)
@@ -993,13 +985,13 @@ fn is_not_a_database(e: &rusqlite::Error) -> bool {
 
 fn open_failed(e: &rusqlite::Error) -> Error {
     Error::StoreOpenFailed {
-        cause: sqlite_cause(e),
+        cause: sql::cause_of(e),
     }
 }
 
 fn store_failed(e: &rusqlite::Error) -> Error {
     Error::StoreFailed {
-        cause: sqlite_cause(e),
+        cause: sql::cause_of(e),
     }
 }
 
