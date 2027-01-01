@@ -18,10 +18,11 @@ mod support;
 
 use canary::{CREDENTIAL, FAMILY, GIVEN, Needles, STREET, Seen};
 use meep_storage::crash_line;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::panic::catch_unwind;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const NAME: &str = "nothing_reaches_standard_output_standard_error_or_a_panic";
@@ -29,24 +30,40 @@ const MODE: &str = "MEEP_TEST_CANARY_MODE";
 const ROOT: &str = "MEEP_TEST_CANARY_ROOT";
 /// The canaries the clean child made, one to a line, beside the store folder.
 const LIST: &str = "canaries.txt";
+const MORE_THAN_A_PIPE: usize = 256 * 1024;
+
+fn read_all(mut stream: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        stream.read_to_end(&mut all).unwrap();
+        all
+    })
+}
 
 fn child(mode: &str, root: &Path) -> Output {
     let mut process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", NAME, "--nocapture"])
         .env(MODE, mode)
         .env(ROOT, root)
-        // A trace could fill a pipe that nobody reads before the child has ended.
         .env("RUST_BACKTRACE", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    // Both streams are read while the child runs: one that writes more than a pipe holds would wait for a reader,
+    // be stopped at the limit, and its output would never be searched.
+    let stdout = read_all(process.stdout.take().unwrap());
+    let stderr = read_all(process.stderr.take().unwrap());
     let end = Instant::now() + Duration::from_secs(300);
     while process.try_wait().unwrap().is_none() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = process.kill();
-    let output = process.wait_with_output().unwrap();
+    let output = Output {
+        status: process.wait().unwrap(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    };
     let told = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && told.contains("1 passed"),
@@ -72,6 +89,9 @@ fn in_child(mode: &str, root: &Path) {
             println!("{} files read", seen.files.len());
         }
         _ => {
+            // More than a pipe holds, on both streams.
+            println!("{}", "x".repeat(MORE_THAN_A_PIPE));
+            eprintln!("{}", "x".repeat(MORE_THAN_A_PIPE));
             println!("{GIVEN}");
             let wide: Vec<u8> = STREET.encode_utf16().flat_map(u16::to_le_bytes).collect();
             std::io::stdout().write_all(&wide).unwrap();
