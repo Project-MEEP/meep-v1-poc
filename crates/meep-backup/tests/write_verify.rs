@@ -621,6 +621,9 @@ impl meep_core::fragment::BackupFragment for Twice {
     fn fragment_version(&self) -> meep_core::fragment::FormatVersion {
         self.0.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.0.addresses()
+    }
     fn record_count(&self, data: &serde_json::Value) -> Option<u64> {
         self.0.record_count(data)
     }
