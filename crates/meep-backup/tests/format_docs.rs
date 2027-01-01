@@ -37,6 +37,10 @@ fn the_fixed_text_equals_the_published_read_me() {
 
 /// Each fragment file is plain text as a backup carries it, and its section is in the published page
 /// once, in fragment-ID order.
+///
+/// Today this loops over no file: no feature has a real fragment, so the code has no registry of them to
+/// compare with (only the test kit's fragments exist). When a feature adds its `BackupFragment`, add its
+/// file and compare it with `readme_section()` here; until then this checks only what files exist.
 #[test]
 fn each_fragment_file_is_in_the_published_page_in_order() {
     let page = published("owner-backup-format.md");

@@ -17,7 +17,7 @@ The file is named `meep-backup-YYYYMMDDTHHMMSSZ.zip`, where the stamp is the mom
 | `schema/manifest.schema.json` | JSON Schema (draft 2020-12) of `manifest.json`. |
 | `schema/store.schema.json` | JSON Schema of `data/store.json`. |
 | `schema/<fragment_id>.schema.json` | JSON Schema of one feature's data. |
-| `unverified-history/change-log.json` | Old history that nothing vouches for. Only a backup that carries old history has it. |
+| `unverified-history/change-log.json` | Old history that nothing vouches for. A rescue backup always has it. An owner backup has it only when it carries old history. |
 
 ## manifest.json
 
@@ -27,18 +27,18 @@ The file is named `meep-backup-YYYYMMDDTHHMMSSZ.zip`, where the stamp is the mom
 | `as_of` | The moment the backup covers, RFC 3339, in UTC. |
 | `kind` | `owner-backup` or `rescue-backup`. |
 | `account_id` | The account ID a restore adopts. |
-| `change_log_head` | The last entry of the history at `as_of`: `seq`, and `hash` as 64 lowercase hex characters. In an owner backup; a rescue backup does not have it. |
+| `change_log_head` | Optional. The last entry of the history at `as_of`: `seq`, and `hash` as 64 lowercase hex characters. An owner backup has it; a rescue backup does not. |
 | `features` | One item for each feature: `fragment_id`, `fragment_version` and `record_count`. |
 | `files` | One item for each other entry, in archive order: `path`, `size` in bytes and `sha256`, 64 lowercase hex characters, of the entry's content as it reads after unzipping. |
-| `rescue` | Only in a rescue backup: what it holds, what could not be read, and a warning. |
+| `rescue` | Only in a rescue backup. What it holds, what could not be read, and a warning. |
 
 ## Versions
 
-Meep writes the format version in the title above. A reader that meets a greater major version refuses the backup and does not guess. A greater minor version with the same major version is read, and the members it does not know are left out. Each feature's `fragment_version` follows the same rule.
+Meep writes the format version in the title above. A reader that meets a greater major version refuses the backup and does not guess. A greater minor version with the same major version is read, and the members it does not know are left out. Each feature's `fragment_version` follows the same rule. A member that a newer minor version added to the old history file, or another file it added under `unverified-history/`, makes a restore refuse the backup as made by a newer Meep.
 
 ## Reading the data without Meep
 
-Open the file with any program that opens zip files. Every data file is JSON. To check an entry, take its SHA-256 and compare it with the `sha256` of the same `path` in `manifest.json`. Each file in `schema/` describes the layout of the data file with the same name.
+Open the file with any program that opens zip files. Every data file is JSON. To check an entry, take its SHA-256 and compare it with the `sha256` of the same `path` in `manifest.json`. Each file in `schema/` describes the layout of one JSON file: `manifest.json`, `data/store.json` or `data/<fragment_id>.json`.
 
 ## READ-ME-FIRST.txt
 
