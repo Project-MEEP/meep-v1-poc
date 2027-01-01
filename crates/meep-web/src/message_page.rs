@@ -125,6 +125,32 @@ mod tests {
         );
     }
 
+    /// SEC-05 item 2, T137: hostile text in a value cannot open an element, close the one it stands in or
+    /// leave an attribute. Only the page's own markup is left: the same count of `<`, `"` and `'` as the
+    /// file holds with no message in it.
+    #[test]
+    fn hostile_text_in_a_value_comes_out_escaped() {
+        let hostile = "</p><script>alert(\"x\")</script><img src='y' onerror=\"z\">";
+        let page = page_for(&refused(hostile));
+        assert!(!page.contains("<script") && !page.contains("<img"));
+        assert!(page.contains("&lt;/p&gt;&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"));
+        assert!(page.contains("&lt;img src=&#39;y&#39; onerror=&quot;z&quot;&gt;"));
+        for mark in ['<', '>', '"', '\''] {
+            assert_eq!(
+                page.matches(mark).count(),
+                PAGE.matches(mark).count(),
+                "{mark}"
+            );
+        }
+    }
+
+    /// T137: a right-to-left override in a value reaches the page between the isolation marks.
+    #[test]
+    fn a_right_to_left_override_reaches_the_page_isolated() {
+        let page = page_for(&refused("a\u{202e}b"));
+        assert!(page.contains("\u{2068}a\u{202e}b\u{2069}"));
+    }
+
     #[test]
     fn the_file_is_not_taken_for_a_launch_file() {
         assert!(!is_launch_file_name(FILE_NAME));
