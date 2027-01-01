@@ -8,7 +8,7 @@ mod support;
 
 use meep_core::errors::{Cause, Error};
 use meep_core::log::Level;
-use meep_storage::boot_log::BOOT_FILE;
+use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE};
 use meep_storage::diagnostic::DIAGNOSTIC_FILE;
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::records::Records;
@@ -138,40 +138,131 @@ fn after_unlock_the_lines_are_in_the_encrypted_log_and_the_boot_log_is_empty() {
     assert!(!dir.join(BOOT_FILE).exists());
 }
 
-/// A start that is refused because another Meep runs, or that only asks for a key, is no failure.
+/// A start that finds another Meep running is no failure of this one, and its folder is that
+/// program's: it writes nothing, not even the boot log. (Owner, 2026-12-30: every other refused
+/// start leaves a line, contracts/logging.md; before that decision this test held for the
+/// refusals that ask for a key too, and it was changed on purpose.)
 #[test]
-fn an_ordinary_refusal_writes_nothing() {
+fn a_start_that_finds_meep_open_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     let dir = made(root.path(), &keys);
-    let before = (names(&dir), files(&dir));
+    let before = names(&dir);
     // Windows lets nobody read the lock file while it is held, so only the names are compared then.
     let LockOutcome::Acquired(running) = lock::acquire(&dir) else {
         panic!("the folder is free");
     };
     let second = start(&dir, &keys, Recovery::NotGiven).err();
     assert_eq!(second, Some(Refusal::AlreadyOpen));
-    assert_eq!(names(&dir), before.0);
+    assert_eq!(names(&dir), before);
     drop(running);
+}
 
-    let refused = |keys: &Keys, recovery| {
-        let refusal = start(&dir, keys, recovery).err().unwrap();
-        assert!((names(&dir), files(&dir)) == before, "{refusal:?}");
-        refusal
-    };
-    let none = Keys::new();
-    assert_eq!(
-        refused(&none, Recovery::NotGiven),
-        Refusal::NeedsRecoveryKey
-    );
-    assert_eq!(refused(&none, Recovery::Lost), Refusal::LostBothKeys);
+/// The refusals that ask for a key or cannot reach the keychain, each with the code it leaves: a
+/// wrong key has the code of a key that does not open the store, the others have codes of their own.
+fn key_refusals(wrong: &RecoveryKey) -> [(Refusal, &'static str, bool, Recovery<'_>); 4] {
+    [
+        (
+            Refusal::NeedsRecoveryKey,
+            "E-STORE-NEEDS-RECOVERY-KEY",
+            false,
+            Recovery::NotGiven,
+        ),
+        (
+            Refusal::LostBothKeys,
+            "E-STORE-LOST-BOTH-KEYS",
+            false,
+            Recovery::Lost,
+        ),
+        (
+            Refusal::WrongKey,
+            "E-STORE-KEY-REJECTED",
+            false,
+            Recovery::Key(wrong),
+        ),
+        (
+            Refusal::KeychainUnreachable,
+            "E-STORE-KEYCHAIN-UNREACHABLE",
+            true,
+            Recovery::NotGiven,
+        ),
+    ]
+}
+
+/// One line for each, a time and a code, with no path, user name or key text, and no other file of
+/// the store changes. The boot log is the only file that is new.
+#[test]
+fn each_refusal_about_a_key_leaves_one_line_of_a_time_and_a_code() {
     let wrong = RecoveryKey::from_bytes([0x99; 32]);
-    assert_eq!(refused(&none, Recovery::Key(&wrong)), Refusal::WrongKey);
+    for (expected, code, unreachable, recovery) in key_refusals(&wrong) {
+        let root = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let dir = made(root.path(), &keys);
+        let none = Keys::new();
+        none.refuse_get.set(unreachable);
+        let mut after = files(&dir);
+        assert_eq!(start(&dir, &none, recovery).err(), Some(expected.clone()));
+        assert_eq!(boot_text(&dir), line(code), "{expected:?}");
+        after.push((dir.join(BOOT_FILE), line(code).into_bytes()));
+        after.sort();
+        assert!(files(&dir) == after, "{expected:?}: {:?}", names(&dir));
+    }
+}
+
+/// The same refusal again is a second line, and the log stays within its size limit: the oldest
+/// lines go, the new one stays.
+#[test]
+fn repeated_refusals_keep_the_boot_log_within_its_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    let full =
+        line("E-STORE-OPEN-FAILED").repeat(BOOT_CAP_BYTES / line("E-STORE-OPEN-FAILED").len());
+    std::fs::write(dir.join(BOOT_FILE), &full).unwrap();
+    let none = Keys::new();
+    let refused = start(&dir, &none, Recovery::NotGiven).err();
+    assert_eq!(refused, Some(Refusal::NeedsRecoveryKey));
+    let text = boot_text(&dir);
+    assert!(text.len() <= BOOT_CAP_BYTES, "{} bytes", text.len());
+    assert!(text.ends_with(&line("E-STORE-NEEDS-RECOVERY-KEY")));
+    assert!(text.lines().count() <= full.lines().count());
+    assert!(!text.contains("E-LOG-ENTRIES-LOST"), "every old line read");
+}
+
+/// A boot log that cannot be written, here a folder with its name, changes nothing about the
+/// refusal the owner gets, and nothing else in the store folder.
+#[test]
+fn a_boot_log_that_cannot_be_written_changes_no_key_refusal() {
+    let wrong = RecoveryKey::from_bytes([0x99; 32]);
+    for (expected, _, unreachable, recovery) in key_refusals(&wrong) {
+        let root = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let dir = made(root.path(), &keys);
+        std::fs::create_dir(dir.join(BOOT_FILE)).unwrap();
+        let before = files(&dir);
+        let none = Keys::new();
+        none.refuse_get.set(unreachable);
+        assert_eq!(start(&dir, &none, recovery).err(), Some(expected.clone()));
+        assert!(dir.join(BOOT_FILE).is_dir(), "{expected:?}");
+        assert!(files(&dir) == before, "{expected:?}: {:?}", names(&dir));
+    }
+}
+
+/// A restore's record that does not read is unfinished work, so a refusal beside it writes no
+/// line, whatever the refusal is.
+#[test]
+fn a_key_refusal_writes_nothing_beside_a_record_that_does_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let dir = made(root.path(), &keys);
+    std::fs::write(dir.join("store.restore.x"), b"").unwrap();
+    let before = files(&dir);
+    let none = Keys::new();
     none.refuse_get.set(true);
-    assert_eq!(
-        refused(&none, Recovery::NotGiven),
-        Refusal::KeychainUnreachable
-    );
+    let refused = start(&dir, &none, Recovery::NotGiven).err();
+    assert!(refused.is_some_and(|refusal| refusal != Refusal::AlreadyOpen));
+    assert!(!dir.join(BOOT_FILE).exists());
+    assert!(files(&dir) == before, "{:?}", names(&dir));
 }
 
 /// An unfinished first run is evidence for the next start, so nothing is added beside it.

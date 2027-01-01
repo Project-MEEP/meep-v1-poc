@@ -580,6 +580,8 @@ pub fn try_lock(dir: &Path) -> Result<FolderOutcome, Refusal> {
     // even the files of an unfinished first run, so the guard comes before anything else.
     crate::test_features::check(&crate::test_features::BuildProfile::current())
         .map_err(Refusal::Failed)?;
+    // Every start passes here, so the clock's missing-offset code finds its way to the log (T133).
+    crate::diagnostic::connect_clock_sink();
     // Absolute, so that the locked folder stays the same one if the working folder changes.
     let dir = std::path::absolute(dir).map_err(|e| Refusal::Failed(io_failed(&e)))?;
     make_dir(&dir).map_err(Refusal::Failed)?;
@@ -625,14 +627,14 @@ pub fn start_holding(
     }
 }
 
-/// Write a failed start to the boot log, the only log there is while the store is closed (LOG-01
-/// item 3). Only a failure with a registered code: asking for a key is not one. Where no line can
-/// be written the code goes to standard error. The refusal goes to the owner either way.
+/// Write a refused start to the boot log, the only log there is while the store is closed (LOG-01
+/// item 3; owner, 2026-12-30: every refused start but one that finds Meep open). One line, a time
+/// and a code. Where no line can be written the code goes to standard error. The refusal goes to
+/// the owner either way.
 fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clock) {
-    let Refusal::Failed(error) = refusal else {
+    let Some(code) = refusal_code(refusal) else {
         return;
     };
-    let DiagnosticEvent::Error(code) = DiagnosticEvent::from(error);
     let noted = !is_unfinished(dir)
         && BootLog::in_folder(dir)
             .append(lock, clock.now(), code)
@@ -640,6 +642,25 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
     if !noted {
         log::last_resort(code);
     }
+}
+
+/// The code a refusal leaves in the boot log. A wrong recovery key has the code of a key that does
+/// not open the store; the three refusals that were never errors have codes of their own. Only
+/// `AlreadyOpen` has none: it is another program's store, and the start writes nothing there.
+fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
+    match refusal {
+        Refusal::AlreadyOpen => None,
+        Refusal::NeedsRecoveryKey => Some(DiagnosticCode::STORE_NEEDS_RECOVERY_KEY),
+        Refusal::KeychainUnreachable => Some(DiagnosticCode::STORE_KEYCHAIN_UNREACHABLE),
+        Refusal::LostBothKeys => Some(DiagnosticCode::STORE_LOST_BOTH_KEYS),
+        Refusal::WrongKey => Some(error_code(&Error::StoreKeyRejected)),
+        Refusal::Failed(error) => Some(error_code(error)),
+    }
+}
+
+fn error_code(error: &Error) -> DiagnosticCode {
+    let DiagnosticEvent::Error(code) = DiagnosticEvent::from(error);
+    code
 }
 
 /// Whether a first run or a restore is unfinished in `dir`, or that cannot be told. Such a folder is
