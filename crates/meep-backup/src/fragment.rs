@@ -75,18 +75,31 @@ pub(crate) fn collect(
         return Err(Error::BackupRecordsUnclaimed { count });
     }
     if let Addresses::Enforced = addresses {
-        let named = named_addresses(fragments)?;
-        let destroyed = snapshot.key_destroyed();
-        let unnamed = snapshot
-            .list(None)
-            .iter()
-            .filter(|e| !destroyed.contains(&e.id))
-            .any(|e| !named.contains(&e.address.as_str().to_ascii_lowercase()));
-        if unnamed {
+        named_addresses(fragments)?;
+        if has_unnamed_record(snapshot, fragments) {
             return Err(Error::BackupBuildRefused);
         }
     }
     Ok(collected)
+}
+
+/// Whether the snapshot lists a record (its key not destroyed) at an address no fragment names, compared ignoring
+/// case (T154, FOUND-13).
+pub(crate) fn has_unnamed_record(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+) -> bool {
+    let named: BTreeSet<String> = fragments
+        .iter()
+        .flat_map(|f| f.addresses())
+        .map(|a| a.as_str().to_ascii_lowercase())
+        .collect();
+    let destroyed = snapshot.key_destroyed();
+    snapshot
+        .list(None)
+        .iter()
+        .filter(|e| !destroyed.contains(&e.id))
+        .any(|e| !named.contains(&e.address.as_str().to_ascii_lowercase()))
 }
 
 /// Whether `collect` holds a backup to what a restore accepts (T154).

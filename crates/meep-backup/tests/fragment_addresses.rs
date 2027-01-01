@@ -11,7 +11,7 @@ mod jargon;
 mod rescue_source;
 mod support;
 
-use meep_backup::{RescueOutcome, build_archive, write_rescue};
+use meep_backup::{RescueOutcome, build_archive, codes, write_rescue};
 use meep_core::address::Address;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem, RestoreSink, Snapshot};
@@ -98,7 +98,7 @@ fn a_named_address_builds_in_any_case() {
 }
 
 /// T154 (break: two fragments naming one address allowed): a restore registers every address once, so a list
-/// of fragments that names one twice is refused when the backup is made, before any record is claimed.
+/// of fragments that names one twice is refused when the backup is made, after the records are counted.
 #[test]
 fn two_fragments_naming_the_same_address_are_refused() {
     let (store, _) = support::store(1);
@@ -124,5 +124,21 @@ fn a_rescue_backup_still_keeps_a_record_at_an_unnamed_address() {
     let notes = notes_naming(Vec::new());
     let tasks = SampleFragment::tasks();
     let made = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
-    assert!(matches!(made, RescueOutcome::Made(_)), "{made:?}");
+    let RescueOutcome::Made(outcome) = made else {
+        panic!("{made:?}");
+    };
+    assert_eq!(outcome.diagnostics, [codes::BACKUP_ADDRESS_UNNAMED]);
+}
+
+/// A rescue backup whose records are all at named addresses carries no such code.
+#[test]
+fn a_rescue_backup_at_named_addresses_carries_no_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Damaged::with_notes(2);
+    let (notes, tasks) = support::fragments();
+    let made = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+    let RescueOutcome::Made(outcome) = made else {
+        panic!("{made:?}");
+    };
+    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
 }

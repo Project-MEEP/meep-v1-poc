@@ -20,6 +20,8 @@
 //! than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
+use crate::codes;
+use crate::fragment::has_unnamed_record;
 use crate::fragment::json_bytes;
 use crate::history_check;
 use crate::history_file;
@@ -150,6 +152,9 @@ fn write_within(
     )?;
     let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
+    if has_unnamed_record(source, fragments) {
+        diagnostics.push(codes::BACKUP_ADDRESS_UNNAMED);
+    }
     if folder.iter().any(is_leftover) {
         note_kept(&mut diagnostics);
     }
