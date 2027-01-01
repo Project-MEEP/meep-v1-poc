@@ -798,6 +798,14 @@ mod tests {
         assert_eq!(check(true, no_answer), Err(denied));
         assert_eq!(check(false, || Ok(true)), Err(Cause::None));
         assert_eq!(check(false, no_answer), Err(Cause::None));
+        assert_eq!(check(true, || Ok(false)), Err(Cause::None));
+        // A file that could not be read keeps its own cause, whatever has its name afterwards.
+        let gone = Cause::Io(io::ErrorKind::NotConnected);
+        let looks: [fn() -> io::Result<bool>; 2] = [no_answer, || Ok(false)];
+        for still in looks {
+            let unread = check_open(Removed { len: None }, &refs, |_| true, |_, _| still());
+            assert_eq!(unread.map(|_| ()), Err(gone));
+        }
     }
 
     /// The file of `archive`, and what it was written from with one byte more: the manifest is the same, the bytes
