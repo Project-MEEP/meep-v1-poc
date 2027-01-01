@@ -293,3 +293,20 @@ fn deep_objects_come_back_equal_at_the_limit_and_beyond() {
         comes_back_equal(&store);
     }
 }
+
+/// The store and the checks take the settings address in any case, and an export writes the case the store
+/// holds, so the schema must not insist on one.
+#[test]
+fn the_schema_accepts_the_address_in_another_case() {
+    let store = with_settings();
+    settings::change(&store, Choice::Theme(Theme::Light)).unwrap();
+    let mut data = InterfaceFragment.export(&store.snapshot()).unwrap();
+    let address = data["settings"][0]["address"]
+        .as_str()
+        .unwrap()
+        .to_uppercase();
+    data["settings"][0]["address"] = json!(address);
+    assert!(InterfaceFragment.validate(&data).is_empty());
+    let validator = jsonschema::draft202012::new(&InterfaceFragment.schema()).unwrap();
+    assert!(validator.is_valid(&data));
+}

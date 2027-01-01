@@ -52,6 +52,27 @@ const RECORD_MEMBERS: [&str; 7] = [
 /// The most member names one `INTERFACE-09` warning lists, and the most characters of each.
 const MAX_LISTED: usize = 20;
 const MAX_LISTED_NAME: usize = 64;
+/// The most problems `validate` holds; a refusal lists 100 (`PROBLEM_LIMIT` of the backup crate).
+const MAX_PROBLEMS: usize = 100;
+
+/// The `MAX_LISTED` smallest names seen, and how many were seen in all.
+#[derive(Default)]
+struct Smallest {
+    /// Sorted, with repeats: two hostile names can both be `?`.
+    kept: Vec<String>,
+    total: usize,
+}
+
+impl Smallest {
+    fn add(&mut self, name: String) {
+        self.total = self.total.saturating_add(1);
+        let at = self.kept.partition_point(|kept| *kept <= name);
+        if at < MAX_LISTED {
+            self.kept.insert(at, name);
+            self.kept.truncate(MAX_LISTED);
+        }
+    }
+}
 
 /// Register the addresses this part owns, once, where the store registers its addresses at start
 /// (FOUND-13, R16). A second call is refused, as for any address.
@@ -120,7 +141,9 @@ impl BackupFragment for InterfaceFragment {
                         "oneOf": [{ "required": [VALUES] }, { "required": [TEXT] }],
                         "properties": {
                             "id": { "type": "string" },
-                            "address": { "const": settings::ADDRESS },
+                            // Any string: the store and `validate` (INTERFACE-04) take the address in any case, as the sample part's
+                            // schema does, so a valid backup never fails its own schema.
+                            "address": { "type": "string" },
                             "provenance": { "enum": ["entered", "imported", "restored"] },
                             "created_at": { "type": "string" },
                             "updated_at": { "type": "string" },
@@ -148,15 +171,21 @@ impl BackupFragment for InterfaceFragment {
             return vec![problem("INTERFACE-01", SETTINGS.to_string())];
         };
         let mut problems = Vec::new();
-        let mut seen = BTreeSet::new();
+        // Parsed ids, so one id in lower and in upper case is a repeat, as it is for the store.
+        let mut seen: BTreeSet<RecordId> = BTreeSet::new();
         for (i, record) in records.iter().enumerate() {
+            // A hostile backup of very many bad records holds at most MAX_PROBLEMS: a refusal lists 100.
+            if problems.len() >= MAX_PROBLEMS {
+                break;
+            }
             problems.extend(check_record(i, record));
-            if let Some(id) = field(record, "id")
+            if let Some(id) = field(record, "id").and_then(|t| t.parse::<RecordId>().ok())
                 && !seen.insert(id)
             {
                 problems.push(problem("INTERFACE-08", format!("{SETTINGS}[{i}].id")));
             }
         }
+        problems.truncate(MAX_PROBLEMS);
         problems
     }
 
@@ -166,29 +195,25 @@ impl BackupFragment for InterfaceFragment {
     /// plain ASCII is listed as `?`, and at most 20 are listed (XDL11). Members of `values` are not
     /// listed: a value this Meep does not know is kept as it is (FR-038).
     fn unknown_members(&self, data: &Value) -> Vec<Problem> {
-        let mut names: Vec<String> = Vec::new();
+        // Only the first MAX_LISTED names in sorted order are held, and every name is counted, so a hostile
+        // backup cannot fill memory with names.
+        let mut names = Smallest::default();
         if let Some(top) = data.as_object() {
-            names.extend(
-                top.keys()
-                    .filter(|name| *name != SETTINGS)
-                    .map(|n| plain(n)),
-            );
+            for name in top.keys().filter(|name| *name != SETTINGS) {
+                names.add(plain(name));
+            }
         }
         for (i, record) in settings_of(data).into_iter().flatten().enumerate() {
             let members = record.as_object().into_iter().flat_map(|m| m.keys());
-            names.extend(
-                members
-                    .filter(|name| !RECORD_MEMBERS.contains(&name.as_str()))
-                    .map(|name| format!("{SETTINGS}[{i}].{}", plain(name))),
-            );
+            for name in members.filter(|name| !RECORD_MEMBERS.contains(&name.as_str())) {
+                names.add(format!("{SETTINGS}[{i}].{}", plain(name)));
+            }
         }
-        if names.is_empty() {
+        if names.total == 0 {
             return Vec::new();
         }
-        names.sort();
-        let more = names.len().saturating_sub(MAX_LISTED);
-        names.truncate(MAX_LISTED);
-        let mut location = names.join(", ");
+        let more = names.total.saturating_sub(names.kept.len());
+        let mut location = names.kept.join(", ");
         if more > 0 {
             location.push_str(&format!(" and {more} more"));
         }

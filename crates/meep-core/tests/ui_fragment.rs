@@ -370,3 +370,52 @@ fn a_record_that_does_not_read_is_damage_on_apply() {
     );
     assert!(sink.records().is_empty());
 }
+
+/// The same id in lower and upper case is the same record: a repeat (INTERFACE-08), not two records.
+#[test]
+fn an_id_repeated_in_another_case_is_a_repeat() {
+    let record = good();
+    let id = record["id"].as_str().unwrap().to_string();
+    let mut other = record.clone();
+    other["id"] = json!(id.to_uppercase());
+    let data = json!({ "settings": [record, other] });
+    assert_eq!(rules(&InterfaceFragment.validate(&data)), ["INTERFACE-08"]);
+}
+
+/// A hostile backup of very many bad records holds a fixed number of problems, not one for each.
+#[test]
+fn a_very_bad_backup_keeps_a_fixed_number_of_problems() {
+    let bad: Vec<Value> = (0..5000).map(|_| json!({ "id": 1 })).collect();
+    let problems = InterfaceFragment.validate(&json!({ "settings": bad }));
+    assert!(
+        !problems.is_empty() && problems.len() <= 100,
+        "{}",
+        problems.len()
+    );
+}
+
+/// Very many unknown members give one warning that lists 20 and counts every other exactly.
+#[test]
+fn unknown_members_are_listed_to_a_limit_and_the_rest_counted() {
+    let records: Vec<Value> = (0..3000)
+        .map(|_| {
+            let mut record = good();
+            record["extra"] = json!(1);
+            record
+        })
+        .collect();
+    let warnings = InterfaceFragment.unknown_members(&json!({ "settings": records }));
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].location.ends_with(" and 2980 more"),
+        "{}",
+        warnings[0].location
+    );
+    assert_eq!(warnings[0].location.matches("settings[").count(), 20);
+    // The ones listed are the first in sorted order.
+    assert!(
+        warnings[0]
+            .location
+            .starts_with("settings[0].extra, settings[1000].extra")
+    );
+}
