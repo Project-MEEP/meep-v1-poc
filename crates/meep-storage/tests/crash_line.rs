@@ -7,6 +7,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[cfg(feature = "failpoints")]
+#[path = "support/damage_kit.rs"]
+mod damage_kit;
+#[cfg(feature = "failpoints")]
+#[path = "support/damaged.rs"]
+mod damaged;
+#[cfg(feature = "failpoints")]
 #[path = "support/prepare_kit.rs"]
 mod kit;
 #[path = "support/restore_kit.rs"]
@@ -151,6 +157,38 @@ fn a_program_that_crashes() {
             assert!(open.restore_finish_pending());
             crash();
             assert_eq!(boot_lines(&kit.dir), [""; 0]);
+        }
+        "with two stores' locks, the second one released" => {
+            let second_root = tempfile::tempdir().unwrap();
+            let first = lock_of(dir);
+            let second = lock_of(second_root.path());
+            crash();
+            assert_eq!(boot_lines(dir), [""; 0]);
+            assert_eq!(boot_lines(second_root.path()), [boom_line()]);
+            drop(second);
+            crash();
+            assert_eq!(boot_lines(dir), [""; 0]);
+            assert_eq!(boot_lines(second_root.path()), [boom_line()]);
+            drop(first);
+        }
+        #[cfg(feature = "failpoints")]
+        "with a damaged store that is only viewed, beside unfinished work" => {
+            use meep_storage::damaged::{Unlock, View, view_fixture};
+            let f = damaged::Fixture::new(damaged::Case::History);
+            let startup::FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap()
+            else {
+                panic!("not locked");
+            };
+            let View::Damaged(session) =
+                view_fixture(folder, Unlock::Keychain(&f.kit.keys), |_| vec![]).unwrap()
+            else {
+                panic!("expected a damaged session");
+            };
+            // The view is over its restore check: what stands beside it now is unfinished work.
+            std::fs::create_dir(f.kit.dir.join("restore.old")).unwrap();
+            crash();
+            assert_eq!(boot_lines(&f.kit.dir), [""; 0]);
+            drop(session);
         }
         "while the log is in use" => {
             let _lock = lock_of(dir);
@@ -425,4 +463,25 @@ fn a_panic_whose_line_cannot_be_written_goes_to_standard_error() {
     let said = crashed(&dir, "with the lock");
     assert_eq!(said, format!("{}\n", boom_line()));
     assert!(dir.join(BOOT_FILE).is_dir());
+}
+
+/// The first store's panic after the second store's lock is gone. The program never holds two locks at once; if
+/// it does, only the last one's folder is known, and when that lock goes, none is.
+#[test]
+fn a_second_stores_lock_takes_the_first_ones_panic_line_and_then_leaves_it_to_standard_error() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder(&root);
+    let said = crashed(&dir, "with two stores' locks, the second one released");
+    assert_eq!(said, format!("{}\n", boom_line()));
+    assert_eq!(names(&dir), [lock::LOCK_FILE]);
+}
+
+/// A damaged store that is only viewed (`damaged::Session`) holds the lock but does not count as open, so
+/// what stands beside it counts as it does before a start (logging.md, "A panic beside unfinished work").
+#[cfg(feature = "failpoints")]
+#[test]
+fn a_panic_with_a_damaged_store_only_viewed_beside_unfinished_work_leaves_no_line() {
+    let root = tempfile::tempdir().unwrap();
+    let how = "with a damaged store that is only viewed, beside unfinished work";
+    assert_eq!(crashed(&folder(&root), how), format!("{}\n", boom_line()));
 }

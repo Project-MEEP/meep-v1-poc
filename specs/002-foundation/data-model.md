@@ -46,6 +46,8 @@ The `keychain` slot's wrapping key is a random 256-bit key held in the operating
 
 **Where the slots live (owner, 2026-11-30, D25):** the slots are kept in `store.keys`, a JSON file beside `store.db`, not in the database. They must be read before the database key exists, and adding or replacing a slot must leave every database page unchanged (FR-055). The file holds `format_version` (1), the `store_id` (which names the keychain entry before the store is open) and one entry per slot with the fields above. `wrapped_data_key` is the 32-byte ciphertext followed by the 16-byte tag (96 hex characters), and `wrap_nonce` is 24 random bytes (48 hex characters). Each wrap's associated data is `meep/key-slot/v1`, then the 16 raw bytes of `store_id`, then the method's name, so a slot cannot be moved to another store or method. Nothing in the file is secret on its own.
 
+**After a restore (Proposed, #235):** a `store.keys` that a start rewrote after a restore is accepted on its recovery slot and the store that slot's key opens. Its keychain slot is not proven there, because the key that would open it is not available on the key path. A keychain slot whose wrapped key is garbled costs one more asking for the recovery key, which rewraps the slot (FR-004).
+
 ### `records` (one row per record)
 
 | Field | Meaning | Rule |
