@@ -40,6 +40,9 @@ impl BackupFragment for Strict {
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
+    }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.inner.record_count(data)
     }
@@ -85,6 +88,9 @@ impl BackupFragment for Counted {
     }
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
+    }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
     }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.counted.set(self.counted.get() + 1);
@@ -253,13 +259,7 @@ fn source(bytes: &[u8]) -> Cursor<Vec<u8>> {
 /// Preview restoring `bytes` into `store`, with both sample fragments.
 fn preview(store: &FakeStore, bytes: &[u8]) -> Preview {
     let (notes, tasks) = support::fragments();
-    restore_preview(
-        &store.snapshot(),
-        &mut source(bytes),
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap()
+    restore_preview(&store.snapshot(), &mut source(bytes), &[&notes, &tasks]).unwrap()
 }
 
 /// The archive `bytes` with `data/store.json` replaced by `content`, its size and SHA-256 in the
@@ -283,7 +283,7 @@ fn store_data_of(bytes: &[u8]) -> Value {
 /// What a restore's check of `bytes` finds, with both sample fragments.
 fn check_of(bytes: &[u8]) -> Result<Checked, Error> {
     let (notes, tasks) = support::fragments();
-    check_backup(&mut source(bytes), &[&notes, &tasks], &support::registry())
+    check_backup(&mut source(bytes), &[&notes, &tasks])
 }
 
 /// A refusal naming one problem with the store's own data, and nothing else.
@@ -304,11 +304,7 @@ fn refused_for_store(rule_id: &str, location: &str) -> Result<Checked, Error> {
 fn a_good_backup_is_ready() {
     let (notes, tasks) = support::fragments();
     assert_eq!(
-        check_backup(
-            &mut source(&sample()),
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        check_backup(&mut source(&sample()), &[&notes, &tasks]),
         Ok(Checked::Ready)
     );
 }
@@ -318,9 +314,7 @@ fn a_good_backup_is_ready() {
 #[test]
 fn an_unknown_fragment_is_reported_by_name() {
     let (notes, _) = support::fragments();
-    let Ok(Checked::Refused(report)) =
-        check_backup(&mut source(&sample()), &[&notes], &support::registry())
-    else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&sample()), &[&notes]) else {
         panic!("an unknown fragment must refuse the restore");
     };
     assert_eq!(
@@ -357,9 +351,7 @@ fn at_most_100_problems_are_listed_and_the_rest_counted() {
     let tasks = SampleFragment::tasks();
     let fragments: [&dyn BackupFragment; 2] = [&strict, &tasks];
     let bytes = archive(&fragments);
-    let Ok(Checked::Refused(report)) =
-        check_backup(&mut source(&bytes), &fragments, &support::registry())
-    else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &fragments) else {
         panic!("problems must refuse the restore");
     };
     let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
@@ -388,9 +380,7 @@ fn problems_are_grouped_by_fragment_in_manifest_order() {
         n: 2,
     };
     let bytes = archive(&[&notes, &tasks]);
-    let Ok(Checked::Refused(report)) =
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry())
-    else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &[&notes, &tasks]) else {
         panic!("problems must refuse the restore");
     };
     let shape: Vec<(String, usize)> = report
@@ -408,6 +398,135 @@ fn problems_are_grouped_by_fragment_in_manifest_order() {
     assert_eq!(report.more, 0);
 }
 
+/// The address of a sample note in a backup from a Meep that keeps notes at one more address.
+const LATER_ADDRESS: &str = "Alpha.Meep.Sample.Notes.Later";
+
+/// The sample backup with its first `count` notes at `address`, and those notes' record ids.
+fn with_notes_at(address: &str, count: usize) -> (Vec<u8>, Vec<String>) {
+    let bytes = sample();
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    let mut ids = Vec::new();
+    for note in data["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .take(count)
+    {
+        note["address"] = json!(address);
+        ids.push(note["id"].as_str().unwrap().to_string());
+    }
+    let content = serde_json::to_vec(&data).unwrap();
+    (
+        rewrite_entry(&bytes, "data/sample-notes.json", &content),
+        ids,
+    )
+}
+
+/// T154, FOUND-13, FR-017 (owner, 2026-12-31): a backup with records at an address this version does not know
+/// is refused whole. Each such record is listed with its diagnostic code, and the address itself is not told.
+#[test]
+fn records_at_an_unknown_address_refuse_the_backup_and_are_each_listed() {
+    let (bytes, ids) = with_notes_at(LATER_ADDRESS, 2);
+    let (store, _) = support::store(0);
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.pin, None, "a refused backup can never be restored");
+    let Checked::Refused(report) = preview.checked else {
+        panic!("an unknown address must refuse the restore");
+    };
+    let listed: Vec<Problem> = ids
+        .iter()
+        .map(|id| Problem {
+            rule_id: "E-ADDRESS-UNREGISTERED".to_string(),
+            location: format!("records[{id}].address"),
+        })
+        .collect();
+    assert_eq!(report.groups, [("sample-notes".to_string(), listed)]);
+    assert_eq!(report.more, 0);
+    let message = report.message();
+    assert_eq!(message.id, MessageId::RestoreRefused);
+    assert!(!message.args[0].1.contains("Later"), "the address is told");
+}
+
+/// T154, FR-017 (break: the rest not counted): a backup of very many records at an unknown address lists
+/// `PROBLEM_LIMIT` and counts every other one.
+#[test]
+fn very_many_unknown_addresses_are_listed_up_to_the_limit_and_counted() {
+    let many = PROBLEM_LIMIT * 2 + 50;
+    let (store, _) = support::store(many);
+    let bytes = backup_of(&store);
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    for note in data["records"].as_array_mut().unwrap() {
+        note["address"] = json!(LATER_ADDRESS);
+    }
+    let content = serde_json::to_vec(&data).unwrap();
+    let bytes = rewrite_entry(&bytes, "data/sample-notes.json", &content);
+    let Ok(Checked::Refused(report)) = check_of(&bytes) else {
+        panic!("unknown addresses must refuse the restore");
+    };
+    let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
+    assert_eq!(listed, PROBLEM_LIMIT);
+    assert_eq!(report.total(), u64::try_from(many).unwrap());
+}
+
+/// T154: one record at an unknown address is enough, whatever else the backup holds.
+#[test]
+fn one_record_at_an_unknown_address_refuses_the_whole_backup() {
+    let (bytes, _) = with_notes_at(LATER_ADDRESS, 1);
+    let Ok(Checked::Refused(report)) = check_of(&bytes) else {
+        panic!("an unknown address must refuse the restore");
+    };
+    assert_eq!(report.total(), 1);
+}
+
+/// FOUND-13 item 3: a known address in another case is the same address.
+#[test]
+fn a_known_address_in_another_case_is_ready() {
+    let (bytes, _) = with_notes_at("alpha.MEEP.sample.notes.ITEM", 2);
+    assert_eq!(check_of(&bytes), Ok(Checked::Ready));
+}
+
+/// FR-017: a fragment's own problems and its records at an unknown address are listed together.
+#[test]
+fn an_unknown_address_is_listed_beside_the_fragments_own_problems() {
+    let (bytes, _) = with_notes_at(LATER_ADDRESS, 1);
+    let strict = Strict {
+        inner: SampleFragment::notes(),
+        n: 1,
+    };
+    let tasks = SampleFragment::tasks();
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &[&strict, &tasks]) else {
+        panic!("problems must refuse the restore");
+    };
+    let rules: Vec<&str> = report.groups[0]
+        .1
+        .iter()
+        .map(|p| p.rule_id.as_str())
+        .collect();
+    assert_eq!(rules, ["SAMPLE-09", "E-ADDRESS-UNREGISTERED"]);
+}
+
+/// D152: a record that no rule objects to and that still does not read refuses the backup at the check, not
+/// after the owner confirmed. Where a rule names a problem, the problems are listed.
+#[test]
+fn a_record_that_cannot_be_applied_is_never_called_ready() {
+    let bytes = sample();
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    let first = data["records"][0].as_object_mut().unwrap();
+    first.remove("text").unwrap();
+    let content = serde_json::to_vec(&data).unwrap();
+    let bytes = rewrite_entry(&bytes, "data/sample-notes.json", &content);
+    let check = |n| {
+        let strict = Strict {
+            inner: SampleFragment::notes(),
+            n,
+        };
+        let tasks = SampleFragment::tasks();
+        check_backup(&mut source(&bytes), &[&strict, &tasks])
+    };
+    assert_eq!(check(0), Err(Error::BackupDamaged));
+    assert!(matches!(check(1), Ok(Checked::Refused(report)) if report.total() == 1));
+}
+
 /// D91-B (break: a damaged archive reported as a refusal): a damaged archive is
 /// `BackupDamaged`, never a problem list.
 #[test]
@@ -417,7 +536,7 @@ fn a_damaged_backup_is_backup_damaged() {
     let at = bytes.len() / 2;
     bytes[at] ^= 0x01;
     assert_eq!(
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -502,13 +621,7 @@ fn a_store_with_no_log_head_is_not_empty() {
     assert!(snapshot.list(None).is_empty());
     assert_eq!(snapshot.left_out(), 0);
     assert!(!store_is_empty(&snapshot));
-    let preview = restore_preview(
-        &snapshot,
-        &mut source(&sample()),
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap();
+    let preview = restore_preview(&snapshot, &mut source(&sample()), &[&notes, &tasks]).unwrap();
     assert!(preview.needs_replace_everything);
 }
 
@@ -527,9 +640,7 @@ fn unknown_and_known_fragments_keep_manifest_order() {
     let writer: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive(&writer);
     let order = |reader: &[&dyn BackupFragment]| -> Vec<(String, String)> {
-        let Ok(Checked::Refused(report)) =
-            check_backup(&mut source(&bytes), reader, &support::registry())
-        else {
+        let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), reader) else {
             panic!("problems must refuse the restore");
         };
         report
@@ -560,7 +671,7 @@ fn a_newer_format_major_is_backup_too_new() {
     let (notes, tasks) = support::fragments();
     let newer = rewrite_manifest(&sample(), |m| m["format_version"] = Value::from("2.0"));
     assert_eq!(
-        check_backup(&mut source(&newer), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&newer), &[&notes, &tasks]),
         Err(Error::BackupTooNew)
     );
 }
@@ -575,11 +686,7 @@ fn a_data_file_with_no_fragment_listed_is_damaged() {
         features.retain(|f| f["fragment_id"] != "sample-tasks");
     });
     assert_eq!(
-        check_backup(
-            &mut source(&unlisted),
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        check_backup(&mut source(&unlisted), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert_eq!(
@@ -599,11 +706,7 @@ fn a_fragment_listed_twice_is_damaged() {
         features.push(first);
     });
     assert_eq!(
-        check_backup(
-            &mut source(&repeated),
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        check_backup(&mut source(&repeated), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -631,7 +734,7 @@ fn an_entry_there_twice_is_damaged() {
     }
     let (notes, tasks) = support::fragments();
     assert_eq!(
-        check_backup(&mut source(&twice), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&twice), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -644,7 +747,7 @@ fn an_oversized_readme_is_refused_on_both_sides() {
     let big = vec![b' '; 1024 * 1024 + 1];
     let bytes = rewrite_entry(&sample(), "READ-ME-FIRST.txt", &big);
     assert_eq!(
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert_eq!(
@@ -665,7 +768,7 @@ fn an_oversized_data_entry_is_refused_before_reading() {
         }
     });
     assert_eq!(
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -682,7 +785,7 @@ fn sizes_together_over_2_gib_are_refused_before_reading() {
         }
     });
     assert_eq!(
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -701,7 +804,7 @@ fn a_declared_size_that_disagrees_is_refused() {
         }
     });
     assert_eq!(
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -712,26 +815,16 @@ fn the_preview_says_whether_replace_everything_is_needed() {
     let (notes, tasks) = support::fragments();
     let bytes = sample();
     let (empty, _) = support::store(0);
-    let preview = restore_preview(
-        &empty.snapshot(),
-        &mut source(&bytes),
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap();
+    let preview =
+        restore_preview(&empty.snapshot(), &mut source(&bytes), &[&notes, &tasks]).unwrap();
     assert_eq!(preview.checked, Checked::Ready);
     assert!(!preview.needs_replace_everything);
     assert_eq!(preview.history, Some(History::Empty));
 
     let (full, _) = support::store(1);
     let before = (full.list(None), full.snapshot().log_head());
-    let preview = restore_preview(
-        &full.snapshot(),
-        &mut source(&bytes),
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap();
+    let preview =
+        restore_preview(&full.snapshot(), &mut source(&bytes), &[&notes, &tasks]).unwrap();
     assert!(preview.needs_replace_everything);
     assert_eq!(
         preview.history,
@@ -754,7 +847,7 @@ fn a_newer_fragment_major_is_backup_too_new() {
     let bytes = archive(&[&newer, &tasks]);
     let (notes, tasks) = support::fragments();
     assert_eq!(
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry()),
+        check_backup(&mut source(&bytes), &[&notes, &tasks]),
         Err(Error::BackupTooNew)
     );
 }
@@ -863,7 +956,6 @@ fn a_damaged_history_does_not_hide_another_account() {
         &HistoryUnread(&inner),
         &mut source(&bytes),
         &[&notes, &tasks],
-        &support::registry(),
     )
     .unwrap();
     assert_eq!(preview.history, Some(History::OtherAccount));
@@ -912,9 +1004,7 @@ fn a_manifest_fragment_named_store_is_reported_unknown() {
             "record_count": 0,
         }));
     });
-    let Ok(Checked::Refused(report)) =
-        check_backup(&mut source(&bytes), &[&notes, &tasks], &support::registry())
-    else {
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &[&notes, &tasks]) else {
         panic!("a fragment named store must refuse the restore");
     };
     assert_eq!(
@@ -1156,13 +1246,7 @@ fn says_unreadable(preview: &Preview) {
 fn over_unreadable(account: Option<AccountId>, bytes: &[u8]) -> Preview {
     let (notes, tasks) = support::fragments();
     let live = LiveStore::Unreadable { account };
-    restore_preview(
-        live,
-        &mut source(bytes),
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap()
+    restore_preview(live, &mut source(bytes), &[&notes, &tasks]).unwrap()
 }
 
 /// D167 C1 b, D197, XDL13 (break: the account the header names left out of the answer): a live store no
@@ -1215,7 +1299,6 @@ fn a_history_read_that_fails_is_previewed_as_unreadable() {
         &HistoryUnread(&inner),
         &mut source(&bytes),
         &[&notes, &tasks],
-        &support::registry(),
     )
     .unwrap();
     says_unreadable(&preview);
@@ -1226,7 +1309,6 @@ fn a_history_read_that_fails_is_previewed_as_unreadable() {
         &HistoryUnread(&inner),
         &mut source(&bytes),
         &[&notes, &tasks],
-        &support::registry(),
     )
     .unwrap();
     assert_eq!(preview.history, Some(History::Empty));
@@ -1265,13 +1347,8 @@ fn the_preview_keeps_the_checked_result() {
         validated: Cell::new(0),
     };
     let tasks = SampleFragment::tasks();
-    let preview = restore_preview(
-        &store.snapshot(),
-        &mut source(&bytes),
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap();
+    let preview =
+        restore_preview(&store.snapshot(), &mut source(&bytes), &[&notes, &tasks]).unwrap();
     assert_eq!(
         (notes.counted.get(), notes.validated.get()),
         (1, 1),
@@ -1291,13 +1368,8 @@ fn a_refused_backup_has_no_history() {
     };
     let tasks = SampleFragment::tasks();
     let bytes = archive(&[&strict, &tasks]);
-    let preview = restore_preview(
-        &store.snapshot(),
-        &mut source(&bytes),
-        &[&strict, &tasks],
-        &support::registry(),
-    )
-    .unwrap();
+    let preview =
+        restore_preview(&store.snapshot(), &mut source(&bytes), &[&strict, &tasks]).unwrap();
     assert!(matches!(preview.checked, Checked::Refused(_)));
     assert_eq!(preview.history, None);
 }
@@ -1312,13 +1384,7 @@ fn the_preview_reads_a_backup_file() {
     std::fs::write(&path, backup_of(&store)).unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
     let (notes, tasks) = support::fragments();
-    let preview = restore_preview(
-        &store.snapshot(),
-        &mut file,
-        &[&notes, &tasks],
-        &support::registry(),
-    )
-    .unwrap();
+    let preview = restore_preview(&store.snapshot(), &mut file, &[&notes, &tasks]).unwrap();
     assert_eq!(preview.checked, Checked::Ready);
     assert_eq!(preview.history, Some(History::Same));
 }
@@ -1353,12 +1419,7 @@ fn a_source_that_reads_shorter_than_its_length_is_damaged() {
     let (notes, tasks) = support::fragments();
     let mut cut = CutShort(source(&backup_of(&store)));
     assert_eq!(
-        restore_preview(
-            &store.snapshot(),
-            &mut cut,
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        restore_preview(&store.snapshot(), &mut cut, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
 }
@@ -1407,12 +1468,7 @@ fn a_file_larger_than_the_total_and_envelope_is_refused_before_opening() {
         reads: 0,
     };
     assert_eq!(
-        restore_preview(
-            &store.snapshot(),
-            &mut over,
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        restore_preview(&store.snapshot(), &mut over, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert_eq!(over.reads, 0, "over the limit: refused before reading");
@@ -1422,12 +1478,7 @@ fn a_file_larger_than_the_total_and_envelope_is_refused_before_opening() {
         reads: 0,
     };
     assert_eq!(
-        restore_preview(
-            &store.snapshot(),
-            &mut at,
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        restore_preview(&store.snapshot(), &mut at, &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert!(at.reads > 0, "at the limit: the source is read");
@@ -1463,11 +1514,7 @@ fn an_entry_whose_digest_differs_is_refused_and_its_parse_unused() {
     };
     let tasks = SampleFragment::tasks();
     assert_eq!(
-        check_backup(
-            &mut source(&tampered),
-            &[&notes, &tasks],
-            &support::registry()
-        ),
+        check_backup(&mut source(&tampered), &[&notes, &tasks]),
         Err(Error::BackupDamaged)
     );
     assert_eq!(
@@ -1549,6 +1596,9 @@ impl BackupFragment for Renamed {
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
+    }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.inner.record_count(data)
     }
@@ -1584,7 +1634,7 @@ fn read_with_id(id: &'static str) -> (Result<Checked, Error>, Result<(), Error>,
         inner: SampleFragment::notes(),
         id,
     };
-    let checked = check_backup(&mut source(&bytes), &[&named, &tasks], &support::registry());
+    let checked = check_backup(&mut source(&bytes), &[&named, &tasks]);
     let sink = FakeRestoreSink::new();
     let mut src = source(&bytes);
     let fragments: [&dyn BackupFragment; 2] = [&named, &tasks];
@@ -1616,12 +1666,7 @@ fn the_preview_refuses_what_the_writer_refuses() {
             id,
         };
         let (store, _) = support::store(2);
-        let result = restore_preview(
-            &store.snapshot(),
-            &mut source(&sample()),
-            &[&named],
-            &support::registry(),
-        );
+        let result = restore_preview(&store.snapshot(), &mut source(&sample()), &[&named]);
         assert_eq!(
             result.err(),
             Some(Error::BackupBuildRefused),

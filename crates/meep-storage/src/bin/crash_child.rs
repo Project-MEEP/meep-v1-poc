@@ -335,9 +335,8 @@ fn restore(dir: &Path, archive: &Path, keychain: &Path, commit: bool) -> ExitCod
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let pin = std::fs::File::open(archive).ok().and_then(|mut file| {
         // D197: a live store that cannot be read is previewed as that, never as an empty one.
-        let registry = records.registry_copy().ok()?;
         records
-            .read_live(|live| restore_preview(live, &mut file, &fragments, &registry))
+            .read_live(|live| restore_preview(live, &mut file, &fragments))
             .ok()?
             .pin
     });

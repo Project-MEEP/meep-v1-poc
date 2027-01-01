@@ -65,7 +65,7 @@ fn partial() -> Damaged {
 fn previewed(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Preview, Error> {
     let (live, _) = support::store(0);
     let mut file = Cursor::new(bytes.to_vec());
-    restore_preview(&live.snapshot(), &mut file, fragments, &support::registry())
+    restore_preview(&live.snapshot(), &mut file, fragments)
 }
 
 fn preview(bytes: &[u8]) -> Result<Preview, Error> {
@@ -210,6 +210,9 @@ impl BackupFragment for UnfillableReadMe {
     fn fragment_version(&self) -> FormatVersion {
         self.0.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.0.addresses()
+    }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.0.record_count(data)
     }
@@ -272,12 +275,7 @@ fn a_preview_changes_nothing_on_disk() {
         let (live, _) = support::store(0);
         let (notes, tasks) = support::fragments();
         let mut file = std::fs::File::open(&path).unwrap();
-        let result = restore_preview(
-            &live.snapshot(),
-            &mut file,
-            &[&notes, &tasks],
-            &support::registry(),
-        );
+        let result = restore_preview(&live.snapshot(), &mut file, &[&notes, &tasks]);
         assert_eq!(result.is_err(), refused);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert!(std::fs::read(&path).unwrap() == bytes);

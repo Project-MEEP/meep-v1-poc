@@ -8,13 +8,13 @@ Phase 1 output. What the store holds, how keys relate, and the rules that keep i
 |---|---|
 | `store.db` | The SQLCipher-encrypted database (all tables below) |
 | `store.db-wal` | The database's write-ahead log, created and removed by the database engine |
-| `.meep-damaged/` | Reserved inside the store folder for the private encrypted working copy (T103, FR-045). No marker. Cleanup accepts only plain `store.db`, `store.db-wal`, `store.db-shm` and `store.db-journal` files and empty legacy `.meep-owner-probe-<pid>-<counter>` files. Any other entry stops cleanup before deletion. |
+| `.meep-damaged/` | Reserved inside the store folder for the private encrypted working copy (T103, FR-045). No marker. Cleanup accepts only plain `store.db`, `store.db-wal`, `store.db-shm` and `store.db-journal` files and empty legacy `.meep-owner-probe-<pid>-<counter>` files. Any other entry stops cleanup before deletion. A leftover is cleaned up only when its `store.db`, `store.db-wal` and `store.db-journal` are each the same as the live file or a beginning of it; any other is kept and the owner is told (owner, 2026-12-31, #273). |
 | `store.lock` | A lock file the running Meep holds with an operating-system lock (PLAN-19); contains nothing the owner needs |
 | `diagnostic.db` | The Diagnostic log (T133): a second SQLCipher database under its own subkey, with `-wal` and `-shm` files while it is open. Made with its first entry, so a store with nothing to log has none. Not part of the store: no backup holds it. A restore moves the earlier store's log into the safety copy (`safety/<UTC>/diagnostic.db`; the owner, 2026-12-30), or leaves it when it cannot be moved whole (contracts/logging.md). Meep replaces a log that is damaged or belongs to an earlier store. `diagnostic.db.new` is a new log, the first one or a replacement, while it is being made. Names **Proposed** |
 | `boot.log` | The plaintext boot log (T133): one `<UTC time in whole seconds> <code>` per line, at most 64 KiB; the line of a panic has its place in Meep's own code behind the code (contracts/logging.md). A refused start may write it under the rule in contracts/ports.md. When the open store becomes usable through `into_records`, Meep tries to move the lines to the encrypted log. It removes `boot.log` only after the lines have been stored. `boot.log.new` is the next one while it is being written. Names **Proposed** |
 | `store.creating` | Held until recovery key confirmation (#175, FOUND-02). A restart replaces a proven empty unfinished store including its keychain entry and warns about the new key. If proof fails, it refuses and keeps the files. |
 | `backups/` | Default folder for owner backups, with `.partial` files only while one is being written (PLAN-21) |
-| `damaged-work/` | Private owner-only working folder used only while a damaged store is examined; empty otherwise, and any leftover is deleted at the next start (FR-045, PLAN-20) |
+| `damaged-work/` | Private owner-only working folder used only while a damaged store is examined; empty otherwise, and any leftover is deleted at the next start, unless it holds more than the live data (FR-045, PLAN-20, #273) |
 
 The data key (called the store key elsewhere in this document, FOUND-12) is never stored in the clear: the keychain slot holds a key that unwraps it, and each unlock method has a wrapped copy in `key_slots`. The recovery key is never stored anywhere (FOUND-02).
 
@@ -166,7 +166,6 @@ Destroying a record's wrapped key makes its content and every purpose subkey unr
 6. A record's content can be read only with its own key; deleting the key destroys the record (FR-009, FR-010).
 7. A store opens only with the unwrapped data key, through the keychain slot or the recovery slot; the file alone reveals nothing (FR-001, FR-003, FR-004).
 8. A restore targets an empty store unless the owner chooses "Replace everything"; any breached rule refuses the whole restore (FR-017).
-9. A restore's preview asks the address registry of the store it restores into about the address of every record of each part whose data passes its own rules. Each record at an address no feature registered is listed with `E-ADDRESS-UNREGISTERED` and its address (cut to 120 characters), never its content, in the same list, limited to 100 and counted beyond, as every other problem; a part that breaks its own rules has its unknown addresses listed only after those are mended (FR-017, FOUND-13).
 
 ## State transitions
 

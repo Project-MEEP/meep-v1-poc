@@ -133,6 +133,11 @@ pub trait BackupFragment {
     /// The version of this fragment's data, kept in the manifest (CHK042).
     fn fragment_version(&self) -> FormatVersion;
 
+    /// Every address this version of the feature keeps records at, the same ones it registers when the
+    /// program starts (`ChangeLog::register_address`, FOUND-13). A restore refuses a backup that holds a
+    /// record at any other address (T154). Two features never name the same address.
+    fn addresses(&self) -> Vec<Address>;
+
     /// How many of the snapshot's listed records `data` holds, one for each record exported, so the
     /// count can be checked again from data read back (FR-043) or restored (FR-017); `None` when
     /// `data` is not in this fragment's shape. The backup writer refuses unless the fragments'
@@ -174,7 +179,8 @@ pub trait BackupFragment {
 
     /// Write validated data during a restore: every record `data` holds goes to `sink`, with its
     /// id, times and provenance as exported (D154 a). A record that does not read is
-    /// `Err(BackupDamaged)`, never skipped (D152).
+    /// `Err(BackupDamaged)`, never skipped (D152). The check before a restore calls it too, with a sink that
+    /// writes nothing and with data that may still have problems, to see where each record belongs (T154).
     fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error>;
 }
 

@@ -13,7 +13,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 |---|---|---|---|
 | `E-ADDRESS-SEGMENT-COUNT` | `AddressInvalid` (`WrongSegmentCount`) | The address does not have exactly five parts | `address-invalid-segments` |
 | `E-ADDRESS-SEGMENT-CHARS` | `AddressInvalid` (`BadSegment`) | A part does not start with a letter or holds a character other than letters, digits or hyphens | `address-invalid-segment` |
-| `E-ADDRESS-UNREGISTERED` | `AddressInvalid` (`Unregistered`) | The address is well formed but no feature registered it (FOUND-13). Also listed, with the address, for each record of a backup at such an address (`restore-refused`, T154) | `internal-error` |
+| `E-ADDRESS-UNREGISTERED` | `AddressInvalid` (`Unregistered`) | The address is well formed but no feature registered it (FOUND-13) | `internal-error` |
 | `E-ADDRESS-ALREADY-REGISTERED` | `AddressInvalid` (`AlreadyRegistered`) | A feature registered the same address twice (a programmer error) | `internal-error` |
 | `E-STORE-READ-ONLY` | `StoreReadOnly` | A write was attempted on a read-only store; also an ordinary owner backup asked of a store that was opened read-only because of damage (unreadable data, a history that does not verify, missing records): only the rescue backup is made from such a store (FR-028, #173) | `store-read-only` |
 | `E-STORE-WRITE-FAILED` | `StoreFailed` | A save, delete or append failed and nothing was changed; carries a content-free `Cause` | `save-failed` |
@@ -34,12 +34,14 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-WORK-COPY-NO-SPACE` | `WorkCopyNoSpace` | There is not enough space to make a temporary copy of your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-no-space` |
 | `E-WORK-COPY-FAILED` | `WorkCopyFailed` | Meep could not make a temporary copy to check your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-failed` |
 | `E-WORK-COPY-REMOVE-FAILED` | `WorkCopyRemoveFailed` | Meep could not remove the temporary copy it just made. Confirmed (T103; owner, 2026-12-29). | `work-copy-remove-failed` |
+| `E-WORK-COPY-KEPT` | `WorkCopyKept` | A working copy left by an earlier check holds more than the live data and was kept (#273); carries the content-free `Cause` for which the live data did not open. | `work-copy-kept` |
 | `E-STORE-ORIGINAL-CHANGED` | `StoreOriginalChanged` | Meep could not confirm that your original files stayed the same. Confirmed (T103; owner, 2026-12-29). | `store-original-changed` |
 | `W-WAL-REMINDER-SKIPPED` | Startup warning | An earlier pending copy could not be checked. Logged once per scan without a path (#262). | None |
 | `E-WAL-COPY-FAILED` | `WalCopyFailed` | Could not check or retain the pending log before writable open (#262). | `wal-copy-failed` |
 | `E-STORE-MISSING-WITH-COPY` | `StoreMissingWithCopy` | No data file, setup marker or restore to route. With or without slots, a retained pair is in wal-copies or the nonempty folder is `safety` or `.meep-damaged` (#175). | `store-missing-with-copy` |
 | `E-WORK-COPY-CLEANUP-FAILED` | `WorkCopyCleanupFailed` | Cannot remove the reserved temporary copy at start (T103, FR-045). Carries a content-free `Cause`. | `work-copy-cleanup-failed` |
 | `E-STORE-OPEN-FAILED` | `StoreOpenFailed` | Creating or opening the store failed for another reason (permission, disk I/O, locked); carries a content-free `Cause` | `store-unreadable` |
+| `E-STORE-FOLDER-UNREADABLE` | `StoreFolderUnreadable` | A start could not list the folder that holds the store, so it opened and changed nothing (LIST-01); carries a content-free `Cause` | `store-folder-unreadable` |
 | `E-BUILD-TEST-FEATURES` | `TestBuildRefused` | A test-only cargo feature is compiled in (meep-storage `plaintext-test-store`, `in-memory-key-store` or `failpoints`; meep-core `testing` or `failpoints`) and the build is a release build or runs without `MEEP_ALLOW_TEST_FEATURES=1`, so no store is created or opened (FOUND-07 item 3, D13) | `internal-error` |
 | `E-STORE-TOO-NEW` | `StoreTooNew` | The store's `format_version`, or its `store.keys` layout, is newer than this Meep opens, so it is not opened and nothing in it is changed (T051, D24) | `store-version-too-new` |
 | `E-BACKUP-TOO-NEW` | `BackupTooNew` | A backup's format, or one of its fragments, has a greater major version than this Meep reads, so nothing is read from it and nothing is guessed (FR-039, CHK042); or a newer minor version added to a rescue backup's old history, which a restore would lose (FR-031, T105) | `restore-version-too-new` |

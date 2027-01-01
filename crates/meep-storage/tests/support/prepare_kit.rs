@@ -292,17 +292,6 @@ impl Kit {
     }
 }
 
-/// The registry of a store that knows the two sample addresses, for a preview that has no record store.
-pub fn registry() -> meep_core::change_log::Registry {
-    let mut registry = meep_core::change_log::Registry::new();
-    for address in [NOTES, TASKS] {
-        registry
-            .register_address(&Address::parse(address).expect("address"))
-            .expect("register");
-    }
-    registry
-}
-
 /// Register the sample addresses on `records`.
 pub fn register(records: &Records) {
     for address in [NOTES, TASKS] {
@@ -383,9 +372,8 @@ pub fn preview(records: &Records, bytes: &[u8]) -> Preview {
     let (notes, tasks) = fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let source = &mut std::io::Cursor::new(bytes.to_vec());
-    let registry = records.registry_copy().expect("registry");
     records
-        .read_live(|live| restore_preview(live, source, &fragments, &registry))
+        .read_live(|live| restore_preview(live, source, &fragments))
         .expect("preview")
 }
 

@@ -998,7 +998,7 @@ fn the_first_entry_says_what_was_restored() {
 fn beside_the_estimate(bytes: &[u8], later: &[(String, u64)]) -> String {
     let (notes, tasks) = kit::fragments();
     let source = &mut Cursor::new(bytes.to_vec());
-    let expected = later_backup_entries(source, &[&notes, &tasks], &kit::registry()).unwrap();
+    let expected = later_backup_entries(source, &[&notes, &tasks]).unwrap();
     let size_in = |entries: &[(String, u64)], path: &str| {
         let entry = entries.iter().find(|(name, _)| name == path);
         entry.map(|(_, size)| *size)
@@ -1020,7 +1020,7 @@ fn beside_the_estimate(bytes: &[u8], later: &[(String, u64)]) -> String {
 fn shorter_than_they_are(bytes: &[u8], later: &[(String, u64)]) -> Vec<(String, u64, u64)> {
     let (notes, tasks) = kit::fragments();
     let source = &mut Cursor::new(bytes.to_vec());
-    let expected = later_backup_entries(source, &[&notes, &tasks], &kit::registry()).unwrap();
+    let expected = later_backup_entries(source, &[&notes, &tasks]).unwrap();
     expected
         .into_iter()
         .filter_map(|(path, expected)| {
@@ -1068,9 +1068,7 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
     let message = |bytes: &[u8], data: u64, total: u64, known: &[&dyn BackupFragment]| {
         let source = &mut Cursor::new(bytes.to_vec());
         let limits = SizeLimits { data, total };
-        let preview = records.read_live(|live| {
-            restore_preview_within(live, source, known, limits, &kit::registry())
-        });
+        let preview = records.read_live(|live| restore_preview_within(live, source, known, limits));
         preview.unwrap().later_backups_message().map(|m| m.id)
     };
     let too_large = |bytes: &[u8], data: u64, total: u64| {
