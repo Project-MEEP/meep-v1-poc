@@ -2,7 +2,9 @@
 //! columns (LOG-01 item 6, PLAN-28). Every text comes from a closed set with its own stable names,
 //! never from `Debug`, so renaming a variant cannot change what is on disk.
 
-use super::{DiagnosticCode, DiagnosticEvent, Entry, FieldRef, Level, RuleId, ScriptClass, Shape};
+use super::{
+    DiagnosticCode, DiagnosticEvent, Entry, FieldRef, Level, Place, RuleId, ScriptClass, Shape,
+};
 use crate::alias::Alias;
 use crate::detail::{DetailKey, PartRole};
 use crate::errors::{Cause, OpenStep};
@@ -23,6 +25,7 @@ pub struct StoredEntry {
     pub script: Option<String>,
     pub nfc_changed: Option<bool>,
     pub count: Option<i64>,
+    pub place: Option<String>,
 }
 
 impl Entry {
@@ -40,6 +43,7 @@ impl Entry {
             script: self.shape.map(|s| s.script.as_str().to_owned()),
             nfc_changed: self.shape.map(|s| s.nfc_changed),
             count: self.count.map(number),
+            place: self.place.as_ref().map(|p| p.as_str().to_owned()),
         }
     }
 
@@ -61,6 +65,7 @@ impl Entry {
                 None => None,
                 Some(n) => Some(u64::try_from(n).ok()?),
             },
+            place: member(&stored.place, Place::find)?,
         };
         // Numbers have more than one spelling; only the one written here is accepted.
         (entry.to_stored() == *stored).then_some(entry)
