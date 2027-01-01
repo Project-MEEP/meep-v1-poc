@@ -10,6 +10,7 @@
 mod support;
 
 use meep_core::messages::MessageId;
+use meep_core::ports::EventKind;
 use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
 use meep_storage::records::Records;
@@ -170,4 +171,74 @@ fn a_damaged_row_still_counts_and_is_not_newer() {
         assert_eq!(records.left_out(), 1, "{details}");
         assert!(records.history_from_newer().is_none(), "{details}");
     }
+}
+
+#[test]
+fn a_feature_kind_read_before_it_is_registered_is_not_newer() {
+    let (root, _keys, records) = store();
+    add(root.path(), "name_added", "{}");
+    assert_eq!(records.read_log(0..u64::MAX).len(), 2);
+    // The feature registers its kinds after the history was read.
+    records
+        .register_kind(EventKind::new("name_added"), &[])
+        .unwrap();
+    assert_eq!(records.left_out(), 0);
+    assert!(records.history_from_newer().is_none());
+    assert!(told_at_close(root.path(), records).is_empty());
+}
+
+#[test]
+fn a_kind_no_feature_registers_is_newer_when_asked_and_at_the_close() {
+    let (root, _keys, records) = store();
+    add(root.path(), "name_added", "{}");
+    add(root.path(), "a_future_kind", "{}");
+    records.read_log(0..u64::MAX);
+    records
+        .register_kind(EventKind::new("name_added"), &[])
+        .unwrap();
+    assert!(records.history_from_newer().is_some());
+    assert_eq!(told_at_close(root.path(), records), ["E-HISTORY-NEWER"]);
+}
+
+#[test]
+fn many_unregistered_kinds_are_taken_as_newer() {
+    let (root, _keys, records) = store();
+    for n in 0..17 {
+        add(root.path(), &format!("late_kind_{n}"), "{}");
+    }
+    records.read_log(0..u64::MAX);
+    for n in 0..17 {
+        records
+            .register_kind(EventKind::new(format!("late_kind_{n}")), &[])
+            .unwrap();
+    }
+    assert!(records.history_from_newer().is_some());
+}
+
+/// A store opened for viewing only, because its history does not verify, shows and reports a newer entry the
+/// same way, and leaves its row as it is.
+#[test]
+fn a_view_only_store_keeps_and_reports_a_newer_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    made_store(root.path(), &keys);
+    // The entry's hashes are not the chain's, so the history does not verify and the store opens view only.
+    let seq = add(root.path(), "a_future_kind", "{}");
+    let before = row(root.path(), seq);
+    let records = opened(root.path(), &keys);
+    assert!(records.verify().is_err());
+    assert_eq!(records.read_log(0..u64::MAX).len(), 2);
+    assert_eq!(records.left_out(), 0);
+    assert_eq!(
+        records.history_from_newer().unwrap().id,
+        MessageId::HistoryFromNewerVersion
+    );
+    let told = told_at_close(root.path(), records);
+    assert_eq!(
+        told.iter()
+            .filter(|code| **code == "E-HISTORY-NEWER")
+            .count(),
+        1
+    );
+    assert_eq!(row(root.path(), seq), before);
 }

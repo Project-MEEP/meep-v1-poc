@@ -1027,13 +1027,15 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
     drop(db);
     let first = rescue(&f);
     let one = restored_from(&first, RestoredFrom::RescueBackup, kit::AT);
-    // An earlier archive row whose times are null: the backup and the second rescue carry it, and the later backup
-    // writes both times as null, so the preview must count them (break: `Entry` in history_check.rs reads a null
-    // time as absent, and the estimate leaves the two members out).
+    // Every earlier archive row has null times. The owner backup and the second rescue carry them, and a later backup
+    // writes both times as null. Broken, `Entry` in history_check.rs reads a null time as absent and the estimate
+    // leaves out `"source_as_of": null,` and `"imported_at": null`: 55 bytes a row (two lines of 28 and 26 bytes with
+    // their list indent, and the comma the last member then lacks), 220 for the four rows, against about 59 bytes of
+    // slack in the owner backup's estimate (the newest import counted at its longest), so one entry is expected
+    // shorter than it is.
     edit(
         &one,
-        "UPDATE unverified_log_archive SET source_as_of = NULL, imported_at = NULL
-         WHERE id = (SELECT min(id) FROM unverified_log_archive);",
+        "UPDATE unverified_log_archive SET source_as_of = NULL, imported_at = NULL;",
     );
     let backup = owner_backup(&one);
     let records = one.kit.records();
@@ -1124,5 +1126,53 @@ fn an_old_history_that_is_not_what_was_given_is_a_mismatch() {
             Err(Error::RestoreMismatch { count: 1 }),
             "{change}"
         );
+    }
+}
+
+/// T155: an entry with a kind, a detail key and a notice code that this Meep does not know is part of the history
+/// like any other. A rescue backup, a restore, and the owner backup after it keep it word for word, the hashes
+/// it stored too. (Breaks: the entry left out of the rescue; its details read and written again; its hashes made
+/// up.)
+#[test]
+fn an_entry_of_a_newer_meep_goes_through_a_rescue_and_a_restore_unchanged() {
+    const KIND: &str = "a_future_kind";
+    const DETAILS: &str = r#"{"a_future_key":"a-future-value","notice_id":"a-future-notice"}"#;
+    let f = Fixture::new(Case::Healthy);
+    let db = support::keyed(&f.kit.dir, &f.data_key);
+    db.execute(
+        "INSERT INTO change_log SELECT (SELECT MAX(seq) + 1 FROM change_log), ts, record_alias, actor, outcome,
+         ?1, ?2, lower(hex(randomblob(32))), lower(hex(randomblob(32))) FROM change_log WHERE seq = 0",
+        [KIND, DETAILS],
+    )
+    .unwrap();
+    drop(db);
+    let found = |entries: &Value| -> Value {
+        let all = entries.as_array().unwrap();
+        all.iter()
+            .find(|entry| entry["kind"] == json!(KIND))
+            .cloned()
+            .expect("the entry of the newer Meep")
+    };
+    let first = rescue(&f);
+    let own = found(&history(&first)["entries"]);
+    assert_eq!(own["details"], json!(DETAILS));
+
+    let one = restored_from(&first, RestoredFrom::RescueBackup, kit::AT);
+    let (kind, details, prev_hash, hash): (String, String, String, String) =
+        support::keyed(&one.kit.dir, &one.data_key)
+            .query_row(
+                "SELECT kind, details, stored_prev_hash, stored_hash FROM unverified_log_archive WHERE kind = ?1",
+                [KIND],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+    assert_eq!((kind.as_str(), details.as_str()), (KIND, DETAILS));
+    assert_eq!(own["stored_prev_hash"], json!(prev_hash));
+    assert_eq!(own["stored_hash"], json!(hash));
+
+    let backup = owner_backup(&one);
+    let carried = found(&history(&backup)["earlier_archive"]);
+    for member in ["kind", "details", "stored_prev_hash", "stored_hash"] {
+        assert_eq!(carried[member], own[member], "{member}");
     }
 }

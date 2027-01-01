@@ -22,7 +22,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-RECORD-UNREADABLE` | `Unreadable` | One record cannot be decrypted or validated | `record-unreadable` |
 | `E-RECORD-DELETED` | `RecordKeyDestroyed` | The record's key was lost or destroyed while the record is still there (a deleted record is `NotFound`) | `record-unreadable` |
 | `E-KIND-EXISTS` | `KindExists` | The event kind is already registered, or a feature sent one of the foundation's own kinds as its event (programmer error, #173) | `internal-error` |
-| `E-KIND-UNKNOWN` | `UnknownKind` | The event kind is not registered (programmer error) | `internal-error` |
+| `E-KIND-UNKNOWN` | `UnknownKind` | The event kind is not registered, or a kind to register is not a well-formed kind name (`[a-z][a-z0-9_]*`, at most 64 characters; T155) (programmer error) | `internal-error` |
 | `E-DETAIL-REFUSED` | `DetailRefused` | A detail key is not allowed for this event kind; the `DetailKey` goes to the Diagnostic log only (programmer error) | `internal-error` |
 | `E-HISTORY-UNVERIFIED` | `ChainBroken` | The history chain does not verify; carries the first broken entry number | `history-does-not-verify` |
 | `E-RECORDS-MISSING` | `RecordsMissing` | The history says records should exist whose rows are gone: a created or updated alias with no deletion and no row, or fewer rows than a restore plus the entries since it account for (#173, FR-028). Carries how many. The pages and the history both verified first. The store opens for viewing only and no ordinary backup is made from it | `records-missing-readonly` (Confirmed text) |

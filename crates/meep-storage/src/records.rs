@@ -52,6 +52,7 @@ use meep_core::ports::{
 use meep_core::restore::{LiveStore, OldHistorySink, RestoredFrom};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -351,10 +352,62 @@ pub struct Records {
 /// entry for each count that is not zero: a list of a damaged store may be asked for many times.
 struct Session {
     left_out: AtomicU64,
-    /// Set when a history entry written by a newer Meep was read (T155); reported once, as the store closes.
-    newer_history: AtomicBool,
+    /// What history read so far says about a newer Meep (T155); reported once, as the store closes.
+    newer: Newer,
     checkpoints_failed: AtomicU64,
     diagnostics: DiagnosticLog,
+}
+
+/// The most unregistered kind names remembered. More than that is taken as a newer Meep's.
+const MOST_UNREGISTERED_KINDS: usize = 16;
+
+/// Whether history read so far was written by a newer Meep (T155). A detail key or value code this
+/// version does not know is newer at once. A kind that is not registered is not judged at the read:
+/// a feature registers its kinds after the store opens, so the name is remembered, and it counts
+/// only while it is still unregistered when the question is asked or the store closes. A kind a
+/// later Meep retires must stay registered, or its old entries would read as newer.
+#[derive(Default)]
+struct Newer {
+    unknown_code: AtomicBool,
+    unregistered: Mutex<BTreeSet<String>>,
+}
+
+impl Newer {
+    fn unknown_code(&self) {
+        self.unknown_code.store(true, Ordering::Relaxed);
+    }
+
+    /// Remember a kind name that was read and is not registered yet. Past the most names, the history
+    /// is taken as newer, since no feature has that many kinds to register late.
+    fn unregistered(&self, name: &str) {
+        let Ok(mut names) = self.unregistered.lock() else {
+            return;
+        };
+        if names.contains(name) {
+            return;
+        }
+        if names.len() < MOST_UNREGISTERED_KINDS {
+            names.insert(name.to_owned());
+        } else {
+            self.unknown_code();
+        }
+    }
+
+    /// Forget the names that `is_registered` says a feature has registered since.
+    fn registered(&self, is_registered: impl Fn(&str) -> bool) {
+        if let Ok(mut names) = self.unregistered.lock() {
+            names.retain(|name| !is_registered(name));
+        }
+    }
+
+    /// Whether any of it is newer: an unknown code, or a remembered name that `registered` does not know.
+    fn seen(&self, registered: impl Fn(&str) -> bool) -> bool {
+        self.unknown_code.load(Ordering::Relaxed)
+            || self
+                .unregistered
+                .lock()
+                .is_ok_and(|names| names.iter().any(|name| !registered(name)))
+    }
 }
 
 impl Drop for Session {
@@ -368,7 +421,8 @@ impl Drop for Session {
                 log::write_count(|entry| self.diagnostics.append(entry), code, count);
             }
         }
-        if self.newer_history.load(Ordering::Relaxed) {
+        // The names still remembered are the ones no feature registered: registering forgets one.
+        if self.newer.seen(|_| false) {
             log::write_code(
                 |entry| self.diagnostics.append(entry),
                 DiagnosticCode::HISTORY_NEWER,
@@ -420,7 +474,7 @@ impl Records {
             failed_check: false,
             session: Session {
                 left_out: AtomicU64::new(0),
-                newer_history: AtomicBool::new(false),
+                newer: Newer::default(),
                 checkpoints_failed: AtomicU64::new(0),
                 diagnostics,
             },
@@ -634,6 +688,8 @@ impl Records {
 
     /// The same record store with `registry` in place of its own.
     pub(crate) fn with_registry(self, registry: Registry) -> Records {
+        let known: BTreeSet<String> = registry.kinds().map(|(name, _)| name.to_owned()).collect();
+        self.session.newer.registered(|name| known.contains(name));
         Records {
             registry: Mutex::new(registry),
             ..self
@@ -689,7 +745,9 @@ impl Records {
 
     /// Declare an event kind and the only detail keys it may carry (FR-014).
     pub fn register_kind(&self, kind: EventKind, allowed: &[DetailKey]) -> Result<(), Error> {
-        self.registry()?.register_kind(&kind, allowed)
+        self.registry()?.register_kind(&kind, allowed)?;
+        self.session.newer.registered(|name| name == kind.as_str());
+        Ok(())
     }
 
     /// How many times `list` or `read_log` has left something out since this record store was
@@ -707,7 +765,8 @@ impl Records {
     /// here is still checked by `verify`. An entry a newer Meep wrote (a kind this record store has
     /// not registered, or a detail key or value code it does not know, each well formed) is kept
     /// unchanged and is not counted: it is reported once for the record store (`E-HISTORY-NEWER`,
-    /// `history_from_newer`, T155). A kind that is not a well-formed name is damage.
+    /// `history_from_newer`, T155). A kind that is not a well-formed name is damage. A kind not registered
+    /// yet is remembered, not judged (`Newer`).
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         let rows = match self.store() {
             Ok(mut store) => log_store::read_rows(store.conn_mut(), range),
@@ -720,13 +779,13 @@ impl Records {
         rows.into_iter()
             .filter_map(|row| match row {
                 Reading::Entry(entry) => {
-                    if self.kind_is_unregistered(&entry) {
-                        self.session.newer_history.store(true, Ordering::Relaxed);
+                    if !self.kind_is_registered(entry.kind.as_str()) {
+                        self.session.newer.unregistered(entry.kind.as_str());
                     }
                     Some(entry)
                 }
                 Reading::Newer => {
-                    self.session.newer_history.store(true, Ordering::Relaxed);
+                    self.session.newer.unknown_code();
                     None
                 }
                 Reading::Damaged => {
@@ -738,25 +797,26 @@ impl Records {
     }
 
     /// The owner's message when entries written by a newer Meep were read since this record
-    /// store was made, else `None`; it names no entry and no count (T155).
+    /// store was made, else `None`; it names no entry and no count (T155). A kind is judged now, against
+    /// what features have registered by now, so a feature that registers late does not make its own
+    /// entries newer. Ask after the features have registered their kinds.
     pub fn history_from_newer(&self) -> Option<OwnerMessage> {
         self.session
-            .newer_history
-            .load(Ordering::Relaxed)
+            .newer
+            .seen(|name| self.kind_is_registered(name))
             .then(|| OwnerMessage {
                 id: MessageId::HistoryFromNewerVersion,
                 args: Vec::new(),
             })
     }
 
-    /// Whether the entry's kind is one no feature registered here. A registry that cannot be read
-    /// says no, so a poisoned lock never reports history as newer.
-    fn kind_is_unregistered(&self, entry: &LogEntryView) -> bool {
-        self.registry().is_ok_and(|registry| {
-            !registry
-                .kinds()
-                .any(|(name, _)| name == entry.kind.as_str())
-        })
+    /// Whether a feature, or the foundation, registered this kind name. A registry that cannot be read
+    /// says yes, so a poisoned lock never reports history as newer.
+    fn kind_is_registered(&self, name: &str) -> bool {
+        match self.registry() {
+            Ok(registry) => registry.kinds().any(|(known, _)| known == name),
+            Err(_) => true,
+        }
     }
 
     /// Recompute the change log's chain from its genesis entry (contracts/ports.md `verify`; T077,
