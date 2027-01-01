@@ -13,8 +13,9 @@ mod damaged;
 mod kit;
 mod support;
 
-use damage_kit::{DB, store_bytes};
+use damage_kit::{DB, LOG, store_bytes};
 use damaged::{Case, Fixture};
+use meep_core::clock::Clock;
 use meep_core::errors::Error;
 use meep_core::failpoint::{self, Action, armed};
 use meep_core::messages::MessageId;
@@ -23,7 +24,7 @@ use meep_storage::startup::{Offered, OpenStore, Started};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 fn start(f: &Fixture) -> OpenStore {
     match support::start(&f.kit.dir, &f.kit.keys, f.kit.clock.as_ref()) {
@@ -162,4 +163,35 @@ fn a_part_of_a_copy_is_removed_when_the_second_read_of_a_sound_store_works() {
     assert!(!told.contains(&MessageId::WorkCopyKept), "{told:?}");
     drop(open);
     assert!(!work.exists());
+}
+
+/// FR-029, FR-045, SC-012 (owner, 2027-01-01: "MEEP writes nothing to it"): the original still has saves waiting in
+/// its log as the drive fails to read it whole. Viewed on the original, a waiting save is there, and the data file,
+/// the log and the key file stay byte for byte, while the view is open and once it has closed. (Breaks: the original
+/// opened for writing, so that closing folds the log in.)
+#[test]
+fn an_original_with_saves_waiting_in_its_log_stays_byte_for_byte() {
+    let _serial = serial();
+    let f = Fixture::new(Case::Healthy);
+    let clock: Arc<dyn Clock> = f.kit.clock.clone();
+    damage_kit::leave_log(&f.kit.dir, &f.kit.keys, &clock, |open| {
+        kit::register(open);
+        kit::save(open, kit::NOTES, "synthetic waiting", Provenance::Entered);
+    });
+    damage_kit::damage_page(&f.kit.dir, &f.kit.keys, &clock, |open| {
+        open.list(None).len() == 4 && open.read(f.ids[0]).is_ok()
+    });
+    let before = store_bytes(&f.kit.dir);
+    assert!(before.contains_key(LOG), "the save still waits in the log");
+    let open = {
+        let _armed = armed("damaged.hash", Action::Error(ErrorKind::Other));
+        start(&f)
+    };
+    assert_eq!(open.offered(), Offered::ViewOnly);
+    let records = f.kit.records_of(open);
+    assert_eq!(records.list(None).len(), 4);
+    assert!(records.read(f.ids[0]).is_ok());
+    assert!(store_bytes(&f.kit.dir) == before, "while open");
+    drop(records);
+    assert!(store_bytes(&f.kit.dir) == before, "once closed");
 }

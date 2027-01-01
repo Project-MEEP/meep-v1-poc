@@ -441,7 +441,7 @@ fn a_working_copy_that_stays_stops_the_restore() {
         let _armed = armed("damaged.removed", denied);
         case.prepare(&StdFs, records, &pin, kit::replace())
     };
-    let refusal = refused.err().expect("the restore is refused");
+    let refusal = refused.expect_err("the restore is refused");
     let cause = Cause::Io(io::ErrorKind::PermissionDenied);
     assert_eq!(refusal.reason, Error::WorkCopyRemoveFailed { cause });
     drop(refusal.reopened.expect("nothing to undo").expect("opens"));

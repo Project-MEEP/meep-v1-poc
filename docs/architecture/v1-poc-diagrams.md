@@ -183,7 +183,7 @@ stateDiagram-v2
     checked --> Open: [Sound] opened again read-write, owed checkpoint retried (D71-A)
     checked --> Refused: [damage found, no record reads] (FR-028)
     checked --> ReadOnlyDamaged: [damage found] opened read-only from a private copy (T104)
-    checked --> ViewOnlyOriginal: [damage found, the files cannot be read whole] view only, on the original (DMG-02)
+    checked --> ViewOnlyOriginal: [damage found, the files cannot be read whole] view only, on the original (DMG-02, Confirmed by the owner 2027-01-01)
     Open --> Closed: close (SQLite folds the log in)
     ReadOnlyDamaged --> Closed: close (copy removed, store, log and key files unchanged, store.db-shm may change, D77-A)
     ViewOnlyOriginal --> Closed: close (no copy, no rescue backup, store, log and key files unchanged)

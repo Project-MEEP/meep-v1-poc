@@ -1313,7 +1313,8 @@ fn checked_open(
 /// T104 (owner, 2026-12-31), FR-028, FR-045: a store whose check found damage is read from a private copy from
 /// here on. Every record is read there once; a store of which none can be read is refused.
 ///
-/// When the drive returns an error for part of the originals there is no whole copy to go on from. The store
+/// When the drive returns an error for part of the originals there is no whole copy to go on from (DMG-02;
+/// owner, 2027-01-01: "Open original, view only"). The store
 /// then opens read-only on the original, as every damaged store did before there was a copy, so that the
 /// records that still read can be seen. Nothing is written to it (FR-029).
 fn open_damaged(

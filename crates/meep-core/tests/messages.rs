@@ -646,7 +646,7 @@ const PROVEN: &[(&str, &str, &str)] = &[
     (
         "backup-unconfirmed",
         "../meep-backup/src/writer.rs",
-        "return Err(not_finished(e.cause(), none_left));",
+        "return Err(not_finished(cause, none_left));",
     ),
     (
         "backup-too-large",

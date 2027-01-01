@@ -147,7 +147,7 @@ sequenceDiagram
             alt the files read whole
                 S->>St: read every record of the copy, open the copy read-only
                 S-->>W: Started, or refused when no record reads. No key stored (D78-A)
-            else the drive returns an error for part of them (DMG-02)
+            else the drive returns an error for part of them (DMG-02, Confirmed by the owner 2027-01-01)
                 S->>St: open the original read-only, no copy
                 S-->>W: Started, view only, on the original. No key stored (D78-A)
             end

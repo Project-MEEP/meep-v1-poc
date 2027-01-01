@@ -2,7 +2,7 @@
 //! FOUND-05, FOUND-10, PLAN-21): one zip, entries in a fixed order, deflate, no encryption, no
 //! archive comment, every entry dated `as_of`. Writing it to disk is wave 7b's (FR-043).
 
-use crate::fragment::{collect, json_bytes};
+use crate::fragment::{Addresses, collect, json_bytes};
 use crate::history_file::{self, CarriedHistory};
 use crate::layout;
 use crate::manifest::{
@@ -172,7 +172,11 @@ fn plan(
 ) -> Result<Plan, Error> {
     let as_of = snapshot.as_of().to_offset(UtcOffset::UTC);
     let account_id = snapshot.account_id().to_string();
-    let collected = collect(snapshot, fragments)?;
+    let addresses = match nature {
+        Nature::Owner(_) => Addresses::Enforced,
+        Nature::Rescue(_) => Addresses::Kept,
+    };
+    let collected = collect(snapshot, fragments, addresses)?;
 
     let store = StoreData {
         account_id: account_id.clone(),
