@@ -180,10 +180,7 @@ fn write_within(
     // Told only of a file that was read back under its final name. Anything else there stays.
     check_finished_rescue(&in_place, fragments, &rescue.built).map_err(|e| {
         // The naming may have kept the partial name too.
-        not_finished(
-            e.cause(),
-            names_no_file(&in_place) && names_no_file(&partial),
-        )
+        not_finished(e, names_no_file(&in_place) && names_no_file(&partial))
     })?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(
