@@ -40,6 +40,9 @@ impl BackupFragment for Strict {
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
+    }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.inner.record_count(data)
     }
@@ -85,6 +88,9 @@ impl BackupFragment for Counted {
     }
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
+    }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
     }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.counted.set(self.counted.get() + 1);
@@ -390,6 +396,135 @@ fn problems_are_grouped_by_fragment_in_manifest_order() {
         ]
     );
     assert_eq!(report.more, 0);
+}
+
+/// The address of a sample note in a backup from a Meep that keeps notes at one more address.
+const LATER_ADDRESS: &str = "Alpha.Meep.Sample.Notes.Later";
+
+/// The sample backup with its first `count` notes at `address`, and those notes' record ids.
+fn with_notes_at(address: &str, count: usize) -> (Vec<u8>, Vec<String>) {
+    let bytes = sample();
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    let mut ids = Vec::new();
+    for note in data["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .take(count)
+    {
+        note["address"] = json!(address);
+        ids.push(note["id"].as_str().unwrap().to_string());
+    }
+    let content = serde_json::to_vec(&data).unwrap();
+    (
+        rewrite_entry(&bytes, "data/sample-notes.json", &content),
+        ids,
+    )
+}
+
+/// T154, FOUND-13, FR-017 (owner, 2026-12-31): a backup with records at an address this version does not know
+/// is refused whole. Each such record is listed with its diagnostic code, and the address itself is not told.
+#[test]
+fn records_at_an_unknown_address_refuse_the_backup_and_are_each_listed() {
+    let (bytes, ids) = with_notes_at(LATER_ADDRESS, 2);
+    let (store, _) = support::store(0);
+    let preview = preview(&store, &bytes);
+    assert_eq!(preview.pin, None, "a refused backup can never be restored");
+    let Checked::Refused(report) = preview.checked else {
+        panic!("an unknown address must refuse the restore");
+    };
+    let listed: Vec<Problem> = ids
+        .iter()
+        .map(|id| Problem {
+            rule_id: "E-ADDRESS-UNREGISTERED".to_string(),
+            location: format!("records[{id}].address"),
+        })
+        .collect();
+    assert_eq!(report.groups, [("sample-notes".to_string(), listed)]);
+    assert_eq!(report.more, 0);
+    let message = report.message();
+    assert_eq!(message.id, MessageId::RestoreRefused);
+    assert!(!message.args[0].1.contains("Later"), "the address is told");
+}
+
+/// T154, FR-017 (break: the rest not counted): a backup of very many records at an unknown address lists
+/// `PROBLEM_LIMIT` and counts every other one.
+#[test]
+fn very_many_unknown_addresses_are_listed_up_to_the_limit_and_counted() {
+    let many = PROBLEM_LIMIT * 2 + 50;
+    let (store, _) = support::store(many);
+    let bytes = backup_of(&store);
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    for note in data["records"].as_array_mut().unwrap() {
+        note["address"] = json!(LATER_ADDRESS);
+    }
+    let content = serde_json::to_vec(&data).unwrap();
+    let bytes = rewrite_entry(&bytes, "data/sample-notes.json", &content);
+    let Ok(Checked::Refused(report)) = check_of(&bytes) else {
+        panic!("unknown addresses must refuse the restore");
+    };
+    let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
+    assert_eq!(listed, PROBLEM_LIMIT);
+    assert_eq!(report.total(), u64::try_from(many).unwrap());
+}
+
+/// T154: one record at an unknown address is enough, whatever else the backup holds.
+#[test]
+fn one_record_at_an_unknown_address_refuses_the_whole_backup() {
+    let (bytes, _) = with_notes_at(LATER_ADDRESS, 1);
+    let Ok(Checked::Refused(report)) = check_of(&bytes) else {
+        panic!("an unknown address must refuse the restore");
+    };
+    assert_eq!(report.total(), 1);
+}
+
+/// FOUND-13 item 3: a known address in another case is the same address.
+#[test]
+fn a_known_address_in_another_case_is_ready() {
+    let (bytes, _) = with_notes_at("alpha.MEEP.sample.notes.ITEM", 2);
+    assert_eq!(check_of(&bytes), Ok(Checked::Ready));
+}
+
+/// FR-017: a fragment's own problems and its records at an unknown address are listed together.
+#[test]
+fn an_unknown_address_is_listed_beside_the_fragments_own_problems() {
+    let (bytes, _) = with_notes_at(LATER_ADDRESS, 1);
+    let strict = Strict {
+        inner: SampleFragment::notes(),
+        n: 1,
+    };
+    let tasks = SampleFragment::tasks();
+    let Ok(Checked::Refused(report)) = check_backup(&mut source(&bytes), &[&strict, &tasks]) else {
+        panic!("problems must refuse the restore");
+    };
+    let rules: Vec<&str> = report.groups[0]
+        .1
+        .iter()
+        .map(|p| p.rule_id.as_str())
+        .collect();
+    assert_eq!(rules, ["SAMPLE-09", "E-ADDRESS-UNREGISTERED"]);
+}
+
+/// D152: a record that no rule objects to and that still does not read refuses the backup at the check, not
+/// after the owner confirmed. Where a rule names a problem, the problems are listed.
+#[test]
+fn a_record_that_cannot_be_applied_is_never_called_ready() {
+    let bytes = sample();
+    let mut data = support::json(&bytes, "data/sample-notes.json");
+    let first = data["records"][0].as_object_mut().unwrap();
+    first.remove("text").unwrap();
+    let content = serde_json::to_vec(&data).unwrap();
+    let bytes = rewrite_entry(&bytes, "data/sample-notes.json", &content);
+    let check = |n| {
+        let strict = Strict {
+            inner: SampleFragment::notes(),
+            n,
+        };
+        let tasks = SampleFragment::tasks();
+        check_backup(&mut source(&bytes), &[&strict, &tasks])
+    };
+    assert_eq!(check(0), Err(Error::BackupDamaged));
+    assert!(matches!(check(1), Ok(Checked::Refused(report)) if report.total() == 1));
 }
 
 /// D91-B (break: a damaged archive reported as a refusal): a damaged archive is
@@ -1460,6 +1595,9 @@ impl BackupFragment for Renamed {
     }
     fn fragment_version(&self) -> FormatVersion {
         self.inner.fragment_version()
+    }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        self.inner.addresses()
     }
     fn record_count(&self, data: &Value) -> Option<u64> {
         self.inner.record_count(data)

@@ -5,7 +5,7 @@ use crate::layout;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Snapshot};
 use meep_core::ids::RecordId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 /// One fragment as it goes into the archive.
@@ -25,9 +25,17 @@ pub(crate) struct Collected {
 /// refuses the backup with `BackupRecordsUnclaimed`. Checking ids, not totals, means a record left
 /// out and another claimed twice cannot cancel, so no record is ever left out of a backup silently
 /// (owner decision D152; no-silent-skip audit, DL27; Codex P1 on #143).
+///
+/// With `Addresses::Enforced` (an owner backup), after those counts, no two fragments may name the same address, and every listed
+/// record must be at an address some fragment names: a restore registers each address once and refuses a record
+/// at any other (T154, FOUND-13), so a backup that breaks either could be made and never restored, and is
+/// refused (`BackupBuildRefused`) instead. A rescue backup is `Addresses::Kept`: it is the owner's only copy of
+/// a store that cannot be read, a Meep that names the address can still read it, and refusing it would lose every
+/// record.
 pub(crate) fn collect(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
+    addresses: Addresses,
 ) -> Result<Vec<Collected>, Error> {
     let mut by_id = BTreeMap::new();
     for fragment in fragments {
@@ -66,7 +74,51 @@ pub(crate) fn collect(
     if count != 0 {
         return Err(Error::BackupRecordsUnclaimed { count });
     }
+    if let Addresses::Enforced = addresses {
+        named_addresses(fragments)?;
+        if has_unnamed_record(snapshot, fragments) {
+            return Err(Error::BackupBuildRefused);
+        }
+    }
     Ok(collected)
+}
+
+/// Whether the snapshot lists a record (its key not destroyed) at an address no fragment names, compared ignoring
+/// case (T154, FOUND-13).
+pub(crate) fn has_unnamed_record(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+) -> bool {
+    let named: BTreeSet<String> = fragments
+        .iter()
+        .flat_map(|f| f.addresses())
+        .map(|a| a.as_str().to_ascii_lowercase())
+        .collect();
+    let destroyed = snapshot.key_destroyed();
+    snapshot
+        .list(None)
+        .iter()
+        .filter(|e| !destroyed.contains(&e.id))
+        .any(|e| !named.contains(&e.address.as_str().to_ascii_lowercase()))
+}
+
+/// Whether `collect` holds a backup to what a restore accepts (T154).
+#[derive(Clone, Copy)]
+pub(crate) enum Addresses {
+    Enforced,
+    Kept,
+}
+
+/// Every address the fragments name, lowercased as the registry compares them; an address named twice, by one
+/// fragment or two, is `BackupBuildRefused`.
+fn named_addresses(fragments: &[&dyn BackupFragment]) -> Result<BTreeSet<String>, Error> {
+    let mut named = BTreeSet::new();
+    for address in fragments.iter().flat_map(|f| f.addresses()) {
+        if !named.insert(address.as_str().to_ascii_lowercase()) {
+            return Err(Error::BackupBuildRefused);
+        }
+    }
+    Ok(named)
 }
 
 /// How far `claims` is from every expected record claimed exactly once: each expected record with

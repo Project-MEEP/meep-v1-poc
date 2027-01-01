@@ -20,6 +20,8 @@
 //! than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
+use crate::codes;
+use crate::fragment::has_unnamed_record;
 use crate::fragment::json_bytes;
 use crate::history_check;
 use crate::history_file;
@@ -88,7 +90,7 @@ pub struct Rescued {
     pub record_warnings: u64,
     pub history: HistoryKept,
     /// For a new file: `backup-not-encrypted-warning`; `rescue-backup-made` with `count`, `time` and
-    /// `unreadable`; then, from half of a size limit on, `backup-nearly-too-large`. Otherwise
+    /// `unreadable`; then, from 80 percent of a size limit on, `backup-nearly-too-large`. Otherwise
     /// `rescue-backup-already-there` with `file` and `unreadable`.
     pub messages: Vec<OwnerMessage>,
     /// Codes from `crate::codes`, as `BackupOutcome::diagnostics`.
@@ -150,6 +152,9 @@ fn write_within(
     )?;
     let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
+    if rescue.unnamed {
+        diagnostics.push(codes::BACKUP_ADDRESS_UNNAMED);
+    }
     if folder.iter().any(is_leftover) {
         note_kept(&mut diagnostics);
     }
@@ -175,10 +180,7 @@ fn write_within(
     // Told only of a file that was read back under its final name. Anything else there stays.
     check_finished_rescue(&in_place, fragments, &rescue.built).map_err(|e| {
         // The naming may have kept the partial name too.
-        not_finished(
-            e.cause(),
-            names_no_file(&in_place) && names_no_file(&partial),
-        )
+        not_finished(e, names_no_file(&in_place) && names_no_file(&partial))
     })?;
     note_publish(&moved, &mut diagnostics);
     let made = rescue.message(
@@ -203,6 +205,8 @@ struct Rescue {
     unread: Unread,
     history: HistoryKept,
     record_warnings: u64,
+    /// A record the backup holds, not one left out, is at an address no fragment names.
+    unnamed: bool,
 }
 
 impl Rescue {
@@ -265,7 +269,10 @@ fn build(
                     Class::LeftOut | Class::Failed => Error::BackupFailed { cause: e.cause() },
                 });
             }
-            Ok(rescue) => return Ok(rescue),
+            Ok(mut rescue) => {
+                rescue.unnamed = has_unnamed_record(&readable, fragments);
+                return Ok(rescue);
+            }
         }
     }
 }
@@ -311,6 +318,7 @@ fn build_once(
         unread,
         history,
         record_warnings,
+        unnamed: false,
     })
 }
 

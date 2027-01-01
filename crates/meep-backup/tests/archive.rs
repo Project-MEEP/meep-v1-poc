@@ -179,6 +179,9 @@ impl BackupFragment for Named {
     fn fragment_version(&self) -> FormatVersion {
         FormatVersion::new(1, 0)
     }
+    fn addresses(&self) -> Vec<meep_core::address::Address> {
+        Vec::new()
+    }
     fn record_count(&self, data: &Value) -> Option<u64> {
         data["records"].as_array().map(|r| r.len() as u64)
     }

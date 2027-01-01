@@ -18,8 +18,9 @@ use crate::rescue_check::RescueReport;
 use crate::size::SizeLimits;
 pub use crate::source::ArchiveSource;
 use crate::verify::{ArchiveVisitor, Entry, Fault, StoreData, check_archive};
+use meep_core::change_log::Registry;
 use meep_core::errors::Error;
-use meep_core::fragment::{BackupFragment, Problem, Snapshot};
+use meep_core::fragment::{BackupFragment, Problem, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
@@ -27,6 +28,7 @@ use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
 /// (FR-017, T143, D197).
 pub use meep_core::restore::{LiveStore, store_is_empty};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// The most problems a refusal lists; the rest are counted (FR-017, CHK033).
@@ -94,7 +96,11 @@ pub enum Checked {
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
 /// - a fragment this Meep does not know is a problem named by its id (FR-019);
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
-///   shared address checker for every address it holds.
+///   shared address checker for every address it holds;
+/// - each record at an address no fragment here names is a problem with the code `E-ADDRESS-UNREGISTERED`
+///   (T154, FOUND-13);
+/// - data that no rule objects to and that a fragment still cannot apply is that fragment's error, for example
+///   `Err(BackupDamaged)`.
 pub fn check_backup(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
@@ -117,13 +123,18 @@ struct Found {
 }
 
 /// The preview's visitor: each known fragment's data is checked against its own rules (`validate`) as the
-/// check hands it over, and only the problems and the warnings about members it does not know are kept
-/// (XDL11); the data is dropped here.
-#[derive(Default)]
+/// check hands it over, and so is the address of each of its records (T154). Only the problems and the
+/// warnings about members it does not know are kept (XDL11); the data is dropped here.
 struct Validate {
+    /// The problems of unknown addresses beyond what `AddressCheck` kept, of all fragments.
+    uncounted: u64,
+    /// The addresses this version knows: what its fragments name.
+    known: Registry,
     problems: BTreeMap<String, Vec<Problem>>,
     warnings: BTreeMap<String, Vec<Problem>>,
     later_history: LaterHistory,
+    /// The first fragment data that no rule objects to and that still cannot be applied.
+    failed: Option<Error>,
 }
 
 impl ArchiveVisitor for Validate {
@@ -131,11 +142,90 @@ impl ArchiveVisitor for Validate {
         let id = fragment.fragment_id().to_string();
         self.warnings
             .insert(id.clone(), fragment.unknown_members(&data));
-        self.problems.insert(id, fragment.validate(&data));
+        let mut problems = fragment.validate(&data);
+        let (unknown, skipped, applied) = self.unknown_addresses(fragment, &data);
+        self.uncounted = self.uncounted.saturating_add(skipped);
+        // A problem `validate` names explains a record that does not read. Without one, nothing else would
+        // tell, and the restore would fail after the owner confirmed it.
+        if let (Err(e), true) = (applied, problems.is_empty()) {
+            self.failed = self.failed.take().or(Some(e));
+        }
+        problems.extend(unknown);
+        self.problems.insert(id, problems);
     }
 
     fn old_history(&mut self, _: &Manifest, part: Part) {
         self.later_history.add(part);
+    }
+}
+
+impl Validate {
+    fn knowing(fragments: &[&dyn BackupFragment]) -> Result<Validate, Error> {
+        let mut known = Registry::new();
+        for address in fragments.iter().flat_map(|fragment| fragment.addresses()) {
+            known.register_address(&address)?;
+        }
+        Ok(Validate {
+            uncounted: 0,
+            known,
+            problems: BTreeMap::new(),
+            warnings: BTreeMap::new(),
+            later_history: LaterHistory::default(),
+            failed: None,
+        })
+    }
+
+    /// One problem for each record in `data` at an address this version does not know (T154), and whether the
+    /// look reached the last record.
+    fn unknown_addresses(
+        &self,
+        fragment: &dyn BackupFragment,
+        data: &Value,
+    ) -> (Vec<Problem>, u64, Result<(), Error>) {
+        let looking = AddressCheck::new(&self.known);
+        let applied = fragment.apply(data, &looking);
+        (
+            looking.problems.into_inner(),
+            looking.skipped.get(),
+            applied,
+        )
+    }
+}
+
+/// A sink that writes nothing and keeps a problem for each record at an unknown address: the diagnostic
+/// code and the record's id, never the address, which could hold a name (FOUND-13).
+/// At most `PROBLEM_LIMIT` are kept and the rest counted, so a hostile backup of very many unknown addresses
+/// holds no long list.
+struct AddressCheck<'r> {
+    known: &'r Registry,
+    problems: RefCell<Vec<Problem>>,
+    skipped: std::cell::Cell<u64>,
+}
+
+impl<'r> AddressCheck<'r> {
+    fn new(known: &'r Registry) -> AddressCheck<'r> {
+        AddressCheck {
+            known,
+            problems: RefCell::default(),
+            skipped: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl RestoreSink for AddressCheck<'_> {
+    fn restore(&self, record: RestoredRecord) -> Result<(), Error> {
+        if let Err(unknown) = self.known.check_address(&record.address) {
+            let mut problems = self.problems.borrow_mut();
+            if problems.len() < PROBLEM_LIMIT {
+                problems.push(Problem {
+                    rule_id: unknown.to_string(),
+                    location: format!("records[{}].address", record.id),
+                });
+            } else {
+                self.skipped.set(self.skipped.get().saturating_add(1));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -155,8 +245,11 @@ fn check_once(
     fragments: &[&dyn BackupFragment],
 ) -> Result<Found, Error> {
     refuse_unwritable_ids(fragments)?;
-    let mut validated = Validate::default();
+    let mut validated = Validate::knowing(fragments)?;
     let checked = check_archive(source, fragments, &mut validated).map_err(restore_error)?;
+    if let Some(e) = validated.failed {
+        return Err(e);
+    }
     let mut warnings = checked.warnings;
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).
@@ -186,7 +279,7 @@ fn check_once(
         checked: if all.is_empty() {
             Checked::Ready
         } else {
-            Checked::Refused(limit(all))
+            Checked::Refused(limit(all, validated.uncounted))
         },
         manifest: checked.manifest,
         store: checked.store.ok(),
@@ -198,10 +291,11 @@ fn check_once(
     })
 }
 
-/// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest.
-fn limit(all: Vec<(String, Vec<Problem>)>) -> ProblemReport {
+/// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest, with `uncounted` the ones
+/// that were never held.
+fn limit(all: Vec<(String, Vec<Problem>)>, uncounted: u64) -> ProblemReport {
     let mut room = PROBLEM_LIMIT;
-    let mut more: u64 = 0;
+    let mut more: u64 = uncounted;
     let mut groups = Vec::new();
     for (id, problems) in all {
         let take = problems.len().min(room);
@@ -465,4 +559,37 @@ fn known_data_bytes(manifest: &Manifest, fragments: &[&dyn BackupFragment]) -> u
                     .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
         })
         .fold(0u64, |sum, f| sum.saturating_add(f.size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meep_core::address::Address;
+    use meep_core::ids::RecordId;
+    use meep_core::ports::Provenance;
+    use time::OffsetDateTime;
+
+    fn record() -> RestoredRecord {
+        RestoredRecord {
+            id: RecordId::new(),
+            address: Address::parse("Alpha.Meep.Sample.Notes.Unknown").unwrap(),
+            provenance: Provenance::Entered,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            content: Vec::new(),
+        }
+    }
+
+    /// FR-017 (break: the check's own limit removed): records at unknown addresses are held up to
+    /// `PROBLEM_LIMIT` and every other one is counted.
+    #[test]
+    fn the_address_check_holds_at_most_the_limit_and_counts_the_rest() {
+        let known = Registry::new();
+        let check = AddressCheck::new(&known);
+        for _ in 0..PROBLEM_LIMIT + 7 {
+            check.restore(record()).unwrap();
+        }
+        assert_eq!(check.problems.borrow().len(), PROBLEM_LIMIT);
+        assert_eq!(check.skipped.get(), 7);
+    }
 }
