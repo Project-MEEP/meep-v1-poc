@@ -205,20 +205,37 @@ fn contents(records: &Records) -> Vec<(String, Vec<u8>)> {
 }
 
 /// FR-030, FR-053: a record that only breaks a rule its feature checks now is rescued with a warning and restored to
-/// the byte. (Break: every warning a problem, so that one such record refuses the whole restore.)
+/// the byte. It stays so through a later start, an owner backup and a second restore from that. (Breaks: every warning a
+/// problem, so that one such record refuses the whole restore; the record refused, left out or corrected by any of the
+/// later steps.)
 #[test]
 fn a_record_that_breaks_a_current_rule_is_restored_as_it_was() {
     let _serial = serial();
     let f = Fixture::new(Case::Warning);
     damage_kit::break_history(&f.kit.dir, &f.data_key);
-    let (bytes, _) = rescue_of(&f);
+    let (bytes, readable) = rescue_of(&f);
+    let as_it_was = |records: &Records| {
+        let warned = records.read(f.ids[1]).unwrap();
+        assert!(warned.content == b"synthetic\0middle");
+        assert_eq!(contents(records), stripped(&readable));
+    };
     let kit = Kit::new();
     let records = kit.records();
     let report = kit::preview(&records, &bytes).rescue.unwrap();
     assert_eq!(report.record_warnings, 1);
     let records = restore(&kit, records, &bytes, |_| ReplaceConfirmation::NotNeeded);
-    let warned = records.read(f.ids[1]).unwrap();
-    assert!(warned.content == b"synthetic\0middle");
+    as_it_was(&records);
+    drop(records);
+
+    let records = kit.records();
+    as_it_was(&records);
+    let owner = kit::backup(&records);
+    drop(records);
+    let next = Kit::new();
+    let again = restore(&next, next.records(), &owner, |_| {
+        ReplaceConfirmation::NotNeeded
+    });
+    as_it_was(&again);
 }
 
 /// FR-017, FOUND-10, D167 C1 b: a store with data is replaced by a rescue backup as by any other. Another account is

@@ -11,6 +11,7 @@
 use crate::fragment::refuse_unwritable_ids;
 use crate::history_check::Part;
 use crate::history_file::LaterHistory;
+use crate::later_backup;
 use crate::layout::{self, STORE_DATA};
 use crate::manifest::{Kind, Manifest};
 use crate::rescue_check::RescueReport;
@@ -413,6 +414,9 @@ fn preview_within(
         }),
         _ => None,
     };
+    let later_backups_too_large = pin.is_some()
+        && restored_from(&found.manifest).brings_old_history()
+        && later_backup::is_too_large(&found.manifest, found.later_history, fragments, later)?;
     Ok(Preview {
         checked: found.checked,
         needs_replace_everything: live.account().holds_data(),
@@ -420,22 +424,10 @@ fn preview_within(
         warnings: found.warnings,
         rescue: found.rescue,
         unknown_parts: found.unknown_parts,
-        later_backups_too_large: pin.is_some()
-            && is_too_large_later(&found.manifest, found.later_history, later),
+        later_backups_too_large,
         file_sha256: found.file_sha256,
         pin,
     })
-}
-
-/// Whether `later_history` would make an ordinary backup of the restored store too large. The other entries are taken
-/// as this backup has them.
-fn is_too_large_later(manifest: &Manifest, later_history: u64, limits: &SizeLimits) -> bool {
-    if !restored_from(manifest).brings_old_history() {
-        return false;
-    }
-    let others = manifest.files.iter().filter(|f| f.path != layout::HISTORY);
-    let whole = others.fold(later_history, |sum, f| sum.saturating_add(f.size));
-    limits.judge(later_history, whole).is_err()
 }
 
 fn restored_from(manifest: &Manifest) -> RestoredFrom {
