@@ -123,7 +123,8 @@ fn rescue_row() -> Row {
             records.list(None).len() == held.len()
                 && held.iter().all(|r| records.read(r.envelope.id).is_ok())
         });
-        let FolderOutcome::Locked(folder) = startup::try_lock(&copy).unwrap() else {
+        let FolderOutcome::Locked(folder) = support::alone(|| startup::try_lock(&copy)).unwrap()
+        else {
             panic!("lock")
         };
         let View::Damaged(open) =
