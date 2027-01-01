@@ -1261,9 +1261,10 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// The runner's future holds every step's future; with this many steps it is larger than the 1 MB that
-/// Windows gives the main thread (STATUS_STACK_OVERFLOW before the first scenario), so it runs on a
-/// thread with a stack of its own. Nothing in the product code is large: the biggest buffer is 8 KB.
+/// The acceptance program overflowed the 1 MB that Windows gives the main thread before its first scenario;
+/// the cause is not measured (cucumber boxes each step's future). It runs on a thread with a stack of its own.
+/// The product is not hidden by this: a whole restore on a 1 MB thread is tested in
+/// crates/meep-storage/tests/restore_commit.rs.
 const RUNNER_STACK: usize = 64 * 1024 * 1024;
 
 fn main() {
