@@ -12,34 +12,19 @@ mod damaged;
 mod kit;
 mod support;
 
-use damaged::{Case, Fixture, sample_warning};
+use damaged::{Case, Fixture, session};
 use meep_backup::{HistoryKept, RescueOutcome, read_archive_manifest, write_backup, write_rescue};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
 use meep_core::ports::Provenance;
 use meep_core::rescue::Missing;
 use meep_core::testing::FakeStore;
-use meep_storage::damaged::{Session, Unlock, View, view_fixture};
-use meep_storage::startup::{self, FolderOutcome};
+use meep_storage::damaged::Session;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
 
 const HISTORY: &str = "unverified-history/change-log.json";
-
-fn session(f: &Fixture) -> Box<Session> {
-    let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
-        panic!("lock")
-    };
-    let view = view_fixture(folder, Unlock::Keychain(&f.kit.keys), |record| {
-        let text = String::from_utf8_lossy(&record.content);
-        sample_warning(&text).into_iter().collect()
-    });
-    let View::Damaged(open) = view.unwrap() else {
-        panic!("expected a damaged session")
-    };
-    open
-}
 
 fn rescue(f: &Fixture, open: &Session, dir: &Path) -> RescueOutcome {
     let (notes, tasks) = kit::fragments();

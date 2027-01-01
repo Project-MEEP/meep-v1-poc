@@ -1,13 +1,15 @@
 //! Runtime fixtures for spec 002 T098 (FOUND-03). Include with damage_kit, prepare_kit
 //! as kit and support in a failpoints test target. Only synthetic sample notes are saved.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 use super::{damage_kit, kit, support};
 use meep_core::clock::Clock;
 use meep_core::ids::RecordId;
 use meep_core::ports::Provenance;
+use meep_storage::damaged::{Session, Unlock, View, view_fixture};
 use meep_storage::records::Records;
 use meep_storage::recovery::RecoveryKey;
+use meep_storage::startup::{self, FolderOutcome};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +121,21 @@ impl Fixture {
             data_key,
         }
     }
+}
+
+/// The damaged store `f`, opened to look at.
+pub fn session(f: &Fixture) -> Box<Session> {
+    let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
+        panic!("lock")
+    };
+    let view = view_fixture(folder, Unlock::Keychain(&f.kit.keys), |record| {
+        let text = String::from_utf8_lossy(&record.content);
+        sample_warning(&text).into_iter().collect()
+    });
+    let View::Damaged(open) = view.unwrap() else {
+        panic!("expected a damaged session")
+    };
+    open
 }
 
 fn seed(kit: &kit::Kit, case: Case) -> Vec<RecordId> {

@@ -97,6 +97,31 @@ fn rendered_text_is_exact_and_values_are_isolated() {
         render(&too_large).unwrap(),
         "Your data is larger than a Meep backup can hold, so no backup file was made. Your data is unchanged. Trying again will not help. Keep your earlier backups, and report this code: \u{2068}E-BACKUP-TOO-LARGE\u{2069}"
     );
+    // Confirmed word for word by the owner on 2026-12-31 (T105).
+    let with_old_history = OwnerMessage {
+        id: MessageId::BackupTooLargeOldHistory,
+        args: vec![("code", "E-BACKUP-TOO-LARGE".to_string())],
+    };
+    assert_eq!(
+        render(&with_old_history).unwrap(),
+        "Your data and its old, unverified history are together larger than a Meep backup can hold, so no backup file was made. Your data is unchanged. Trying again will not help. Keep your earlier backups, and report this code: \u{2068}E-BACKUP-TOO-LARGE\u{2069}"
+    );
+    let unknown_import = OwnerMessage {
+        id: MessageId::BackupOldHistoryUnknown,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&unknown_import).unwrap(),
+        "Meep can no longer tell where part of your old, unverified history came from, so this backup marks that part as from an unknown import. Your current records are in the backup and are not affected."
+    );
+    let missing_entries = OwnerMessage {
+        id: MessageId::BackupOldHistoryMissing,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&missing_entries).unwrap(),
+        "Part of the old, unverified history that Meep kept is missing, so it is not in this backup. Your current records are in the backup and are not affected."
+    );
     let nearly = OwnerMessage {
         id: MessageId::BackupNearlyTooLarge,
         args: vec![("percent", "63".to_string())],

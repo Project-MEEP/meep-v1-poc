@@ -17,8 +17,8 @@ meep-backup-20261119T223000Z.zip
 │   ├── manifest.schema.json     machine-readable schema of manifest.json
 │   ├── store.schema.json        machine-readable schema of data/store.json
 │   └── <fragment_id>.schema.json  machine-readable schema of that feature's data
-└── unverified-history/          rescue backups only
-    └── change-log.json          the old change log, clearly unverified (FR-031)
+└── unverified-history/          rescue backups, and owner backups of a store that keeps old history
+    └── change-log.json          old change logs, clearly unverified (FR-031)
 ```
 
 ## manifest.json
@@ -36,7 +36,7 @@ meep-backup-20261119T223000Z.zip
 
 Every hash, here and in `change_log_head`, is 64 lowercase hexadecimal characters. A manifest that is missing, is not JSON, or has a member that does not read as this version writes it is damaged, and the owner sees `restore-backup-damaged` (owner decision D91-B).
 
-Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID, then, in a rescue backup, `unverified-history/change-log.json`. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
+Entry order: `READ-ME-FIRST.txt`, `manifest.json`, `data/store.json`, then `data/<fragment_id>.json` by fragment ID, then `schema/manifest.schema.json`, `schema/store.schema.json`, then `schema/<fragment_id>.schema.json` by fragment ID, then, in a rescue backup and in an owner backup of a store that keeps old history, `unverified-history/change-log.json`. Every entry is deflated, none is encrypted (FOUND-02), and every entry's time is `as_of`. The schemas are JSON Schema draft 2020-12. `data/store.json` holds `account_id` and `format_version`.
 
 ### The rescue section (T105)
 
@@ -64,14 +64,17 @@ A `count` is always the true total. The two lists of records name as many as fit
 
 ### `unverified-history/change-log.json` (FR-031)
 
-`{verified, too_large, read_to_end, entries, earlier_archive}`. `verified` is always `false`. The file is always there. When the history does not fit the size limits beside the records, the records come first: `too_large` is `true` and both lists are empty. `read_to_end` is `false` when part of the history could not be read. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
+`{verified, too_large, read_to_end, imports, entries, earlier_archive}`. `verified` is always `false`. The file is always there in a rescue backup. When the history does not fit the size limits beside the records, the records come first: `too_large` is `true` and both lists are empty. `read_to_end` is `false` when part of the history could not be read. Both speak only of this reading, never of an earlier one. `entries` is the store's own change log and `earlier_archive` the rows of its `unverified_log_archive`, each in stored order. An entry has data-model.md's members: `seq`, `ts`, `record_id`, `kind`, `details`, `stored_prev_hash`, `stored_hash`.
 
 - Every value is as found: gaps, duplicates and details that do not read are kept. A stored value that is no text, number or null is `{"hex": "..."}`. An infinite number, which JSON lacks, is `{"real": "inf"}` or `{"real": "-inf"}`; a real number that is none is null, because SQLite gives it as null. When a table has a column Meep does not know, only one of `actor` and `outcome`, or a row id twice, the rest is given and `read_to_end` is `false`.
+- `imports` are the rows of `unverified_log_import`, oldest first, without their `id` and with `held`: `source_as_of`, `imported_at`, `read_to_end`, `too_large`, `entry_count`, each of which may be null (unknown), and `held`, how many of that import's entries this file holds. `earlier_archive` has them in the same order, so `held` marks where one import ends. `held` is less than `entry_count` when entries were lost since, and 0 when this history was too large; the imports stay then. An import whose row was lost, or contradicts its entries, is given as one of which only `held` is known, and `read_to_end` is `false`. A lost row that no entry names is missed by its number, because the numbers have no gap: lost rows side by side are given as one unknown import with a `held` of 0, so that a restored store still tells of them, and `read_to_end` is `false`. When no row is left at all, an owner backup gives one such import, and a rescue backup none. **Open (T105, the restore):** the last row, when no entry names it, is not missed that way; the entry that the restore writes in the change log has to keep how many imports there are. A file without `imports` does not say what was imported when: its `earlier_archive` is one import of which nothing is known.
 - `record_id` is what the source has. The change log names a record by its alias (FR-048), so in `entries` it is the alias.
 - `entries` also have `actor` and `outcome`, which the change log stores.
 - `earlier_archive` entries also have their own `source_as_of` and `imported_at`, and `actor` and `outcome` when that archive kept them: both or neither, never a made-up value. For `entries` the source's moment is the manifest's `as_of`; it is not repeated here, so that two rescue backups of the same damage hold the same file (CHK024).
 
-Its size limit is that of a data file. A reader checks it as its own kind of entry. Until the import exists (T105), a restore refuses a rescue backup, and any backup with an entry under `unverified-history/`, as a named problem, `RESTORE-RESCUE-UNSUPPORTED`, under `manifest`.
+**In an owner backup** (**Confirmed**, owner, 2026-12-31: later ordinary backups carry the old history along) the file is there exactly when the store keeps old history (store version 2). It is written whole: `entries` is empty, because an owner backup does not hold the store's own change log, `too_large` is `false`, and `read_to_end` is `true` unless an import is lost. A row of `unverified_log_import` that is gone or contradicts its entries, as after an edit outside Meep, does not stop the backup: every entry goes along, that import is one of which only `held` is known, `read_to_end` is `false`, and the owner is told `backup-old-history-unknown` (**Confirmed**, the same day: "Back up and say so"). A lost import that has no entries left marks no part of the backup, so this message is not shown for it. The owner is told `backup-old-history-missing` instead, because entries may have gone with it, up to the whole old history. Meep cannot tell a lost import that never had entries, as of a history that was too large, from one that lost them, so the message is shown for both (settled by the PO, 2026-12-31). The file and the outcome say it too (`CarriedHistory::import_lost`, `unknown_without_entries`). Entries that are gone while their import is still there leave `held` below `entry_count`, and `read_to_end` stays `true`. The outcome counts them (`entries_missing`), and the owner is told `backup-old-history-missing`, beside the other message when both are true (**Confirmed**, the same day). A history that makes the backup too large refuses it (`E-BACKUP-TOO-LARGE`, with a text of its own when the records alone would fit) and is never left out in silence (Confirmed, the same day). One that does not read at all fails it (`E-BACKUP-FAILED`; **Proposed**). A check takes any other such file, and another file under `unverified-history/`, for damage. A member or a file that a newer minor version added is `BackupTooNew`, as in a rescue backup (**Confirmed**, owner, 2026-12-31). When the file holds entries, `READ-ME-FIRST.txt` has one paragraph more, after the list of parts (**Confirmed**, the same day, word for word): "This backup also holds old history from a damaged store, in unverified-history/change-log.json. Meep could not verify it. It is kept only as a record."
+
+Its size limit is that of a data file. A reader checks it as its own kind of entry. Until the import exists (T105), a restore refuses a rescue backup, and an owner backup that carries this file, as a named problem, `RESTORE-RESCUE-UNSUPPORTED`, under `manifest`. Any other entry under `unverified-history/` is `BackupTooNew` when a newer minor version wrote the backup, and damage otherwise.
 
 ### Checking a rescue backup (T105)
 
@@ -80,7 +83,7 @@ The one archive check also decides whether a rescue backup agrees with itself, b
 - **Records:** no record id is held twice, in one feature or across two.
 - **Reasons:** each stands once. `unreadable` and `missing` have a count of 1 or more, the others none; only `unreadable` names records. `missing` and `missing-not-checked` exclude each other.
 - **Lists:** a list is never longer than its count, and empty only when the count is 0. An unreadable record is named once and is not in the backup; a warning is about a record that is.
-- **History:** the file has exactly the members above, each once, and `verified` is `false`. `history-part` stands in the section exactly when `read_to_end` is `false` and `too_large` is not `true`; `history-too-large` exactly when `too_large` is `true`, and then both lists are empty. A whole number outside -9223372036854775808 to 9223372036854775807 is one no store can hold, so it is damage, found before anything can round it. Otherwise what an entry says is never judged: gaps, repeated numbers and odd values are as found.
+- **History:** the file has exactly the members above, each once (`imports` may be missing), and `verified` is `false`. The `held` of its imports add up to the length of `earlier_archive`; none is more than its `entry_count`; and an import that was too large has `read_to_end` `false` and an `entry_count` of 0. `history-part` stands in the section exactly when `read_to_end` is `false` and `too_large` is not `true`; `history-too-large` exactly when `too_large` is `true`, and then both lists are empty. A whole number outside -9223372036854775808 to 9223372036854775807 is one no store can hold, so it is damage, found before anything can round it. Otherwise what an entry says is never judged: gaps, repeated numbers and odd values are as found.
 - **Entries:** only those of the layout above, for the features the manifest lists.
 - **Warning:** `message_id` is `restore-rescue-warning`.
 
@@ -121,7 +124,7 @@ The manifest keeps FR-039's tolerance of members it does not know: it describes 
 
 ## READ-ME-FIRST.txt
 
-Rendered from `crates/meep-backup/templates/READ-ME-FIRST.txt` with placeholders for the format version, the as-of time, the feature sections and (for rescue backups) the unread-items list; the explanation of the unverified history is fixed text (owner, D104-A). It must say, in plain language and with no jargon:
+Rendered from `crates/meep-backup/templates/READ-ME-FIRST.txt` with placeholders for the format version, the as-of time, the feature sections and (for rescue backups) the unread-items list; the explanation of the unverified history in a rescue backup, and the paragraph on it in an owner backup that carries it, are fixed text (owner, D104-A and 2026-12-31). It must say, in plain language and with no jargon:
 
 1. What Meep is.
 2. What each part of the archive holds.
@@ -162,7 +165,7 @@ If the file itself fails while it is read, for example because its drive was unp
 3. Validate **everything first** without writing: each fragment through `BackupFragment::validate`, every address through the shared checker, every limit; collect every problem.
 4. If any problem exists, refuse the whole restore and list every problem; nothing is written (FR-017).
 5. Otherwise apply all fragments in one transaction, adopt the backup's `account_id`, create a new store key and a **new recovery key** shown once, and tell the owner plainly that the old recovery key does not open the new store (FR-032).
-6. A rescue backup repeats its warning and unread-items list on import, restores only the readable records, loads `unverified-history/change-log.json` into `unverified_log_archive`, and starts a fresh chain whose first normal entry is `restored_from_rescue_backup` (FR-030, FR-031).
+6. A rescue backup repeats its warning and unread-items list on import, restores only the readable records, keeps `unverified-history/change-log.json` in `unverified_log_archive` and `unverified_log_import`, and starts a fresh chain whose first normal entry is `restored_from_rescue_backup` (FR-030, FR-031).
 
 ### Prepare: one pass, then the staged store compared (7c2b2; directive 7c2b section 3)
 

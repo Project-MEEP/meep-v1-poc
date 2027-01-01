@@ -23,9 +23,15 @@ pub(crate) const STORE_FILE: &str = "store.db";
 pub(crate) const STORE_WAL_FILE: &str = "store.db-wal";
 pub(crate) const STORE_SHM_FILE: &str = "store.db-shm";
 
-/// D9: the layout version a new store starts at, and the newest one this Meep opens (T051). Its one
-/// source is meep-core, which the test fake reads too (WDP-7c N2).
+/// D9: the layout version of a new store. Its one source is meep-core, which the test fake reads too (WDP-7c
+/// N2).
 pub use meep_core::change_log::STORE_FORMAT_VERSION as FORMAT_VERSION;
+/// The layout version of a store that keeps an old, unverified history from a rescue restore (T105): version 1
+/// with the two tables of `old_log`. A Meep that knows only version 1 would leave them out of its backups, so it
+/// has to refuse such a store (owner, 2026-12-31). No store is changed from one version to the other.
+pub const FORMAT_VERSION_WITH_OLD_LOG: u32 = 2;
+/// The newest layout version this Meep opens (T051).
+pub const NEWEST_FORMAT_VERSION: u32 = FORMAT_VERSION_WITH_OLD_LOG;
 /// D9 item d: how long a busy database is waited for. A checkpoint never waits (T069, FR-041).
 pub(crate) const BUSY_TIMEOUT_MS: u64 = 5000;
 /// One SQLCipher page (PLAN-14): the smallest file that can be a store.
@@ -76,6 +82,24 @@ pub struct StoreHeader {
     pub last_successful_backup_at: Option<String>,
 }
 
+/// What the header of a store about to be created says of it.
+struct NewStore {
+    store_id: StoreId,
+    account_id: AccountId,
+    format_version: u32,
+}
+
+impl NewStore {
+    /// A store of its own, with no old history.
+    fn plain() -> NewStore {
+        NewStore {
+            store_id: StoreId::new(),
+            account_id: AccountId::new(),
+            format_version: FORMAT_VERSION,
+        }
+    }
+}
+
 /// The settings that are in effect on an open connection, as the database reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreSettings {
@@ -111,7 +135,7 @@ impl Store {
     /// Create a new encrypted store in `dir` and write its header. Refuses, writing nothing, where
     /// a store already exists.
     pub fn create(dir: &Path, key: &DbKey, clock: &dyn Clock) -> Result<Store, Error> {
-        Store::create_with(dir, Some(key), clock, (StoreId::new(), AccountId::new()))
+        Store::create_with(dir, Some(key), clock, &NewStore::plain())
     }
 
     /// Create a restore's staged store in `dir` (directive 7c2b P4): as `create`, but with the store
@@ -124,7 +148,31 @@ impl Store {
         store_id: StoreId,
         account_id: AccountId,
     ) -> Result<Store, Error> {
-        Store::create_with(dir, Some(key), clock, (store_id, account_id))
+        let new = NewStore {
+            store_id,
+            account_id,
+            format_version: FORMAT_VERSION,
+        };
+        Store::create_with(dir, Some(key), clock, &new)
+    }
+
+    /// As `create_for_restore`, for a backup that carries an old, unverified history. The version is written with
+    /// the header, so it has to be known before `Records::restore_records_with_old_log` makes the tables. Only for
+    /// tests until the restore of a rescue backup exists (T105), so that no program writes such a store yet.
+    #[cfg(feature = "failpoints")]
+    pub fn create_with_old_log(
+        dir: &Path,
+        key: &DbKey,
+        clock: &dyn Clock,
+        store_id: StoreId,
+        account_id: AccountId,
+    ) -> Result<Store, Error> {
+        let new = NewStore {
+            store_id,
+            account_id,
+            format_version: FORMAT_VERSION_WITH_OLD_LOG,
+        };
+        Store::create_with(dir, Some(key), clock, &new)
     }
 
     /// Open the existing encrypted store in `dir`. No key, a wrong key and a file that is not a
@@ -143,7 +191,7 @@ impl Store {
     /// Create a store without encryption, for tests only (FOUND-07).
     #[cfg(feature = "plaintext-test-store")]
     pub fn create_plaintext(dir: &Path, clock: &dyn Clock) -> Result<Store, Error> {
-        Store::create_with(dir, None, clock, (StoreId::new(), AccountId::new()))
+        Store::create_with(dir, None, clock, &NewStore::plain())
     }
 
     /// Open a store made by `create_plaintext`, for tests only (FOUND-07).
@@ -199,7 +247,7 @@ impl Store {
         dir: &Path,
         key: Option<&DbKey>,
         clock: &dyn Clock,
-        ids: (StoreId, AccountId),
+        new: &NewStore,
     ) -> Result<Store, Error> {
         // FOUND-07 item 3, D13a: a build with a test-only feature opens nothing outside tests.
         crate::test_features::check(&crate::test_features::BuildProfile::current())?;
@@ -222,7 +270,7 @@ impl Store {
             }
         }
         // This call made the file, so on failure it removes what it made and nothing else (1155 S6.2).
-        match initialize(&path, key, clock, ids) {
+        match initialize(&path, key, clock, new) {
             Ok(conn) => Ok(Store {
                 conn,
                 _made: SideFiles(Vec::new()),
@@ -465,7 +513,7 @@ fn checked_header(
         )
         .map_err(|e| open_failed(&e))?
     };
-    if version > i64::from(FORMAT_VERSION) {
+    if version > i64::from(NEWEST_FORMAT_VERSION) {
         return Err(Error::StoreTooNew);
     }
     if inspection
@@ -655,11 +703,7 @@ fn apply_key(conn: &Connection, key: &DbKey) -> Result<(), rusqlite::Error> {
 /// Create the header table and its one row, the change log with its genesis entry, and the empty
 /// `records` and `record_keys` tables, in one transaction (data-model.md store_header, change_log,
 /// records and record_keys; PLAN-17, T034, T062).
-fn write_header(
-    conn: &mut Connection,
-    clock: &dyn Clock,
-    (store_id, account_id): (StoreId, AccountId),
-) -> Result<(), Error> {
+fn write_header(conn: &mut Connection, clock: &dyn Clock, new: &NewStore) -> Result<(), Error> {
     let now = clock.now();
     let created_at = to_rfc3339(now).map_err(|_| Error::StoreOpenFailed { cause: Cause::None })?;
     let tx = create_step(OpenStep::HeaderBegin, || conn.transaction())?;
@@ -671,9 +715,9 @@ fn write_header(
             &tx,
             INSERT_STORE_HEADER,
             params![
-                store_id.to_string(),
-                account_id.to_string(),
-                FORMAT_VERSION,
+                new.store_id.to_string(),
+                new.account_id.to_string(),
+                new.format_version,
                 created_at
             ],
         )
@@ -681,7 +725,7 @@ fn write_header(
     store_step(OpenStep::ChangeLog, || log_store::create(&tx))?;
     store_step(OpenStep::RecordTables, || records::create(&tx))?;
     store_step(OpenStep::Genesis, || {
-        log_store::append(&tx, log_store::genesis(now, FORMAT_VERSION))
+        log_store::append(&tx, log_store::genesis(now, new.format_version))
     })?;
     create_step(OpenStep::HeaderCommit, || tx.commit())
 }
@@ -728,14 +772,14 @@ fn initialize(
     path: &Path,
     key: Option<&DbKey>,
     clock: &dyn Clock,
-    ids: (StoreId, AccountId),
+    new: &NewStore,
 ) -> Result<Connection, Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn = connect(path, flags)?;
     start(&conn, key).map_err(|e| match e {
         Start::NotADatabase(c) | Start::Failed(c) => Error::StoreOpenFailed { cause: c },
     })?;
-    write_header(&mut conn, clock, ids)?;
+    write_header(&mut conn, clock, new)?;
     Ok(conn)
 }
 

@@ -103,7 +103,10 @@ fn a_backup_over_the_limit_is_refused_and_leaves_nothing() {
         let stale = dir.path().join(format!("{name}.partial"));
         std::fs::write(&stale, b"synthetic stale partial").unwrap();
         let result = backup(dir.path(), limits);
-        assert_eq!(result.unwrap_err(), Error::BackupTooLarge);
+        assert_eq!(
+            result.unwrap_err(),
+            Error::BackupTooLarge { records_fit: false }
+        );
         let left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -129,10 +132,12 @@ fn a_backup_over_the_limit_is_refused_and_leaves_nothing() {
 #[test]
 fn the_refusal_has_its_own_code_and_message() {
     assert_eq!(
-        Error::BackupTooLarge.diagnostic_code(),
+        Error::BackupTooLarge { records_fit: false }.diagnostic_code(),
         "E-BACKUP-TOO-LARGE"
     );
-    let message = Error::BackupTooLarge.message().unwrap();
+    let message = Error::BackupTooLarge { records_fit: false }
+        .message()
+        .unwrap();
     assert_eq!(message.id, MessageId::BackupTooLarge);
     assert_eq!(message.args, [("code", "E-BACKUP-TOO-LARGE".to_string())]);
 }
@@ -151,12 +156,12 @@ fn exactly_at_each_limit_passes_and_one_byte_over_fails() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
         backup(dir.path(), within(part - 1, whole)).unwrap_err(),
-        Error::BackupTooLarge
+        Error::BackupTooLarge { records_fit: false }
     );
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
         backup(dir.path(), within(part, whole - 1)).unwrap_err(),
-        Error::BackupTooLarge
+        Error::BackupTooLarge { records_fit: false }
     );
 }
 

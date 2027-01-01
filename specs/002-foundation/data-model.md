@@ -30,7 +30,7 @@ The data key (called the store key elsewhere in this document, FOUND-12) is neve
 | `created_at` | When the store was created | UTC, RFC 3339 |
 | `last_successful_backup_at` | Time of the last verified backup | Written only after a backup is verified and renamed (FR-044); null until the first |
 
-**Layout (owner, 2026-11-28, D9):** `format_version` starts at 1. The table is `STRICT` and holds exactly one row (`id INTEGER PRIMARY KEY CHECK (id = 1)`). `store_id`, `account_id` and `created_at` are `TEXT NOT NULL` (UUID v4 in hyphenated form; UTC RFC 3339) and `format_version` is `INTEGER NOT NULL`. `last_successful_backup_at` is `TEXT`, NULL until the first verified backup, and is created with the table so the backup task needs no layout change.
+**Layout (owner, 2026-11-28, D9):** `format_version` starts at 1. A store that keeps old history has 2 (**Confirmed**, owner, 2026-12-31): version 1 with the two tables of the old history, written when a restore creates the store. No store is changed from one version to the other. A Meep that knows only version 1 refuses it with `store-version-too-new`, because it would leave the old history out of its backups. The table is `STRICT` and holds exactly one row (`id INTEGER PRIMARY KEY CHECK (id = 1)`). `store_id`, `account_id` and `created_at` are `TEXT NOT NULL` (UUID v4 in hyphenated form; UTC RFC 3339) and `format_version` is `INTEGER NOT NULL`. `last_successful_backup_at` is `TEXT`, NULL until the first verified backup, and is created with the table so the backup task needs no layout change.
 
 ### `key_slots` (one row per unlock method, FOUND-12)
 
@@ -93,12 +93,29 @@ Where the chain ends, so verification can tell a chain cut short from a whole on
 
 **Layout (D66-A):** `STRICT`, exactly one row (`id INTEGER PRIMARY KEY CHECK (id = 1)`), `seq INTEGER NOT NULL CHECK (seq >= 0)`, `hash TEXT NOT NULL CHECK (length(hash) = 64)`. It sits in the same database file as the log: it catches a lost or cut tail from a software fault, a partial copy or a hand edit, and is not meant to stop someone who edits both (FR-013, FR-033).
 
-### `unverified_log_archive`
+### `unverified_log_import` (one row per import)
 
-Holds the old change log carried inside a rescue backup. It is read-only (triggers refuse updates and deletes), never part of the live chain, and any place that shows it says it is unverified (FR-031, FOUND-03). Absent unless a rescue restore happened.
+One row for each time a rescue restore imported an old change log, also when no entry came with it. What it says is of that import alone. Null is unknown, and never means whole.
 
 | Field | Meaning | Rule |
 |---|---|---|
+| `id` | The order of the imports | From 1 without a gap, oldest first, so that a lost row is missed; a lost last row is not (open, T105) |
+| `source_as_of` | The as-of time of the rescue backup it came from | UTC; may be null |
+| `imported_at` | When it was imported | UTC; may be null |
+| `read_to_end` | Whether the rescue read all of that history | 0, 1 or null |
+| `too_large` | Whether that history did not fit in the rescue backup, so no entry came | 0, 1 or null |
+| `entry_count` | How many entries were imported | May be null; never changed, so fewer rows in the archive mean that some were lost since |
+
+### `unverified_log_archive`
+
+Holds the old change logs that rescue restores imported. It is never part of the live chain, and any place that shows it says it is unverified (FR-031, FOUND-03).
+
+Both tables are `STRICT` and are made only in the new staged store of a restore that brings old history, in the restore's one transaction, which gives that store version 2; every other store has neither. They are read-only: triggers refuse every update and delete, and, from the last row on, every insert, `INSERT OR REPLACE` included. A found value may be of any type, so its column is `ANY`. Two losses are accepted: text that is not UTF-8 comes back as bytes, because the backup gives both in hexadecimal, and a real number that is none is null.
+
+| Field | Meaning | Rule |
+|---|---|---|
+| `id` | The order found | `INTEGER PRIMARY KEY`; `seq` can repeat |
+| `import_id` | The import it came with | A row of `unverified_log_import` |
 | `seq` | The entry number as found in the backup | Kept as found; gaps and duplicates are not corrected |
 | `ts` | The time as found | Informational only |
 | `record_id` | The record concerned, as found | May be null |

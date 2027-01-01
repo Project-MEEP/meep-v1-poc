@@ -25,9 +25,13 @@ use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
+#[cfg(feature = "failpoints")]
+use crate::old_log;
 use crate::shred;
 use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
+#[cfg(feature = "failpoints")]
+use crate::store::FORMAT_VERSION_WITH_OLD_LOG;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
@@ -45,6 +49,8 @@ use meep_core::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
     LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
+#[cfg(feature = "failpoints")]
+use meep_core::rescue::OldArchive;
 use meep_core::restore::LiveStore;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::cell::Cell;
@@ -495,6 +501,30 @@ impl Records {
         &self,
         fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.restore_with(fill, |_| Ok(()))
+    }
+
+    /// `restore_records` for a backup that carries an old, unverified history: `old_log` is kept in the same
+    /// transaction (T105, FR-031). Only a store made by `Store::create_with_old_log` takes it. Only for tests until
+    /// the restore of a rescue backup exists, which will also have an entry of its own to append.
+    #[cfg(feature = "failpoints")]
+    pub fn restore_records_with_old_log<T>(
+        &self,
+        old_log: &OldArchive,
+        fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.store()?.header()?.format_version != FORMAT_VERSION_WITH_OLD_LOG {
+            return Err(Error::StoreFailed { cause: Cause::None });
+        }
+        self.restore_with(fill, |tx| old_log::write::write(tx, old_log))
+    }
+
+    /// The one transaction of both: `fill`, then `finish`, then the log entry.
+    fn restore_with<T>(
+        &self,
+        fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
+        finish: impl FnOnce(&Transaction<'_>) -> Result<(), Error>,
+    ) -> Result<T, Error> {
         self.writable()?;
         let kind = EventKind::new("restored_from_backup");
         let now = self.now();
@@ -514,6 +544,7 @@ impl Records {
                 restored: Cell::new(0),
             };
             let done = fill(&sink)?;
+            finish(tx)?;
             // The number of rows written, so the missing-records rule can tell a restored row
             // later removed outside Meep (restored records have no entry of their own).
             let details = vec![

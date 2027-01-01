@@ -67,8 +67,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // 97 with `restore-other-account` (D167 C1 b), 99 with first-run confirmation, 100 with the missing store beside a copy
     // (#175), 101 with `store-in-sync-folder` (#182, D163), 103 with `backup-too-large` and `backup-nearly-too-large`
     // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262), 108 with
-    // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142).
-    assert_eq!(MessageId::ALL.len(), 109);
+    // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
+    // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing` (T105).
+    assert_eq!(MessageId::ALL.len(), 112);
 }
 
 #[test]
@@ -636,7 +637,12 @@ const PROVEN: &[(&str, &str, &str)] = &[
     (
         "backup-too-large",
         "../meep-backup/src/archive.rs",
-        "limits.judge(part, whole).map_err(|_| Error::BackupTooLarge)",
+        "return Err(Error::BackupTooLarge { records_fit: false });",
+    ),
+    (
+        "backup-too-large-old-history",
+        "../meep-backup/src/archive.rs",
+        "Err(Error::BackupTooLarge { records_fit })",
     ),
     (
         "backup-records-unreadable",
