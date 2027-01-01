@@ -143,7 +143,7 @@ fn a_hostile_part_in_a_file_refuses_the_restore_with_codes_only() {
     let archive = build_archive(&store.snapshot(), &fragments, README).unwrap();
     let mut all = entries(&archive);
     let mut data = json(&archive, "data/interface.json");
-    data["settings"][0]["values"] = json!({ "theme": "SECRETMARK\u{202e}" });
+    data["settings"][0]["provenance"] = json!("SECRETMARK");
     for (name, content) in &mut all {
         if name == "data/interface.json" {
             *content = serde_json::to_vec_pretty(&data).unwrap();
@@ -154,6 +154,100 @@ fn a_hostile_part_in_a_file_refuses_the_restore_with_codes_only() {
         panic!("a hostile part must refuse the restore");
     };
     let text = report.message().args[0].1.clone();
-    assert!(text.contains("interface: INTERFACE-11 at settings[0].values"));
+    assert!(text.contains("interface: INTERFACE-05 at settings[0].provenance"));
     assert!(!text.contains("SECRETMARK"));
+}
+
+/// Make the archive of `store`, check it, and restore its interface data through the file's JSON text:
+/// each record comes back with its id, times and content equal (SC-004).
+fn comes_back_equal(store: &FakeStore) {
+    let notes = SampleFragment::notes();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &InterfaceFragment];
+    let archive = build_archive(&store.snapshot(), &fragments, README).unwrap();
+    verify_bytes(&archive, &fragments).unwrap();
+    let checked = check_backup(&mut Cursor::new(archive.clone()), &fragments).unwrap();
+    assert_eq!(checked, Checked::Ready);
+    let sink = FakeRestoreSink::new();
+    InterfaceFragment
+        .apply(&json(&archive, "data/interface.json"), &sink)
+        .unwrap();
+    let mut restored: Vec<_> = sink
+        .records()
+        .into_iter()
+        .map(|r| (r.id, r.created_at, r.updated_at, r.content))
+        .collect();
+    restored.sort();
+    let mut original: Vec<_> = store
+        .list(Some(settings::ADDRESS))
+        .into_iter()
+        .map(|e| {
+            let content = store.read(e.id).unwrap().content;
+            (e.id, e.created_at, e.updated_at, content)
+        })
+        .collect();
+    original.sort();
+    assert!(!original.is_empty());
+    assert_eq!(restored, original);
+}
+
+fn save_settings(store: &FakeStore, content: &[u8]) {
+    store
+        .save(
+            settings::ADDRESS,
+            content.to_vec(),
+            meep_core::ports::Provenance::Entered,
+            vec![],
+        )
+        .unwrap();
+}
+
+#[test]
+fn two_settings_records_come_back_equal() {
+    let store = with_settings();
+    save_settings(&store, br#"{"theme":"dark"}"#);
+    save_settings(&store, br#"{"language":"en"}"#);
+    comes_back_equal(&store);
+}
+
+#[test]
+fn a_very_long_value_comes_back_equal() {
+    let store = with_settings();
+    let long = "x".repeat(200_000);
+    save_settings(
+        &store,
+        json!({ "theme": long, long.clone(): 1 })
+            .to_string()
+            .as_bytes(),
+    );
+    comes_back_equal(&store);
+}
+
+#[test]
+fn control_and_direction_characters_come_back_equal() {
+    let store = with_settings();
+    let text = "a\u{0007}b\u{202e}c\u{2066}d\u{0000}e";
+    save_settings(
+        &store,
+        json!({ "theme": text, text: [text] })
+            .to_string()
+            .as_bytes(),
+    );
+    comes_back_equal(&store);
+}
+
+#[test]
+fn many_values_come_back_equal() {
+    let store = with_settings();
+    let many: Vec<_> = (0..20_000).map(|n| json!({ "n": n })).collect();
+    save_settings(&store, json!({ "many": many }).to_string().as_bytes());
+    comes_back_equal(&store);
+}
+
+#[test]
+fn content_that_is_no_json_object_comes_back_equal_as_text() {
+    for content in ["not json", "[1,2]", "{ \"theme\": \"dark\" }"] {
+        let store = with_settings();
+        save_settings(&store, content.as_bytes());
+        comes_back_equal(&store);
+    }
 }

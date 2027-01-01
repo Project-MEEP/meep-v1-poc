@@ -3,9 +3,15 @@
 //! claims makes every backup refuse (`BackupRecordsUnclaimed`, D152).
 //!
 //! The data is `{"settings": [record, ...]}`. A record is `id`, `address`, `provenance`, `created_at`,
-//! `updated_at` and `values`, the stored settings as a JSON object. Members of `values` that this Meep
-//! does not know travel as they are (data-model.md, FR-038). The array has room for one more kind of
-//! record beside it later (notices, T036 to T038); nothing for it is built here.
+//! `updated_at`, and then either `values`, the stored settings as a JSON object, or `text`, for content that
+//! is valid UTF-8 but no JSON object (damage, or a form `values` would not give back byte for byte), kept
+//! as it is so no backup refuses for it. Members of `values` that this Meep does not know travel as they
+//! are (data-model.md, FR-038). Notices (T036 to T038) join this part before the first release, still as
+//! version 1.0, beside `settings`; nothing for them is built here.
+//!
+//! `validate` refuses only what no store can hold. A state a store can hold, such as two settings records
+//! or a very long value, is no problem: the writer never calls `validate`, so refusing it would make a
+//! backup that succeeds and can never be restored (ports.md, `validate`).
 //!
 //! A problem names its rule and a fixed field path, never a value and never a member name taken from
 //! the data (the `Problem` contract).
@@ -30,22 +36,20 @@ pub const VERSION: FormatVersion = FormatVersion::new(1, 0);
 
 const SETTINGS: &str = "settings";
 const VALUES: &str = "values";
+const TEXT: &str = "text";
 
-/// The members a settings record has in this version; any other is unknown (`INTERFACE-13`).
-const RECORD_MEMBERS: [&str; 6] = [
+/// The members a settings record has in this version; any other is unknown (`INTERFACE-09`).
+const RECORD_MEMBERS: [&str; 7] = [
     "id",
     "address",
     "provenance",
     "created_at",
     "updated_at",
     VALUES,
+    TEXT,
 ];
 
-/// The most bytes in one text of `values`, a member name or a string. Settings are short codes.
-const MAX_TEXT: usize = 256;
-/// The most values in one `values`, counting every one inside it. Settings are a handful.
-const MAX_NODES: usize = 1024;
-/// The most member names one `INTERFACE-13` warning lists, and the most characters of each.
+/// The most member names one `INTERFACE-09` warning lists, and the most characters of each.
 const MAX_LISTED: usize = 20;
 const MAX_LISTED_NAME: usize = 64;
 
@@ -80,13 +84,12 @@ impl BackupFragment for InterfaceFragment {
     }
 
     /// Every record at the settings address, by id. A record whose key alone was destroyed is skipped
-    /// (D147); one that does not read, or is no JSON object, is an error, so the backup refuses (D145-C).
+    /// (D147). One that does not read, or whose content is not UTF-8, is an error, so the backup refuses (D145-C).
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
         let destroyed = snapshot.key_destroyed();
         let mut envelopes = snapshot.list(Some(settings::ADDRESS));
-        envelopes.retain(|e| {
-            !destroyed.contains(&e.id) && e.address.as_str().eq_ignore_ascii_case(settings::ADDRESS)
-        });
+        // The address has five segments, so the prefix of five means this address and no other.
+        envelopes.retain(|e| !destroyed.contains(&e.id));
         envelopes.sort_by_key(|e| e.id);
         let records = envelopes
             .iter()
@@ -107,14 +110,16 @@ impl BackupFragment for InterfaceFragment {
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "required": ["id", "address", "provenance", "created_at", "updated_at", VALUES],
+                        "required": ["id", "address", "provenance", "created_at", "updated_at"],
+                        "oneOf": [{ "required": [VALUES] }, { "required": [TEXT] }],
                         "properties": {
                             "id": { "type": "string" },
                             "address": { "const": settings::ADDRESS },
                             "provenance": { "enum": ["entered", "imported", "restored"] },
                             "created_at": { "type": "string" },
                             "updated_at": { "type": "string" },
-                            VALUES: { "type": "object" }
+                            VALUES: { "type": "object" },
+                            TEXT: { "type": "string" }
                         }
                     }
                 }
@@ -130,9 +135,8 @@ impl BackupFragment for InterfaceFragment {
     /// `INTERFACE-01`: the data is not an object with a `settings` list; `-02`: a record is not an
     /// object; `-03`: its id is not a record id; `-04`: its address is not the settings address;
     /// `-05`: its provenance is not one Meep keeps; `-06`: a time is not RFC 3339, once per field;
-    /// `-07`: `values` is not an object; `-08`: an id is repeated; `-09`: there is more than one
-    /// settings record; `-10`: a text in `values` is longer than 256 bytes; `-11`: a text in `values`
-    /// holds a control or direction character; `-12`: `values` holds more than 1024 values.
+    /// `-07`: the record does not hold exactly one of `values` (an object) and `text` (a string), located
+    /// at `values`; `-08`: an id is repeated. Nothing a store can hold is refused.
     fn validate(&self, data: &Value) -> Vec<Problem> {
         let Some(records) = settings_of(data) else {
             return vec![problem("INTERFACE-01", SETTINGS.to_string())];
@@ -147,13 +151,10 @@ impl BackupFragment for InterfaceFragment {
                 problems.push(problem("INTERFACE-08", format!("{SETTINGS}[{i}].id")));
             }
         }
-        if records.len() > 1 {
-            problems.push(problem("INTERFACE-09", SETTINGS.to_string()));
-        }
         problems
     }
 
-    /// `INTERFACE-13`: members this version does not read, at the top level or in a record, as one
+    /// `INTERFACE-09`: members this version does not read, at the top level or in a record, as one
     /// warning whose location names them, sorted: a top-level member by its name, a record's as
     /// `settings[i].<name>`. Names only, never values; a name that is long or holds anything but
     /// plain ASCII is listed as `?`, and at most 20 are listed (XDL11). Members of `values` are not
@@ -185,7 +186,7 @@ impl BackupFragment for InterfaceFragment {
         if more > 0 {
             location.push_str(&format!(" and {more} more"));
         }
-        vec![problem("INTERFACE-13", location)]
+        vec![problem("INTERFACE-09", location)]
     }
 
     /// Hands each record to `sink` as the backup holds it (validated data only; D154 a). A record
@@ -205,20 +206,31 @@ Interface settings (data/interface.json)
 Your choices of theme and language. They are there only after you change one. \
 In values, theme is light, dark or device, and language is a language code such as en. \
 A setting you did not change is missing, and Meep uses its default. \
-Values Meep does not know are kept as they are. Times are RFC 3339, in UTC.";
+Values Meep does not know are kept as they are. \
+Each record also has an id, an address, where it came from (entered, imported or restored), \
+and the time it was made and the time it last changed, in RFC 3339, UTC. \
+If what Meep held was not a list of settings, it is kept unchanged under the name text, in place of values.";
 
 /// The records of `data`, when it has the shape `{"settings": [...]}`.
 fn settings_of(data: &Value) -> Option<&Vec<Value>> {
     data.get(SETTINGS)?.as_array()
 }
 
-/// One record as a backup holds it. Content that is no JSON object is damage the backup cannot
-/// carry, so the record is `Unreadable` and the backup refuses (D145-C).
+/// One record as a backup holds it. Content that is a JSON object and is written back byte for byte by
+/// `Value::to_string` (the form `settings` writes) is `values`; any other UTF-8 content is `text`, as it
+/// is. Content that is not UTF-8 is `Unreadable`, so the backup refuses (D145-C).
 fn exported(snapshot: &dyn Snapshot, envelope: &Envelope) -> Result<Value, Error> {
     let record = snapshot.read(envelope.id)?;
-    let values = match serde_json::from_slice::<Value>(&record.content) {
-        Ok(values @ Value::Object(_)) => values,
-        _ => return Err(Error::Unreadable { id: envelope.id }),
+    let object = serde_json::from_slice::<Value>(&record.content)
+        .ok()
+        .filter(|value| value.is_object() && value.to_string().as_bytes() == record.content);
+    let (member, content) = match object {
+        Some(values) => (VALUES, values),
+        None => {
+            let text = String::from_utf8(record.content)
+                .map_err(|_| Error::Unreadable { id: envelope.id })?;
+            (TEXT, Value::String(text))
+        }
     };
     let time = |t| to_rfc3339(t).map_err(|_| Error::BackupBuildRefused);
     Ok(json!({
@@ -227,11 +239,11 @@ fn exported(snapshot: &dyn Snapshot, envelope: &Envelope) -> Result<Value, Error
         "provenance": envelope.provenance.as_str(),
         "created_at": time(envelope.created_at)?,
         "updated_at": time(envelope.updated_at)?,
-        VALUES: values,
+        member: content,
     }))
 }
 
-/// Every problem of one record (`INTERFACE-02` to `-07`, `-10` to `-12`).
+/// Every problem of one record (`INTERFACE-02` to `-07`).
 fn check_record(i: usize, record: &Value) -> Vec<Problem> {
     let at = |member: &str| format!("{SETTINGS}[{i}].{member}");
     if !record.is_object() {
@@ -263,79 +275,14 @@ fn check_record(i: usize, record: &Value) -> Vec<Problem> {
             problems.push(problem("INTERFACE-06", at(name)));
         }
     }
-    match record.get(VALUES).and_then(Value::as_object) {
-        None => problems.push(problem("INTERFACE-07", at(VALUES))),
-        Some(values) => {
-            let found = scan(values);
-            for (seen, rule) in [
-                (found.too_long, "INTERFACE-10"),
-                (found.bad_character, "INTERFACE-11"),
-                (found.too_many, "INTERFACE-12"),
-            ] {
-                if seen {
-                    problems.push(problem(rule, at(VALUES)));
-                }
-            }
-        }
+    let one_of_two = matches!(
+        (record.get(VALUES), record.get(TEXT)),
+        (Some(Value::Object(_)), None) | (None, Some(Value::String(_)))
+    );
+    if !one_of_two {
+        problems.push(problem("INTERFACE-07", at(VALUES)));
     }
     problems
-}
-
-/// What `scan` found in `values`.
-#[derive(Default)]
-struct Found {
-    too_long: bool,
-    bad_character: bool,
-    too_many: bool,
-}
-
-/// Look at every member name and string inside `values`, without recursion and without looking at more
-/// than `MAX_NODES` values, so no hostile depth or width costs more than that.
-fn scan(values: &Map<String, Value>) -> Found {
-    let mut found = Found::default();
-    let mut pending: Vec<&Value> = Vec::new();
-    for (name, value) in values {
-        note_text(&mut found, name);
-        pending.push(value);
-    }
-    let mut nodes = 0usize;
-    while let Some(value) = pending.pop() {
-        nodes += 1;
-        if nodes > MAX_NODES {
-            found.too_many = true;
-            break;
-        }
-        match value {
-            Value::String(text) => note_text(&mut found, text),
-            Value::Array(items) => pending.extend(items),
-            Value::Object(members) => {
-                for (name, value) in members {
-                    note_text(&mut found, name);
-                    pending.push(value);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
-    found
-}
-
-fn note_text(found: &mut Found, text: &str) {
-    found.too_long |= text.len() > MAX_TEXT;
-    // Only what fits is looked at for characters: a text that is too long is refused already.
-    found.bad_character |= text
-        .chars()
-        .take(MAX_TEXT)
-        .any(|c| c.is_control() || is_direction(c));
-}
-
-/// The characters that change how text reads: the Arabic letter mark, the left-to-right and
-/// right-to-left marks, the embeddings and overrides, and the isolates.
-fn is_direction(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
 }
 
 /// A member name for a warning: itself when it is short plain ASCII, else `?`.
@@ -355,15 +302,21 @@ fn restored(record: &Value) -> Option<RestoredRecord> {
     if !address.as_str().eq_ignore_ascii_case(settings::ADDRESS) {
         return None;
     }
-    let values = record.get(VALUES)?.as_object()?;
+    let content = match (record.get(VALUES), record.get(TEXT)) {
+        // The form `settings` writes: compact JSON, so an unknown member is as it was.
+        (Some(Value::Object(values)), None) => {
+            Value::Object(values.clone()).to_string().into_bytes()
+        }
+        (None, Some(Value::String(text))) => text.clone().into_bytes(),
+        _ => return None,
+    };
     Some(RestoredRecord {
         id: field(record, "id")?.parse().ok()?,
         address,
         provenance: Provenance::from_stored(field(record, "provenance")?)?,
         created_at: time("created_at")?,
         updated_at: time("updated_at")?,
-        // The form `settings` writes: compact JSON, so an unknown member is as it was.
-        content: Value::Object(values.clone()).to_string().into_bytes(),
+        content,
     })
 }
 

@@ -82,6 +82,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
 - [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
 - [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
+  - Note 2027-01-01: notices go into the part `interface` at version 1.0, beside `settings` in `crates/meep-core/src/ui/fragment.rs` (data-model.md "In the backup"), before the first release; the part's `validate` refuses only what no store can hold.
 - [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
 - [ ] T040 [US3] The toast script: queue, 8 seconds, pause, waiting for a dialog, live area (FR-010, FR-011)
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
