@@ -7,9 +7,9 @@
 | Level | Rule used here (Proposed) | Messages |
 |---|---|---|
 | info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 32 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 33 |
 | error | What was asked for did not happen. Meep itself goes on. | 37 |
-| blocking | Meep did not start, or the store cannot be opened, or not yet. | 34 |
+| blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
 
 ## Answered by the owner
 
@@ -44,6 +44,7 @@
 | `store-created-recovery-key` | warning | Proposed | Shown only once, and data can be lost without it |
 | `store-damaged-readonly` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `store-damaged-readonly-interim` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
+| `work-copy-kept` | warning | Proposed | The store is open, but newer records may be only in the copy that was kept. Second use: the store was not opened, because the data file does not open or a new check needs the copy's place |
 | `wal-copy-kept` | warning | Proposed | The store is open, but newest changes may be missing |
 | `history-does-not-verify` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `history-from-newer-version` | warning | Proposed | Meep goes on, but this version cannot show some of the history |
@@ -133,6 +134,7 @@
 | `store-missing-with-copy` | blocking | Proposed | The store was not opened |
 | `work-copy-cleanup-failed` | blocking | Proposed | The store was not opened |
 | `store-unreadable` | blocking | Proposed | The store was not opened |
+| `store-folder-unreadable` | blocking | Proposed | Meep did not start |
 | `store-first-run-unproven` | blocking | Proposed | The store was not opened |
 | `store-version-too-new` | blocking | Proposed | The store was not opened |
 | `restore-record-unreadable` | blocking | Proposed | An interrupted restore; the store was not opened |

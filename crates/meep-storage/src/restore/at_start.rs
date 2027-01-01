@@ -28,7 +28,7 @@
 use super::commit::{self, CommitPorts};
 use super::fs::RestoreFs;
 use super::observe::{KEYS_FILE, folder_path, observe};
-use super::record::{self, RecordRead, RestoreRecord};
+use super::record::{self, NotRead, RecordRead, RestoreRecord};
 use super::rollback::{self, Undone};
 use super::route::{Action, ComputerIdRead, KeychainState, Which, route};
 use super::safety::SqliteSafety;
@@ -124,15 +124,17 @@ pub fn at_start_with(
     }
 }
 
-/// Shared by ordinary startup and inspection, which never acts on a record.
+/// Shared by ordinary startup and inspection, which never acts on a record. A folder that cannot be listed
+/// is named as such: nobody can tell whether a restore stopped there (LIST-01). A record the drive does not
+/// read is still a restore's, and its failure is named as such too.
 pub(crate) fn read_at_start(fs: &dyn RestoreFs, dir: &Path) -> Result<RecordRead, Error> {
-    record::read_highest(fs, dir).map_err(|e| {
-        // A record the drive does not read is still a restore's: its failure is named as such too.
-        if record::is_listed(fs, dir) {
-            failed_at_start(e)
-        } else {
-            e
-        }
+    record::find_highest(fs, dir).map_err(|e| match e {
+        NotRead::Folder(e) => Error::StoreFolderUnreadable {
+            cause: Cause::Io(e.kind()),
+        },
+        NotRead::Record(e) => Error::RestoreRecoveryFailed {
+            cause: Cause::Io(e.kind()),
+        },
     })
 }
 
