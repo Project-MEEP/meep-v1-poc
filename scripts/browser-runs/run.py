@@ -14,6 +14,7 @@ import os
 import platform
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from browser import Setup, first_installed
 from chromium import Chromium
 from firefox import Firefox
 from loopback import LoopbackServer
-from scenarios import SCENARIOS, Findings, Kit
+from scenarios import SCENARIOS, Findings, Kit, what_came
 from trial import Trial
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,7 +73,7 @@ def outcome_of(scenario, findings):
 
 
 def run_one(scenario, name, kit):
-    """One line in one browser. What keeps the line from being run at all is no result about Meep."""
+    """One line in one browser. A run that breaks off with no rule broken is no result about Meep."""
     if scenario.needs and not getattr(kit.browser_class, scenario.needs):
         return Result(scenario.name, name, "", BY_HAND, "no script can do this here")
     findings = Findings()
@@ -81,8 +82,10 @@ def run_one(scenario, name, kit):
     except Exception as error:  # Whatever it is, the other lines still run and the table is written.
         # Its text can hold a path, so the results get only its kind.
         print(f"  {error}", file=sys.stderr)
-        detail = "; ".join([f"broke off ({type(error).__name__})", *findings.failures])
-        return Result(scenario.name, name, findings.version, NOT_RUN, detail)
+        detail = "; ".join([*findings.failures, f"broke off ({type(error).__name__})"])
+        # What was not so before the end stays a result about Meep.
+        outcome = FAILED if findings.failures else NOT_RUN
+        return Result(scenario.name, name, findings.version, outcome, detail)
     detail = "; ".join(findings.failures + findings.notes)
     return Result(scenario.name, name, findings.version, outcome_of(scenario, findings), detail)
 
@@ -138,12 +141,28 @@ def look(options):
         launch = trial.launch_file()
         with BROWSERS[name].browser_class(BROWSERS[name].program(), setup) as browser:
             browser.show(launch.path)
-            starts = 1
-            while input("Enter ends it; `again` opens Meep a second time: ").strip() == "again":
+            take_orders(trial, launch, browser)
+    return False
+
+
+def take_orders(trial, launch, browser):
+    """What the person who looks asks for, until Enter."""
+    starts, other = 1, None
+    with ExitStack() as at_the_end:
+        while order := input("Enter ends it; `again` opens Meep a second time; `close` closes Meep; "
+                             "`other` has another program take its address: ").strip():
+            if order == "again":
                 trial.open_again()
                 starts += 1
                 browser.show(trial.launch_file(starts).path)
-    return False
+            elif order == "close":
+                trial.stop()
+            elif order == "other" and other is None:
+                trial.stop()
+                host, port = launch.host.split(":")
+                other = at_the_end.enter_context(LoopbackServer(loopback.own_page, host, int(port)))
+        if other:
+            print(f"The other program got {what_came(other, launch)}.")
 
 
 def sleep(options):

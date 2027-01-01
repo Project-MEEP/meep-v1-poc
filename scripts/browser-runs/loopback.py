@@ -28,6 +28,8 @@ class Request:
     target: str
     headers: tuple
     body: bytes
+    # When it had arrived whole, on the monotonic clock.
+    at: float = field(default_factory=time.monotonic, compare=False)
 
     def header(self, name):
         """The value of the first header of that name, or an empty text."""
@@ -163,6 +165,11 @@ class LoopbackServer:
 
 
 # Answers. Each takes a request and yields pieces of bytes.
+
+def nothing(_request):
+    """For a request that only tells the proxy something."""
+    yield reply("200 OK", "", "Access-Control-Allow-Origin: *")
+
 
 def refuse(_request):
     """A proxy that cannot reach anything. Nothing a browser asks for goes further than this."""

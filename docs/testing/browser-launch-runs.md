@@ -19,6 +19,8 @@ Status: Reference. It says how the browser and proxy lines of `specs/002-foundat
 
 Ending the trial with Ctrl+C can leave its temporary folder (`meep-browser-trial-…`) behind. It holds made-up data only.
 
+**While a browser runs under the script, any program on this computer can drive it.** Its control port is on a 127 address, with a number that the system picks, and asks for no password. So run it only as it is here: over the made-up store, in the temporary profile, and never sign in to anything in such a window. The windows of the part "By eye" have no control port.
+
 ## Before the runs
 
 1. Close what must not be disturbed. Windows open only in the part "By eye".
@@ -43,9 +45,9 @@ python scripts/browser-runs/run.py all
 
 It runs every line in each of Edge, Chrome and Firefox that is installed, without a window (estimate: 5 minutes for each browser). One browser or some lines only: `--browser edge --only works history`. With windows: `--show`. It prints each result and writes the table for "Results" below to `target/browser-runs/`.
 
-- **pass** and **FAIL** are about the rule. A FAIL names what was not so.
+- **pass** and **FAIL** are about the rule. A FAIL names what was not so, also when the run broke off after that.
 - **recorded** is for what the contract wants written down and does not judge. Read the detail. A FAIL there means that the run did not get as far as the record.
-- **not run** says nothing about Meep: the browser or the trial broke off. Run the line again.
+- **not run** says nothing about Meep: the browser or the trial broke off before any rule was broken. Run the line again.
 - **by hand** means that no script can do it in this browser; the part "By eye" or "Open" has it.
 
 Meep itself writes no request to a log (LOG-01), so what was sent is read from the proxy. Where a line has to count tokens or hold something up, the browser is forced through that proxy, and the proxy passes everything on to Meep.
@@ -57,8 +59,8 @@ Meep itself writes no request to a log (LOG-01), so what was sent is read from t
 | `proxy-own-page` | No valid proof; what the owner sees | The proxy answers with a page of its own | As above, and nothing of that page shows |
 | `proxy-false-proof` | No valid proof | The proxy answers with 64 zeros in the form of a proof | As above |
 | `proxy-redirect` | No valid proof | The proxy redirects | As above, and the redirect is not followed |
-| `proxy-silent` | No valid proof | The proxy never answers | As above, after 10 seconds |
-| `proxy-endless` | No valid proof | The proxy's answer never ends | As above, after 10 seconds |
+| `proxy-silent` | No valid proof | The proxy never answers | As above, and the text comes after 10 seconds (8 to 14 from the arrival of the check; the detail has the time) |
+| `proxy-endless` | No valid proof | The proxy's answer never ends | As above, with the same time |
 | `usual-proxy-by-hand` | Usual proxy settings | A proxy entered by hand, not forced | Signed in; the proxy sees other addresses, and nothing of the launch |
 | `usual-proxy-by-script` | Usual proxy settings | The same with a set-up script that names the proxy for every address | As above, and the script was read |
 | `javascript-off` | What the owner sees | JavaScript off in the profile, browser forced through the proxy | The text for that case; no request at all |
@@ -70,18 +72,18 @@ Meep itself writes no request to a log (LOG-01), so what was sent is read from t
 | `replace-fails` | The history | The second page's address is not valid, so the replace throws | The fixed text, no token |
 | `replace-slow` | The history | The second page comes after 3 seconds and would send the token too | Signed in, the token sent once |
 | `replace-held-up` | The history | The timer comes after 2.5 seconds, the second page after 4 | The fixed text, and no token arrives later |
-| `second-page-blocked` | The history | The second page's address is taken back before the browser goes there. This stands in for an add-on | The token sent once at most; the detail says how it ended |
+| `second-page-blocked` | The history | The second page's address is taken back before the browser goes there. This stands in for an add-on | The token sent once at most, and not by the second page: it would come within the first second; the detail says how it ended |
 | `address-taken` | The history | From the proof on, another program answers in Meep's place | The token sent once at most, Meep not signed in to; the detail says what Back shows |
 | `old-launch-file` | An old launch file | Opens a copy of a used-up launch file while another program holds its address | The check arrives there, no token; the fixed text |
-| `relay` | Recorded, not stopped | A program passes everything on to Meep | Recorded: how many tokens it got |
+| `relay` | Recorded, not stopped | A program passes everything on to Meep | The check arrives at that program. Recorded: how many tokens it got |
 | `proxy-after-launch` | Recorded, not stopped | After the sign-in the browser gets a proxy that takes this computer's addresses too (Firefox only) | Recorded: what the proxy got |
-| `old-tab` | Recorded, not stopped | Meep closes; its tab is reloaded with nobody and then with another program at the address; in Firefox also brought back | Recorded: whether the session's cookie is sent |
+| `old-tab` | Recorded, not stopped | Meep closes; its tab is reloaded, and in Firefox also closed and brought back, with nobody and then with another program at the address. Edge and Chrome: `eye-old-tab` has the tab brought back | Meep's page is gone. Recorded: whether the session's cookie is sent |
 
-**How far the stand-ins go.** No browser is known that declines the replace, so the replace lines give the launch file's script another second page from outside; Meep's page is unchanged. `address-taken` uses the proxy, because between the proof and the token there is no time to take the real address.
+**How far the stand-ins go.** No browser is known that declines the replace, so the replace lines give the launch file's script another second page from outside; Meep's page is unchanged. The changed part tells the proxy when the launch file uses it, and without that word the line fails. `address-taken` uses the proxy, because between the proof and the token there is no time to take the real address.
 
 ## By eye
 
-Each opens a window with a new profile. End it with Enter in the terminal, where `again` opens Meep a second time. Sign-in has to happen within a minute of the start, and it does by itself. Write the result into the table below under the line's name.
+Each opens a window with a new profile. End it with Enter in the terminal. There `again` opens Meep a second time, `close` closes Meep, and `other` has another program take its address. Sign-in has to happen within a minute of the start, and it does by itself. Write the result into the table below under the line's name.
 
 | Line | Of the contract | Step | Expected |
 |---|---|---|---|
@@ -90,6 +92,7 @@ Each opens a window with a new profile. End it with Enter in the terminal, where
 | `eye-javascript-off` | What the owner sees | The same with `--case javascript-off` | Only the text of `launch-needs-javascript` |
 | `eye-back-and-forward` | The history | `--case open`; follow "Second page"; press the browser's Back and Forward buttons, then hold Back to see its list | No launch file in the list. Back never shows a warning |
 | `eye-copied-tabs` | The history | `--case open` in Edge and Chrome; duplicate the tab from its menu; close the copy and reopen it with Ctrl+Shift+T | Both show Meep's page, and the launch file is in neither's Back list |
+| `eye-old-tab` | Recorded, not stopped | `--case open` in Edge and Chrome. Type `close`; close the tab and reopen it with Ctrl+Shift+T (keep another tab open). Type `other`; close and reopen it again. Press Enter | After `close`, no Meep page. Recorded: what the script then says the other program got, and whether the session's cookie was with it |
 | `eye-sleep` | The history | `run.py sleep --browser edge`, and the same with each browser; put the computer to sleep when asked. Nothing else may be running that sleep would break | Recorded: whether the page's clock goes on in sleep. Where it stands still, the 2 seconds do not see the sleep |
 | `eye-open-again` | "Opening Meep again" (not in "Tests") | `--case open`; type something into the field; type `again` in the terminal | A second tab with Meep's page, the browser comes to the front, and the typed text is still in the first tab |
 

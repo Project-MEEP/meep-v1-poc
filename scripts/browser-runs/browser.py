@@ -43,6 +43,16 @@ def first_installed(windows_places, linux_names):
     return next((found for name in linux_names if (found := shutil.which(name))), None)
 
 
+def kill_tree(process):
+    """Ends a process and its children, by their number and never by name."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait(10)
+
+
 class Browser:
     """One browser with a new profile in a temporary folder. Leaving the `with` block ends it and removes
     the folder. A subclass says how the program is started and controlled."""
@@ -58,18 +68,26 @@ class Browser:
 
     def __enter__(self):
         self.profile = Path(tempfile.mkdtemp(prefix="meep-browser-profile-"))
-        self._process = None
-        self.write_profile()
+        self._processes = []
+        self._is_controlled = False
+        try:
+            self.write_profile()
+        except BaseException:
+            self._remove_profile()
+            raise
         return self
 
     def __exit__(self, *_):
-        self._end_process()
-        self._remove_profile()
+        try:
+            self._end_processes()
+        finally:
+            self._remove_profile()
 
     def start(self, first_file=None):
         """Starts the browser under control, with `first_file` on its command line if there is one."""
         addresses = [str(first_file)] if first_file else []
         self._run(self.command(is_controlled=True) + addresses)
+        self._is_controlled = True
         self.connect()
 
     def show(self, file):
@@ -77,11 +95,11 @@ class Browser:
         self._run(self.command(is_controlled=False) + [str(file)])
 
     def _run(self, command):
-        started = subprocess.Popen(
+        """A second call normally hands its file to the browser that runs already and ends. One that does
+        not would leave a window behind, so every process is remembered."""
+        self._processes.append(subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=os.name != "nt")
-        # A second call only hands its file to the browser that runs already.
-        self._process = self._process or started
+            start_new_session=os.name != "nt"))
 
     def read_port_file(self, name):
         """The control port, which the browser writes into its profile."""
@@ -96,25 +114,16 @@ class Browser:
             time.sleep(0.1)
         raise ControlError("the browser did not open its control port")
 
-    def _end_process(self):
-        if self._process is None:
-            return
-        try:
-            self.quit()
-            self._process.wait(10)
-        except (ControlError, OSError, subprocess.TimeoutExpired):
-            pass
-        if self._process.poll() is None:
-            self._kill_tree()
-
-    def _kill_tree(self):
-        """Ends this process and its children, by their number and never by name."""
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(self._process.pid), "/T", "/F"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        else:
-            os.killpg(self._process.pid, signal.SIGKILL)
-        self._process.wait(10)
+    def _end_processes(self):
+        if self._is_controlled:
+            try:
+                self.quit()
+                self._processes[0].wait(10)
+            except (ControlError, OSError, subprocess.TimeoutExpired):
+                pass
+        for process in self._processes:
+            if process.poll() is None:
+                kill_tree(process)
 
     def _remove_profile(self):
         """A browser's last processes can hold files for a moment after it has ended."""

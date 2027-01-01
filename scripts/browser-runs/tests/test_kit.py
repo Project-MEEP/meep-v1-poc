@@ -2,24 +2,31 @@
 
     python -m unittest discover scripts/browser-runs/tests
 """
+import contextlib
+import io
+import os
 import re
 import socket
+import subprocess
 import sys
 import threading
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 import loopback  # noqa: E402
 import run  # noqa: E402
-from browser import Setup  # noqa: E402
+from browser import Browser, Setup  # noqa: E402
 from chromium import Chromium  # noqa: E402
 from firefox import Firefox, Marionette  # noqa: E402
 from loopback import LoopbackServer, Request  # noqa: E402
-from scenarios import SCENARIOS, Kit  # noqa: E402
+from scenarios import SCENARIOS, START_TEXT, Kit, Scenario, wait_until  # noqa: E402
 from stand_in_browser import BrokenControl, StandInBrowser  # noqa: E402
+from trial import Trial  # noqa: E402
 from websocket import ControlError, JsonChannel  # noqa: E402
 
 SHEET = HERE.parents[2] / "docs/testing/browser-launch-runs.md"
@@ -65,9 +72,107 @@ class EveryLine(unittest.TestCase):
     def test_a_second_page_that_still_sends_is_noticed(self):
         self.expect_failures("stops-nothing", {"replace-slow", "replace-held-up"})
 
+    def test_a_warning_that_has_another_cause_is_no_failed_replace(self):
+        self.expect_failures("fails-every-check", {"replace-fails"})
+
+    def test_a_check_that_ends_too_soon_is_noticed(self):
+        self.expect_failures("gives-up-early", {"proxy-silent", "proxy-endless"})
+
+    def test_a_second_page_that_is_not_blocked_is_noticed(self):
+        self.expect_failures("ignores-the-block", {"second-page-blocked"})
+
+    def test_a_relay_that_gets_nothing_is_no_record(self):
+        self.expect_failures("goes-round-a-forced-proxy", {"relay"})
+
     def test_a_browser_out_of_control_gives_no_pass(self):
         result = outcomes(BrokenControl, {"works"})["works"]
         self.assertEqual(result.outcome, run.FAILED)
+
+
+class BrokenOff(unittest.TestCase):
+    """A run that ends in an error."""
+
+    def outcome(self, rule_holds):
+        def break_off(_kit, findings):
+            findings.expect(rule_holds, "a made-up rule")
+            raise ControlError("gone")
+        with contextlib.redirect_stderr(io.StringIO()):
+            return run.run_one(Scenario("made-up", break_off), "stand-in", Kit(StandInBrowser, "", []))
+
+    def test_a_broken_rule_stays_a_failure(self):
+        result = self.outcome(rule_holds=False)
+        self.assertEqual(result.outcome, run.FAILED)
+        self.assertIn("a made-up rule", result.detail)
+
+    def test_without_a_broken_rule_it_says_nothing(self):
+        self.assertEqual(self.outcome(rule_holds=True).outcome, run.NOT_RUN)
+
+
+class ByEye(unittest.TestCase):
+    def test_another_program_at_a_closed_meeps_address_is_told_what_came(self):
+        opened = []
+
+        class Seen(StandInBrowser):
+            def __enter__(self):
+                opened.append(self)
+                return super().__enter__()
+
+        def orders():
+            self.assertTrue(wait_until(lambda: START_TEXT in opened[0].text(), 20))
+            yield "close"
+            yield "other"
+            opened[0].reload()
+            yield ""
+        given = orders()
+        known = types.SimpleNamespace(browser_class=Seen, program=lambda: "made-up")
+        options = types.SimpleNamespace(browser=["edge"], case="open", program=sys.executable)
+        said = io.StringIO()
+        with (mock.patch.dict(run.BROWSERS, edge=known), mock.patch("builtins.input", lambda _: next(given)),
+              mock.patch.object(run, "Trial", lambda _: run_trial()), contextlib.redirect_stdout(said)):
+            run.look(options)
+        self.assertIn("1 requests, 1 with the session's cookie", said.getvalue())
+
+
+def run_trial():
+    return Trial(STAND_IN_TRIAL)
+
+
+class NothingStaysBehind(unittest.TestCase):
+    def test_every_process_and_the_profile_are_gone(self):
+        class Sleeper(Browser):
+            def write_profile(self):
+                (self.profile / "made-up").write_text("")
+
+            def command(self, is_controlled):
+                return [sys.executable, "-c", "import time; time.sleep(60)"]
+
+        started, popen = [], subprocess.Popen
+
+        def remember(*arguments, **options):
+            started.append(popen(*arguments, **options))
+            return started[-1]
+        with Sleeper("made-up", Setup(proxy_port=1)) as browser:
+            with mock.patch("browser.subprocess.Popen", remember):
+                browser.show("first")
+                browser.show("second")
+        self.assertEqual(len(started), 2)
+        self.assertTrue(all(process.poll() is not None for process in started))
+        self.assertFalse(browser.profile.exists())
+
+    def test_a_profile_that_cannot_be_written_is_removed(self):
+        class Unwritable(Browser):
+            def write_profile(self):
+                raise OSError("made-up")
+        browser = Unwritable("made-up", Setup(proxy_port=1))
+        with self.assertRaises(OSError), browser:
+            pass
+        self.assertFalse(browser.profile.exists())
+
+    def test_firefox_on_windows_is_always_waited_for(self):
+        with Firefox("made-up", Setup(proxy_port=1)) as firefox:
+            for is_controlled in (True, False):
+                is_there = "--wait-for-browser" in firefox.command(is_controlled)
+                self.assertEqual(is_there, os.name == "nt")
 
 
 class RunSheet(unittest.TestCase):

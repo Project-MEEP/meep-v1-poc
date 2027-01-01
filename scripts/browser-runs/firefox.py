@@ -1,6 +1,7 @@
 """Firefox, driven through Marionette on a loopback port, and through WebDriver BiDi for the one thing that
 Marionette lacks: a script that runs ahead of a page's own."""
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -104,9 +105,13 @@ class Firefox(Browser):
 
     def command(self, is_controlled):
         command = [self.program, "-profile", str(self.profile)]
+        if os.name == "nt":
+            # Firefox starts through a launcher there. Without this the launcher ends at once, and nobody
+            # knows the number of the browser's own process any more.
+            command.append("--wait-for-browser")
         if is_controlled:
             # The last one lets a script read a tab's history; older versions do without it.
-            command += ["--wait-for-browser", "--new-instance", "--marionette",
+            command += ["--new-instance", "--marionette",
                         "--remote-debugging-port=0", "--remote-allow-system-access"]
         if is_controlled and not self.setup.is_shown:
             command.append("--headless")

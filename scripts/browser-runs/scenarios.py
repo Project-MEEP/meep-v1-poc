@@ -25,6 +25,14 @@ CONTROL_HOST = "control.meep-trial.invalid"
 
 SIGN_IN_SECONDS = 20
 TEXT_SECONDS = 15
+# How long the launch file's ten seconds may seem from outside: counted from the arrival of the check, and
+# with time for a slow computer to show the text.
+TEN_SECONDS = (8, 14)
+# The launch file sends the token itself one second after it has gone to the second page. Anything sooner
+# came from the second page.
+SOONEST_DIRECT_SEND = 0.9
+# The path at the proxy that says that the launch file has asked for its second page.
+SECOND_PAGE_MADE = "/second-page-made"
 # Longer than the two seconds after which the launch file no longer sends, and its timer.
 LATE_ARRIVAL_SECONDS = 4
 
@@ -190,18 +198,30 @@ def with_own_pages(pages, otherwise):
 
 # "No valid proof, no token", and "What the owner sees"
 
-def no_proof(answer):
+def no_proof(answer, takes_ten_seconds=False):
     def run_it(kit, findings):
         with started(kit, findings, is_forced=True) as run:
             run.proxy.answer = answer
             run.browser.open_file(run.launch.path)
             findings.expect(run.proxy.wait_for(is_check_of(run), TEXT_SECONDS),
                             "the check arrives at the proxy")
+            if takes_ten_seconds:
+                expect_ten_seconds(run, findings)
             expect_warning(run, findings)
             findings.expect(tokens_sent(run) == 0, "no token arrives at the proxy")
             findings.expect(not run.proxy.seen(lambda request: request.path == "/elsewhere"),
                             "no redirect is followed")
     return run_it
+
+
+def expect_ten_seconds(run, findings):
+    """The text comes when the launch file's time is over, and not for another reason before or after."""
+    wait_until(shows(run.browser, CHECK_FAILED), TEXT_SECONDS)
+    checks = run.proxy.seen(is_check_of(run))
+    waited = time.monotonic() - checks[0].at if checks else 0
+    shortest, longest = TEN_SECONDS
+    findings.expect(shortest <= waited <= longest, "the text comes after about 10 seconds")
+    findings.note(f"waited {waited:.1f} seconds")
 
 
 def is_check_of(run):
@@ -315,9 +335,15 @@ def copied_tabs(kit, findings):
 
 # "A replace that is declined, fails at once or is slow"
 
-def second_page_is(address):
-    """A script that gives the launch file another address for its second page."""
-    return f"URL.createObjectURL = () => {address!r};"
+def replaced_second_page(proxy, body):
+    """A script that puts `body` in the place of what makes the second page's address. It tells the proxy
+    first, and waits until that is sent, because the launch file may stop everything right after."""
+    return ("const make = URL.createObjectURL;"
+            "URL.createObjectURL = (page) => {"
+            "  const word = new XMLHttpRequest();"
+            f"  word.open('GET', 'http://{proxy.address}{SECOND_PAGE_MADE}', false);"
+            "  try { word.send(); } catch { }"
+            f"  {body} }};")
 
 
 def page_that_sends_the_token(launch, after_seconds):
@@ -339,21 +365,28 @@ def decline(_request):
 
 
 @contextmanager
-def with_second_page(kit, findings, answer=None, before=""):
-    """The launch goes through a proxy that passes everything on to Meep and so counts the tokens. With
-    `answer`, the second page comes from the proxy and not from the launch file."""
+def with_second_page(kit, findings, answer=None, body="", before=""):
+    """The launch goes through a proxy that passes everything on to Meep and so counts the tokens. The
+    launch file's way to its second page is changed: with `answer`, the page comes from the proxy; `body`
+    is the script's own way. Without a word that the change was used, the line shows nothing."""
     with started(kit, findings, is_forced=True) as run:
-        pages = {}
+        pages = {SECOND_PAGE_MADE: loopback.nothing}
         if answer is not None:
             pages["/second-page"] = answer(run.launch)
-            before += second_page_is(f"http://{run.proxy.address}/second-page")
+            body = f"return 'http://{run.proxy.address}/second-page';"
         run.proxy.answer = with_own_pages(pages, loopback.pass_on)
-        run.browser.open_file(run.launch.path, before)
+        run.browser.open_file(run.launch.path, before + replaced_second_page(run.proxy, body))
+        findings.expect(run.proxy.wait_for(asks_for_second_page, TEXT_SECONDS),
+                        "the launch file asks for the changed second page")
         if answer is not None:
             findings.expect(
                 run.proxy.wait_for(lambda request: request.path == "/second-page", TEXT_SECONDS),
                 "the launch file goes to the second page")
         yield run
+
+
+def asks_for_second_page(request):
+    return request.path == SECOND_PAGE_MADE
 
 
 def replace_declined(kit, findings):
@@ -365,7 +398,7 @@ def replace_declined(kit, findings):
 
 
 def replace_fails_at_once(kit, findings):
-    with with_second_page(kit, findings, before=second_page_is("http://[")) as run:
+    with with_second_page(kit, findings, body="return 'http://[';") as run:
         expect_warning(run, findings)
         findings.expect(tokens_sent(run) == 0, "no token is sent")
 
@@ -394,14 +427,18 @@ def replace_held_up(kit, findings):
 
 def second_page_blocked(kit, findings):
     """Stands in for an add-on that blocks the second page: its address is taken back at once."""
-    take_back = ("const make = URL.createObjectURL;"
-                 "URL.createObjectURL = (page) => {"
-                 "  const address = make.call(URL, page); URL.revokeObjectURL(address); return address; };")
-    with with_second_page(kit, findings, before=take_back) as run:
-        findings.expect(run.proxy.wait_for(is_check_of(run), TEXT_SECONDS), "the check arrives")
+    take_back = "const address = make.call(URL, page); URL.revokeObjectURL(address); return address;"
+    with with_second_page(kit, findings, body=take_back) as run:
         signed_in = run.trial.wait_for("signed-in", LATE_ARRIVAL_SECONDS)
         findings.expect(tokens_sent(run) <= 1, "the token is sent once at most")
+        findings.expect(not second_page_sent_the_token(run), "the blocked second page sends nothing")
         findings.note("the launch file signed in itself" if signed_in else "nobody was signed in")
+
+
+def second_page_sent_the_token(run):
+    made = run.proxy.seen(asks_for_second_page)
+    tokens = run.proxy.seen(lambda request: request.carries(run.launch.token))
+    return bool(made and tokens) and tokens[0].at - made[0].at < SOONEST_DIRECT_SEND
 
 
 # "The address taken by another program", "An old launch file", and what is only recorded
@@ -446,6 +483,8 @@ def relay(kit, findings):
     with started(kit, findings, is_forced=True) as run:
         run.proxy.answer = loopback.pass_on
         run.browser.open_file(run.launch.path)
+        findings.expect(run.proxy.wait_for(is_check_of(run), TEXT_SECONDS),
+                        "the check arrives at the relay")
         signed_in = is_signed_in(run)
         findings.note(f"tokens the relay got: {tokens_sent(run)}; "
                       f"signed in: {'yes' if signed_in else 'no'}")
@@ -459,11 +498,12 @@ def proxy_set_after_the_launch(kit, findings):
         run.browser.change_proxy(Setup(proxy_port=run.proxy.port, is_forced=True))
         run.browser.reload()
         run.proxy.wait_for(run.launch.is_for_meep, TEXT_SECONDS)
-        findings.note(what_came(run.proxy, run))
+        findings.note(what_came(run.proxy, run.launch))
 
 
 def old_tab(kit, findings):
-    """Recorded: a tab of a closed Meep, reloaded with nobody and then with another program at its address."""
+    """Recorded: a tab of a closed Meep, reloaded, and where a script can do it closed and brought back,
+    with nobody and then with another program at its address."""
     with started(kit, findings) as run:
         run.browser.open_file(run.launch.path)
         expect_sign_in(run, findings)
@@ -472,21 +512,26 @@ def old_tab(kit, findings):
         time.sleep(2)
         findings.expect(wait_until(lambda: START_TEXT not in run.browser.text(), TEXT_SECONDS),
                         "Meep's page is gone after a reload")
+        if run.browser.can_copy_tabs:
+            run.browser.restore_closed_tab()
+            time.sleep(2)
+            findings.expect(wait_until(lambda: START_TEXT not in run.browser.text(), TEXT_SECONDS),
+                            "Meep's page is gone from the restored tab")
         host, port = run.launch.host.split(":")
         with LoopbackServer(loopback.own_page, host, int(port)) as other:
             run.browser.reload()
             other.wait_for(run.launch.is_for_meep, TEXT_SECONDS)
-            findings.note(f"reloaded: {what_came(other, run)}")
+            findings.note(f"reloaded: {what_came(other, run.launch)}")
             findings.expect(tokens_sent(run, other) == 0, "no launch token is sent")
             if run.browser.can_copy_tabs:
                 other.requests.clear()
                 run.browser.restore_closed_tab()
                 other.wait_for(run.launch.is_for_meep, TEXT_SECONDS)
-                findings.note(f"restored: {what_came(other, run)}")
+                findings.note(f"restored: {what_came(other, run.launch)}")
 
 
-def what_came(server, run):
-    came = server.seen(run.launch.is_for_meep)
+def what_came(server, launch):
+    came = server.seen(launch.is_for_meep)
     cookies = [request for request in came if "meep_session=" in request.header("cookie")]
     return f"{len(came)} requests, {len(cookies)} with the session's cookie"
 
@@ -507,8 +552,8 @@ SCENARIOS = [
     Scenario("proxy-own-page", no_proof(loopback.own_page)),
     Scenario("proxy-false-proof", no_proof(loopback.false_proof)),
     Scenario("proxy-redirect", no_proof(loopback.redirect)),
-    Scenario("proxy-silent", no_proof(loopback.silence)),
-    Scenario("proxy-endless", no_proof(loopback.endless)),
+    Scenario("proxy-silent", no_proof(loopback.silence, takes_ten_seconds=True)),
+    Scenario("proxy-endless", no_proof(loopback.endless, takes_ten_seconds=True)),
     Scenario("usual-proxy-by-hand", usual_proxy_by_hand),
     Scenario("usual-proxy-by-script", usual_proxy_by_script),
     Scenario("javascript-off", javascript_off),

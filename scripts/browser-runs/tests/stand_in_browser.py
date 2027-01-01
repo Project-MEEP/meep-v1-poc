@@ -48,6 +48,9 @@ class StandInBrowser(Browser):
         if first_file:
             self.open_file(first_file)
 
+    def show(self, file):
+        self.open_file(file)
+
     def quit(self):
         pass
 
@@ -57,14 +60,16 @@ class StandInBrowser(Browser):
         """The status and the text of the answer, by the way that the proxy settings give."""
         to = urlsplit(address)
         is_own = to.hostname.startswith("127.")
-        uses_proxy = self.setup.is_forced or not is_own or "proxies-everything" in self.faults
+        is_forced = self.setup.is_forced and "goes-round-a-forced-proxy" not in self.faults
+        uses_proxy = is_forced or not is_own or "proxies-everything" in self.faults
         if uses_proxy and not is_own and self.setup.prefers_https:
             self._ask(self.setup.proxy, "CONNECT", f"{to.netloc}:443", to.netloc, "")
         target = address if uses_proxy else to.path
         return self._ask(self.setup.proxy if uses_proxy else to.netloc, method, target, to.netloc, body)
 
     def _ask(self, server, method, target, host, body):
-        connection = http.client.HTTPConnection(server, timeout=10)
+        patience = 2 if "gives-up-early" in self.faults else 10
+        connection = http.client.HTTPConnection(server, timeout=patience)
         try:
             connection.putrequest(method, target, skip_host=True)
             for name, value in (("Host", host), ("Content-Length", str(len(body))),
@@ -72,7 +77,7 @@ class StandInBrowser(Browser):
                 connection.putheader(name, value)
             connection.endheaders(body.encode())
             answer = connection.getresponse()
-            deadline, text = time.monotonic() + 10, b""
+            deadline, text = time.monotonic() + patience, b""
             while (piece := answer.read1(64)) and time.monotonic() < deadline:
                 text += piece
             if found := answer.getheader("Set-Cookie"):
@@ -123,10 +128,14 @@ class StandInBrowser(Browser):
         status, proof = self._send("POST", address, f"number={number}")
         text = f"meep-launch-proof-v1 {launch.host} {number}".encode()
         right = hmac.new(bytes.fromhex(launch.proof_key), text, hashlib.sha256).hexdigest()
-        return status == 200 and proof == right
+        return status == 200 and proof == right and "fails-every-check" not in self.faults
 
     def _send_token(self, tab, address, form, before):
-        second_page = re.search(r"createObjectURL = \(\) => '([^']+)'", before)
+        if word := re.search(r"word\.open\('GET', '([^']+)'", before):
+            self._send("GET", word.group(1))
+        if "revokeObjectURL" in before and "ignores-the-block" not in self.faults:
+            time.sleep(1)
+        second_page = re.search(r"return '([^']+)'", before)
         keeps_file = "keeps-the-launch-file" in self.faults
         if second_page is None:
             self._load(tab, address, replaces=not keeps_file, body=form)
