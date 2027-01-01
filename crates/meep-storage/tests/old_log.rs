@@ -560,6 +560,9 @@ fn an_owner_backup_says_that_old_entries_are_missing() {
     let first = "DELETE FROM unverified_log_archive WHERE import_id = 1;
         DELETE FROM unverified_log_import WHERE id = 1;";
     let everything = "DELETE FROM unverified_log_archive; DELETE FROM unverified_log_import;";
+    // Only the store's own log still says that there was one more.
+    let last = "DELETE FROM unverified_log_archive WHERE import_id = 2;
+        DELETE FROM unverified_log_import WHERE id = 2;";
     let first_and_next =
         "PRAGMA foreign_keys = OFF; DELETE FROM unverified_log_import WHERE id < 3;
         DELETE FROM unverified_log_archive WHERE import_id = 1;";
@@ -578,6 +581,7 @@ fn an_owner_backup_says_that_old_entries_are_missing() {
         (4, both, and_lost, vec![UNKNOWN, MISSING]),
         (4, first, lost_whole, vec![MISSING]),
         (4, everything, lost_whole, vec![MISSING]),
+        (4, last, lost_whole, vec![MISSING]),
         (6, first_and_next, and_marked, vec![UNKNOWN, MISSING]),
     ] {
         let f = restored(&wide(count));
