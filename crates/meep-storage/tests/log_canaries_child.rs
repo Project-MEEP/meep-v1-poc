@@ -35,6 +35,8 @@ fn child(mode: &str, root: &Path) -> Output {
         .args(["--exact", NAME, "--nocapture"])
         .env(MODE, mode)
         .env(ROOT, root)
+        // A trace could fill a pipe that nobody reads before the child has ended.
+        .env("RUST_BACKTRACE", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -109,12 +111,11 @@ fn nothing_reaches_standard_output_standard_error_or_a_panic() {
     // The scenario with the product's hook.
     let root = tempfile::tempdir().unwrap();
     let output = child("clean", root.path());
-    let mut seen = Seen::default();
-    seen.canaries = std::fs::read_to_string(root.path().join(LIST))
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let list = std::fs::read_to_string(root.path().join(LIST)).unwrap();
+    let mut seen = Seen {
+        canaries: list.lines().map(str::to_owned).collect(),
+        ..Seen::default()
+    };
     assert!(seen.canaries.len() >= 9);
     assert!(!output.stdout.is_empty());
     seen.stream("standard output", &output.stdout);

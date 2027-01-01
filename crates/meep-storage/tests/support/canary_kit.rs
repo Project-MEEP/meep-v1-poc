@@ -51,7 +51,7 @@ pub fn later_clock() -> Arc<FixedClock> {
     ))
 }
 
-/// Each canary as the bytes a scan looks for: UTF-8 and UTF-16 LE.
+/// Each canary as the bytes a scan looks for: UTF-8 and UTF-16 LE. One printed as a list of numbers is not found.
 pub struct Needles(Vec<(String, Vec<u8>)>);
 
 impl Needles {
