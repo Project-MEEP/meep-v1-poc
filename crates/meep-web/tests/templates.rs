@@ -49,6 +49,7 @@ mod build_check {
             let done = Command::new("git")
                 .args(args)
                 .current_dir(repo.path())
+                .env_remove("GIT_DIR")
                 .output()
                 .unwrap();
             assert!(done.status.success(), "git {args:?}");
@@ -59,6 +60,7 @@ mod build_check {
         let done = Command::new("bash")
             .arg(script)
             .current_dir(repo.path())
+            .env_remove("GIT_DIR")
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&done.stdout).into_owned();

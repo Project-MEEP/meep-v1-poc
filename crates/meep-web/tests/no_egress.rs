@@ -96,16 +96,23 @@ fn rust_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The program's own code without comments and without its test module: what is before the first
-/// `#[cfg(test)]` that stands on a `mod`, each line up to its `//`.
+/// The program's own code: without comments, each line up to its `//`, and without its test modules, each from
+/// its `mod name {` after `#[cfg(test)]` to the `}` at the start of a line. What follows a `//` inside a string is
+/// not seen.
 fn program_code(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
-    let program = text.split("#[cfg(test)]\nmod ").next().unwrap_or("");
-    program
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let (mut code, mut test_only, mut in_tests) = (String::new(), false, false);
+    for line in text.lines() {
+        if in_tests {
+            in_tests = line != "}";
+        } else if test_only && line.starts_with("mod ") && line.ends_with('{') {
+            in_tests = true;
+        } else {
+            code.push_str(line.split("//").next().unwrap_or(""));
+            code.push('\n');
+        }
+        test_only = line == "#[cfg(test)]" || (test_only && line.starts_with("#["));
+    }
+    code
 }
 
 /// T112, second half (FR-027, EGRESS-01). **What this proves:** in the program code of every crate of
@@ -172,5 +179,7 @@ fn no_client_socket_is_in_the_source() {
 fn the_scan_sees_a_client_type_in_program_code_only() {
     assert!(program_code("fn a() { TcpStream::connect(x); }").contains("TcpStream"));
     assert!(!program_code("// TcpStream\nfn a() {}").contains("TcpStream"));
-    assert!(!program_code("fn a() {}\n#[cfg(test)]\nmod t { TcpStream }").contains("TcpStream"));
+    let around = "#[cfg(test)]\nmod other;\nfn a() {}\n#[cfg(test)]\n#[allow(x)]\nmod t {\n    TcpStream\n}\nfn b() {}\n";
+    let code = program_code(around);
+    assert!(code.contains("fn a()") && code.contains("fn b()") && !code.contains("TcpStream"));
 }
