@@ -107,6 +107,16 @@ struct Failure {
 }
 
 impl Failure {
+    /// Whether an original is there and could not be read whole, so there is no copy to go on from.
+    fn is_unread_original(&self) -> bool {
+        matches!(self.step, Step::Source) && self.io.kind() != ErrorKind::NotFound
+    }
+
+    /// Whether the check of the originals met a read error, and not files that differ.
+    fn is_unread_again(&self) -> bool {
+        matches!(self.step, Step::Verify) && self.io.kind() != ErrorKind::InvalidData
+    }
+
     fn refusal(self) -> Refusal {
         let cause = Cause::Io(self.io.kind());
         let error = match self.step {
@@ -193,7 +203,11 @@ impl WorkingCopy {
             guard: None,
         };
         if let Err(failure) = copy.fill() {
-            copy.finish()?;
+            match copy.finish() {
+                // An original that did not read may fail again as it is checked: the first failure says why.
+                Err(again) if failure.is_unread_original() && again.is_unread_again() => {}
+                other => other?,
+            }
             return Err(failure);
         }
         Ok(copy)
@@ -205,8 +219,11 @@ impl WorkingCopy {
     }
 
     /// Remove the copy and check that the originals are as they were.
-    pub(crate) fn close(mut self) -> Result<(), Refusal> {
-        self.finish().map_err(Failure::refusal)
+    pub(crate) fn close(mut self) -> Result<(), Error> {
+        self.finish().map_err(|failure| match failure.refusal() {
+            Refusal::Failed(error) => error,
+            _ => Error::StoreFailed { cause: Cause::None },
+        })
     }
 
     fn fill(&mut self) -> Result<(), Failure> {
@@ -225,12 +242,7 @@ impl WorkingCopy {
             io,
         })?;
         self.active = true;
-        self.before
-            .copy(&self.dir, &self.path)
-            .map_err(|io| Failure {
-                step: Step::Copy,
-                io,
-            })
+        self.before.copy(&self.dir, &self.path)
     }
 
     fn finish(&mut self) -> Result<(), Failure> {
@@ -269,6 +281,7 @@ struct Originals {
 
 impl Originals {
     fn read(dir: &Path) -> io::Result<Self> {
+        meep_core::failpoint!("damaged.hash")?;
         Ok(Self {
             db: hash(&dir.join(DB))?,
             wal: hash(&dir.join(WAL))?,
@@ -285,21 +298,63 @@ impl Originals {
         Ok(())
     }
 
-    fn copy(&self, dir: &Path, work: &Path) -> io::Result<()> {
+    fn copy(&self, dir: &Path, work: &Path) -> Result<(), Failure> {
         for (name, expected) in [(DB, self.db), (WAL, self.wal)] {
-            if expected.is_some() {
-                let mut source = fs::File::open(dir.join(name))?;
-                let mut target = meep_durable::create_owner_only(&work.join(name))?;
-                meep_core::failpoint!("damaged.created")?;
-                io::copy(&mut source, &mut target)?;
-            }
-            if hash(&work.join(name))? != expected {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            meep_core::failpoint!("damaged.copied")?;
+            let mut source = expected
+                .map(|_| Original::open(&dir.join(name)))
+                .transpose()
+                .map_err(|io| Failure {
+                    step: Step::Source,
+                    io,
+                })?;
+            copy_one(source.as_mut(), &work.join(name), expected).map_err(|io| Failure {
+                step: match source {
+                    Some(Original { failed: true, .. }) => Step::Source,
+                    _ => Step::Copy,
+                },
+                io,
+            })?;
         }
         Ok(())
     }
+}
+
+/// An original while it is copied. It remembers whether reading it failed, which is another failure than one of
+/// the copy's disk.
+struct Original {
+    file: fs::File,
+    failed: bool,
+}
+
+impl Original {
+    fn open(path: &Path) -> io::Result<Original> {
+        let file = fs::File::open(path)?;
+        Ok(Original {
+            file,
+            failed: false,
+        })
+    }
+}
+
+impl io::Read for Original {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = meep_core::failpoint!("damaged.read")
+            .and_then(|()| io::Read::read(&mut self.file, buffer));
+        self.failed = matches!(&read, Err(e) if e.kind() != ErrorKind::Interrupted);
+        read
+    }
+}
+
+fn copy_one(source: Option<&mut Original>, to: &Path, expected: Option<Hash>) -> io::Result<()> {
+    if let Some(source) = source {
+        let mut target = meep_durable::create_owner_only(to)?;
+        meep_core::failpoint!("damaged.created")?;
+        io::copy(source, &mut target)?;
+    }
+    if hash(to)? != expected {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    meep_core::failpoint!("damaged.copied")
 }
 
 /// What stands at `path`, without opening or following it: a file, nothing, or an error for anything else.
@@ -392,7 +447,7 @@ pub(crate) fn at_start(dir: &Path, _held: &StoreLock) -> Result<Leftover, Error>
     if before.db.is_none() {
         return Ok(Leftover::Settled);
     }
-    let result = sweep(&work, private, None).map_err(cleanup);
+    let result = sweep(&work, start::start_folder, None).map_err(cleanup);
     before
         .verify(dir)
         .map_err(|e| Error::StoreOriginalChanged {

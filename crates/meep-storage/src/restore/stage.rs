@@ -99,9 +99,9 @@ impl PrepareStore for SqlitePrepare {
     fn close_live(&mut self) -> Result<(), Error> {
         let live = self.live.take().ok_or_else(failed)?;
         if live.failed_check() {
-            // Its connection, then the private copy it was read from (T104). This adapter holds the lock.
-            drop(live);
-            return Ok(());
+            // Before anything is replaced: a copy that stayed would differ from the new store, and be kept and
+            // told at every start (#273). This adapter holds the lock.
+            return live.close_damaged();
         }
         let store = live.into_store();
         let _ = shred::checkpoint(store.conn());

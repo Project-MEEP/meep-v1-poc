@@ -13,7 +13,7 @@ mod support;
 use damage_kit::{DB, KEYS, LOG};
 use damaged::{Case, Fixture};
 use meep_core::clock::Clock;
-use meep_core::ports::Provenance;
+use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::damaged::{Unlock, view_fixture, with_fixture_copy};
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::startup::{self, FolderOutcome, Started};

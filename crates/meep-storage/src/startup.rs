@@ -100,7 +100,8 @@ pub struct OpenStore {
 struct ReadyStore {
     store: Store,
     /// What a damaged store is read from, and what reading every record found. After `store`, whose connection
-    /// to the copy must close first (fields drop in order). `Some` for every `health` but `Sound`.
+    /// to the copy must close first (fields drop in order). `None` for a sound store,
+    /// and for a damaged one whose files the drive cannot read whole (`open_damaged`).
     damage: Option<Box<Damage>>,
     record_wrap: Subkey,
     dir: PathBuf,
@@ -169,8 +170,8 @@ enum Health {
 pub enum Offered {
     /// The store is sound and takes changes.
     Everything,
-    /// A restore has a step left, so the store is read-only until the next start finishes it (Z5). Nothing is
-    /// damaged, so there is nothing to rescue.
+    /// A restore has a step left, so the store is read-only until the next start finishes it (Z5), and nothing
+    /// is damaged. Or the store is damaged and its files cannot be copied, which a rescue backup is made from.
     ViewOnly,
     /// The store is damaged: its records can be viewed, and the rescue backup is the only action.
     RescueBackup,
@@ -235,7 +236,10 @@ impl OpenStore {
             Health::Sound if self.restore_finish_pending() => Offered::ViewOnly,
             Health::Sound => Offered::Everything,
             Health::HistoryBroken { .. } | Health::Unreadable | Health::RecordsMissing { .. } => {
-                Offered::RescueBackup
+                match self.ready.damage {
+                    Some(_) => Offered::RescueBackup,
+                    None => Offered::ViewOnly,
+                }
             }
         }
     }
@@ -725,7 +729,7 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
 /// The code a refusal leaves in the boot log. A wrong recovery key has the code of a key that does
 /// not open the store; the three refusals that were never errors have codes of their own. Only
 /// `AlreadyOpen` has none: it is another program's store, and the start writes nothing there.
-pub(crate) fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
+fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
     match refusal {
         Refusal::AlreadyOpen => None,
         Refusal::NeedsRecoveryKey => Some(DiagnosticCode::STORE_NEEDS_RECOVERY_KEY),
@@ -736,7 +740,7 @@ pub(crate) fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
     }
 }
 
-fn error_code(error: &Error) -> DiagnosticCode {
+pub(crate) fn error_code(error: &Error) -> DiagnosticCode {
     let DiagnosticEvent::Error(code) = DiagnosticEvent::from(error);
     code
 }
@@ -1306,6 +1310,10 @@ fn checked_open(
 
 /// T104 (owner, 2026-12-31), FR-028, FR-045: a store whose check found damage is read from a private copy from
 /// here on. Every record is read there once; a store of which none can be read is refused.
+///
+/// When the drive returns an error for part of the originals there is no whole copy to go on from. The store
+/// then opens read-only on the original, as every damaged store did before there was a copy, so that the
+/// records that still read can be seen. Nothing is written to it (FR-029).
 fn open_damaged(
     dir: &Path,
     data_key: &DataKey,
@@ -1314,11 +1322,14 @@ fn open_damaged(
     health: Health,
 ) -> Result<ReadyStore, Refusal> {
     let damage = Damage::read(dir, data_key, lock)?;
-    let store =
-        damage.open(|copy| open_checked(copy, data_key, store_id, Store::open_read_only))?;
+    let open = |folder: &Path| open_checked(folder, data_key, store_id, Store::open_read_only);
+    let store = match &damage {
+        Some(damage) => damage.open(open)?,
+        None => open(dir)?,
+    };
     let _ = meep_core::failpoint!("damaged.opened");
     let mut open = ReadyStore::new(store, dir, data_key).map_err(Refusal::Failed)?;
-    open.damage = Some(Box::new(damage));
+    open.damage = damage.map(Box::new);
     open.health = health;
     Ok(open)
 }

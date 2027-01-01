@@ -99,12 +99,13 @@ Phase 0 output. Every technology choice is **Proposed** until the owner confirms
 |---|---|---|---|---|
 | First run | No store, no evidence of one | Created; usable once the key is typed back | Same | Nothing until then |
 | Sound | Pages, history and missing-record rule pass on the original | Opens read-write | Same, and nothing is copied | Everything |
-| Sound, beside a kept longer copy (#273) | Lengths of the two files | Opens read-write and says so | Same | Everything |
+| Sound, beside a kept copy that differs (#273) | The copy's files are compared with the live ones | Opens read-write and says so | Same | Everything |
 | Sound, a restore's last step left | Restore record (Z5) | Opens read-only | Same | Viewing |
 | History does not verify, or records missing | The same check | Read-only on the original | Read-only on a private copy; every record is read once | Viewing, rescue backup |
-| A page cannot be read, some record can | The same check | Read-only on the original | The same copy | Viewing, rescue backup |
+| A page does not verify, some record can be read | The same check | Read-only on the original | The same copy | Viewing, rescue backup |
+| Damage found, and the drive returns an error for part of the files, so no whole copy can be made | Hashing or copying the originals | Read-only on the original | Same, on the original: to be confirmed by the owner (DMG-02) | Viewing |
 | Damage found, and no record can be read | Reading every record of the copy | Read-only on the original | Refused, `store-unreadable` | Nothing |
-| The copy cannot be made | Full disk, folder not private, a longer copy kept (#273) | Not possible | Refused, `work-copy-*` | Nothing |
+| The copy cannot be made | Full disk, folder not private (on macOS always, DMG-03), a copy that differs kept (#273) | Not possible | Refused, `work-copy-*` | Nothing |
 | Every page and the history pass, but a record does not decrypt | Not looked for at a start | Opens read-write; the record says so when it is read | Same: open question | Everything |
 | The data file does not open, or is another store's | Key check, header | Refused, `store-unreadable` (DMG-01) | Same | Nothing |
 | No key, wrong key, held by another Meep, newer format, unfinished work | Before the check | Refused with its own text | Same | Nothing |

@@ -3,7 +3,7 @@
 
 use super::classify::{Places, copy_result, inspect_with_key};
 use super::session::Reader;
-use super::{Failure, Guard, Inspection, Session, State, WorkingCopy};
+use super::{Guard, Inspection, Session, State, WorkingCopy};
 use crate::{
     keys::{DataKey, Subkey},
     lock::StoreLock,
@@ -18,8 +18,9 @@ use meep_core::{
 use std::{io, path::Path};
 
 /// How a start judges the folder of its copy. macOS judges no folder private yet, so a damaged store is refused
-/// there; only its test builds go on, as every test of a damaged store there does.
-fn start_folder(path: &Path) -> io::Result<Guard> {
+/// there; only its test builds go on, as every test of a damaged store there does. A leftover copy is judged the
+/// same way.
+pub(super) fn start_folder(path: &Path) -> io::Result<Guard> {
     #[cfg(all(
         target_os = "macos",
         any(feature = "failpoints", feature = "in-memory-key-store")
@@ -45,23 +46,33 @@ pub(crate) struct Damage {
 impl Damage {
     /// Copy the closed store in `dir` and read every record of the copy. A store of which none can be read is
     /// refused, and the owner is pointed to the latest backup (FR-028).
-    pub(crate) fn read(dir: &Path, key: &DataKey, lock: &StoreLock) -> Result<Damage, Refusal> {
-        let copy =
-            WorkingCopy::begin(dir.to_owned(), lock, start_folder).map_err(Failure::refusal)?;
+    ///
+    /// `None` when the drive cannot read the originals whole, so that no copy can be made: other records may
+    /// still read, and to refuse would hide them.
+    pub(crate) fn read(
+        dir: &Path,
+        key: &DataKey,
+        lock: &StoreLock,
+    ) -> Result<Option<Damage>, Refusal> {
+        let copy = match WorkingCopy::begin(dir.to_owned(), lock, start_folder) {
+            Ok(copy) => copy,
+            Err(failure) if failure.is_unread_original() => return Ok(None),
+            Err(failure) => return Err(failure.refusal()),
+        };
         let mut places = Places::default();
         let inspected = inspect_with_key(dir, copy.path(), key, |_| Vec::new(), &mut places);
         let refusal = match inspected {
             Ok(report) if report.state() != State::Unreadable => {
-                return Ok(Damage {
+                return Ok(Some(Damage {
                     copy,
                     report,
                     places,
-                });
+                }));
             }
             Ok(_) => Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None }),
             Err(refusal) => refusal,
         };
-        copy.close()?;
+        copy.close().map_err(Refusal::Failed)?;
         Err(refusal)
     }
 

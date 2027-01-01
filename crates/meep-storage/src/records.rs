@@ -31,7 +31,7 @@ pub use crate::old_log::WrittenHistory;
 use crate::shred;
 use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
-use crate::startup::refusal_code;
+use crate::startup::error_code;
 use crate::store::FORMAT_VERSION_WITH_OLD_LOG;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -415,15 +415,23 @@ impl Newer {
     }
 }
 
+impl Session {
+    /// Remove the private copy, if the store was read from one. FR-029, FR-045: a copy that stays, or an original
+    /// that changed meanwhile, is never silent.
+    fn close_copy(&mut self) -> Result<(), Error> {
+        let Some(copy) = self.work_copy.take() else {
+            return Ok(());
+        };
+        copy.close().inspect_err(|error| {
+            log::write_code(|entry| self.diagnostics.append(entry), error_code(error));
+        })
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        // FR-029, FR-045: a copy that stays, or an original that changed meanwhile, is never silent.
-        if let Some(copy) = self.work_copy.take()
-            && let Err(refusal) = copy.close()
-            && let Some(code) = refusal_code(&refusal)
-        {
-            log::write_code(|entry| self.diagnostics.append(entry), code);
-        }
+        // Logged there. Nobody is left to take the error.
+        let _ = self.close_copy();
         for (code, count) in [
             (DiagnosticCode::ROWS_LEFT_OUT, &self.left_out),
             (DiagnosticCode::CHECKPOINTS_FAILED, &self.checkpoints_failed),
@@ -521,7 +529,7 @@ impl Records {
             .snapshot_source
             .as_ref()
             .ok_or(Error::StoreFailed { cause: Cause::None })?;
-        // A damaged store is read from its private copy only, never again from the original (FR-045).
+        // A damaged store that has a private copy is read from it only, never again from the original (FR-045).
         let copy = self.session.work_copy.as_ref();
         let folder = copy.map_or(source.dir.as_path(), |copy| copy.path());
         let store = Store::open_read_only(folder, &source.key)?;
@@ -746,13 +754,23 @@ impl Records {
         self._lock.take().inspect(StoreLock::store_closed)
     }
 
-    /// The open store, for a restore's P2 (WDP-7c V6), to be checkpointed and closed. Not for a damaged one:
-    /// its copy can go only after its connection is closed, so it is dropped whole.
+    /// The open store, for a restore's P2 (WDP-7c V6), to be checkpointed and closed. A damaged one is
+    /// closed with `close_damaged`.
     pub(crate) fn into_store(self) -> Store {
         // ERR-01: a poisoned mutex still holds the store; the restore only closes it.
         self.store
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Close a damaged store: its connection, then the private copy it was read from (T104). An error when the
+    /// copy could not be removed, or the originals are not what they were.
+    pub(crate) fn close_damaged(self) -> Result<(), Error> {
+        let Records {
+            store, mut session, ..
+        } = self;
+        drop(store);
+        session.close_copy()
     }
 
     /// A snapshot has closed: retry an owed checkpoint once, without waiting, as before each write
