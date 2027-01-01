@@ -98,7 +98,9 @@ pub enum Checked {
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
 ///   shared address checker for every address it holds;
 /// - each record at an address no fragment here names is a problem with the code `E-ADDRESS-UNREGISTERED`
-///   (T154, FOUND-13).
+///   (T154, FOUND-13);
+/// - data that no rule objects to and that a fragment still cannot apply is that fragment's error, for example
+///   `Err(BackupDamaged)`.
 pub fn check_backup(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
@@ -129,6 +131,8 @@ struct Validate {
     problems: BTreeMap<String, Vec<Problem>>,
     warnings: BTreeMap<String, Vec<Problem>>,
     later_history: LaterHistory,
+    /// The first fragment data that no rule objects to and that still cannot be applied.
+    failed: Option<Error>,
 }
 
 impl ArchiveVisitor for Validate {
@@ -137,7 +141,13 @@ impl ArchiveVisitor for Validate {
         self.warnings
             .insert(id.clone(), fragment.unknown_members(&data));
         let mut problems = fragment.validate(&data);
-        problems.extend(self.unknown_addresses(fragment, &data));
+        let (unknown, applied) = self.unknown_addresses(fragment, &data);
+        // A problem `validate` names explains a record that does not read. Without one, nothing else would
+        // tell, and the restore would fail after the owner confirmed it.
+        if let (Err(e), true) = (applied, problems.is_empty()) {
+            self.failed = self.failed.take().or(Some(e));
+        }
+        problems.extend(unknown);
         self.problems.insert(id, problems);
     }
 
@@ -157,19 +167,23 @@ impl Validate {
             problems: BTreeMap::new(),
             warnings: BTreeMap::new(),
             later_history: LaterHistory::default(),
+            failed: None,
         })
     }
 
-    /// One problem for each record in `data` at an address this version does not know (T154).
-    fn unknown_addresses(&self, fragment: &dyn BackupFragment, data: &Value) -> Vec<Problem> {
+    /// One problem for each record in `data` at an address this version does not know (T154), and whether the
+    /// look reached the last record.
+    fn unknown_addresses(
+        &self,
+        fragment: &dyn BackupFragment,
+        data: &Value,
+    ) -> (Vec<Problem>, Result<(), Error>) {
         let looking = AddressCheck {
             known: &self.known,
             problems: RefCell::default(),
         };
-        // A record that does not read ends the look. `validate` names it, and if it does not, the import
-        // refuses the whole backup at the same record.
-        let _ = fragment.apply(data, &looking);
-        looking.problems.into_inner()
+        let applied = fragment.apply(data, &looking);
+        (looking.problems.into_inner(), applied)
     }
 }
 
@@ -210,6 +224,9 @@ fn check_once(
     refuse_unwritable_ids(fragments)?;
     let mut validated = Validate::knowing(fragments)?;
     let checked = check_archive(source, fragments, &mut validated).map_err(restore_error)?;
+    if let Some(e) = validated.failed {
+        return Err(e);
+    }
     let mut warnings = checked.warnings;
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).

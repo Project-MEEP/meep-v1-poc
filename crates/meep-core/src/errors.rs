@@ -195,7 +195,7 @@ pub enum Error {
     WorkCopyRemoveFailed {
         cause: Cause,
     },
-    /// A working copy left by an earlier check holds more than the live data, so it is kept (#273). `cause`
+    /// A working copy left by an earlier check holds something the live data does not, so it is kept (#273). `cause`
     /// is why the live data did not open, or none when a new check would have needed the copy's place.
     WorkCopyKept {
         cause: Cause,
