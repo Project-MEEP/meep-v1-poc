@@ -1,0 +1,199 @@
+"""The runs of Meep's launch in real browsers (spec 002 T139). docs/testing/browser-launch-runs.md is the
+run sheet: what to build first, what each name means, and the lines that need eyes.
+
+    python scripts/browser-runs/run.py all                       every automated line, every installed browser
+    python scripts/browser-runs/run.py all --browser edge --only works history
+    python scripts/browser-runs/run.py look --browser edge --case open        by eye, in a window
+    python scripts/browser-runs/run.py sleep --browser edge      the computer sleeps in between, by hand
+
+Needs Python 3.10 or later and no package.
+"""
+import argparse
+import datetime
+import os
+import platform
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import loopback
+from browser import Setup, first_installed
+from chromium import Chromium
+from firefox import Firefox
+from loopback import LoopbackServer
+from scenarios import SCENARIOS, Findings, Kit
+from trial import Trial
+
+ROOT = Path(__file__).resolve().parents[2]
+PROGRAM = ROOT / "target/debug" / ("browser_trial.exe" if os.name == "nt" else "browser_trial")
+
+PASSED, FAILED, RECORDED = "pass", "FAIL", "recorded"
+# The line was to run and did not, or no script can run it in this browser.
+NOT_RUN, BY_HAND = "not run", "by hand"
+
+
+@dataclass(frozen=True)
+class KnownBrowser:
+    browser_class: type
+    windows_places: tuple
+    linux_names: tuple
+
+    def program(self):
+        return first_installed(self.windows_places, self.linux_names)
+
+
+BROWSERS = {
+    "edge": KnownBrowser(Chromium, ("Microsoft/Edge/Application/msedge.exe",),
+                         ("microsoft-edge", "microsoft-edge-stable")),
+    "chrome": KnownBrowser(Chromium, ("Google/Chrome/Application/chrome.exe",),
+                           ("google-chrome", "google-chrome-stable")),
+    "firefox": KnownBrowser(Firefox, ("Mozilla Firefox/firefox.exe",), ("firefox",)),
+}
+
+
+@dataclass(frozen=True)
+class Result:
+    line: str
+    browser: str
+    version: str
+    outcome: str
+    detail: str
+
+    def row(self, system, day):
+        cells = (self.line, self.browser, self.version, system, day, self.outcome, self.detail)
+        return "| " + " | ".join(cells) + " |"
+
+
+def outcome_of(scenario, findings):
+    if findings.failures:
+        return FAILED
+    return RECORDED if scenario.is_record else PASSED
+
+
+def run_one(scenario, name, kit):
+    """One line in one browser. What keeps the line from being run at all is no result about Meep."""
+    if scenario.needs and not getattr(kit.browser_class, scenario.needs):
+        return Result(scenario.name, name, "", BY_HAND, "no script can do this here")
+    findings = Findings()
+    try:
+        scenario.run(kit, findings)
+    except Exception as error:  # Whatever it is, the other lines still run and the table is written.
+        # Its text can hold a path, so the results get only its kind.
+        print(f"  {error}", file=sys.stderr)
+        detail = "; ".join([f"broke off ({type(error).__name__})", *findings.failures])
+        return Result(scenario.name, name, findings.version, NOT_RUN, detail)
+    detail = "; ".join(findings.failures + findings.notes)
+    return Result(scenario.name, name, findings.version, outcome_of(scenario, findings), detail)
+
+
+def run_all(options):
+    results = []
+    for name in options.browser or BROWSERS:
+        program = BROWSERS[name].program()
+        if program is None:
+            print(f"{name}: not installed")
+            results.append(Result("all", name, "", NOT_RUN, "not installed"))
+            continue
+        kit = Kit(BROWSERS[name].browser_class, program, [str(options.program)], options.show)
+        for scenario in SCENARIOS:
+            if options.only and scenario.name not in options.only:
+                continue
+            result = run_one(scenario, name, kit)
+            results.append(result)
+            print(f"{name:8} {result.line:22} {result.outcome:9} {result.detail}", flush=True)
+    write_results(results, options.results)
+    return any(result.outcome in (FAILED, NOT_RUN) for result in results)
+
+
+def write_results(results, folder):
+    now = datetime.datetime.now()
+    system = f"{platform.system()} {platform.version() if os.name == 'nt' else platform.release()}"
+    rows = [result.row(system, f"{now:%Y-%m-%d}") for result in results]
+    folder.mkdir(parents=True, exist_ok=True)
+    file = folder / f"results-{now:%Y-%m-%d-%H%M%S}.md"
+    head = ["| Line | Browser | Version | System | Date | Result | Detail |", "|---|---|---|---|---|---|---|"]
+    file.write_text("\n".join([*head, *rows, ""]), encoding="utf-8")
+    counts = ", ".join(f"{outcome}: {sum(result.outcome == outcome for result in results)}"
+                       for outcome in (PASSED, FAILED, RECORDED, NOT_RUN, BY_HAND))
+    print(f"{counts}. Table for the run sheet: {file}")
+
+
+# By eye
+
+# How the browser is set for each thing to look at, and what its proxy answers.
+CASES = {
+    "open": ({}, loopback.refuse),
+    "warning": ({"is_forced": True}, loopback.own_page),
+    "javascript-off": ({"has_javascript": False}, loopback.refuse),
+}
+
+
+def look(options):
+    """Meep and one browser in a window, with a profile of its own, until Enter."""
+    name = only_browser(options)
+    setting, answer = CASES[options.case]
+    with Trial([str(options.program)]) as trial, LoopbackServer(answer) as proxy:
+        setup = Setup(proxy_port=proxy.port, is_shown=True, **setting)
+        launch = trial.launch_file()
+        with BROWSERS[name].browser_class(BROWSERS[name].program(), setup) as browser:
+            browser.show(launch.path)
+            starts = 1
+            while input("Enter ends it; `again` opens Meep a second time: ").strip() == "again":
+                trial.open_again()
+                starts += 1
+                browser.show(trial.launch_file(starts).path)
+    return False
+
+
+def sleep(options):
+    """Whether the clock that the launch file reads goes on while the computer sleeps."""
+    name = only_browser(options)
+    with LoopbackServer(loopback.refuse) as proxy:
+        setup = Setup(proxy_port=proxy.port, is_shown=options.show)
+        with BROWSERS[name].browser_class(BROWSERS[name].program(), setup) as browser:
+            browser.start()
+            page_before, day_before = browser.clocks()
+            input("Put the computer to sleep for about a minute, wake it, then press Enter: ")
+            page_after, day_after = browser.clocks()
+            passed, counted = (day_after - day_before) / 1000, (page_after - page_before) / 1000
+            print(f"{browser.version}: {passed:.0f} seconds have passed, the page's clock counted "
+                  f"{counted:.0f}. It {'goes on' if passed - counted < 5 else 'stands still'} in sleep.")
+    return False
+
+
+def only_browser(options):
+    if not options.browser or len(options.browser) != 1:
+        sys.exit("name one browser with --browser")
+    if BROWSERS[options.browser[0]].program() is None:
+        sys.exit(f"{options.browser[0]} is not installed")
+    return options.browser[0]
+
+
+def read_options(arguments):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("what", choices=("all", "look", "sleep"))
+    parser.add_argument("--browser", nargs="+", choices=BROWSERS)
+    parser.add_argument("--only", nargs="+", choices=[scenario.name for scenario in SCENARIOS],
+                        metavar="LINE", help="only these lines of the run sheet")
+    parser.add_argument("--case", choices=CASES, default="open", help="what to look at")
+    parser.add_argument("--show", action="store_true", help="show the browsers that a script drives")
+    parser.add_argument("--program", type=Path, default=PROGRAM, help="the built browser_trial")
+    parser.add_argument("--results", type=Path, default=ROOT / "target/browser-runs",
+                        help="the folder for the results table")
+    options = parser.parse_args(arguments)
+    if options.what != "sleep" and not options.program.is_file():
+        parser.error("browser_trial is not built; the run sheet says how")
+    return options
+
+
+def main(arguments):
+    options = read_options(arguments)
+    began = time.monotonic()
+    has_failed = {"all": run_all, "look": look, "sleep": sleep}[options.what](options)
+    print(f"{time.monotonic() - began:.0f} seconds")
+    return 1 if has_failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

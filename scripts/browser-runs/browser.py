@@ -1,0 +1,127 @@
+"""What both kinds of browser have in common: a fresh profile, the process, and its end."""
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from websocket import ControlError
+
+
+@dataclass(frozen=True)
+class Setup:
+    """How a browser is set for one run. Every browser has a proxy on a loopback port that refuses
+    everything, so nothing it asks for by itself leaves the computer."""
+
+    proxy_port: int
+    # The proxy gets this computer's own addresses too. Browsers normally go round it for them.
+    is_forced: bool = False
+    # The proxy comes from a set-up script and not from a field filled in by hand.
+    is_by_script: bool = False
+    prefers_https: bool = False
+    has_javascript: bool = True
+    is_shown: bool = False
+
+    @property
+    def proxy(self):
+        return f"127.0.0.1:{self.proxy_port}"
+
+    @property
+    def script_address(self):
+        return f"http://{self.proxy}/proxy.pac"
+
+
+def first_installed(windows_places, linux_names):
+    """The program of a browser, or None when it is not installed."""
+    if os.name == "nt":
+        roots = [os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+        places = [Path(root, place) for root in roots if root for place in windows_places]
+        return next((str(place) for place in places if place.is_file()), None)
+    return next((found for name in linux_names if (found := shutil.which(name))), None)
+
+
+class Browser:
+    """One browser with a new profile in a temporary folder. Leaving the `with` block ends it and removes
+    the folder. A subclass says how the program is started and controlled."""
+
+    # Whether a script can duplicate a tab and bring a closed one back.
+    can_copy_tabs = False
+    # Whether a script can give a running browser another proxy.
+    can_change_proxy = False
+
+    def __init__(self, program, setup):
+        self.program = program
+        self.setup = setup
+
+    def __enter__(self):
+        self.profile = Path(tempfile.mkdtemp(prefix="meep-browser-profile-"))
+        self._process = None
+        self.write_profile()
+        return self
+
+    def __exit__(self, *_):
+        self._end_process()
+        self._remove_profile()
+
+    def start(self, first_file=None):
+        """Starts the browser under control, with `first_file` on its command line if there is one."""
+        addresses = [str(first_file)] if first_file else []
+        self._run(self.command(is_controlled=True) + addresses)
+        self.connect()
+
+    def show(self, file):
+        """Opens `file` as the system would, in a window and without any control."""
+        self._run(self.command(is_controlled=False) + [str(file)])
+
+    def _run(self, command):
+        started = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt")
+        # A second call only hands its file to the browser that runs already.
+        self._process = self._process or started
+
+    def read_port_file(self, name):
+        """The control port, which the browser writes into its profile."""
+        give_up = time.monotonic() + 30
+        while time.monotonic() < give_up:
+            try:
+                lines = (self.profile / name).read_text().split()
+                if lines:
+                    return lines
+            except OSError:
+                pass
+            time.sleep(0.1)
+        raise ControlError("the browser did not open its control port")
+
+    def _end_process(self):
+        if self._process is None:
+            return
+        try:
+            self.quit()
+            self._process.wait(10)
+        except (ControlError, OSError, subprocess.TimeoutExpired):
+            pass
+        if self._process.poll() is None:
+            self._kill_tree()
+
+    def _kill_tree(self):
+        """Ends this process and its children, by their number and never by name."""
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(self._process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        else:
+            os.killpg(self._process.pid, signal.SIGKILL)
+        self._process.wait(10)
+
+    def _remove_profile(self):
+        """A browser's last processes can hold files for a moment after it has ended."""
+        for _ in range(50):
+            shutil.rmtree(self.profile, ignore_errors=True)
+            if not self.profile.exists():
+                return
+            time.sleep(0.2)
+        print("A temporary browser profile could not be removed; its name begins with "
+              "meep-browser-profile-.")

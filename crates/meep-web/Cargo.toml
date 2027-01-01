@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# `cargo run` starts Meep, not the browser trial below.
+default-run = "meep-web"
 
 [lints]
 workspace = true
@@ -28,6 +30,8 @@ subtle = "2"
 # Dropbox's own `info.json` (sync_folder, #182): Windows paths are escaped in JSON, so reading it by hand is a fault source.
 # Already in the lock file for meep-core, meep-storage and meep-backup; no new package.
 serde_json = "1"
+# The temporary folder of the browser trial, only with the test-only feature `browser-trial`.
+tempfile = { version = "3", optional = true }
 fluent-templates = { version = "=0.15.1", default-features = false, features = ["macros", "walkdir"] }
 
 # Windows only: the exclusive-port option (SO_EXCLUSIVEADDRUSE) has a safe setter here (L4, D-4).
@@ -39,11 +43,21 @@ tempfile = "3"
 # The flush probe makes one folder flush fail in the launch-file tests; a dev-only edge, as meep-storage has (FOUND-07).
 meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe"] }
 # The server tests sign in through the `testing` feature; a dev-only edge, so a release build never sees it
-# (FOUND-07, as meep-core and meep-durable do).
-meep-web = { path = ".", version = "0.0.0", features = ["testing"] }
+# (FOUND-07, as meep-core and meep-durable do). `browser-trial` is here so that CI compiles and lints the trial
+# program; built together with `testing` it refuses to run.
+meep-web = { path = ".", version = "0.0.0", features = ["testing", "browser-trial"] }
 
 [features]
 # Test-only: lets this crate's server tests read a session's secrets, and stops `opener::open_file`, so that
 # no test opens a window. Never default, never in a release build
 # (FOUND-07).
 testing = []
+# Test-only: the trial program of the runs in real browsers (T139, SHELL S2 slice 11). Never default, never in
+# a release build (FOUND-07).
+browser-trial = ["dep:tempfile"]
+
+# Built only with the test-only `browser-trial` feature, so a release build never contains it (FOUND-07).
+[[bin]]
+name = "browser_trial"
+path = "src/bin/browser_trial.rs"
+required-features = ["browser-trial"]
