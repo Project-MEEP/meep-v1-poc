@@ -5,6 +5,7 @@
 //! There are no `From` impls and no logging here.
 
 use crate::log_store;
+use crate::plain_file;
 use crate::records;
 use crate::sql;
 use data_encoding::HEXLOWER;
@@ -36,6 +37,9 @@ pub const NEWEST_FORMAT_VERSION: u32 = FORMAT_VERSION_WITH_OLD_LOG;
 pub(crate) const BUSY_TIMEOUT_MS: u64 = 5000;
 /// One SQLCipher page (PLAN-14): the smallest file that can be a store.
 pub(crate) const MIN_STORE_FILE_BYTES: u64 = 4096;
+
+/// What SQLite puts after the store file's name for the files it opens by itself.
+const SIDE_FILE_ENDS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 const KEY_PREFIX: &str = "PRAGMA key = \"x'";
 /// A raw 256-bit key is 64 lowercase hex characters.
@@ -290,6 +294,7 @@ impl Store {
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
         require_page(&path)?;
+        require_plain_side_files(&path)?;
         // Prove the key on a read-only connection first: it never changes `store.db` or an existing
         // log, so a refused open leaves both as they were (D15-A, T028).
         let wal_path = dir.join(STORE_WAL_FILE);
@@ -359,6 +364,7 @@ impl Store {
         require_absolute(dir)?;
         let path = dir.join(STORE_FILE);
         require_page(&path)?;
+        require_plain_side_files(&path)?;
         let mut made = Vec::new();
         for side in [dir.join(STORE_WAL_FILE), dir.join(STORE_SHM_FILE)] {
             if !exists(&side)? {
@@ -493,26 +499,21 @@ fn checked_header(
             return Err(Error::StoreFailed { cause: Cause::None });
         }
     }
-    // D24: a store made by a newer Meep is refused here, on the read-only connection, so a pending
-    // log is neither applied nor removed (T051).
-    let version: i64 = if inspection {
-        // A later format need not have our id or other header fields.
-        sql::query_row(
-            &conn,
-            "SELECT format_version FROM store_header NOT INDEXED",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| store_failed(&e))?
+    let failed: fn(&rusqlite::Error) -> Error = if inspection {
+        store_failed
     } else {
-        sql::query_row(
-            &conn,
-            "SELECT format_version FROM store_header WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| open_failed(&e))?
+        open_failed
     };
+    // D24: a store made by a newer Meep is refused here, on the read-only connection, so a pending
+    // log is neither applied nor removed (T051). The version comes before the rest of the header: a
+    // later format need not have our id or other header fields.
+    let version: i64 = sql::query_row(
+        &conn,
+        "SELECT format_version FROM store_header NOT INDEXED",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| failed(&e))?;
     if version > i64::from(NEWEST_FORMAT_VERSION) {
         return Err(Error::StoreTooNew);
     }
@@ -531,6 +532,13 @@ fn checked_header(
         )?
     {
         return Err(Error::StoreFailed { cause: Cause::None });
+    }
+    if !inspection {
+        // In a format this Meep knows, the header is the row with id 1.
+        sql::query_row(&conn, "SELECT id FROM store_header WHERE id = 1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| open_failed(&e))?;
     }
     Ok(conn)
 }
@@ -753,6 +761,35 @@ fn require_page(path: &Path) -> Result<(), Error> {
     }
     if found.len() < MIN_STORE_FILE_BYTES {
         return Err(Error::StoreKeyRejected);
+    }
+    Ok(())
+}
+
+/// Refuse a store beside which a name that SQLite opens by itself has something else than a plain file
+/// (`plain_file`). SQLite opens them by name after this look, and again later while the store is open, so only
+/// what is there now is seen.
+fn require_plain_side_files(path: &Path) -> Result<(), Error> {
+    look_beside(path).map_err(|e| Error::StoreOpenFailed {
+        cause: Cause::Io(e.kind()),
+    })
+}
+
+fn look_beside(path: &Path) -> std::io::Result<()> {
+    // On Unix, SQLite follows a link at the store file's name before it names the files beside it.
+    let store = if cfg!(unix) {
+        path.canonicalize()?
+    } else {
+        path.to_path_buf()
+    };
+    for end in SIDE_FILE_ENDS {
+        let mut side = store.clone().into_os_string();
+        side.push(end);
+        // A name that cannot be looked at, such as a link that leads back to itself, stays SQLite's to judge.
+        if let Err(e) = plain_file::require(Path::new(&side))
+            && e.kind() == std::io::ErrorKind::InvalidData
+        {
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -1019,6 +1056,28 @@ fn trace(step: &'static str) {
 mod tests {
     use super::*;
     use meep_core::clock::{FixedClock, parse_rfc3339};
+
+    /// The look beside the store refuses what it saw to be no file. What it cannot look at is SQLite's to judge.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_beside_the_store_that_cannot_be_looked_at_is_left_to_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        std::fs::write(&path, b"").unwrap();
+        for end in SIDE_FILE_ENDS {
+            let mut side = path.clone().into_os_string();
+            side.push(end);
+            let side = std::path::PathBuf::from(side);
+            std::os::unix::fs::symlink(&side, &side).unwrap();
+            assert!(std::fs::metadata(&side).is_err(), "the scene: {end}");
+            assert!(look_beside(&path).is_ok(), "{end}");
+            std::fs::remove_file(&side).unwrap();
+            std::fs::create_dir(&side).unwrap();
+            let refused = look_beside(&path).unwrap_err().kind();
+            assert_eq!(refused, std::io::ErrorKind::InvalidData, "{end}");
+            std::fs::remove_dir(&side).unwrap();
+        }
+    }
 
     /// #162 (mend review): a failed set-up is never remembered as done. No file is opened or made after
     /// it, the error is returned, and a later good set-up works.
