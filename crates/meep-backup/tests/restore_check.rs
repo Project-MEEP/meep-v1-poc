@@ -576,6 +576,34 @@ fn a_fragment_listed_twice_is_damaged() {
     );
 }
 
+/// An entry whose name is there twice is damage, though both hold the same bytes: the ZIP reader would show one of
+/// them and say nothing of the other. (Break: the entries not counted against the end record.)
+#[test]
+fn an_entry_there_twice_is_damaged() {
+    let (path, other) = ("data/store.json", "data/twice.json");
+    let mut entries = support::entries(&sample());
+    let (_, content) = entries
+        .iter()
+        .find(|(name, _)| name == path)
+        .unwrap()
+        .clone();
+    entries.push((other.to_string(), content));
+    let mut twice = support::zipped(&entries);
+    let places: Vec<usize> = (0..=twice.len() - other.len())
+        .filter(|&at| twice[at..].starts_with(other.as_bytes()))
+        .collect();
+    // Its own header and its line in the central directory.
+    assert_eq!(places.len(), 2);
+    for at in places {
+        twice[at..at + path.len()].copy_from_slice(path.as_bytes());
+    }
+    let (notes, tasks) = support::fragments();
+    assert_eq!(
+        check_backup(&mut source(&twice), &[&notes, &tasks]),
+        Err(Error::BackupDamaged)
+    );
+}
+
 /// D159 (Codex security review of #139): a read-me over 1 MiB is damage, though its size and SHA-256 match
 /// the manifest; the writer refuses the same archive (both sides).
 #[test]
