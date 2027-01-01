@@ -41,9 +41,11 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U3: Settings and the theme
 
-- [ ] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
+- [x] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
+  - Note 2027-01-01: written, and not seen to fail: nothing was compiled before the code stood
 - [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
+  - Note 2027-01-01: `settings.rs` is written. Open: `fragment.rs`, and with it the registration of the address. Until then the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two tabs could save with the very first change at the same moment; the one changed last counts. T022 should let only one change run at a time
 - [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
@@ -53,17 +55,21 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U4: form errors and blocking screens
 
-- [ ] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
+- [x] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
+  - Note 2027-01-01: written, and not seen to fail: nothing was compiled before the code stood. No diagnostic code is registered for a refused field, so the test of the log line borrows one; the code comes with the first real log call (spec 001 T106)
 - [ ] T028 [P] [US5] Failing router and browser tests: the summary has focus and links; values are kept; a stale save keeps the typed text (FR-023, FR-024, FR-030)
 - [ ] T029 [US5] `form_errors.rs` and its templates, with the result message for a form that holds several saves (VAL-01)
+  - Note 2027-01-01: `form_errors.rs` is written, with what the result message has to tell. Open: the templates and the texts ([contracts/texts-to-write.md](contracts/texts-to-write.md))
 - [ ] T030 [US5] Blocking screens: wrong key, unreadable. The line at the top of every page for a store that can only be read, a damaged one among them: it stays and says why (FR-032; owner, 2026-12-31)
 - [ ] T031 [US5] A build check: every rule ID and every notice has a message (FR-027, SC-007)
 
 ## PR U5: confirmations
 
 - [ ] T032 [P] [US4] Failing tests in `crates/meep-core/tests/ui_confirm.rs`: the verb with capitals and spaces; other words refused; the English verb where one is missing; only the action it was made for (FR-018, Q2). A request to the server without the right word changes nothing, for every typed dialog. The words for "Replace everything" wait for the owner (Q-B)
+  - Note 2027-01-01: the unit half is written, and not seen to fail. Open: the request to the server. "Replace everything" stays a whole phrase (owner, 2026-12-31); the restore checks it, and a test in `restore_account.rs` shows that the verb alone replaces nothing
 - [ ] T033 [P] [US4] Failing browser tests: focus moves in, stays and returns; Escape and Cancel change nothing (FR-019, FR-021, SC-005)
 - [ ] T034 [US4] `confirm.rs`, the confirmation page and its `<dialog>` form
+  - Note 2027-01-01: `confirm.rs` is written: the verb, and a confirmation that covers one action on one record as shown. Open: the page, its `<dialog>` form and the texts ([contracts/texts-to-write.md](contracts/texts-to-write.md)). A delete takes no expected time (`RecordStore::delete`), so the page has to read the record, check the confirmation and delete with no other change in between
 - [ ] T035 [US4] "Make a backup first". Until the backup page exists, the gallery stands in, and no feature may ship a typed dialog without the real page
 
 ## PR U6: toasts and the tray

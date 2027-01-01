@@ -12,6 +12,7 @@ Address: `Alpha.Meep.Personal.Interface.Settings`
 | `language` | `en` | `en` |
 
 - **No record until the owner changes something.** A missing record means the defaults.
+- The record holds only the fields the owner changed. A missing field means its default.
 - An unknown value, from a newer Meep or damage, is shown as the default and left as it is until the owner changes it.
 - Two tabs changing it at once: the second save is refused as out of date, read again and applied, because a setting has no text to lose.
 - Logged only as fixed codes (FR-038).
