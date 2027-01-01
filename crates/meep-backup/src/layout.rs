@@ -46,8 +46,8 @@ const ENVELOPE: [&str; 5] = [
     STORE_SCHEMA,
 ];
 
-/// What a rescue backup has beside each feature's data and schema and the manifest, which does not list itself.
-pub(crate) const RESCUE_ENTRIES: [&str; 5] = [
+/// What a backup can have beside each feature's data and schema and the manifest, which does not list itself.
+pub(crate) const FIXED_ENTRIES: [&str; 5] = [
     README,
     STORE_DATA_PATH,
     MANIFEST_SCHEMA,

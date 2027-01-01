@@ -99,7 +99,7 @@ One row for each time a rescue restore imported an old change log, also when no 
 
 | Field | Meaning | Rule |
 |---|---|---|
-| `id` | The order of the imports | From 1 without a gap, oldest first, so that a lost row is missed; a lost last row is not (open, T105) |
+| `id` | The order of the imports | From 1 without a gap, oldest first, so that a lost row is missed; a lost last row is missed by the `import_count` of the restore's change-log entry |
 | `source_as_of` | The as-of time of the rescue backup it came from | UTC; may be null |
 | `imported_at` | When it was imported | UTC; may be null |
 | `read_to_end` | Whether the rescue read all of that history | 0, 1 or null |

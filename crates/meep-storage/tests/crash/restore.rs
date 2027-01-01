@@ -12,7 +12,7 @@
 
 use super::damage_kit;
 use super::support::{self, child_exit};
-use meep_backup::build_archive;
+use meep_backup::{build_archive, read_archive_manifest, write_rescue};
 use meep_core::address::Address;
 use meep_core::clock::SystemClock;
 use meep_core::errors::Error;
@@ -22,12 +22,14 @@ use meep_core::log::{self, DiagnosticCode};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Provenance, Record, RecordStore};
 use meep_core::testing::SampleFragment;
+use meep_storage::damaged::{Unlock, View, view_fixture};
 use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keychain::{ComputerId, FileKeyStore, KeyStore, KeychainKey, StoreIds};
+use meep_storage::records::Records;
 use meep_storage::restore::fs::StdFs;
 use meep_storage::restore::record::{Phase, RecordRead, read_highest};
 use meep_storage::slots;
-use meep_storage::startup::{self, Started};
+use meep_storage::startup::{self, FolderOutcome, Started};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -96,6 +98,51 @@ fn logged_in_copy(copy: &Path, keys: &dyn KeyStore) -> Vec<&'static str> {
 /// A store made by using the product, a backup of it in a file, one note saved after the backup, and one
 /// log entry.
 fn row() -> Row {
+    row_with(|records, _, _| {
+        let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
+        let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+        let snapshot = records.snapshot().unwrap();
+        build_archive(&snapshot, &fragments, "Synthetic read-me.\n").unwrap()
+    })
+}
+
+/// `row`, whose backup is a rescue backup: of a copy of the store with a page that no longer reads, but every
+/// record.
+fn rescue_row() -> Row {
+    row_with(|records, dir, keys| {
+        let held = all(records);
+        let tmp = tempfile::tempdir().unwrap();
+        let (copy, out) = (tmp.path().join("copy"), tmp.path().join("out"));
+        std::fs::create_dir(&copy).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        for (name, bytes) in damage_kit::store_bytes(dir) {
+            std::fs::write(copy.join(name), bytes).unwrap();
+        }
+        let clock: Arc<dyn meep_core::clock::Clock> = Arc::new(SystemClock);
+        damage_kit::damage_page(&copy, keys, &clock, |records| {
+            records.list(None).len() == held.len()
+                && held.iter().all(|r| records.read(r.envelope.id).is_ok())
+        });
+        let FolderOutcome::Locked(folder) = startup::try_lock(&copy).unwrap() else {
+            panic!("lock")
+        };
+        let View::Damaged(open) =
+            view_fixture(folder, Unlock::Keychain(keys), |_| Vec::new()).unwrap()
+        else {
+            panic!("a damaged store")
+        };
+        let source = open.rescue_source(&SystemClock).unwrap();
+        let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
+        let _ = write_rescue(&source, &[&notes, &tasks], &SystemClock, &out).unwrap();
+        drop(source);
+        open.close().unwrap();
+        let file = std::fs::read_dir(&out).unwrap().next().unwrap();
+        std::fs::read(file.unwrap().path()).unwrap()
+    })
+}
+
+/// `row`, whose backup is what `backup` makes of the records, the store's folder and its keychain.
+fn row_with(backup: impl FnOnce(&Records, &Path, &FileKeyStore) -> Vec<u8>) -> Row {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("store");
     let keychain = tmp.path().join("keychain.json");
@@ -124,15 +171,7 @@ fn row() -> Row {
             .unwrap();
     }
     let in_backup = all(&records);
-    let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
-    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
-    let bytes = build_archive(
-        &records.snapshot().unwrap(),
-        &fragments,
-        "Synthetic read-me.\n",
-    )
-    .unwrap();
-    std::fs::write(&archive, bytes).unwrap();
+    std::fs::write(&archive, backup(&records, &dir, &keys)).unwrap();
     records
         .save(
             NOTES,
@@ -253,6 +292,58 @@ fn a_kill_after_the_comparison_rolls_back_at_the_next_start() {
     assert_eq!(code, child_exit::TERMINATED);
     assert_eq!(left(&row), (Some(Phase::Prepared), true));
     next_start_rolls_back(&row);
+}
+
+/// Kill rows of a rescue backup's restore (T105, FR-031): before its old history, after it while both tables still
+/// take rows, and once the transaction is kept. Each rolls back at the next start, and the same restore then goes
+/// through. (Breaks: the old history kept before the file's SHA-256 is known; tables or keys left behind, so that
+/// the next restore is refused.)
+#[test]
+fn a_kill_around_the_old_history_rolls_back_and_the_restore_works_again() {
+    for point in ["records_filled", "history_filled", "filled"] {
+        let row = rescue_row();
+        let spec = ["restore.staged.", point, "=terminate"].concat();
+        assert_eq!(child(&row, &spec), child_exit::TERMINATED, "{point}");
+        assert_eq!(left(&row), (Some(Phase::Prepared), true), "{point}");
+        next_start_rolls_back(&row);
+        assert_eq!(child_op(&row, "restore-commit", ""), child_exit::OK);
+        next_start_rolls_forward(&row);
+    }
+}
+
+/// A restore over a store that keeps old history itself (store version 2), killed before and after its commit
+/// point: each start opens one whole store, with its records and its old history. (Break: the start's recovery
+/// refusing a live store of version 2.)
+#[test]
+fn a_kill_over_a_store_with_old_history_leaves_one_whole_store() {
+    let row = rescue_row();
+    assert_eq!(child_op(&row, "restore-commit", ""), child_exit::OK);
+    let replaced = slots::read(&row.dir).unwrap().store_id;
+    // A safety copy is named for its second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    for (spec, at, forward) in [
+        ("restore.new.moved=terminate@1", Phase::Swapping, false),
+        ("restore.record.committed=terminate", Phase::Committed, true),
+    ] {
+        let code = child_op(&row, "restore-commit", spec);
+        assert_eq!(code, child_exit::TERMINATED, "{spec}");
+        assert_eq!(phase(&row), Some(at), "{spec}");
+        let keys = FileKeyStore::at(&row.keychain);
+        let Ok(Started::Opened(open)) = support::start(&row.dir, &keys, &SystemClock) else {
+            panic!("{spec}: the store opens with its own key")
+        };
+        let records = records_of(open);
+        assert_eq!(all(&records), row.in_backup, "{spec}");
+        let snapshot = records.snapshot().unwrap();
+        let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
+        let bytes = build_archive(&snapshot, &[&notes, &tasks], "Synthetic read-me.\n").unwrap();
+        let files = read_archive_manifest(&bytes).unwrap().files;
+        let kept = |path: &str| path == "unverified-history/change-log.json";
+        assert!(files.iter().any(|f| kept(&f.path)), "{spec}");
+        let now = slots::read(&row.dir).unwrap().store_id;
+        assert_eq!(now != replaced, forward, "{spec}");
+        assert!(restore_names(&row.dir).is_empty(), "{spec}");
+    }
 }
 
 /// Kill row: after the staged store is closed, before Staged.

@@ -75,6 +75,17 @@ pub fn json(archive: &[u8], name: &str) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("json")
 }
 
+/// The history file `value` as Meep writes it, its imports first; a `Value` has its members in alphabetical order.
+pub fn history_json(value: &serde_json::Value) -> Vec<u8> {
+    let mut rest = value.clone();
+    let imports = rest.as_object_mut().and_then(|h| h.remove("imports"));
+    let rest = rest.to_string();
+    match (imports, rest.strip_prefix('{')) {
+        (Some(imports), Some(rest)) => format!("{{\"imports\":{imports},{rest}").into_bytes(),
+        _ => rest.into_bytes(),
+    }
+}
+
 /// The archive of `entries` as they are, in their order.
 pub fn zipped(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

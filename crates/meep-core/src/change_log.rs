@@ -281,6 +281,13 @@ pub fn canonical_body(entry: &LogEntryView, prev_hash: ChainHash) -> Result<Vec<
     )
 }
 
+/// `import_count` only when the store keeps old history (FR-031).
+const RESTORE_DETAILS: &[DetailKey] = &[
+    DetailKey::Date,
+    DetailKey::RecordCount,
+    DetailKey::ImportCount,
+];
+
 /// The foundation's own kinds and the detail keys each may carry (contracts/change-log-entry.md).
 /// The foundation writes only `address` on `record_updated`; a feature that reports the changed
 /// parts sends them in its own event (D52-A).
@@ -290,11 +297,8 @@ const FOUNDATION_KINDS: &[(&str, &[DetailKey])] = &[
     ("record_updated", &[DetailKey::Address]),
     ("record_deleted", &[]),
     ("backup_made", &[DetailKey::AsOf, DetailKey::RecordCount]),
-    ("restored_from_rescue_backup", &[DetailKey::Date]),
-    (
-        "restored_from_backup",
-        &[DetailKey::Date, DetailKey::RecordCount],
-    ),
+    ("restored_from_rescue_backup", RESTORE_DETAILS),
+    ("restored_from_backup", RESTORE_DETAILS),
     ("notice_dismissed", &[DetailKey::NoticeId]),
 ];
 

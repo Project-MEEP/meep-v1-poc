@@ -9,16 +9,20 @@
 //! (accepted risk AR-01, revision 2). Build criterion R8 is retired with it (owner decisions D164, D166).
 
 use crate::fragment::refuse_unwritable_ids;
+use crate::history_check::Part;
+use crate::history_file::LaterHistory;
+use crate::later_backup;
 use crate::layout::{self, STORE_DATA};
 use crate::manifest::{Kind, Manifest};
 use crate::rescue_check::RescueReport;
+use crate::size::SizeLimits;
 pub use crate::source::ArchiveSource;
-use crate::verify::{Entry, Fault, FragmentVisitor, StoreData, check_archive};
+use crate::verify::{ArchiveVisitor, Entry, Fault, StoreData, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::{LiveHead, PreviewPin, live_account};
+use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
 /// The one rule for an "empty" store, and the live store as it can be read, both shared with prepare
 /// (FR-017, T143, D197).
 pub use meep_core::restore::{LiveStore, store_is_empty};
@@ -30,13 +34,6 @@ pub const PROBLEM_LIMIT: usize = 100;
 
 /// The rule id for a fragment this Meep does not know: reported by name, never dropped (FR-019).
 pub const UNKNOWN_FRAGMENT: &str = "RESTORE-FRAGMENT-UNKNOWN";
-
-/// The rule id for a rescue backup, or for old history in any backup: this Meep cannot restore either yet,
-/// and restoring the rest would leave out the warning and the history in silence (FR-030, FR-031, T105).
-pub const RESCUE_UNSUPPORTED: &str = "RESTORE-RESCUE-UNSUPPORTED";
-
-/// The group those problems are listed under; no fragment can have this id (`layout::is_reserved_id`).
-const MANIFEST_GROUP: &str = "manifest";
 
 /// Every problem found, grouped by fragment in manifest order, at most `PROBLEM_LIMIT` listed in
 /// all; `more` counts the rest.
@@ -96,8 +93,6 @@ pub enum Checked {
 ///   (D170 B3 a), and so is an archive another program saved again, not in the shape Meep writes (D185);
 /// - store data that fails its checks is a problem named under `store` (WDP-7c N1);
 /// - a fragment this Meep does not know is a problem named by its id (FR-019);
-/// - a rescue backup, and old history in any backup, is a problem named `RESCUE_UNSUPPORTED`, until the
-///   import that keeps both exists (T105);
 /// - each known fragment's data is checked against its own rules (`validate`), which include the
 ///   shared address checker for every address it holds.
 pub fn check_backup(
@@ -115,6 +110,9 @@ struct Found {
     store: Option<StoreData>,
     warnings: Vec<Problem>,
     rescue: Option<RescueReport>,
+    unknown_parts: bool,
+    /// The size of the old history's file in a later owner backup; means nothing without old history.
+    later_history: u64,
     file_sha256: String,
 }
 
@@ -125,14 +123,19 @@ struct Found {
 struct Validate {
     problems: BTreeMap<String, Vec<Problem>>,
     warnings: BTreeMap<String, Vec<Problem>>,
+    later_history: LaterHistory,
 }
 
-impl FragmentVisitor for Validate {
+impl ArchiveVisitor for Validate {
     fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value) {
         let id = fragment.fragment_id().to_string();
         self.warnings
             .insert(id.clone(), fragment.unknown_members(&data));
         self.problems.insert(id, fragment.validate(&data));
+    }
+
+    fn old_history(&mut self, _: &Manifest, part: Part) {
+        self.later_history.add(part);
     }
 }
 
@@ -158,10 +161,6 @@ fn check_once(
     // The store's own data first, where the archive holds it, then one pass in manifest order,
     // known and unknown fragments together (FR-017).
     let mut all: Vec<(String, Vec<Problem>)> = Vec::new();
-    let rescue = rescue_problems(&checked.manifest, &checked.old_history);
-    if !rescue.is_empty() {
-        all.push((MANIFEST_GROUP.to_string(), rescue));
-    }
     if let Err(store_problems) = &checked.store {
         all.push((STORE_DATA.to_string(), store_problems.clone()));
     }
@@ -193,20 +192,10 @@ fn check_once(
         store: checked.store.ok(),
         warnings,
         rescue: checked.rescue,
+        unknown_parts: checked.unknown_parts,
+        later_history: validated.later_history.bytes(),
         file_sha256: checked.file_sha256,
     })
-}
-
-/// What of a rescue backup this Meep cannot restore: its kind, and each old history file.
-pub(crate) fn rescue_problems(manifest: &Manifest, old_history: &[String]) -> Vec<Problem> {
-    let kind = (manifest.kind == Kind::RescueBackup).then(|| "kind".to_string());
-    kind.into_iter()
-        .chain(old_history.iter().cloned())
-        .map(|location| Problem {
-            rule_id: RESCUE_UNSUPPORTED.to_string(),
-            location,
-        })
-        .collect()
 }
 
 /// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest.
@@ -343,6 +332,13 @@ pub struct Preview {
     /// What a rescue backup holds and what it does not (FR-030), also when `checked` refuses it: its
     /// `message` is the warning every import repeats. `None` for an owner backup.
     pub rescue: Option<RescueReport>,
+    /// The backup comes from a newer version of Meep and has an entry, or a member of its manifest, that this one
+    /// does not know (FR-039). It can still be restored, without that part: see `unknown_parts_message`.
+    pub unknown_parts: bool,
+    /// The store this backup restores to would keep more old history than an ordinary backup can hold: it gains two
+    /// times for each newly imported entry, so it can fit here and not there. The restore is not refused for it: see
+    /// `later_backups_message`. Not asked of a backup that `checked` refuses.
+    pub later_backups_too_large: bool,
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
     pub file_sha256: String,
@@ -350,6 +346,24 @@ pub struct Preview {
     /// that it could not be read), the backup's account and the known fragments' data size (D168's
     /// estimate). `None` when the check refused the backup, which can never be restored.
     pub pin: Option<PreviewPin>,
+}
+
+impl Preview {
+    /// `restore-unknown-parts`, when the restore would leave something out (owner, 2026-12-31).
+    pub fn unknown_parts_message(&self) -> Option<OwnerMessage> {
+        self.unknown_parts.then(|| OwnerMessage {
+            id: MessageId::RestoreUnknownParts,
+            args: Vec::new(),
+        })
+    }
+
+    /// `restore-later-backups-too-large`, before anything is replaced (owner, 2026-12-31).
+    pub fn later_backups_message(&self) -> Option<OwnerMessage> {
+        self.later_backups_too_large.then(|| OwnerMessage {
+            id: MessageId::RestoreLaterBackupsTooLarge,
+            args: Vec::new(),
+        })
+    }
 }
 
 /// Preview a restore: read `source` once, as a stream, check it once, and from that one check say
@@ -361,7 +375,38 @@ pub fn restore_preview<'a>(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Preview, Error> {
-    let live = live.into();
+    preview_within(live.into(), source, fragments, &SizeLimits::REAL)
+}
+
+/// `restore_preview` with other limits for later backups: the test seam for that check, so no test needs gigabytes
+/// (FOUND-07: only with `failpoints`).
+#[cfg(feature = "failpoints")]
+pub fn restore_preview_within<'a>(
+    live: impl Into<LiveStore<'a>>,
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+    later: SizeLimits,
+) -> Result<Preview, Error> {
+    preview_within(live.into(), source, fragments, &later)
+}
+
+/// The path and size of each entry that the preview of `source` expects in a later owner backup, so that a test can
+/// say which one is wrong (FOUND-07: only with `failpoints`).
+#[cfg(feature = "failpoints")]
+pub fn later_backup_entries(
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Vec<(String, u64)>, Error> {
+    let found = check_once(source, fragments)?;
+    later_backup::entry_sizes(&found.manifest, found.later_history, fragments)
+}
+
+fn preview_within(
+    live: LiveStore<'_>,
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+    later: &SizeLimits,
+) -> Result<Preview, Error> {
     let found = check_once(source, fragments)?;
     let compared = match (&found.checked, &found.store) {
         (Checked::Ready, Some(store)) => Some(compare(live, &found.manifest, store.account_id)),
@@ -376,29 +421,48 @@ pub fn restore_preview<'a>(
             live_account: live.account(),
             account_id: store.account_id,
             known_data_bytes: known_data_bytes(&found.manifest, fragments),
+            restored_from: restored_from(&found.manifest),
         }),
         _ => None,
     };
+    // An estimate never stops a restore. It fails when a feature's read-me section does not fill in, which also fails
+    // every later backup, so the owner is warned.
+    let later_backups_too_large = pin.is_some()
+        && restored_from(&found.manifest).brings_old_history()
+        && later_backup::is_too_large(&found.manifest, found.later_history, fragments, later)
+            .unwrap_or(true);
     Ok(Preview {
         checked: found.checked,
         needs_replace_everything: live.account().holds_data(),
         history: compared.map(|(history, _)| history),
         warnings: found.warnings,
         rescue: found.rescue,
+        unknown_parts: found.unknown_parts,
+        later_backups_too_large,
         file_sha256: found.file_sha256,
         pin,
     })
 }
 
-/// The bytes of the known fragments' data the manifest lists: what the staged store is built from, so
-/// D168's free-space pre-flight takes it as the staged store's estimate (EXE review Q8).
+fn restored_from(manifest: &Manifest) -> RestoredFrom {
+    let old_history = manifest.files.iter().any(|f| f.path == layout::HISTORY);
+    match manifest.kind {
+        Kind::RescueBackup => RestoredFrom::RescueBackup,
+        Kind::OwnerBackup if old_history => RestoredFrom::OwnerBackupWithOldHistory,
+        Kind::OwnerBackup => RestoredFrom::OwnerBackup,
+    }
+}
+
+/// The bytes of the known fragments' data and of the old history the manifest lists: what the staged store is built
+/// from, so D168's free-space pre-flight takes it as the staged store's estimate (EXE review Q8).
 fn known_data_bytes(manifest: &Manifest, fragments: &[&dyn BackupFragment]) -> u64 {
     manifest
         .files
         .iter()
         .filter(|f| {
-            layout::data_id(&f.path)
-                .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
+            f.path == layout::HISTORY
+                || layout::data_id(&f.path)
+                    .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
         })
         .fold(0u64, |sum, f| sum.saturating_add(f.size))
 }

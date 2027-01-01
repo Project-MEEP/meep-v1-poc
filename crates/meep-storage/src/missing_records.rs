@@ -7,7 +7,7 @@
 //!   a row. Only these kinds count: a feature's own event may follow a deletion under the same
 //!   alias, so it is no sign that the record lives.
 //! - **By number:** a restore gives its records new aliases and no entries, so names alone miss
-//!   them. `restored_from_backup` stores `record_count`; rows must be at least
+//!   them. Both restore kinds store `record_count`; rows must be at least
 //!   restored + created - deleted. A store whose entry lacks the number skips this part.
 //!
 //! The rule reads only the kind, the alias and, for a restore, `record_count`; every other detail,
@@ -187,7 +187,7 @@ impl History {
                         _ => {}
                     }
                 }
-                "restored_from_backup" => {
+                "restored_from_backup" | "restored_from_rescue_backup" => {
                     let count = restore_count(row.details.as_deref()).ok_or_else(broken)?;
                     history.restored = history.restored.zip(count).map(|(sum, n)| sum + n);
                 }

@@ -31,6 +31,7 @@ Each registered detail key has exactly one value type. Code builds details from 
 | `as_of` | A point in time | UTC RFC 3339 ending in `Z` | `2026-11-22T08:00:00Z` |
 | `date` | A calendar date | `YYYY-MM-DD` | `2026-11-22` |
 | `record_count` | Whole number, 0 to 4,294,967,295 | Decimal digits | `42` |
+| `import_count` | Whole number, 0 to 4,294,967,295 | Decimal digits | `1` |
 | `notice_id` | A member of a closed set, one per tray-notice kind, its code the notice's Fluent message ID. The foundation lists `backup-made`, `backup-failed`, `save-failed`; a feature adds the notices it raises | The code | `backup-failed` |
 
 ## Registered kinds in v1.0 (foundation)
@@ -42,8 +43,8 @@ Each registered detail key has exactly one value type. Code builds details from 
 | `record_updated` | After an update | `address`. The foundation writes only the address; a feature that reports which parts changed sends `changed_parts` (role and position only) in its own event (owner decision D52-A, 2026-12-04) |
 | `record_deleted` | After a delete | none (only the date and the record alias, R8, FR-048) |
 | `backup_made` | After a verified backup | `as_of`, `record_count` |
-| `restored_from_rescue_backup` | First normal entry of a store restored from a rescue backup | `date` (FOUND-03) |
-| `restored_from_backup` | First entry after a normal restore | `date`, `record_count` (the number of records the restore wrote; an entry from an older Meep lacks it, and the missing-records rule then skips its number part, #173) |
+| `restored_from_rescue_backup` | First normal entry of a store restored from a rescue backup | `date` (FOUND-03), `record_count` and `import_count`, as below (**Confirmed**, owner, 2026-12-31) |
+| `restored_from_backup` | First entry after a normal restore | `date`, `record_count` (the number of records the restore wrote; an entry from an older Meep lacks it, and the missing-records rule then skips its number part, #173); `import_count` only when the store keeps old history: how many imports it then has, so that a lost one is missed (FR-031; **Confirmed**, owner, 2026-12-31) |
 | `notice_dismissed` | When the owner dismisses a notification-tray entry (UI-03, FR-049) | `notice_id` (an enum) |
 
 A new kind that removes records must either raise the store's `format_version` or write `record_deleted` beside it. Otherwise an older Meep counts its deletions as missing records (#173).
@@ -64,4 +65,4 @@ The chain must also end where the one-row `change_log_head` says (D66-A): every 
 
 ## After a rescue restore
 
-A store restored from a rescue backup starts a fresh chain: its genesis entry is `store_created`, and its first normal entry is `restored_from_rescue_backup` with the date. `store_created` has `format_version` 2, because such a store keeps old history. The old log is stored read-only in `unverified_log_archive` and is never linked into the new chain (FR-031, FOUND-03).
+A store restored from a rescue backup starts a fresh chain: its genesis entry is `store_created`, and its first normal entry is `restored_from_rescue_backup` with the date, the number of records and the number of imports. `store_created` has `format_version` 2, because such a store keeps old history. The old log is stored read-only in `unverified_log_archive` and is never linked into the new chain (FR-031, FOUND-03).

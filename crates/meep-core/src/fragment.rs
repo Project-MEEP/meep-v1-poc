@@ -160,7 +160,9 @@ pub trait BackupFragment {
     /// formats where relevant (FR-037).
     fn readme_section(&self) -> String;
 
-    /// Check imported data against the feature's own rules and return every problem found.
+    /// Every problem that keeps `data` from being restored as it is: a value that is not in this fragment's shape
+    /// or that no store can hold. One refuses the whole restore (FR-017), so a value that only breaks a rule the
+    /// feature checks now is none: it is restored as it was (FR-030, FR-053).
     fn validate(&self, data: &Value) -> Vec<Problem>;
 
     /// The members of `data` this version of the fragment does not read, which a newer version may

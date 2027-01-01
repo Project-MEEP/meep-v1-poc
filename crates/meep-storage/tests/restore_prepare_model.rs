@@ -23,14 +23,15 @@ mod restore_kit;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{FormatVersion, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, StoreId};
+use meep_core::rescue::{OldEntry, OldImport};
 use meep_core::restore::{
-    Imported, LiveAccount, LiveHead, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation,
-    RestoreImport, StoreData,
+    Imported, LiveAccount, LiveHead, OldHistorySink, PreviewPin, REPLACE_EVERYTHING,
+    ReplaceConfirmation, RestoreImport, RestoredFrom, StoreData,
 };
 use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
 use meep_storage::restore::prepare::{
-    Failed, NewKeys, Ports, PrepareStore, Staged, Undo, prepare_staged,
+    Failed, Fill, NewKeys, Ports, PrepareStore, Staged, Undo, prepare_staged,
 };
 use meep_storage::restore::record::{Phase, RecordRead, encode, file_name, read_highest};
 use meep_storage::restore::space::{D168_MARGIN, FreeSpace};
@@ -42,6 +43,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
+use time::OffsetDateTime;
 
 fn root() -> &'static Path {
     Path::new("store")
@@ -82,6 +84,7 @@ impl PrepareStore for ModelStore<'_> {
         folder: &Path,
         _: StoreId,
         _: AccountId,
+        _: RestoredFrom,
         _: &NewKeys,
     ) -> Result<(), Error> {
         self.fs
@@ -90,11 +93,8 @@ impl PrepareStore for ModelStore<'_> {
             .and_then(|()| self.fs.flush_dir(folder))
             .map_err(|e| io_failed(&e))
     }
-    fn fill_staged(
-        &mut self,
-        fill: &mut dyn FnMut(&dyn RestoreSink) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        fill(&Nothing)
+    fn fill_staged(&mut self, _: RestoredFrom, fill: &mut Fill<'_>) -> Result<(), Error> {
+        fill(&Nothing, &Nothing)
     }
     fn verify_staged(&mut self) -> Result<(), Error> {
         Ok(())
@@ -119,6 +119,18 @@ impl RestoreSink for Nothing {
     }
 }
 
+impl OldHistorySink for Nothing {
+    fn imported_at(&self) -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH
+    }
+    fn import(&self, _: &OldImport) -> Result<(), Error> {
+        Ok(())
+    }
+    fn entry(&self, _: u64, _: OldEntry) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 /// The import double: the pinned archive, read once.
 struct ModelImport {
     pin: PreviewPin,
@@ -126,7 +138,7 @@ struct ModelImport {
 }
 
 impl RestoreImport for ModelImport {
-    fn import(&mut self, _: &dyn RestoreSink) -> Result<Imported, Error> {
+    fn import(&mut self, _: &dyn RestoreSink, _: &dyn OldHistorySink) -> Result<Imported, Error> {
         self.passes.set(self.passes.get() + 1);
         Ok(Imported {
             archive_sha256: self.pin.archive_sha256,
@@ -135,6 +147,7 @@ impl RestoreImport for ModelImport {
                 format_version: FormatVersion::new(1, 0),
             },
             warnings: Vec::new(),
+            rescue: None,
         })
     }
     fn compare(&self, _: &dyn Snapshot) -> Result<(), Error> {
@@ -164,6 +177,7 @@ fn pin() -> PreviewPin {
         live_account: LiveAccount::Of(account()),
         account_id: account(),
         known_data_bytes: 4096,
+        restored_from: RestoredFrom::OwnerBackup,
     }
 }
 

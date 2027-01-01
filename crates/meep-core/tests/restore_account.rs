@@ -11,7 +11,7 @@ use meep_core::ids::AccountId;
 use meep_core::ports::{ChangeLog, Provenance, RecordStore};
 use meep_core::restore::{
     LiveAccount, LiveHead, LiveStore, PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation,
-    live_account,
+    RestoredFrom, live_account,
 };
 use meep_core::testing::FakeStore;
 use std::sync::Arc;
@@ -28,6 +28,7 @@ fn pin() -> PreviewPin {
         live_account: LiveAccount::Of(AccountId::new()),
         account_id: AccountId::new(),
         known_data_bytes: 4096,
+        restored_from: RestoredFrom::OwnerBackup,
     }
 }
 
