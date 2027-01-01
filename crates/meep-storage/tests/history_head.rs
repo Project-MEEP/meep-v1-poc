@@ -1,5 +1,5 @@
 //! The present head of the change log for the History view (spec 002 T158, FOUND-10): the last entry's number and
-//! the first 12 hex characters of its hash, also on a view-only store and for an empty log. Synthetic values only.
+//! the first 12 hex characters of its hash, also on a view-only store; an empty log is broken. Synthetic values only.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -52,7 +52,7 @@ fn stored(dir: &Path, raw: &[u8; 32]) -> Vec<(u64, String)> {
 
 /// What the head shows: its number and its hash's text.
 fn shown(records: &Records) -> (u64, String) {
-    let head = records.history_head().unwrap().unwrap();
+    let head = records.history_head().unwrap();
     (head.seq, head.hash.to_string())
 }
 
@@ -100,9 +100,10 @@ fn a_view_only_store_shows_its_head() {
     assert_eq!(stored(dir.path(), &raw), before);
 }
 
-/// An empty log has no head to show. (Break: entry 0 with a hash of zeros.)
+/// D152: a store's log with no entries has lost its whole history, so the head gives the same break as `verify`.
+/// (Break: entry 0 with a hash of zeros.)
 #[test]
-fn an_empty_log_has_no_head() {
+fn an_empty_log_is_broken_and_has_no_head() {
     let (dir, raw) = made();
     edited(
         dir.path(),
@@ -111,7 +112,9 @@ fn an_empty_log_has_no_head() {
     );
     for access in [Access::ReadWrite, Access::ReadOnly] {
         let records = opened(dir.path(), &raw, access);
-        assert_eq!(records.history_head(), Ok(None), "{access:?}");
+        let broken = Error::ChainBroken { first_seq: 0 };
+        assert_eq!(records.history_head(), Err(broken.clone()), "{access:?}");
+        assert_eq!(records.verify(), Err(broken), "{access:?}");
     }
 }
 

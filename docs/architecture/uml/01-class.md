@@ -141,7 +141,7 @@ classDiagram
     ChangeLog ..> LogEntryView : returns
 ```
 
-**What to notice:** features see only the four «interface» boxes; `Records` is the one production type behind all four, and nothing on a port returns key material. Whether that `Records` can write is decided once, at start-up, by the `OpenStore`'s health.
+**What to notice:** features see only three of the four «interface» boxes, because `FoundationLog` is the foundation's own; `Records` is the one production type behind all four, and nothing on a port returns key material. Whether that `Records` can write is decided once, at start-up, by the `OpenStore`'s health.
 
 ## Notes
 

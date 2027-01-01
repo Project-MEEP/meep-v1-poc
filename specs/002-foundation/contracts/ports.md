@@ -31,7 +31,7 @@ Rules: addresses go through the shared checker on every save and update (FR-008)
 
 Features add entries only by passing `events` to `save`, `update` and `delete` (FOUND-08), so an entry and the change it describes are always in one transaction (PLAN-18). `append` is used by the foundation for store-level kinds (`store_created`, `restored_from_rescue_backup`, `backup_made`, `notice_dismissed`).
 
-`change_log::record_notice_dismissed(log, notice)` records one dismissed tray notice through `append` (T136, UI-03): `notice` is a registered `NoticeId`, and each call is one dismissal and one entry. `Records::history_head()` gives the present head for the History view (FOUND-10, T158): the last entry's `seq` and the first 12 hex characters of its hash, `None` for an empty log, `ChainBroken{first_seq}` when the head does not name the last entry. It only reads, so a view-only store gives it too.
+`change_log::record_notice_dismissed(log, notice)` records one dismissed tray notice through `append` (T136, UI-03): `notice` is a registered `NoticeId`, and each call is one dismissal and one entry. `Records::history_head()` gives the present head for the History view (FOUND-10, T158): the last entry's `seq` and the first 12 hex characters of its hash, or `ChainBroken{first_seq}` when the head does not name the last entry or the log is empty (`first_seq` 0, as `verify`; D152). It only reads, so a view-only store gives it too. It does not see a break before the last entry, so the page must show the history warning beside it.
 
 ## KeyCustody
 
