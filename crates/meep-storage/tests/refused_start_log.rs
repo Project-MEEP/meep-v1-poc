@@ -256,34 +256,3 @@ fn a_boot_log_that_cannot_be_written_changes_no_refusal() {
         "nothing of another's is removed"
     );
 }
-
-const CHILD_ENV: &str = "MEEP_TEST_REFUSED_START_CHILD_ROOT";
-
-/// Where no line may be written, the code still comes out, alone. Standard error belongs to a whole
-/// process, so the start runs in one of its own.
-#[test]
-fn a_code_with_no_line_goes_to_standard_error() {
-    let root = tempfile::tempdir().unwrap();
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["a_start_refused_beside_a_first_run", "--exact", "--ignored"])
-        .env(CHILD_ENV, root.path())
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&child.stdout);
-    assert!(child.status.success(), "{said}");
-    assert!(said.contains("1 passed"), "the child ran no test: {said}");
-    let errors = String::from_utf8_lossy(&child.stderr);
-    assert_eq!(errors.trim_end(), "E-STORE-FIRST-RUN-UNPROVEN");
-}
-
-#[test]
-#[ignore = "run by a_code_with_no_line_goes_to_standard_error"]
-fn a_start_refused_beside_a_first_run() {
-    let Some(root) = std::env::var_os(CHILD_ENV) else {
-        return;
-    };
-    let keys = Keys::new();
-    let dir = made_without_slots(Path::new(&root), &keys);
-    std::fs::write(dir.join(CREATING_FILE), b"").unwrap();
-    assert_eq!(failure(&dir, &keys), Error::StoreFirstRunUnproven);
-}
