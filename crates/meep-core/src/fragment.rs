@@ -6,7 +6,7 @@ use crate::address::Address;
 use crate::change_log::ChainHash;
 use crate::errors::Error;
 use crate::ids::{AccountId, RecordId};
-use crate::ports::{Envelope, Provenance, Record};
+use crate::ports::{Envelope, LogEntryView, Provenance, Record};
 use crate::rescue::KeptArchive;
 use serde_json::Value;
 use std::fmt;
@@ -107,6 +107,16 @@ pub trait Snapshot {
     /// (FR-028, #173). From such a store the only backup is the rescue backup, so the writer
     /// refuses an ordinary one. A store that is whole says `false`. Every implementer answers.
     fn opened_read_only_for_damage(&self) -> bool;
+
+    /// Every change-log entry after the first, in `seq` order, `1` up to the head, as of this snapshot. It is
+    /// `None` unless the snapshot can give every one of them exactly: a read that failed, a row this version
+    /// cannot show (a newer Meep's, or damaged), a gap or more rows than the head says. Restore asks for them
+    /// only to tell whether the history is the entries that settings and notices make themselves (spec 010
+    /// FR-042), and `None` there means it is not. The default is `None`, so a snapshot that cannot read its
+    /// history cannot prove it.
+    fn log_entries_after_first(&self) -> Option<Vec<LogEntryView>> {
+        None
+    }
 
     /// The old, unverified history the store keeps from a rescue restore, which every later owner backup carries
     /// along (FR-031); `None` when it keeps none. It is `BackupTooLarge` when it takes more than `limit` bytes as

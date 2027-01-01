@@ -4,11 +4,15 @@
 //! streaming check (`StreamingImport`), so the whole-file SHA-256 prepare checks comes from the same
 //! pass that hands the records to the staged store (streaming condition a).
 
+use crate::detail::DetailValue;
 use crate::errors::Error;
 use crate::fragment::{FormatVersion, Problem, RestoreSink, Snapshot};
 use crate::ids::AccountId;
 use crate::messages::OwnerMessage;
+use crate::ports::{Actor, LogEntryView, Outcome};
 use crate::rescue::{OldEntry, OldImport, UnreadRecord};
+use crate::ui::{notices, settings};
+use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
 /// The words the owner types to replace a store that holds data (FR-017, T143, NAMES-07, DL18).
@@ -268,12 +272,168 @@ impl ReplaceConfirmation {
     }
 }
 
-/// Whether a store is "empty" for a restore (FR-017, T143): no records, none left out, and no
-/// log entry other than the first. Each clause can decide alone. A snapshot with no log head is a
-/// broken store, never an empty one, so it needs "Replace everything" (D152; WDP-7c N2). One rule
-/// for the preview (`meep-backup`) and prepare (`meep-storage`).
+/// The most entries after the first that `store_is_empty` reads to tell a history of settings and notices
+/// from any other. A longer history is not theirs: the words are asked (FR-042).
+pub const MOST_OWN_ENTRIES: u64 = 10_000;
+
+/// Whether a store is "empty" for a restore (spec 002 FR-017, T143; amended by spec 010 FR-042, D208).
+/// Only settings and notices, and the log entries they make themselves, do not count. Every clause must
+/// hold, and every doubt ends in "not empty":
+///
+/// - the store was not opened read-only for damage, and no record was left out;
+/// - every record is at exactly the settings address or exactly the notices address (case and length
+///   count: `Alpha.Meep.Personal.Interface.Settings.More` is another record), is listed, has its key and
+///   reads;
+/// - the log has a head, and after its first entry only what `entries_are_own` proves (no store-level
+///   entry such as `backup_made` or a restore's, no unknown kind, nothing that does not read).
+///
+/// A snapshot with no log head is a broken store, never an empty one, so it needs "Replace everything" (D152;
+/// WDP-7c N2). One rule for the preview (`meep-backup`) and prepare (`meep-storage`). It decides three
+/// things: whether the words are typed, whether another account's backup needs them twice (`live_account`),
+/// and whether the histories are compared (`live_head`).
 pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
-    snapshot.list(None).is_empty()
+    !snapshot.opened_read_only_for_damage()
         && snapshot.left_out() == 0
-        && snapshot.log_head().is_some_and(|head| head.seq == 0)
+        && snapshot
+            .log_head()
+            .is_some_and(|head| history_is_own(snapshot, head.seq))
+        && holds_only_own_records(snapshot)
+}
+
+fn is_own_address(address: &str) -> bool {
+    address == settings::ADDRESS || address == notices::ADDRESS
+}
+
+fn holds_only_own_records(snapshot: &dyn Snapshot) -> bool {
+    let destroyed = snapshot.key_destroyed();
+    snapshot.list(None).iter().all(|envelope| {
+        is_own_address(envelope.address.as_str())
+            && !destroyed.contains(&envelope.id)
+            && snapshot.read(envelope.id).is_ok()
+    })
+}
+
+fn history_is_own(snapshot: &dyn Snapshot, last_seq: u64) -> bool {
+    if last_seq == 0 {
+        return true;
+    }
+    last_seq <= MOST_OWN_ENTRIES
+        && snapshot
+            .log_entries_after_first()
+            .is_some_and(|entries| entries_are_own(&entries, last_seq))
+}
+
+/// What a record that an entry named was made at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Made {
+    Settings,
+    Notice { deleted: bool, dismissed: bool },
+}
+
+/// Whether `entries`, the log from seq 1 to `last_seq`, hold nothing but what settings and notices make
+/// themselves (FR-042). The log carries an alias, never an address, except that `record_created` and
+/// `record_updated` carry the address, so the log is read as a join: an alias is ours only when its
+/// `record_created` names exactly our address, and a `record_updated`, `record_deleted` or
+/// `notice_dismissed` of it is ours only after that entry, in this same log (aliases are never reused, D43-A).
+///
+/// - `record_created`: one detail, the settings or notices address, exactly; the alias is new.
+/// - `record_updated`: the alias is made and not deleted; one detail, the address it was made at.
+/// - `record_deleted`: the alias is a notice, not yet deleted, and there are no details. Only dismissing
+///   deletes a notice; a settings record is never deleted, so that is not ours.
+/// - `notice_dismissed`: straight after that `record_deleted`, with the same alias, and no detail or one
+///   notice code. Its kind alone proves nothing, since any deletion may carry it.
+/// - Every entry is by the owner and ended `ok`. Any other kind, an entry with no alias, and a notice
+///   that was deleted without a dismissal are not ours.
+///
+/// Where this asks for the words although only settings and notices ever existed: after a backup
+/// (`backup_made`), after a restore (its own entry), for a `notice_dismissed` with no alias, for a deleted
+/// settings record, for an address that differs in capitals, and for a log of more than
+/// [`MOST_OWN_ENTRIES`] entries.
+pub fn entries_are_own(entries: &[LogEntryView], last_seq: u64) -> bool {
+    if u64::try_from(entries.len()) != Ok(last_seq) {
+        return false;
+    }
+    let mut made: BTreeMap<&str, Made> = BTreeMap::new();
+    let mut previous_deleted: Option<&str> = None;
+    for (index, entry) in entries.iter().enumerate() {
+        let in_order = u64::try_from(index).is_ok_and(|i| entry.seq == i + 1);
+        let by_owner = entry.actor == Actor::Owner && entry.outcome == Outcome::Ok;
+        let Some(alias) = entry.record_alias.as_deref() else {
+            return false;
+        };
+        if !in_order || !by_owner {
+            return false;
+        }
+        let just_deleted = previous_deleted.take();
+        let own = match (entry.kind.as_str(), made.get(alias).copied()) {
+            ("record_created", None) => match entry.details.as_slice() {
+                [DetailValue::Address(a)] if a.as_str() == settings::ADDRESS => {
+                    made.insert(alias, Made::Settings);
+                    true
+                }
+                [DetailValue::Address(a)] if a.as_str() == notices::ADDRESS => {
+                    made.insert(
+                        alias,
+                        Made::Notice {
+                            deleted: false,
+                            dismissed: false,
+                        },
+                    );
+                    true
+                }
+                _ => false,
+            },
+            ("record_updated", Some(Made::Settings)) => {
+                matches!(entry.details.as_slice(), [DetailValue::Address(a)] if a.as_str() == settings::ADDRESS)
+            }
+            ("record_updated", Some(Made::Notice { deleted: false, .. })) => {
+                matches!(entry.details.as_slice(), [DetailValue::Address(a)] if a.as_str() == notices::ADDRESS)
+            }
+            ("record_deleted", Some(Made::Notice { deleted: false, .. }))
+                if entry.details.is_empty() =>
+            {
+                made.insert(
+                    alias,
+                    Made::Notice {
+                        deleted: true,
+                        dismissed: false,
+                    },
+                );
+                previous_deleted = Some(alias);
+                true
+            }
+            (
+                "notice_dismissed",
+                Some(Made::Notice {
+                    deleted: true,
+                    dismissed: false,
+                }),
+            ) if just_deleted == Some(alias) => {
+                let shown = matches!(entry.details.as_slice(), [] | [DetailValue::NoticeId(_)]);
+                if shown {
+                    made.insert(
+                        alias,
+                        Made::Notice {
+                            deleted: true,
+                            dismissed: true,
+                        },
+                    );
+                }
+                shown
+            }
+            _ => false,
+        };
+        if !own {
+            return false;
+        }
+    }
+    made.values().all(|m| {
+        !matches!(
+            m,
+            Made::Notice {
+                deleted: true,
+                dismissed: false
+            }
+        )
+    })
 }

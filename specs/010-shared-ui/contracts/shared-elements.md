@@ -40,5 +40,7 @@ All: reachable and usable by keyboard, with a visible focus mark of at least 3:1
 |---|---|
 | A field breaks a rule | Beside the field and in the summary |
 | A save or backup failed for now | An error toast, and the tray |
-| Wrong key, damaged or unreadable store | A blocking screen |
-| Store open for reading only | A line at the top of every page that stays. Buttons that save are replaced by the reason |
+| A store that cannot be opened: wrong key, unreadable | A blocking screen |
+| A store that can only be read, a damaged one among them | A line at the top of every page that stays and says why. Buttons that save are replaced by the reason |
+
+The last two rows: owner, 2026-12-31, button card (FR-032).

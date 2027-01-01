@@ -175,6 +175,111 @@ fn a_store_with_data_needs_replace_everything_typed() {
     assert!(prepared.is_ok(), "an empty store needs no confirmation");
 }
 
+/// A kit whose store holds settings and one notice that was raised and one that was dismissed, made by the
+/// product's own code, and nothing else (spec 010 FR-042).
+fn kit_with_settings_and_notices() -> (Kit, Records) {
+    use meep_core::address::Address;
+    use meep_core::clock::Clock;
+    use meep_core::detail::NoticeId;
+    use meep_core::ports::RecordStore;
+    use meep_core::ui::notices::{self, ArgValue, Notice, params_of};
+    use meep_core::ui::settings::{self, Choice, Theme};
+    let kit = Kit::new();
+    let records = kit.records();
+    for address in [settings::ADDRESS, notices::ADDRESS] {
+        records
+            .register_address(Address::parse(address).unwrap())
+            .unwrap();
+    }
+    settings::change(&records, Choice::Theme(Theme::Dark)).unwrap();
+    let raised = |id: NoticeId| {
+        let args = params_of(id)
+            .iter()
+            .map(|(name, _)| (*name, ArgValue::Time(kit.clock.now())))
+            .collect();
+        let notice = Notice::new(id, args).unwrap();
+        notices::raise_with(&records, kit.clock.as_ref(), Vec::new(), &notice)
+            .unwrap()
+            .last()
+            .unwrap()
+            .id
+    };
+    let gone = raised(NoticeId::BackupMade);
+    raised(NoticeId::SaveFailed);
+    notices::dismiss(&records, gone).unwrap();
+    assert_eq!(records.list(None).len(), 2, "settings and one notice");
+    (kit, records)
+}
+
+/// FR-042, T021, D208 (break: settings or notices counted as data): a store that holds only settings and notices,
+/// one notice dismissed, needs no typed words, and another account's backup needs them only once such a store
+/// holds data, which it does not.
+#[test]
+fn a_store_with_only_settings_and_notices_needs_no_typed_confirmation() {
+    let _serial = serial();
+    let (kit, records) = kit_with_settings_and_notices();
+    let bytes = another_accounts_backup();
+    assert!(!kit::preview(&records, &bytes).needs_replace_everything);
+    let pin = kit::pin(&records, &bytes);
+    let prepared = prepare(
+        &kit,
+        records,
+        &mut Cursor::new(bytes),
+        &pin,
+        ReplaceConfirmation::NotNeeded,
+        &Plenty,
+    );
+    assert!(prepared.is_ok(), "no words for settings and notices");
+}
+
+/// FR-042 (break: anything after settings and notices is let through): each of an ordinary record, a deleted
+/// ordinary record, and an entry of a kind nobody here makes puts the words back, and the refusal touches nothing.
+#[test]
+fn anything_besides_settings_and_notices_needs_the_words_typed() {
+    use meep_core::ports::{EventKind, FoundationLog, RecordStore};
+    let _serial = serial();
+    let bytes = another_accounts_backup();
+    for case in ["record", "deleted record", "unknown entry"] {
+        let (kit, records) = kit_with_settings_and_notices();
+        match case {
+            "record" => {
+                kit::save(&records, kit::NOTES, "synthetic note", Provenance::Entered);
+            }
+            "deleted record" => {
+                let id = kit::save(&records, kit::NOTES, "synthetic note", Provenance::Entered);
+                records.delete(id, Vec::new()).unwrap();
+            }
+            _ => {
+                records
+                    .register_kind(EventKind::new("future_kind"), &[])
+                    .unwrap();
+                records
+                    .append(EventKind::new("future_kind"), None, Vec::new())
+                    .unwrap();
+            }
+        }
+        assert!(
+            kit::preview(&records, &bytes).needs_replace_everything,
+            "{case}"
+        );
+        let pin = kit::pin(&records, &bytes);
+        let live = kit::all(&records);
+        let result = prepare(
+            &kit,
+            records,
+            &mut Cursor::new(bytes.clone()),
+            &pin,
+            ReplaceConfirmation::NotNeeded,
+            &Plenty,
+        );
+        assert_eq!(
+            refused(&kit, result, &live),
+            Error::RestoreNeedsReplaceEverything,
+            "{case}"
+        );
+    }
+}
+
 /// A backup of another store, so of another account, made by using the product.
 fn another_accounts_backup() -> Vec<u8> {
     let other = Kit::new();

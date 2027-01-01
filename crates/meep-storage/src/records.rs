@@ -1071,7 +1071,7 @@ impl Records {
         .map_err(|e| store_failed(&e))?
         .ok_or(Error::NotFound)?;
         let alias = Alias::from_stored(&alias).ok_or(Error::Unreadable { id })?;
-        self.registry()?.check_events(&events)?;
+        self.registry()?.check_delete_events(&events)?;
         shred::shred(tx, &id)?;
         append_entries(tx, date, &alias, "record_deleted", Vec::new(), events)?;
         shred::failpoint("delete.after_log")?;

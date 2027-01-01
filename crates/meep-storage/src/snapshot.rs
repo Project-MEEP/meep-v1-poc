@@ -13,7 +13,7 @@
 //! (D56-A, D101-A). Nothing here logs.
 
 use crate::keys::Subkey;
-use crate::log_store::store_failed;
+use crate::log_store::{self, Reading, store_failed};
 use crate::old_log;
 use crate::records::{Records, list_in, read_in};
 use crate::sql;
@@ -22,7 +22,7 @@ use meep_core::change_log::ChainHash;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
-use meep_core::ports::{Envelope, Record};
+use meep_core::ports::{Envelope, LogEntryView, Record};
 use meep_core::rescue::KeptArchive;
 use rusqlite::OptionalExtension;
 use std::sync::atomic::AtomicU64;
@@ -131,6 +131,21 @@ impl Snapshot for StoreSnapshot<'_> {
 
     fn left_out(&self) -> u64 {
         self.left_out
+    }
+
+    /// Entries `1` to the head, read on the snapshot's connection, so a later save is not seen. Each must be a
+    /// row this version shows: a newer Meep's row, a damaged one, a failed read or a count that is not the head's
+    /// is `None`, never a shorter list (spec 010 FR-042). Nothing here logs or counts a row as left out.
+    fn log_entries_after_first(&self) -> Option<Vec<LogEntryView>> {
+        let head = self.head?;
+        let rows =
+            log_store::read_rows(self.store().ok()?.conn(), 1..head.seq.checked_add(1)?).ok()?;
+        rows.into_iter()
+            .map(|row| match row {
+                Reading::Entry(entry) => Some(entry),
+                Reading::Newer | Reading::Damaged => None,
+            })
+            .collect()
     }
 
     fn opened_read_only_for_damage(&self) -> bool {

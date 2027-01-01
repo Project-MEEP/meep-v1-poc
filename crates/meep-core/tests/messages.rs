@@ -70,8 +70,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
     // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
-    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273).
-    assert_eq!(MessageId::ALL.len(), 117);
+    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273), 119 with `notice-not-saved` and
+    // `notice-unknown` (spec 010 T038).
+    assert_eq!(MessageId::ALL.len(), 119);
 }
 
 #[test]

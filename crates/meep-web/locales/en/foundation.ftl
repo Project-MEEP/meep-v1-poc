@@ -145,3 +145,6 @@ start-not-on-macs = Meep does not run on Macs yet.
 start-waiting = Meep is waiting for the last start to finish. This can take up to a minute.
 # The store folder is inside a sync service: Confirmed (owner, 2026-12-29; #182, D163, D167 B15)
 store-in-sync-folder = Your Meep data is in a folder that a sync service copies to other computers. This can damage your data if Meep is open on two computers at once. Make a backup, then ask someone who looks after this computer to keep Meep's folder out of that service.
+# Proposed (spec 010 T038): the tray
+notice-not-saved = This notice could not be saved, so it is shown only until Meep closes.
+notice-unknown = This version of Meep cannot show this notice. You can dismiss it.

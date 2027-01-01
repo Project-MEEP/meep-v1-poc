@@ -14,6 +14,7 @@ mod apply;
 mod backup;
 mod delete;
 mod missing;
+mod notices;
 mod restore;
 mod save;
 mod unexpected_stop;

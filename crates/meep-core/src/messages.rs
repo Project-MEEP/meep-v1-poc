@@ -140,6 +140,8 @@ messages! {
     StartNotOnMacs => "start-not-on-macs",
     StartWaiting => "start-waiting",
     StoreInSyncFolder => "store-in-sync-folder",
+    NoticeNotSaved => "notice-not-saved",
+    NoticeUnknown => "notice-unknown",
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.
