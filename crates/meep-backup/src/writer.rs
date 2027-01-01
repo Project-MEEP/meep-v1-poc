@@ -14,7 +14,7 @@ use crate::codes;
 use crate::history_file::CarriedHistory;
 use crate::layout::BackupFileName;
 use crate::manifest::{FORMAT_VERSION, Kind, Manifest};
-use crate::named_file;
+use crate::named_file::{self, FileId};
 use crate::readme::{render_owner, render_owner_with_old_history};
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
@@ -374,16 +374,19 @@ pub(crate) fn note_kept(diagnostics: &mut Vec<&'static str>) {
 /// Remove `meep-backup-<8 digits>T<6 digits>Z.zip.partial` files in `target_dir`, and nothing
 /// else (D103-A). This is the one place a backup deletes files it did not create, on purpose, and
 /// it is bounded (D150 sweep): the exact name pattern Meep makes, regular files only (never a link
-/// or folder), and only `target_dir` itself, never below it. A folder that cannot be read fails the backup before anything is written; a
-/// file that cannot be removed is kept and reported (Revision 1, item 7).
+/// or folder), and only `target_dir` itself, never below it. A file that a finished backup's name leads to may be
+/// the only copy, so it is kept and reported. A folder that cannot be read fails the backup before anything is
+/// written; a file that cannot be removed is kept and reported (Revision 1, item 7).
 fn remove_stale_partials(
     target_dir: &Path,
     diagnostics: &mut Vec<&'static str>,
 ) -> Result<(), Error> {
-    let entries = fs::read_dir(target_dir).map_err(|e| io_failed(e.kind()))?;
+    let entries: Vec<fs::DirEntry> = fs::read_dir(target_dir)
+        .and_then(Iterator::collect)
+        .map_err(|e: io::Error| io_failed(e.kind()))?;
+    let in_use = linked_from_finished(&entries);
     let mut kept = false;
-    for entry in entries {
-        let entry = entry.map_err(|e| io_failed(e.kind()))?;
+    for entry in &entries {
         let name = entry.file_name();
         // Regular files only, never following a link: a directory or a symbolic link that
         // happens to carry the name is left alone (review S2). `DirEntry::file_type` does not
@@ -391,7 +394,7 @@ fn remove_stale_partials(
         let regular = entry.file_type().is_ok_and(|t| t.is_file());
         if regular
             && name.to_str().is_some_and(is_stale_partial)
-            && fs::remove_file(entry.path()).is_err()
+            && (may_be_among(&entry.path(), &in_use) || fs::remove_file(entry.path()).is_err())
         {
             kept = true;
         }
@@ -400,6 +403,43 @@ fn remove_stale_partials(
         diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
     }
     Ok(())
+}
+
+/// The files that finished backups' names in `entries` lead to, where such a name is a link. A link that leads
+/// nowhere has nothing to lose; an error means that it cannot be told where one leads.
+fn linked_from_finished(entries: &[fs::DirEntry]) -> io::Result<Vec<FileId>> {
+    let mut found = Vec::new();
+    for entry in entries {
+        let regular = entry.file_type().is_ok_and(|t| t.is_file());
+        if regular || !entry.file_name().to_str().is_some_and(is_finished) {
+            continue;
+        }
+        match named_file::id_of(&entry.path()) {
+            Ok(id) => found.push(id),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the file at `path` is one of `files`, or that cannot be told.
+fn may_be_among(path: &Path, files: &io::Result<Vec<FileId>>) -> bool {
+    let Ok(files) = files else {
+        return true;
+    };
+    if files.is_empty() {
+        return false;
+    }
+    match named_file::id_of(path) {
+        Ok(id) => files.contains(&id),
+        Err(_) => true,
+    }
+}
+
+/// The name of a finished backup of either kind.
+fn is_finished(name: &str) -> bool {
+    BackupFileName::parse(name).is_some() || BackupFileName::parse_rescue(name).is_some()
 }
 
 /// Exactly `meep-backup-YYYYMMDDTHHMMSSZ.zip.partial` (`BackupFileName::parse_partial`).
