@@ -132,15 +132,25 @@ impl Settings {
     }
 }
 
-/// The settings in `store`, or the defaults when the owner never changed any. Reading stores nothing.
+/// The settings in `store`, or the defaults when the owner never changed any. Reading stores nothing. A
+/// record that cannot be decrypted shows as the defaults, like any other damage, so that the pages of a
+/// damaged store still have a theme.
 pub fn load(store: &impl RecordStore) -> Result<Settings, Error> {
-    Ok(Settings::of(stored(store)?.as_ref()))
+    match stored(store) {
+        Ok(record) => Ok(Settings::of(record.as_ref())),
+        Err(Error::Unreadable { .. } | Error::RecordKeyDestroyed) => Ok(Settings::default()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Make `choice` and return the settings as they are now. A choice that changes nothing stores nothing.
 ///
 /// When another tab saved in between, the settings are read again and the choice is made on those, once:
-/// a setting has no text to lose. `Stale` comes back only when they changed a second time.
+/// a setting has no text to lose. `Stale` comes back only when they changed a second time. A record that
+/// cannot be decrypted stays as it is, and its error comes back.
+///
+/// The caller holds one lock around every call: the store cannot refuse a second settings record, which two
+/// very first changes at the same moment would save.
 pub fn change(store: &impl RecordStore, choice: Choice) -> Result<Settings, Error> {
     match change_once(store, choice) {
         Err(Error::Stale) => change_once(store, choice),
@@ -164,8 +174,8 @@ fn change_once(store: &impl RecordStore, choice: Choice) -> Result<Settings, Err
     Ok(after)
 }
 
-/// The settings record. The store cannot refuse a second one, which two tabs that each make the very first
-/// change at the same moment could save. Then the one changed last counts, here and for every later change.
+/// The settings record. Should there be two all the same, the one changed last counts, here and for every
+/// later change.
 fn stored(store: &impl RecordStore) -> Result<Option<Record>, Error> {
     store
         .list(Some(ADDRESS))

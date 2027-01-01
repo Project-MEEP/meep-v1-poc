@@ -15,6 +15,8 @@ Address: `Alpha.Meep.Personal.Interface.Settings`
 - The record holds only the fields the owner changed. A missing field means its default.
 - An unknown value, from a newer Meep or damage, is shown as the default and left as it is until the owner changes it.
 - Two tabs changing it at once: the second save is refused as out of date, read again and applied, because a setting has no text to lose.
+- Two tabs making the very first change at once: there is no record yet to be out of date. One Meep holds the store, so one lock around every change of a setting keeps it to one record. The pages hold that lock (T022, T023).
+- A record that cannot be decrypted shows as the defaults, and a change of it is refused with the reason.
 - Logged only as fixed codes (FR-038).
 
 ## Notice (one record for each tray entry)

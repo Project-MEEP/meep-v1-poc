@@ -20,6 +20,7 @@ use time::OffsetDateTime;
 use time::macros::datetime;
 
 const DARK: Choice = Choice::Theme(Theme::Dark);
+const LIGHT: &str = r#"{"theme":"light"}"#;
 
 /// A store in which the settings may be saved, as it will be in the product once T020 is whole.
 fn store() -> FakeStore {
@@ -161,7 +162,26 @@ fn a_setting_that_cannot_be_saved_gives_the_reason_and_changes_nothing() {
     assert_eq!(settings::load(&store), Ok(Settings::default()));
 }
 
-/// Two tabs that each make the very first change can save a record each. The one changed last counts.
+/// A damaged store is open for reading only, and its pages still need a theme (data-model.md: damage shows
+/// as the default). A change does not hide the damage, and any other failure to read is an error.
+#[test]
+fn a_record_that_cannot_be_decrypted_shows_the_defaults_and_is_not_changed() {
+    let id = RecordId::new();
+    for unread in [Error::Unreadable { id }, Error::RecordKeyDestroyed] {
+        let store = Disturbed::unread(unread.clone());
+        assert_eq!(
+            settings::load(&store),
+            Ok(Settings::default()),
+            "{unread:?}"
+        );
+        assert_eq!(settings::change(&store, DARK), Err(unread));
+        assert_eq!(content(&store.store), LIGHT);
+    }
+    let store = Disturbed::unread(Error::NotFound);
+    assert_eq!(settings::load(&store), Err(Error::NotFound));
+}
+
+/// The lock around every change keeps it to one record. Should there be two, the one changed last counts.
 #[test]
 fn of_two_records_the_one_changed_last_counts() {
     let store = store();
@@ -188,26 +208,37 @@ fn of_two_records_the_one_changed_last_counts() {
     }
 }
 
-/// A store in which another tab saves the next of `contents` just before each of our updates.
-struct AnotherTab {
+/// A store that holds [`LIGHT`], in which something goes on beside us.
+struct Disturbed {
     store: FakeStore,
+    /// What another tab saves, one just before each of our updates.
     contents: RefCell<Vec<&'static str>>,
+    /// Why no record can be read.
+    unread: Option<Error>,
     updates: Cell<u32>,
 }
 
-impl AnotherTab {
-    fn saving(contents: &[&'static str]) -> AnotherTab {
+impl Disturbed {
+    fn by_another_tab(contents: &[&'static str]) -> Disturbed {
         let store = store();
-        save(&store, r#"{"theme":"light"}"#);
-        AnotherTab {
+        save(&store, LIGHT);
+        Disturbed {
             store,
             contents: RefCell::new(contents.iter().rev().copied().collect()),
+            unread: None,
             updates: Cell::new(0),
+        }
+    }
+
+    fn unread(error: Error) -> Disturbed {
+        Disturbed {
+            unread: Some(error),
+            ..Disturbed::by_another_tab(&[])
         }
     }
 }
 
-impl RecordStore for AnotherTab {
+impl RecordStore for Disturbed {
     fn save(
         &self,
         address: &str,
@@ -234,7 +265,10 @@ impl RecordStore for AnotherTab {
     }
 
     fn read(&self, id: RecordId) -> Result<Record, Error> {
-        self.store.read(id)
+        match &self.unread {
+            Some(error) => Err(error.clone()),
+            None => self.store.read(id),
+        }
     }
 
     fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope> {
@@ -252,7 +286,7 @@ impl RecordStore for AnotherTab {
 
 #[test]
 fn a_change_refused_as_out_of_date_is_made_on_what_the_other_tab_saved() {
-    let tabs = AnotherTab::saving(&[r#"{"text_size":3,"theme":"light"}"#]);
+    let tabs = Disturbed::by_another_tab(&[r#"{"text_size":3,"theme":"light"}"#]);
     let settings = settings::change(&tabs, DARK).unwrap();
     assert_eq!(settings.theme(), Theme::Dark);
     assert_eq!(content(&tabs), r#"{"text_size":3,"theme":"dark"}"#);
@@ -262,7 +296,7 @@ fn a_change_refused_as_out_of_date_is_made_on_what_the_other_tab_saved() {
 #[test]
 fn a_change_is_tried_twice_and_not_for_ever() {
     let theirs = r#"{"text_size":3,"theme":"light"}"#;
-    let tabs = AnotherTab::saving(&[theirs, theirs, theirs]);
+    let tabs = Disturbed::by_another_tab(&[theirs, theirs, theirs]);
     assert_eq!(settings::change(&tabs, DARK), Err(Error::Stale));
     assert_eq!(content(&tabs), theirs);
     assert_eq!(tabs.updates.get(), 2);

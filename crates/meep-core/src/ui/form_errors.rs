@@ -12,7 +12,7 @@ use crate::messages::MessageId;
 /// use meep_core::{detail::PartRole, log::{FieldRef, RuleId}, messages::MessageId};
 /// use meep_core::ui::form_errors::FieldError;
 /// let field = FieldRef::NamePart { index: 0, role: PartRole::Given };
-/// FieldError { field, rule: RuleId::NameVal03, message: MessageId::InternalError };
+/// FieldError { field, rule: RuleId::NameVal03, message: MessageId::AddressInvalidSegment };
 /// ```
 ///
 /// ```compile_fail
@@ -25,7 +25,8 @@ use crate::messages::MessageId;
 pub struct FieldError {
     pub field: FieldRef,
     pub rule: RuleId,
-    /// What is wrong and what to do next. It takes no values, which could bring typed text back.
+    /// What is wrong and what to do next. Its text must need no values: there is no place for them here,
+    /// because they could bring typed text back, and a text that misses one does not render.
     pub message: MessageId,
 }
 

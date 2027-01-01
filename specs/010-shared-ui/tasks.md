@@ -45,10 +45,12 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
   - Note 2027-01-01: written, and not seen to fail: nothing was compiled before the code stood
 - [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
-  - Note 2027-01-01: `settings.rs` is written. Open: `fragment.rs`, and with it the registration of the address. Until then the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two tabs could save with the very first change at the same moment; the one changed last counts. T022 should let only one change run at a time
+  - Note 2027-01-01: `settings.rs` is written. Open: `fragment.rs`, and with it the registration of the address. Until then the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
 - [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
+  - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T023 (data-model.md, Settings)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
+  - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T022 (data-model.md, Settings)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
 - [ ] T025 [US1] Browser test: 100 loads in each theme setting, first frame right each time (SC-001)
 - [ ] T026 [US1] A setting that can't be saved: used until Meep closes, and the owner is told once
@@ -62,6 +64,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
   - Note 2027-01-01: `form_errors.rs` is written, with what the result message has to tell. Open: the templates and the texts ([contracts/texts-to-write.md](contracts/texts-to-write.md))
 - [ ] T030 [US5] Blocking screens: wrong key, unreadable. The line at the top of every page for a store that can only be read, a damaged one among them: it stays and says why (FR-032; owner, 2026-12-31)
 - [ ] T031 [US5] A build check: every rule ID and every notice has a message (FR-027, SC-007)
+  - Note 2027-01-01: the message of a rule must need no values, and this check fails when one does: a field error has no place for values, and a text that misses one does not render
 
 ## PR U5: confirmations
 
