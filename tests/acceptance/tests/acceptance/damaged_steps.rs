@@ -13,6 +13,7 @@ use meep_backup::restore_check::Checked;
 use meep_backup::{RescueOutcome, Rescued, read_archive_manifest, write_rescue};
 use meep_core::clock::Clock;
 use meep_core::detail::DetailValue;
+use meep_core::fragment::Snapshot;
 use meep_core::messages::MessageId;
 use meep_core::ports::Provenance;
 use meep_core::rescue::OLD_HISTORY_LIMIT;
