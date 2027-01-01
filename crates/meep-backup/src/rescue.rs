@@ -20,6 +20,8 @@
 //! than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
+use crate::codes;
+use crate::fragment::has_unnamed_record;
 use crate::fragment::json_bytes;
 use crate::history_check;
 use crate::history_file;
@@ -150,6 +152,9 @@ fn write_within(
     )?;
     let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
+    if rescue.unnamed {
+        diagnostics.push(codes::BACKUP_ADDRESS_UNNAMED);
+    }
     if folder.iter().any(is_leftover) {
         note_kept(&mut diagnostics);
     }
@@ -203,6 +208,8 @@ struct Rescue {
     unread: Unread,
     history: HistoryKept,
     record_warnings: u64,
+    /// A record the backup holds, not one left out, is at an address no fragment names.
+    unnamed: bool,
 }
 
 impl Rescue {
@@ -265,7 +272,10 @@ fn build(
                     Class::LeftOut | Class::Failed => Error::BackupFailed { cause: e.cause() },
                 });
             }
-            Ok(rescue) => return Ok(rescue),
+            Ok(mut rescue) => {
+                rescue.unnamed = has_unnamed_record(&readable, fragments);
+                return Ok(rescue);
+            }
         }
     }
 }
@@ -311,6 +321,7 @@ fn build_once(
         unread,
         history,
         record_warnings,
+        unnamed: false,
     })
 }
 
