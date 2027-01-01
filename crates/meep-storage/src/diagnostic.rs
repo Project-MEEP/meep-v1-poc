@@ -217,7 +217,9 @@ impl DiagnosticLog {
     }
 
     /// The clock's code, if one waits and this log can hold it. A log that keeps nothing leaves it
-    /// for one that does.
+    /// for one that does. The flag is cleared before the write, so a write that fails loses the
+    /// code for this process, which reports once: the log then holds only the gap mark
+    /// (`E-LOG-ENTRIES-LOST`), not the code.
     fn keep_waiting_clock_code(&self) {
         if self.file.is_some() && CLOCK_CODE_WAITING.swap(false, Ordering::AcqRel) {
             log::write_code(
