@@ -14,14 +14,16 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 ## PR U1: the frame, the texts and the test page
 
 - [ ] T001 [US2] Trial: an `askama` template that calls a `t("message-id")` helper with values, in a test only. If it does not fit, stop and bring `minijinja` back as the choice (spec 001 T024 is this same trial)
-  - Note 2026-12-31: written in `tests/template-trial/` (`askama` 0.16.1, tests only, four new packages in the lock file); the result is in research.md, "Trial of the template engine". Not compiled, and no test was run or seen to fail: that is GitHub's run. Delete the folder when T002 is settled
+  - Note 2026-12-31: written in `tests/template-trial/` (`askama` 0.16.1, tests only, four new packages in the lock file); the result is in research.md, "Trial of the template engine". First compiled and run on GitHub (#299), where all five tests passed; the controls in them stand for a run that fails. Delete the folder when T002 is settled
 - [ ] T002 [US2] Owner card: `askama` in `Cargo.toml` and `Cargo.lock`
+  - Note 2026-12-31: the engine itself is confirmed (PLAN-07, D210). This card covers only the packages in the product
 - [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
-  - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so all 114 rows are Proposed and wait for the owner. Not run, and not seen to fail
+  - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so all 114 rows are Proposed and wait for the owner. First run on GitHub (#299): passed, and not seen to fail
 - [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
-  - Note 2026-12-31: written, each row marked Proposed; a lint refuses a default case added later. Not compiled. One question stands in the table's file: how long a warning toast stays. The other, a store that can only be read, the owner answered on 2026-12-31 (FR-032)
+  - Note 2026-12-31: written; a lint refuses a default case added later. First compiled on GitHub (#299). One question stands in the table's file: how long a warning toast stays. The other, a store that can only be read, the owner answered on 2026-12-31 (FR-032)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
+  - Note 2026-12-31, from the trial (T001). These are not checked when the program is built, so the tests here have to: that each ID in a template has a text; that the names of a message's values are the ones its text uses; words in an attribute; a bare `{{ value }}`, which has no direction marks; and escaping switched off in Rust code (`escape = "none"`, `ext = "txt"`, a `Safe` type), which `check-sec05.sh` does not read
 - [ ] T007 [US2] `crates/meep-web/locales/en/ui.ftl`, `src/ui/text.rs` and `templates/ui/layout.html`: header, navigation, skip link, place for toasts, one `<h1>`
 - [ ] T008 [P] [US2] `crates/meep-web/static/meep.css`: names for colours, spacing and sizes; both themes; reduced motion
 - [ ] T009 [US2] The gallery page, built only with a test feature. A release check fails if it is present

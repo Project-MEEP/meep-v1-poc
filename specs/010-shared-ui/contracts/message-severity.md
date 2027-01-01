@@ -1,6 +1,6 @@
 # Contract: the severity of every message (FR-033)
 
-**Status: Proposed, every row.** The owner has confirmed the four levels and the failures that FR-032 names (ERR-01 item 7), but no severity for a message. This is the table to review (UIP-5). To confirm or change a row, change its Status or Severity here and the same line in `crates/meep-core/src/ui/severity.rs`.
+**Status: Proposed, every row.** The owner has confirmed the four levels and the failures that FR-032 names (ERR-01 item 7), but no severity for a message. This is the table to review (UIP-5). To confirm or change a row, change it here; a changed severity also changes its line in `crates/meep-core/src/ui/severity.rs`. The status stands only here. A message with a second use has one severity, for its first; the row names the other.
 
 `crates/meep-core/tests/ui_severity.rs` reads the tables below: every message has one row, and the code gives the severity of that row. The texts are in spec 002, `contracts/owner-messages.md`.
 
@@ -55,7 +55,7 @@
 | `backup-old-history-unknown` | warning | Proposed | It worked, but part of the old history lost its origin |
 | `backup-old-history-missing` | warning | Proposed | It worked, but something is not in it |
 | `last-successful-backup-none` | warning | Proposed | Nothing protects the data yet |
-| `restore-needs-replace-everything` | warning | Proposed | Before a restore: what it replaces |
+| `restore-needs-replace-everything` | warning | Proposed | Before a restore: what it replaces. Second use: the refusal of a restore that was not confirmed |
 | `restore-goes-back` | warning | Proposed | Before a restore: what it loses |
 | `restore-cannot-compare` | warning | Proposed | Before a restore: the loss cannot be told |
 | `restore-other-account` | warning | Proposed | Before a restore: the data of another account. The refusal of a restore that was confirmed only once shows it too |
@@ -110,7 +110,7 @@
 | `record-not-found` | error | Proposed | The item cannot be shown |
 | `record-unreadable` | error | Proposed | The item cannot be shown |
 | `record-deleted` | error | Proposed | The item cannot be shown |
-| `internal-error` | error | Proposed | The action did not finish |
+| `internal-error` | error | Proposed | The action did not finish. Second use: a start that failed shows it with a code, and then Meep did not start |
 | `recovery-key-group-mistyped` | error | Proposed | The typed key was refused |
 | `recovery-key-not-valid` | error | Proposed | The typed key was refused |
 

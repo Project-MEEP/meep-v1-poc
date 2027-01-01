@@ -1,7 +1,8 @@
 //! The trial of spec 010 T001: an `askama` template that takes every text from the Fluent catalog through
 //! `t("message-id", values)`. Its result is in `specs/010-shared-ui/research.md`.
 //!
-//! Beside each check stands a control: a template with the fault, which the same check must find.
+//! Beside a check stands a control: a template with the fault, which the same check must find. The one test
+//! without a control says why.
 #![forbid(unsafe_code)]
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -93,6 +94,7 @@ fn isolates(page: &str, value: &str) -> bool {
     page.contains(&[FSI, value, PDI].concat())
 }
 
+/// No control: the whole text is compared, so any other text fails.
 #[test]
 fn a_template_shows_the_text_of_the_catalog() {
     let page = refused_page("made-up");
@@ -137,9 +139,14 @@ fn a_value_keeps_the_isolation_marks() {
     assert!(!isolates(&control, &value), "{control:?}");
 }
 
+/// The control is a template that differs in having a known ID: it makes a page.
 #[test]
 fn a_message_without_a_text_makes_no_page() {
-    assert!(UnknownMessage.render().is_err());
+    let error = UnknownMessage.render().unwrap_err();
+    assert_eq!(error.to_string(), "no text for the message no-such-message");
+
+    let control = Unescaped { code: "E-MADE-UP" }.render();
+    assert!(control.is_ok(), "{control:?}");
 }
 
 /// `text` without everything from an `open` to the next `close`.
