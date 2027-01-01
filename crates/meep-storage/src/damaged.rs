@@ -13,7 +13,7 @@ mod session;
 pub use classify::classify_fixture;
 pub use classify::{Inspection, State, Unlock, classify};
 pub use rescue::DamagedSnapshot;
-#[cfg(feature = "failpoints")]
+#[cfg(any(feature = "failpoints", feature = "in-memory-key-store"))]
 pub use session::view_fixture;
 pub use session::{Session, View, view};
 
@@ -67,7 +67,7 @@ pub fn with_fixture_copy(
     run(dir, fixture_folder, inspect).map_err(|failure| failure.io)
 }
 
-#[cfg(feature = "failpoints")]
+#[cfg(any(feature = "failpoints", feature = "in-memory-key-store"))]
 fn fixture_folder(path: &Path) -> io::Result<Guard> {
     #[cfg(windows)]
     {

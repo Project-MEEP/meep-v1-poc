@@ -7,16 +7,18 @@
 # damaged_store.feature.
 #
 # What waits, and is not faked here:
-# - Scenario 13, the read-me's own words: the file's parts are compressed and this crate has no zip
-#   reader (and no new package is added for one), so the read-me is judged by its size in the
-#   manifest against the approved text the writer renders; a check that opens the member waits for a
-#   zip reader in this crate.
+# - Scenario 11, the message that shows the new recovery key (restore-new-recovery-key): no product
+#   function returns it yet, so it is not judged here; the restored store's own outcome message, the new
+#   key typed back, and the old keys failing are.
 # - Scenario 15, the archive's own format version: no public function writes an archive of another
-#   format version, so the scenario uses a feature whose data is of a newer major version (FR-039);
-#   the archive's own version is judged by crates/meep-backup/tests/version.rs.
+#   format version, so the scenario uses a feature whose data is of a newer major version (FR-039) and
+#   checks that the archive's own version is the current one; an archive of a newer format version is
+#   judged by crates/meep-backup/tests/version.rs.
 # - Scenarios 16, 17 and 19, "on screen": the time, "Make another backup" and "Last successful
 #   backup" are checked as owner messages with their approved text; showing them waits for the
 #   shell's pages. So does the restore page that shows the new recovery key once (T108's own line).
+# - Scenario 18, a failure after bytes are written: both places here fail before anything is written.
+#   A failure after that is crates/meep-backup/tests/write_failpoints.rs.
 # - Quickstart 16 (a kill at every point) and 27 (a kill during a rescue) need a second program:
 #   crates/meep-storage/tests/crash/. Quickstart 26 (format description against the read-me) is
 #   the format-docs test of T106 and T107, which is not written yet.
@@ -31,14 +33,14 @@ Feature: The owner backup and its restore
     And it holds each feature's data and schema, the store's data and both schemas in standard formats
     And it can be read with no key and no Meep running
 
-  Scenario: A restore into an empty store brings every record back and re-exporting gives an equal backup
+  Scenario: A restore into an empty store brings every record back and backing it up again gives an equal backup
     # Story 5 scenario 2, quickstart 13 (FR-018, SC-004)
     Given a store Meep has made
     And 3 notes and 2 tasks saved by two features
     And the owner has made an owner backup
     When the backup is restored into an empty store
     Then every record is back exactly as it was
-    And exporting each feature's data again gives what the first store gave
+    And a backup of the restored store holds the same data, schemas and account as the first
 
   Scenario Outline: A store that already holds records asks for "Replace everything" before anything changes
     # Story 5 scenario 3, quickstart 14 (FR-017, NAMES-05)
@@ -105,7 +107,6 @@ Feature: The owner backup and its restore
     When the backup is restored into an empty store
     Then the restored store uses the account ID of the backup
     And a new recovery key was shown, different from the old ones
-    And Meep tells the owner plainly that the old recovery key does not open the restored data
     And neither old recovery key opens the restored store but the new one does
 
   Scenario: An owner backup is one zip with a read-me, a manifest, the data and the schemas, and a format version
@@ -117,14 +118,14 @@ Feature: The owner backup and its restore
     And it holds the read-me, the manifest, the data and the schemas
 
   Scenario: The read-me is complete on its own
-    # Story 5 scenario 13 (FOUND-05, FOUND-02); see the note on what waits
+    # Story 5 scenario 13 (FOUND-05, FOUND-02)
     Given a store Meep has made
     And 3 notes and 2 tasks saved by two features
     When the owner makes an owner backup
     Then the read-me in the file is the one that explains the backup on its own
 
   Scenario: A backup made with a newer incompatible version is refused with a plain message
-    # Story 5 scenario 15, quickstart 18 (FR-039, FOUND-05); see the note on what waits
+    # Story 5 scenario 15, quickstart 18 (FR-039, FOUND-05)
     Given a store Meep has made
     And 3 notes and 2 tasks saved by two features
     And an owner backup made by a feature whose data is of a newer major version
@@ -133,8 +134,8 @@ Feature: The owner backup and its restore
     And nothing in the store has changed
 
   Scenario: A backup made while changes are saved delays none of them and shows the store as of its start
-    # Story 5 scenario 16, quickstart 17 (FOUND-06, FR-015, FR-041, SC-016). That the save is not
-    # delayed is shown by the save finishing while the backup holds its view of the store open.
+    # Story 5 scenario 16, quickstart 17 (FOUND-06, FR-015, FR-041, SC-016). The save is made by a
+    # feature's export, so it happens while the backup is being made.
     Given a store Meep has made
     And 3 notes and 2 tasks saved by two features
     When a record is saved while the owner's backup is being made

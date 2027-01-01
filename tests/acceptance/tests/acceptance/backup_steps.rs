@@ -4,7 +4,7 @@
 //! viewing, a rescue backup. The two sample features (`SampleFragment`, meep-core's test fakes) stand
 //! in for the features until spec 001 lands. Synthetic values only.
 
-use super::{Computer, clock, files_but_the_lock};
+use super::{Computer, clock};
 use cucumber::{given, then, when};
 use meep_backup::manifest::{Kind, Manifest};
 use meep_backup::restore_check::{
@@ -12,37 +12,34 @@ use meep_backup::restore_check::{
 };
 use meep_backup::restore_import::StreamingImport;
 use meep_backup::{
-    BackupOutcome, FORMAT_VERSION, RescueOutcome, last_backup_message, read_archive_manifest,
-    readme, time_text, verify, write_backup, write_rescue,
+    BackupOutcome, last_backup_message, read_archive_manifest, verify, write_backup,
 };
 use meep_core::address::Address;
-use meep_core::clock::{Clock, parse_rfc3339};
-use meep_core::detail::DetailValue;
+use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Snapshot};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Provenance, Record, RecordStore};
-use meep_core::rescue::OLD_HISTORY_LIMIT;
 use meep_core::restore::{PreviewPin, REPLACE_EVERYTHING, ReplaceConfirmation, RescueNotice};
 use meep_core::testing::SampleFragment;
-use meep_storage::damaged::{Session, Unlock, View, view_fixture};
+use meep_storage::damaged::Session;
 use meep_storage::keychain::InMemoryKeyStore;
 use meep_storage::records::Records;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::restore::space::FreeSpace;
 use meep_storage::restore::{Prepared, RestoreRefusal, restore_commit, restore_prepare};
-use meep_storage::startup::{self, FolderOutcome, OpenStore, Recovery, Refusal, Started};
+use meep_storage::startup::{self, OpenStore, Recovery, Refusal, Started};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
 
-const SAMPLE_NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
+pub(super) const SAMPLE_NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
 const SAMPLE_TASKS: &str = "Alpha.Meep.Sample.Tasks.Item";
 const NOTES_ID: &str = "sample-notes";
 const TASKS_ID: &str = "sample-tasks";
-const BOTH: [&str; 2] = [NOTES_ID, TASKS_ID];
+pub(super) const BOTH: [&str; 2] = [NOTES_ID, TASKS_ID];
 /// Fills most of a page, so the store's last page holds record data that a damaged-page step reaches.
 const PADDING: usize = 900;
 /// The first bytes of every zip file.
@@ -52,40 +49,42 @@ const ZIP_SIGNATURE: &[u8] = b"PK\x03\x04";
 #[derive(Default)]
 pub struct BackupWorld {
     /// Where the owner's backups go.
-    folder: Option<TempDir>,
+    pub(super) folder: Option<TempDir>,
     /// What the last owner backup gave.
-    made: Option<Result<BackupOutcome, Error>>,
+    pub(super) made: Option<Result<BackupOutcome, Error>>,
     /// The last backup file's manifest, read back from its file.
-    manifest: Option<Manifest>,
+    pub(super) manifest: Option<Manifest>,
     /// The file the last backup, rescue backup or crafted backup is in.
-    file: Option<PathBuf>,
+    pub(super) file: Option<PathBuf>,
     /// The records the source store held when the backup was made.
-    source_records: Vec<Record>,
+    pub(super) source_records: Vec<Record>,
     /// The history entries of the store the restore is aimed at, before the attempt.
-    log_before: usize,
+    pub(super) log_before: usize,
     /// The records of the store the restore is aimed at, before the attempt.
-    records_before: Vec<Record>,
+    pub(super) records_before: Vec<Record>,
     /// The empty store a restore is aimed at, on another computer.
-    target: Option<Target>,
+    pub(super) target: Option<Target>,
     /// What the last restore attempt gave.
-    attempt: Option<Attempt>,
+    pub(super) attempt: Option<Attempt>,
     /// The last preview.
-    preview: Option<Result<Preview, Error>>,
+    pub(super) preview: Option<Result<Preview, Error>>,
     /// The damaged store, open for viewing.
-    session: Option<Box<Session>>,
+    pub(super) session: Option<Box<Session>>,
     /// The store's files as they were before the damaged store was opened.
-    originals: Vec<(PathBuf, Vec<u8>)>,
+    pub(super) originals: Vec<(PathBuf, Vec<u8>)>,
     /// The rescue backup, and how many records the session could read.
-    rescued: Option<(meep_backup::Rescued, usize)>,
+    pub(super) rescued: Option<(meep_backup::Rescued, usize)>,
     /// How many records were saved.
-    saved: usize,
+    pub(super) saved: usize,
+    /// The id (as text) of the first note saved, which a damaged-store scenario damages.
+    pub(super) first_note: Option<String>,
     /// The record saved while a backup was being made, and the message of the last failed backup.
-    saved_meanwhile: Option<Record>,
-    failed: Option<Error>,
+    pub(super) saved_meanwhile: Option<Record>,
+    pub(super) failed: Option<Error>,
 }
 
 /// A store on a computer that has nothing yet: where a backup is restored into.
-struct Target {
+pub(super) struct Target {
     _tmp: TempDir,
     dir: PathBuf,
     keys: InMemoryKeyStore,
@@ -96,7 +95,7 @@ struct Target {
 }
 
 impl Target {
-    fn new() -> Target {
+    pub(super) fn new() -> Target {
         let tmp = tempfile::tempdir().expect("temporary folder");
         let dir = tmp.path().join("store");
         let keys = InMemoryKeyStore::new();
@@ -121,13 +120,13 @@ impl Target {
 }
 
 /// What one restore attempt came to.
-struct Attempt {
+pub(super) struct Attempt {
     needs_replace_everything: bool,
     preview_warning: Option<OwnerMessage>,
     result: Outcome,
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Refused {
         reason: Error,
         message: Option<OwnerMessage>,
@@ -138,7 +137,10 @@ enum Outcome {
         records: Records,
         message: OwnerMessage,
         new_key: String,
-        rescue: Option<RescueNotice>,
+        /// The notice `prepare` showed, before the key was typed back.
+        rescue_before: Option<RescueNotice>,
+        /// The notice the finished restore carries.
+        rescue_after: Option<RescueNotice>,
     },
 }
 
@@ -151,30 +153,55 @@ impl FreeSpace for Plenty {
     }
 }
 
-/// A backup file whose drive is unplugged: every read that starts in its second half fails.
+/// A backup file whose drive is unplugged in the middle of its data: the central directory at the end
+/// still reads (the archive opens and its parts are listed), but no read gets past half of the data
+/// region, so the restore has begun when it fails.
 struct StopsHalfway {
     inner: File,
     at: u64,
-    limit: u64,
+    stop_at: u64,
+    data_end: u64,
 }
 
 impl StopsHalfway {
-    fn new(inner: File) -> StopsHalfway {
-        let limit = inner.metadata().expect("the file's length").len() / 2;
+    fn new(mut inner: File) -> StopsHalfway {
+        let mut bytes = Vec::new();
+        inner.read_to_end(&mut bytes).expect("the file");
+        inner.seek(SeekFrom::Start(0)).expect("the start");
+        // The end record says where the central directory starts, which is where the data ends.
+        let end_record = bytes
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+            .expect("the end record");
+        let offset: [u8; 4] = bytes
+            .get(end_record + 16..end_record + 20)
+            .and_then(|b| b.try_into().ok())
+            .expect("the central directory's offset");
+        let data_end = u64::from(u32::from_le_bytes(offset));
         StopsHalfway {
             inner,
             at: 0,
-            limit,
+            stop_at: data_end / 2,
+            data_end,
         }
     }
 }
 
 impl Read for StopsHalfway {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.at >= self.limit {
+        if self.at >= self.stop_at && self.at < self.data_end {
             return Err(io::Error::other("the drive was unplugged"));
         }
-        let n = self.inner.read(buf)?;
+        let room = if self.at < self.stop_at {
+            usize::try_from(self.stop_at - self.at).unwrap_or(usize::MAX)
+        } else {
+            buf.len()
+        };
+        let cap = buf.len().min(room);
+        let n = match buf.get_mut(..cap) {
+            Some(part) => self.inner.read(part)?,
+            None => 0,
+        };
         self.at += u64::try_from(n).unwrap_or(u64::MAX);
         Ok(n)
     }
@@ -190,6 +217,57 @@ impl Seek for StopsHalfway {
 impl ArchiveSource for StopsHalfway {
     fn byte_len(&self) -> io::Result<u64> {
         self.inner.metadata().map(|m| m.len())
+    }
+}
+
+/// A feature that saves a record while its data is being exported: the save comes after the backup's
+/// view of the store was fixed and before the backup is finished (scenario 16).
+struct SavesWhileExporting<'r> {
+    inner: SampleFragment,
+    records: &'r Records,
+    saved: std::cell::RefCell<Option<Record>>,
+}
+
+impl BackupFragment for SavesWhileExporting<'_> {
+    fn fragment_id(&self) -> &str {
+        self.inner.fragment_id()
+    }
+    fn fragment_version(&self) -> FormatVersion {
+        self.inner.fragment_version()
+    }
+    fn record_count(&self, data: &serde_json::Value) -> Option<u64> {
+        self.inner.record_count(data)
+    }
+    fn record_ids(&self, data: &serde_json::Value) -> Option<Vec<meep_core::ids::RecordId>> {
+        self.inner.record_ids(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<serde_json::Value, Error> {
+        let record = save(
+            self.records,
+            SAMPLE_NOTES,
+            "synthetic note saved during the backup",
+        );
+        *self.saved.borrow_mut() = Some(record);
+        self.inner.export(snapshot)
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.inner.schema()
+    }
+    fn readme_section(&self) -> String {
+        self.inner.readme_section()
+    }
+    fn validate(&self, data: &serde_json::Value) -> Vec<meep_core::fragment::Problem> {
+        self.inner.validate(data)
+    }
+    fn unknown_members(&self, data: &serde_json::Value) -> Vec<meep_core::fragment::Problem> {
+        self.inner.unknown_members(data)
+    }
+    fn apply(
+        &self,
+        data: &serde_json::Value,
+        sink: &dyn meep_core::fragment::RestoreSink,
+    ) -> Result<(), Error> {
+        self.inner.apply(data, sink)
     }
 }
 
@@ -240,13 +318,13 @@ impl BackupFragment for Breaking {
 
 // Helpers
 
-fn open_records(open: OpenStore) -> Records {
+pub(super) fn open_records(open: OpenStore) -> Records {
     let records = open.into_records(Arc::new(clock())).expect("record store");
     register(&records);
     records
 }
 
-fn register(records: &Records) {
+pub(super) fn register(records: &Records) {
     for address in [SAMPLE_NOTES, SAMPLE_TASKS] {
         records
             .register_address(Address::parse(address).expect("address"))
@@ -255,7 +333,10 @@ fn register(records: &Records) {
 }
 
 /// The installed features named in `installed`, as the fragments a backup is made and read with.
-fn with_installed<R>(installed: &[&str], run: impl FnOnce(&[&dyn BackupFragment]) -> R) -> R {
+pub(super) fn with_installed<R>(
+    installed: &[&str],
+    run: impl FnOnce(&[&dyn BackupFragment]) -> R,
+) -> R {
     let (notes, tasks) = (SampleFragment::notes(), SampleFragment::tasks());
     let all: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let chosen: Vec<&dyn BackupFragment> = all
@@ -266,16 +347,20 @@ fn with_installed<R>(installed: &[&str], run: impl FnOnce(&[&dyn BackupFragment]
     run(&chosen)
 }
 
-fn save(records: &Records, address: &str, text: &str) -> Record {
+pub(super) fn save(records: &Records, address: &str, text: &str) -> Record {
+    save_as(records, address, text, Provenance::Entered)
+}
+
+fn save_as(records: &Records, address: &str, text: &str, provenance: Provenance) -> Record {
     let content = format!("{text} {}", "x".repeat(PADDING)).into_bytes();
     let envelope = records
-        .save(address, content, Provenance::Entered, Vec::new())
+        .save(address, content, provenance, Vec::new())
         .expect("save");
     records.read(envelope.id).expect("read back")
 }
 
 /// Every record a store holds, read, in id order.
-fn all(records: &Records) -> Vec<Record> {
+pub(super) fn all(records: &Records) -> Vec<Record> {
     let mut out: Vec<Record> = records
         .list(None)
         .iter()
@@ -285,19 +370,19 @@ fn all(records: &Records) -> Vec<Record> {
     out
 }
 
-fn log_len(records: &Records) -> usize {
+pub(super) fn log_len(records: &Records) -> usize {
     records.read_log(0..u64::MAX).len()
 }
 
-fn text_of(message: &OwnerMessage) -> String {
+pub(super) fn text_of(message: &OwnerMessage) -> String {
     meep_web::i18n::render(message).expect("the message has approved text")
 }
 
-fn message_ids(messages: &[OwnerMessage]) -> Vec<MessageId> {
+pub(super) fn message_ids(messages: &[OwnerMessage]) -> Vec<MessageId> {
     messages.iter().map(|m| m.id).collect()
 }
 
-fn arg<'m>(message: &'m OwnerMessage, name: &str) -> &'m str {
+pub(super) fn arg<'m>(message: &'m OwnerMessage, name: &str) -> &'m str {
     message
         .args
         .iter()
@@ -306,7 +391,7 @@ fn arg<'m>(message: &'m OwnerMessage, name: &str) -> &'m str {
         .unwrap_or_else(|| panic!("the message has no value {name}"))
 }
 
-fn backup_folder(computer: &mut Computer) -> &Path {
+pub(super) fn backup_folder(computer: &mut Computer) -> &Path {
     computer
         .backup
         .folder
@@ -314,7 +399,7 @@ fn backup_folder(computer: &mut Computer) -> &Path {
         .path()
 }
 
-fn made(computer: &Computer) -> &BackupOutcome {
+pub(super) fn made(computer: &Computer) -> &BackupOutcome {
     computer
         .backup
         .made
@@ -324,7 +409,7 @@ fn made(computer: &Computer) -> &BackupOutcome {
         .expect("the backup was made")
 }
 
-fn manifest(computer: &Computer) -> &Manifest {
+pub(super) fn manifest(computer: &Computer) -> &Manifest {
     computer
         .backup
         .manifest
@@ -332,18 +417,49 @@ fn manifest(computer: &Computer) -> &Manifest {
         .expect("a backup's manifest")
 }
 
-fn file_bytes(computer: &Computer) -> Vec<u8> {
+pub(super) fn file_bytes(computer: &Computer) -> Vec<u8> {
     let file = computer.backup.file.as_ref().expect("a backup file");
     std::fs::read(file).expect("the backup file")
 }
 
-fn preview_of(records: &Records, file: &Path, installed: &[&str]) -> Result<Preview, Error> {
+/// One part of a zip file, read from the file itself.
+pub(super) fn member_of(bytes: &[u8], name: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("a zip file");
+    let mut part = archive.by_name(name).expect("the part is in the file");
+    let mut out = Vec::new();
+    part.read_to_end(&mut out).expect("the part reads");
+    out
+}
+
+/// The read-me in the last backup file, as the owner would read it.
+pub(super) fn read_me_of(computer: &Computer) -> String {
+    String::from_utf8(member_of(&file_bytes(computer), "READ-ME-FIRST.txt"))
+        .expect("a text read-me")
+}
+
+/// The last preview, which must have been made and must have come back with a preview.
+pub(super) fn preview_report(computer: &Computer) -> &Preview {
+    computer
+        .backup
+        .preview
+        .as_ref()
+        .expect("a preview was made")
+        .as_ref()
+        .expect("a preview")
+}
+
+pub(super) fn preview_of(
+    records: &Records,
+    file: &Path,
+    installed: &[&str],
+) -> Result<Preview, Error> {
     let mut source = File::open(file).expect("the backup file");
     with_installed(installed, |fragments| {
         records.read_live(|live| restore_preview(live, &mut source, fragments))
     })
 }
 
+#[allow(clippy::result_large_err)] // the refusal carries the store it reopened, as in the restore itself
 fn prepare_from<'k>(
     records: Records,
     keys: &'k InMemoryKeyStore,
@@ -370,17 +486,12 @@ fn prepare_from<'k>(
 enum Answer {
     NotAsked,
     Typed(String),
-    TypedTwice,
 }
 
-fn confirmation(answer: &Answer, pin: &PreviewPin) -> ReplaceConfirmation {
+fn confirmation(answer: &Answer) -> ReplaceConfirmation {
     match answer {
         Answer::NotAsked => ReplaceConfirmation::NotNeeded,
         Answer::Typed(text) => ReplaceConfirmation::Typed(text.clone()),
-        Answer::TypedTwice => {
-            ReplaceConfirmation::typed_twice(REPLACE_EVERYTHING, REPLACE_EVERYTHING, pin)
-                .expect("the exact words, twice")
-        }
     }
 }
 
@@ -397,7 +508,7 @@ fn restore(
     let warning = preview.rescue.as_ref().map(|report| report.message());
     let needs = preview.needs_replace_everything;
     let pin = preview.pin.expect("a backup that is ready to restore");
-    let confirm = confirmation(answer, &pin);
+    let confirm = confirmation(answer);
     let source = File::open(file).expect("the backup file");
     let prepared = if stops_halfway {
         prepare_from(records, keys, &mut StopsHalfway::new(source), &pin, confirm)
@@ -409,7 +520,7 @@ fn restore(
         Err(refusal) => refused(refusal),
         Ok(prepared) => {
             let new_key = (*prepared.recovery_key().printed()).clone();
-            let rescue = prepared.rescue().cloned();
+            let rescue_before = prepared.rescue().cloned();
             let confirmed = prepared
                 .confirm_recovery_key(&new_key)
                 .expect("the key as shown");
@@ -417,12 +528,14 @@ fn restore(
                 Err(refusal) => refused(refusal),
                 Ok(restored) => {
                     let message = restored.message();
+                    let rescue_after = restored.rescue.clone();
                     let open = restored.open.expect("the restored store opens");
                     Outcome::Restored {
                         records: open_records(open),
                         message,
                         new_key,
-                        rescue,
+                        rescue_before,
+                        rescue_after,
                     }
                 }
             }
@@ -448,7 +561,7 @@ fn refused(refusal: RestoreRefusal) -> Outcome {
     }
 }
 
-fn restored(computer: &Computer) -> (&Records, &OwnerMessage, &str) {
+pub(super) fn restored(computer: &Computer) -> (&Records, &OwnerMessage, &str) {
     match &computer.backup.attempt.as_ref().expect("a restore").result {
         Outcome::Restored {
             records,
@@ -460,7 +573,7 @@ fn restored(computer: &Computer) -> (&Records, &OwnerMessage, &str) {
     }
 }
 
-fn refusal_of(computer: &Computer) -> (&Error, Option<&OwnerMessage>, Option<&Records>) {
+pub(super) fn refusal_of(computer: &Computer) -> (&Error, Option<&OwnerMessage>, Option<&Records>) {
     match &computer.backup.attempt.as_ref().expect("a restore").result {
         Outcome::Refused {
             reason,
@@ -490,7 +603,7 @@ fn take_running_store(computer: &mut Computer) -> Records {
 }
 
 /// Write a backup of the store and read its manifest back from the file.
-fn make_backup(computer: &mut Computer) {
+pub(super) fn make_backup(computer: &mut Computer) {
     let folder = backup_folder(computer).to_path_buf();
     let (result, before) = {
         let records = computer.records();
@@ -506,7 +619,7 @@ fn make_backup(computer: &mut Computer) {
     computer.backup.log_before = log_len(computer.records());
 }
 
-fn remember(computer: &mut Computer, result: Result<BackupOutcome, Error>) {
+pub(super) fn remember(computer: &mut Computer, result: Result<BackupOutcome, Error>) {
     if let Ok(outcome) = &result {
         let file = backup_folder(computer).join(&outcome.file_name);
         let bytes = std::fs::read(&file).expect("the backup file");
@@ -518,24 +631,48 @@ fn remember(computer: &mut Computer, result: Result<BackupOutcome, Error>) {
 
 // Given
 
+/// A store whose record store runs on `handle`, a clock the scenario can move on.
+fn start_with_clock(computer: &mut Computer, handle: &Arc<FixedClock>) {
+    computer.start(Recovery::NotGiven);
+    assert!(matches!(computer.outcome, Some(super::Outcome::Opened)));
+    let open = computer.running.take().expect("an open store");
+    computer.account_id = Some(open.store().header().unwrap().account_id);
+    let records = open
+        .into_records(Arc::clone(handle) as Arc<dyn Clock>)
+        .expect("record store");
+    register(&records);
+    computer.records = Some(records);
+}
+
+/// Each record is saved on its own day, and from two sources, so a restore that lost a time or a
+/// provenance shows.
 #[given(expr = "{int} notes and {int} tasks saved by two features")]
 fn saved_by_two_features(computer: &mut Computer, notes: usize, tasks: usize) {
-    computer.start_with_records();
-    register(computer.records());
-    for i in 0..notes {
-        save(
-            computer.records(),
-            SAMPLE_NOTES,
-            &format!("synthetic note {i}"),
-        );
+    let handle = Arc::new(clock());
+    start_with_clock(computer, &handle);
+    let mut n = 0_u32;
+    for (address, label, count) in [(SAMPLE_NOTES, "note", notes), (SAMPLE_TASKS, "task", tasks)] {
+        for i in 0..count {
+            n += 1;
+            let moment = format!("2026-11-{n:02}T08:{:02}:00Z", 10 + n);
+            handle.set(parse_rfc3339(&moment).expect("a time"));
+            let provenance = if n % 2 == 0 {
+                Provenance::Imported
+            } else {
+                Provenance::Entered
+            };
+            let record = save_as(
+                computer.records(),
+                address,
+                &format!("synthetic {label} {i}"),
+                provenance,
+            );
+            if address == SAMPLE_NOTES && i == 0 {
+                computer.backup.first_note = Some(record.envelope.id.to_string());
+            }
+        }
     }
-    for i in 0..tasks {
-        save(
-            computer.records(),
-            SAMPLE_TASKS,
-            &format!("synthetic task {i}"),
-        );
-    }
+    handle.set(clock().now());
     computer.backup.saved = notes + tasks;
 }
 
@@ -600,7 +737,7 @@ fn owner_makes_a_backup(computer: &mut Computer) {
 }
 
 #[when("the backup is restored into an empty store")]
-fn restored_into_empty(computer: &mut Computer) {
+pub(super) fn restored_into_empty(computer: &mut Computer) {
     let file = computer.backup.file.clone().expect("a backup file");
     let target = computer.backup.target.get_or_insert_with(Target::new);
     let records = target.records.take().expect("the empty store");
@@ -658,17 +795,17 @@ fn save_during_backup(computer: &mut Computer) {
     let (result, before, meanwhile) = {
         let records = computer.records();
         let before = all(records);
-        // The backup's view of the store is fixed when it starts; the save comes after that and before
-        // the backup finishes.
         let snapshot = records.snapshot().expect("snapshot");
-        let meanwhile = save(
+        // The save is made by the notes feature's export, so it happens while the backup is made.
+        let notes = SavesWhileExporting {
+            inner: SampleFragment::notes(),
             records,
-            SAMPLE_NOTES,
-            "synthetic note saved during the backup",
-        );
-        let result = with_installed(&BOTH, |fragments| {
-            write_backup(&snapshot, fragments, records, &clock(), &folder)
-        });
+            saved: std::cell::RefCell::new(None),
+        };
+        let tasks = SampleFragment::tasks();
+        let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+        let result = write_backup(&snapshot, &fragments, records, &clock(), &folder);
+        let meanwhile = notes.saved.take().expect("the export saved a record");
         (result, before, meanwhile)
     };
     computer.backup.source_records = before;
@@ -809,7 +946,7 @@ fn one_zip_with_a_version(computer: &mut Computer) {
     assert_eq!(files, 1, "one file, and no partial one");
     assert!(file_bytes(computer).starts_with(ZIP_SIGNATURE));
     let version = &manifest(computer).format_version;
-    assert_eq!(*version, FORMAT_VERSION.to_string());
+    assert_eq!(version, "1.0");
     assert!(
         FormatVersion::parse(version).is_some(),
         "major.minor: {version}"
@@ -833,32 +970,24 @@ fn holds_the_four_kinds_of_part(computer: &mut Computer) {
 
 #[then("the read-me in the file is the one that explains the backup on its own")]
 fn readme_is_complete(computer: &mut Computer) {
-    let manifest = manifest(computer);
-    let as_of = parse_rfc3339(&manifest.as_of).expect("as-of");
-    let covers = time_text::read_me(as_of, clock().offset_at(as_of));
-    let sections: Vec<String> = with_installed(&BOTH, |fragments| {
-        fragments.iter().map(|f| f.readme_section()).collect()
-    });
-    let text = readme::render_owner(&manifest.format_version, &covers, &sections).expect("read-me");
-    // The file's own read-me has the size of this text (the file's parts are compressed; the acceptance
-    // crate has no zip reader).
-    let entry = manifest
-        .files
-        .iter()
-        .find(|f| f.path == "READ-ME-FIRST.txt")
-        .expect("read-me entry");
-    assert_eq!(entry.size, u64::try_from(text.len()).unwrap());
-    let version_line = format!("Format version: {}", manifest.format_version);
+    let text = read_me_of(computer);
     for (part, words) in [
         ("what Meep is", "What Meep is"),
         ("what each part holds", "What is in this file"),
         ("how fields map to the standard formats", "standard formats"),
         ("how to restore", "put this backup back into Meep"),
         ("that it is not encrypted", "This file is not encrypted"),
-        ("the format version", version_line.as_str()),
+        ("the format version", "Format version: 1.0"),
+        (
+            "the moment it covers",
+            "Covers changes up to: 30 November 2026, 09:00",
+        ),
     ] {
         assert!(text.contains(words), "the read-me says {part}: {words}");
     }
+    let sections: Vec<String> = with_installed(&BOTH, |fragments| {
+        fragments.iter().map(|f| f.readme_section()).collect()
+    });
     for section in &sections {
         assert!(
             text.contains(section.as_str()),
@@ -880,25 +1009,34 @@ fn every_record_is_back(computer: &mut Computer) {
     assert_eq!(all(records).len(), computer.backup.saved);
 }
 
-#[then("exporting each feature's data again gives what the first store gave")]
-fn exporting_again_is_equal(computer: &mut Computer) {
+#[then("a backup of the restored store holds the same data, schemas and account as the first")]
+fn a_backup_of_the_restored_store_is_equal(computer: &mut Computer) {
     let (records, _, _) = restored(computer);
-    let again = records.snapshot().expect("snapshot of the restored store");
-    let first = computer
-        .records()
-        .snapshot()
-        .expect("snapshot of the first store");
-    with_installed(&BOTH, |fragments| {
-        for fragment in fragments {
-            assert_eq!(
-                fragment.export(&again).expect("export"),
-                fragment.export(&first).expect("export"),
-                "{}",
-                fragment.fragment_id()
-            );
-        }
-    });
-    assert_eq!(again.account_id(), first.account_id());
+    let folder = tempfile::tempdir().expect("a folder for the second backup");
+    let snapshot = records.snapshot().expect("snapshot of the restored store");
+    let second = with_installed(&BOTH, |fragments| {
+        write_backup(&snapshot, fragments, records, &clock(), folder.path())
+    })
+    .expect("the second backup");
+    let second_bytes = std::fs::read(folder.path().join(&second.file_name)).expect("second file");
+    let first_bytes = file_bytes(computer);
+    for part in [
+        "data/sample-notes.json",
+        "data/sample-tasks.json",
+        "schema/sample-notes.schema.json",
+        "schema/sample-tasks.schema.json",
+        "schema/store.schema.json",
+    ] {
+        assert_eq!(
+            member_of(&first_bytes, part),
+            member_of(&second_bytes, part),
+            "{part}"
+        );
+    }
+    let first = manifest(computer);
+    let again = read_archive_manifest(&second_bytes).expect("second manifest");
+    assert_eq!(again.account_id, first.account_id);
+    assert_eq!(again.features, first.features);
 }
 
 #[then(expr = "Meep warns {string} and nothing is changed")]
@@ -963,13 +1101,7 @@ fn says_nothing_was_changed(computer: &mut Computer) {
 
 #[then(expr = "the preview refuses the backup whole and the message lists {int} problems")]
 fn preview_refuses_and_lists(computer: &mut Computer, count: u64) {
-    let preview = computer
-        .backup
-        .preview
-        .as_ref()
-        .expect("a preview")
-        .as_ref()
-        .expect("a preview");
+    let preview = preview_report(computer);
     let Checked::Refused(report) = &preview.checked else {
         panic!("the backup was not refused")
     };
@@ -997,14 +1129,7 @@ fn store_unchanged(computer: &mut Computer) {
     expr = "the preview refuses the backup naming the fragment {string} as one this Meep cannot read"
 )]
 fn preview_names_the_fragment(computer: &mut Computer, id: String) {
-    let preview = computer
-        .backup
-        .preview
-        .as_ref()
-        .expect("a preview")
-        .as_ref()
-        .expect("a preview");
-    let Checked::Refused(report) = &preview.checked else {
+    let Checked::Refused(report) = &preview_report(computer).checked else {
         panic!("the backup was not refused")
     };
     let named = report.groups.iter().any(|(fragment, problems)| {
@@ -1031,6 +1156,11 @@ fn preview_says_newer(computer: &mut Computer) {
         text.contains("newer version of Meep") && text.contains("Nothing was changed"),
         "{text}"
     );
+    // The archive's own format version is the current one; it is the feature's data that is newer.
+    let own: serde_json::Value =
+        serde_json::from_slice(&member_of(&file_bytes(computer), "manifest.json"))
+            .expect("the manifest");
+    assert_eq!(own["format_version"], "1.0");
 }
 
 #[then("the restored store uses the account ID of the backup")]
@@ -1085,27 +1215,6 @@ fn old_keys_fail_new_key_opens(computer: &mut Computer) {
     computer.recovery_key = Some(source_key);
 }
 
-#[then("Meep tells the owner plainly that the old recovery key does not open the restored data")]
-fn old_key_told(computer: &mut Computer) {
-    // The message that shows the new key (contracts/owner-messages.md) says it; the restore's own
-    // outcome names the safety copy the old key still opens.
-    let shown = OwnerMessage {
-        id: MessageId::RestoreNewRecoveryKey,
-        args: Vec::new(),
-    };
-    let text = text_of(&shown);
-    assert!(
-        text.contains("your old recovery key does not open the restored data"),
-        "{text}"
-    );
-    assert!(text.contains("shown only once"), "{text}");
-    let (_, message, _) = restored(computer);
-    assert!(
-        message.id == MessageId::RestoreReplaced
-            || message.id == MessageId::RestoreReplacedUnverified
-    );
-}
-
 // Then: backing up while the store is used, and after
 
 #[then("the save went through normally")]
@@ -1137,25 +1246,17 @@ fn backup_is_as_of_its_start(computer: &mut Computer) {
     );
     let as_of = parse_rfc3339(&manifest.as_of).expect("as-of");
     assert_eq!(made(computer).as_of, as_of);
-    // On screen: the backup-made message gives the time; in the read-me: its size is the text's.
-    let on_screen = time_text::on_screen(as_of, clock().offset_at(as_of));
     let told = made(computer)
         .messages
         .iter()
         .find(|m| m.id == MessageId::BackupMade)
         .expect("backup-made");
-    assert_eq!(arg(told, "time"), on_screen);
-    let covers = time_text::read_me(as_of, clock().offset_at(as_of));
-    let sections: Vec<String> =
-        with_installed(&BOTH, |f| f.iter().map(|x| x.readme_section()).collect());
-    let text = readme::render_owner(&manifest.format_version, &covers, &sections).expect("read-me");
-    assert!(text.contains(&format!("Covers changes up to: {covers}")));
-    let entry = manifest
-        .files
-        .iter()
-        .find(|f| f.path == "READ-ME-FIRST.txt")
-        .expect("read-me");
-    assert_eq!(entry.size, u64::try_from(text.len()).unwrap());
+    assert_eq!(arg(told, "time"), "30 November 2026, 09:00");
+    let text = read_me_of(computer);
+    assert!(
+        text.contains("Covers changes up to: 30 November 2026, 09:00"),
+        "{text}"
+    );
 }
 
 #[then(
@@ -1185,6 +1286,8 @@ fn changes_after_told(computer: &mut Computer) {
 
 #[then("a backup made after that says nothing of later changes")]
 fn later_backup_is_clean(computer: &mut Computer) {
+    // The clock is fixed, so the next backup would get the first one's name: it goes in a folder of its own.
+    computer.backup.folder = None;
     make_backup(computer);
     let ids = message_ids(&made(computer).messages);
     assert!(!ids.contains(&MessageId::BackupChangesAfter), "{ids:?}");
@@ -1214,291 +1317,6 @@ fn no_backup_yet(computer: &mut Computer) {
 fn last_backup_is_shown(computer: &mut Computer) {
     let message = last_backup_message(computer.records(), &clock()).expect("a message");
     assert_eq!(message.id, MessageId::LastSuccessfulBackup);
-    let as_of = made(computer).as_of;
-    let shown = time_text::on_screen(as_of, clock().offset_at(as_of));
-    assert_eq!(arg(&message, "time"), shown);
+    assert_eq!(arg(&message, "time"), "30 November 2026, 09:00");
     assert!(text_of(&message).contains("Last successful backup:"));
-}
-
-// Damaged stores (damaged_store.feature)
-
-#[when("the owner opens the damaged store for viewing")]
-fn open_damaged_store(computer: &mut Computer) {
-    assert!(
-        computer.records.is_none() && computer.running.is_none(),
-        "Meep has stopped"
-    );
-    computer.backup.originals = files_but_the_lock(&computer.dir());
-    let FolderOutcome::Locked(folder) = startup::try_lock(&computer.dir()).expect("lock") else {
-        panic!("the store is held")
-    };
-    match view_fixture(folder, Unlock::Keychain(&computer.keys), |_| Vec::new()) {
-        Ok(View::Damaged(session)) => computer.backup.session = Some(session),
-        Ok(View::Healthy) => panic!("the store was healthy"),
-        Ok(View::Unreadable(_)) => panic!("the store could not be read at all"),
-        Err(refusal) => panic!("the store was refused: {refusal:?}"),
-    }
-}
-
-fn session(computer: &Computer) -> &Session {
-    computer
-        .backup
-        .session
-        .as_ref()
-        .expect("a damaged store open for viewing")
-}
-
-#[then("the owner is warned that Meep opened what it could and that changes cannot be made")]
-fn warned_read_only(computer: &mut Computer) {
-    let messages = session(computer).messages();
-    assert!(!messages.is_empty(), "a warning is shown");
-    let ids = message_ids(&messages);
-    assert!(
-        ids.contains(&MessageId::StoreDamagedReadonlyInterim)
-            || ids.contains(&MessageId::StoreDamagedReadonly)
-            || ids.contains(&MessageId::HistoryDoesNotVerify),
-        "{ids:?}"
-    );
-}
-
-#[then("every change is refused as read-only")]
-fn every_change_refused(computer: &mut Computer) {
-    let session = session(computer);
-    let saved = session.save(
-        SAMPLE_NOTES,
-        b"synthetic".to_vec(),
-        Provenance::Entered,
-        Vec::new(),
-    );
-    assert_eq!(saved.err(), Some(Error::StoreReadOnly));
-    let id = session
-        .list(None)
-        .expect("list")
-        .first()
-        .expect("a record reads")
-        .id;
-    assert_eq!(session.delete(id, Vec::new()), Err(Error::StoreReadOnly));
-}
-
-#[when("the damaged store is closed")]
-fn close_damaged_store(computer: &mut Computer) {
-    let session = computer
-        .backup
-        .session
-        .take()
-        .expect("a damaged store open for viewing");
-    (*session)
-        .close()
-        .expect("the working copy is removed and the original checked");
-}
-
-#[then("the store's files are byte for byte what they were before it was opened")]
-fn originals_unchanged(computer: &mut Computer) {
-    assert_eq!(
-        files_but_the_lock(&computer.dir()),
-        computer.backup.originals
-    );
-    let left: Vec<_> = std::fs::read_dir(computer.dir())
-        .expect("store folder")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| p.is_dir())
-        .collect();
-    assert!(left.is_empty(), "no working copy remains: {left:?}");
-}
-
-#[when("the owner makes a rescue backup")]
-fn make_rescue_backup(computer: &mut Computer) {
-    let folder = backup_folder(computer).to_path_buf();
-    let session = computer
-        .backup
-        .session
-        .take()
-        .expect("a damaged store open for viewing");
-    let outcome = {
-        let source = session
-            .rescue_source(&clock())
-            .expect("what can be rescued");
-        with_installed(&BOTH, |fragments| {
-            write_rescue(&source, fragments, &clock(), &folder)
-        })
-        .expect("the rescue backup")
-    };
-    let readable = session.list(None).expect("list").len();
-    (*session)
-        .close()
-        .expect("the working copy is removed and the original checked");
-    let RescueOutcome::Made(rescued) = outcome else {
-        panic!("a new rescue backup was made")
-    };
-    let file = folder.join(&rescued.file_name);
-    let bytes = std::fs::read(&file).expect("the rescue backup file");
-    computer.backup.manifest = Some(read_archive_manifest(&bytes).expect("a manifest"));
-    computer.backup.file = Some(file);
-    computer.backup.rescued = Some((rescued, readable));
-}
-
-fn rescued(computer: &Computer) -> &(meep_backup::Rescued, usize) {
-    computer.backup.rescued.as_ref().expect("a rescue backup")
-}
-
-#[then("the rescue backup is labeled as coming from a damaged store")]
-fn rescue_is_labeled(computer: &mut Computer) {
-    let manifest = manifest(computer);
-    assert_eq!(manifest.kind, Kind::RescueBackup);
-    let rescue = manifest.rescue.as_ref().expect("the rescue section");
-    assert_eq!(
-        rescue.warning.message_id,
-        MessageId::RestoreRescueWarning.as_str()
-    );
-    let messages = &rescued(computer).0.messages;
-    assert!(message_ids(messages).contains(&MessageId::RescueBackupMade));
-}
-
-#[then(expr = "the rescue backup holds all {int} records")]
-fn rescue_holds_all(computer: &mut Computer, count: u64) {
-    let manifest = manifest(computer);
-    let held: u64 = manifest.features.iter().map(|f| f.record_count).sum();
-    assert_eq!(held, count);
-    assert_eq!(
-        manifest.rescue.as_ref().expect("rescue").record_count,
-        count
-    );
-    assert_eq!(rescued(computer).0.record_count, count);
-}
-
-#[then("the rescue backup holds every record that could be read and lists what could not")]
-fn rescue_holds_the_readable(computer: &mut Computer) {
-    let manifest = manifest(computer);
-    let rescue = manifest.rescue.as_ref().expect("the rescue section");
-    let held: u64 = manifest.features.iter().map(|f| f.record_count).sum();
-    let (made, readable) = rescued(computer);
-    assert_eq!(
-        held,
-        u64::try_from(*readable).unwrap(),
-        "every record that read is in it"
-    );
-    assert_eq!(held, made.record_count);
-    let saved = u64::try_from(computer.backup.saved).unwrap();
-    assert!(held <= saved);
-    if held < saved {
-        assert!(!rescue.left_out.is_empty(), "what is not in it is listed");
-    }
-}
-
-#[then("the rescue backup's own part lists what it left out, for the read-me to repeat")]
-fn rescue_lists_left_out(computer: &mut Computer) {
-    let manifest = manifest(computer);
-    assert!(manifest.rescue.is_some());
-    let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
-    assert!(paths.contains(&"READ-ME-FIRST.txt"));
-    assert!(
-        paths.contains(&"unverified-history/change-log.json"),
-        "the old history is an unverified archive"
-    );
-    // The fixed text of the rescue block that the read-me carries.
-    assert!(readme::TEMPLATE.contains("What could not be read"));
-    assert!(readme::TEMPLATE.contains("unverified archive"));
-}
-
-#[when("the rescue backup is restored into an empty store")]
-fn rescue_restored_into_empty(computer: &mut Computer) {
-    restored_into_empty(computer);
-}
-
-#[when("the owner previews the rescue backup in an empty store")]
-fn preview_rescue_in_empty(computer: &mut Computer) {
-    let file = computer.backup.file.clone().expect("a backup file");
-    let target = computer.backup.target.get_or_insert_with(Target::new);
-    let records = target.records.as_ref().expect("the empty store");
-    computer.backup.preview = Some(preview_of(records, &file, &BOTH));
-}
-
-#[then(
-    "the preview says it is a rescue backup from a damaged store and lists what could not be read"
-)]
-fn preview_repeats_warning(computer: &mut Computer) {
-    let preview = computer
-        .backup
-        .preview
-        .as_ref()
-        .expect("a preview")
-        .as_ref()
-        .expect("a preview");
-    assert_eq!(preview.checked, Checked::Ready);
-    let report = preview
-        .rescue
-        .as_ref()
-        .expect("a rescue backup is known as one");
-    let message = report.message();
-    assert_eq!(message.id, MessageId::RestoreRescueWarning);
-    let text = text_of(&message);
-    assert!(
-        text.contains("rescue backup from a damaged store"),
-        "{text}"
-    );
-    assert!(text.contains("It does not include:"), "{text}");
-    assert!(text.contains("unverified archive"), "{text}");
-}
-
-#[then("the restore repeats the same warning before and after the key is typed back")]
-fn restore_repeats_warning(computer: &mut Computer) {
-    let attempt = computer.backup.attempt.as_ref().expect("a restore");
-    let Outcome::Restored { rescue, .. } = &attempt.result else {
-        panic!("the restore was refused")
-    };
-    let notice = rescue.as_ref().expect("the notice of a rescue backup");
-    assert_eq!(notice.warning.id, MessageId::RestoreRescueWarning);
-    assert_eq!(Some(&notice.warning), attempt.preview_warning.as_ref());
-}
-
-#[then("the restored store verifies and holds every record the rescue backup held")]
-fn restored_store_verifies(computer: &mut Computer) {
-    let (records, _, _) = restored(computer);
-    assert!(
-        records.verify().is_ok(),
-        "the restored store's history verifies"
-    );
-    assert_eq!(
-        u64::try_from(all(records).len()).unwrap(),
-        rescued(computer).0.record_count
-    );
-}
-
-#[then(
-    "its history starts new with an entry \"restored_from_rescue_backup\" dated the day of the restore"
-)]
-fn history_starts_new(computer: &mut Computer) {
-    let (records, _, _) = restored(computer);
-    let log = records.read_log(0..u64::MAX);
-    let kinds: Vec<&str> = log.iter().map(|e| e.kind.as_str()).collect();
-    // The chain opens with the store's own first entry; the restore's entry is the first one after it.
-    assert_eq!(kinds.first(), Some(&"store_created"), "{kinds:?}");
-    assert_eq!(
-        kinds.get(1),
-        Some(&"restored_from_rescue_backup"),
-        "{kinds:?}"
-    );
-    assert!(
-        log[1]
-            .details
-            .contains(&DetailValue::Date(clock().now().date())),
-        "{:?}",
-        log[1].details
-    );
-    assert!(
-        !kinds.contains(&"record_created"),
-        "no entry of the old history is in the live one: {kinds:?}"
-    );
-}
-
-#[then("the old history is kept apart as an unverified archive")]
-fn old_history_is_archived(computer: &mut Computer) {
-    let (records, _, _) = restored(computer);
-    let snapshot = records.snapshot().expect("snapshot");
-    let kept = snapshot
-        .old_archive(OLD_HISTORY_LIMIT)
-        .expect("the archive reads")
-        .expect("the old history is kept");
-    assert_eq!(kept.archive.imports.len(), 1);
-    assert!(!kept.archive.entries.is_empty());
 }
