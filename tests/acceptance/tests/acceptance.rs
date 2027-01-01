@@ -1249,8 +1249,8 @@ fn files_unchanged_but_the_index(computer: &mut Computer) {
     assert_eq!(after, before);
 }
 
-/// Runs a future to completion on this thread. Every step is synchronous, so no async runtime is
-/// needed and none is added (no new crate).
+/// Runs a future to completion on this thread. Every step is synchronous, so the
+/// runner needs no async runtime.
 fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {

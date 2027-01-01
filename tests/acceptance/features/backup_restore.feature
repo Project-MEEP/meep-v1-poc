@@ -21,7 +21,7 @@
 #   A failure after that is crates/meep-backup/tests/write_failpoints.rs.
 # - Quickstart 16 (a kill at every point) and 27 (a kill during a rescue) need a second program:
 #   crates/meep-storage/tests/crash/. Quickstart 26 (format description against the read-me) is
-#   the format-docs test of T106 and T107, which is not written yet.
+#   crates/meep-backup/tests/format_docs.rs.
 Feature: The owner backup and its restore
 
   Scenario: An owner backup holds every record, each feature's fragment and what is needed to read it without Meep
