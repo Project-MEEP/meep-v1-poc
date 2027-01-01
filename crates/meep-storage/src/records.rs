@@ -25,12 +25,11 @@ use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
 use crate::log_store::{self, NewEntry, store_failed};
-#[cfg(feature = "failpoints")]
 use crate::old_log;
+pub use crate::old_log::WrittenHistory;
 use crate::shred;
 use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
-#[cfg(feature = "failpoints")]
 use crate::store::FORMAT_VERSION_WITH_OLD_LOG;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -49,9 +48,7 @@ use meep_core::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
     LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
-#[cfg(feature = "failpoints")]
-use meep_core::rescue::OldArchive;
-use meep_core::restore::LiveStore;
+use meep_core::restore::{LiveStore, OldHistorySink, RestoredFrom};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::cell::Cell;
 use std::fmt;
@@ -501,37 +498,63 @@ impl Records {
         &self,
         fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.restore_with(fill, |_| Ok(()))
+        self.restore_with(RestoredFrom::OwnerBackup, |records, _| fill(records))
+            .map(|(done, _)| done)
     }
 
-    /// `restore_records` for a backup that carries an old, unverified history: `old_log` is kept in the same
-    /// transaction (T105, FR-031). Only a store made by `Store::create_with_old_log` takes it. Only for tests until
-    /// the restore of a rescue backup exists, which will also have an entry of its own to append.
-    #[cfg(feature = "failpoints")]
-    pub fn restore_records_with_old_log<T>(
+    /// `restore_records` for any backup: its old, unverified history is kept in the same transaction (T105,
+    /// FR-031), in a store that `Store::create_for_restore` made for the same `from`. The log entry has the kind
+    /// of `from`, and with old history also the number of its imports (owner, 2026-12-31). What was written of the
+    /// old history is for `compare_old_history`.
+    pub fn restore_backup(
         &self,
-        old_log: &OldArchive,
-        fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        if self.store()?.header()?.format_version != FORMAT_VERSION_WITH_OLD_LOG {
-            return Err(Error::StoreFailed { cause: Cause::None });
-        }
-        self.restore_with(fill, |tx| old_log::write::write(tx, old_log))
+        from: RestoredFrom,
+        fill: impl FnOnce(&dyn RestoreSink, &dyn OldHistorySink) -> Result<(), Error>,
+    ) -> Result<Option<WrittenHistory>, Error> {
+        self.restore_with(from, fill).map(|((), written)| written)
     }
 
-    /// The one transaction of both: `fill`, then `finish`, then the log entry.
+    /// Build criterion R7 for the old history: the store holds exactly what `written` says, row by row; anything
+    /// else is `RestoreMismatch`, counted as one.
+    pub fn compare_old_history(&self, written: &WrittenHistory) -> Result<(), Error> {
+        if written.is_in(self.store()?.conn())? {
+            Ok(())
+        } else {
+            Err(Error::RestoreMismatch { count: 1 })
+        }
+    }
+
+    /// The one transaction of both: `fill`, then the log entry.
     fn restore_with<T>(
         &self,
-        fill: impl FnOnce(&dyn RestoreSink) -> Result<T, Error>,
-        finish: impl FnOnce(&Transaction<'_>) -> Result<(), Error>,
-    ) -> Result<T, Error> {
+        from: RestoredFrom,
+        fill: impl FnOnce(&dyn RestoreSink, &dyn OldHistorySink) -> Result<T, Error>,
+    ) -> Result<(T, Option<WrittenHistory>), Error> {
         self.writable()?;
-        let kind = EventKind::new("restored_from_backup");
+        let keeps_old_history =
+            self.store()?.header()?.format_version >= FORMAT_VERSION_WITH_OLD_LOG;
+        if keeps_old_history != from.brings_old_history() {
+            return Err(Error::StoreFailed { cause: Cause::None });
+        }
+        let kind = EventKind::new(match from {
+            RestoredFrom::RescueBackup => "restored_from_rescue_backup",
+            RestoredFrom::OwnerBackup | RestoredFrom::OwnerBackupWithOldHistory => {
+                "restored_from_backup"
+            }
+        });
         let now = self.now();
-        self.registry()?.check_details(
-            &kind,
-            &[DetailValue::Date(now.date()), DetailValue::RecordCount(0)],
-        )?;
+        // The number of rows written, so the missing-records rule can tell a restored row later removed outside
+        // Meep (restored records have no entry of their own); and the number of imports, so a lost one is told.
+        let details = |records: u32, imports: Option<u32>| {
+            let mut details = vec![
+                DetailValue::Date(now.date()),
+                DetailValue::RecordCount(records),
+            ];
+            details.extend(imports.map(DetailValue::ImportCount));
+            details
+        };
+        self.registry()?
+            .check_details(&kind, &details(0, keeps_old_history.then_some(0)))?;
         self.transact(false, |tx| {
             let any: bool =
                 sql::query_row(tx, ANY_RECORD, [], |r| r.get(0)).map_err(|e| store_failed(&e))?;
@@ -543,14 +566,10 @@ impl Records {
                 records: self,
                 restored: Cell::new(0),
             };
-            let done = fill(&sink)?;
-            finish(tx)?;
-            // The number of rows written, so the missing-records rule can tell a restored row
-            // later removed outside Meep (restored records have no entry of their own).
-            let details = vec![
-                DetailValue::Date(now.date()),
-                DetailValue::RecordCount(sink.restored.get()),
-            ];
+            let old_history = old_log::write::Writer::begin(tx, now, keeps_old_history)?;
+            let done = fill(&sink, &old_history)?;
+            let written = old_history.finish()?;
+            let imports = written.as_ref().map(WrittenHistory::imports);
             log_store::append(
                 tx,
                 NewEntry {
@@ -559,10 +578,10 @@ impl Records {
                     actor: Actor::Owner,
                     outcome: Outcome::Ok,
                     kind,
-                    details,
+                    details: details(sink.restored.get(), imports),
                 },
             )?;
-            Ok(done)
+            Ok((done, written))
         })
     }
 

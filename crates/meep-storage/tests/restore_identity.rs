@@ -105,6 +105,7 @@ fn committed_restore_adopts_account_and_does_not_reissue_fresh_keys_on_restart()
         safety_folder,
         verified: _,
         cleanup_pending: _,
+        rescue: _,
     } = restored;
     let open = open.expect("restored store opens");
     let header = open.store().header().unwrap();

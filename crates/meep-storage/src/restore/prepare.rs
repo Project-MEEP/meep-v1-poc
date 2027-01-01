@@ -51,7 +51,10 @@ use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::{LiveAccount, LiveHead, PreviewPin, ReplaceConfirmation, RestoreImport};
+use meep_core::restore::{
+    LiveAccount, LiveHead, OldHistorySink, PreviewPin, ReplaceConfirmation, RescueNotice,
+    RestoreImport, RestoredFrom,
+};
 use std::cell::Cell;
 use std::fmt;
 use std::io;
@@ -87,6 +90,9 @@ const MAX_PATH_UNITS: usize = 1023;
 #[cfg(not(any(windows, target_os = "macos")))]
 const MAX_PATH_UNITS: usize = 4095;
 
+/// What P5 fills the staged store with: the records, and the old history.
+pub type Fill<'f> = dyn FnMut(&dyn RestoreSink, &dyn OldHistorySink) -> Result<(), Error> + 'f;
+
 /// The database work prepare needs (WDP-7c V10: SQLite's staged build is one opaque, flushed operation).
 /// The product adapter is `stage::SqlitePrepare`; the model check has its own double.
 pub trait PrepareStore {
@@ -102,20 +108,19 @@ pub trait PrepareStore {
     /// P2 (V6): checkpoint the live store, truncating its write-ahead log, and close it. A damaged one is
     /// only closed: its log is part of the owner's data.
     fn close_live(&mut self) -> Result<(), Error>;
-    /// P4: the staged store in `folder`, with `store_id` and `account`, and its key slots for `keys`.
+    /// P4: the staged store in `folder`, with `store_id` and `account`, of the version `from` needs, and its key
+    /// slots for `keys`.
     fn create_staged(
         &mut self,
         folder: &Path,
         store_id: StoreId,
         account: AccountId,
+        from: RestoredFrom,
         keys: &NewKeys,
     ) -> Result<(), Error>;
     /// P5: one transaction of the staged store; `fill` hands its sink to the import. Nothing is kept
     /// unless `fill` succeeds.
-    fn fill_staged(
-        &mut self,
-        fill: &mut dyn FnMut(&dyn RestoreSink) -> Result<(), Error>,
-    ) -> Result<(), Error>;
+    fn fill_staged(&mut self, from: RestoredFrom, fill: &mut Fill<'_>) -> Result<(), Error>;
     /// P5: the staged store's history verified from its genesis entry (DL35).
     fn verify_staged(&mut self) -> Result<(), Error>;
     /// P5, R7 (XDL11): the staged store compared with what `import` handed it.
@@ -154,6 +159,8 @@ pub struct Ports<'a> {
 pub struct Staged {
     pub record: RestoreRecord,
     pub recovery_key: RecoveryKey,
+    /// What the restore of a rescue backup repeats (FR-030).
+    pub rescue: Option<RescueNotice>,
 }
 
 /// How the in-call rollback of a restore that did not go ahead ended.
@@ -260,9 +267,10 @@ pub fn prepare_staged(
         &mut record,
         preflight.free_before,
     ) {
-        Ok(recovery_key) => Ok(Staged {
+        Ok((recovery_key, rescue)) => Ok(Staged {
             record,
             recovery_key,
+            rescue,
         }),
         Err(reason) => Err(roll_back_in_call(ports, store, dir, &record, reason)),
     }
@@ -471,7 +479,7 @@ fn stage(
     pin: &PreviewPin,
     record: &mut RestoreRecord,
     free_before: u64,
-) -> Result<RecoveryKey, Error> {
+) -> Result<(RecoveryKey, Option<RescueNotice>), Error> {
     let fs = ports.fs;
     // P3.
     record::write_next(fs, dir, record)?;
@@ -482,23 +490,32 @@ fn stage(
     fs.flush_dir(dir).map_err(|e| io_failed(&e))?;
     probe_links(fs, &staging)?;
     let keys = NewKeys::generate();
-    store.create_staged(&staging, record.new_store_id, pin.account_id, &keys)?;
+    store.create_staged(
+        &staging,
+        record.new_store_id,
+        pin.account_id,
+        pin.restored_from,
+        &keys,
+    )?;
     // D198: both ids listed, durably, before the new entry exists.
     restored_keys::add(fs, dir, &[record.old_store_id, record.new_store_id])?;
     failpoint("restore.restored_keys.listed")?;
     ports.keys.set(&record.new_store_id, &keys.keychain_key)?;
     failpoint("restore.keychain.set")?;
     // P5: one pass, whose whole-file hash must be the preview's.
-    store.fill_staged(&mut |sink: &dyn RestoreSink| {
-        let imported = import.import(sink)?;
+    let mut rescue = None;
+    store.fill_staged(pin.restored_from, &mut |sink, old_history| {
+        let imported = import.import(sink, old_history)?;
         if imported.archive_sha256 != pin.archive_sha256 {
             return Err(Error::RestoreBackupChanged);
         }
         if imported.store.account_id != pin.account_id {
             return Err(Error::RestoreBackupChanged);
         }
+        rescue = imported.rescue;
         Ok(())
     })?;
+    failpoint("restore.staged.filled")?;
     store.verify_staged()?;
     store.compare_staged(import)?;
     failpoint("restore.staged.compared")?;
@@ -523,7 +540,7 @@ fn stage(
     record.staged_files = Some(staged);
     record::write_next(fs, dir, record)?;
     failpoint("restore.record.staged")?;
-    Ok(keys.recovery_key)
+    Ok((keys.recovery_key, rescue))
 }
 
 /// X10: hard links in the store folder's volume, probed inside `restore.staging/` before anything is
@@ -731,6 +748,7 @@ pub fn restore_prepare_with<'a>(
             lock: Some(lock),
             record: staged.record,
             recovery_key: staged.recovery_key,
+            rescue: staged.rescue,
             shown: Cell::new(false),
             stamp,
         }),
@@ -760,6 +778,7 @@ pub struct Prepared<'a> {
     lock: Option<StoreLock>,
     record: RestoreRecord,
     recovery_key: RecoveryKey,
+    rescue: Option<RescueNotice>,
     shown: Cell<bool>,
     /// The safety copy's name, `YYYYMMDDTHHMMSSZ` from the clock at prepare (Q7).
     stamp: String,
@@ -775,6 +794,7 @@ pub(super) struct Parts<'a> {
     pub lock: Option<StoreLock>,
     pub record: RestoreRecord,
     pub stamp: String,
+    pub rescue: Option<RescueNotice>,
     /// `restore-key-not-used`, when the new key has been shown: for the owner if commit undoes it all.
     pub key_not_used: Option<OwnerMessage>,
 }
@@ -841,6 +861,11 @@ impl<'a> Prepared<'a> {
         &self.record
     }
 
+    /// What the owner is told again of a rescue backup before the restore goes on (FR-030).
+    pub fn rescue(&self) -> Option<&RescueNotice> {
+        self.rescue.as_ref()
+    }
+
     /// The safety copy's folder this restore will make, `safety/<UTC>` (Q7).
     pub fn safety_folder(&self) -> String {
         super::commit::safety_folder(&self.stamp)
@@ -857,6 +882,7 @@ impl<'a> Prepared<'a> {
             lock: Some(lock),
             record: self.record.clone(),
             stamp: self.stamp.clone(),
+            rescue: self.rescue.clone(),
             key_not_used: self.key_not_used(),
         })
     }

@@ -1,14 +1,13 @@
-//! `unverified-history/change-log.json` (contracts/backup-archive-format.md; FR-031): written into a backup, and
-//! read back for a restore. Checking it is `history_check`'s.
+//! `unverified-history/change-log.json` (contracts/backup-archive-format.md; FR-031), written into a backup. Reading
+//! it is `history_check`'s.
 
-use crate::fragment::json_bytes;
-use meep_core::clock::to_rfc3339;
+use crate::fragment::{JsonSize, json_bytes, json_size};
+use crate::history_check::{self, LONGEST_MOMENT, Part};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
-use meep_core::rescue::{KeptArchive, OldArchive, OldEntries, OldEntry, OldImport};
-use serde::{Deserialize, Serialize};
+use meep_core::rescue::{KeptArchive, OldEntries, OldEntry, OldImport};
+use serde::Serialize;
 use serde_json::Value;
-use time::OffsetDateTime;
 
 /// The file's members. It says itself that nothing vouches for it (FR-031), also when the history was the part
 /// that did verify.
@@ -80,11 +79,16 @@ pub(crate) fn of_damaged(history: &OldEntries) -> Result<Vec<u8>, Error> {
 }
 
 /// The file of a damaged store whose history was too large: no entry, and the earlier `imports` say so of
-/// themselves.
-pub(crate) fn of_too_large(imports: &[OldImport]) -> Result<Vec<u8>, Error> {
-    let emptied = |import: &OldImport| OldImport {
-        held: 0,
-        ..import.clone()
+/// themselves. One over `row_limit` bytes, which no store can hold, is given as an import of which nothing is known.
+pub(crate) fn of_too_large(imports: &[OldImport], row_limit: u64) -> Result<Vec<u8>, Error> {
+    let emptied = |import: &OldImport| {
+        if history_check::import_size(import) > row_limit {
+            return OldImport::unknown(0);
+        }
+        OldImport {
+            held: 0,
+            ..import.clone()
+        }
     };
     let imports: Vec<OldImport> = imports.iter().map(emptied).collect();
     json_bytes(&HistoryFile {
@@ -110,73 +114,60 @@ pub(crate) fn of_archive(kept: &KeptArchive) -> Result<Vec<u8>, Error> {
     })
 }
 
-/// When a rescue backup's history was read, and when it is imported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Import {
-    /// The backup's `as_of`.
-    pub source_as_of: OffsetDateTime,
-    pub imported_at: OffsetDateTime,
+/// How large this file will be in an owner backup of the store that a restore makes: never less than it is then, and
+/// more only by digits its times and counts do not have and by one import.
+#[derive(Default)]
+pub(crate) struct LaterHistory {
+    lists: u64,
 }
 
-/// The file's members, for a restore. A file without `imports` does not say what was imported when.
-#[derive(Deserialize)]
-struct ReadFile {
-    too_large: bool,
-    read_to_end: bool,
-    imports: Option<Vec<OldImport>>,
-    entries: Vec<OldEntry>,
-    earlier_archive: Vec<OldEntry>,
-}
-
-/// What a restored store keeps of the history `file`, which has passed the archive check: the earlier imports
-/// and, from a rescue backup, one more for the damaged store's own entries, also when there is none. `import` is
-/// `None` for an owner backup, which has no such entries. Nothing calls this until the restore of a rescue backup
-/// exists (T105).
-pub fn old_archive_of(file: &[u8], import: Option<Import>) -> Result<OldArchive, Error> {
-    let ReadFile {
-        too_large,
-        read_to_end,
-        imports,
-        mut entries,
-        earlier_archive,
-    } = serde_json::from_slice(file).map_err(|_| Error::BackupDamaged)?;
-    let mut archive = OldArchive {
-        imports: imports.unwrap_or_else(|| one_unknown(&earlier_archive)),
-        entries: earlier_archive,
-    };
-    if let Some(import) = import {
-        let text = |at| to_rfc3339(at).map_err(|_| Error::BackupDamaged);
-        let (source_as_of, imported_at) = (text(import.source_as_of)?, text(import.imported_at)?);
-        for entry in &mut entries {
-            entry.source_as_of = Some(Value::from(source_as_of.as_str()));
-            entry.imported_at = Some(Value::from(imported_at.as_str()));
-        }
-        let count = count(&entries);
-        archive.imports.push(OldImport {
-            source_as_of: Some(source_as_of),
-            imported_at: Some(imported_at),
-            read_to_end: Some(read_to_end),
-            too_large: Some(too_large),
-            entry_count: Some(count),
-            held: count,
-        });
-        archive.entries.append(&mut entries);
+impl LaterHistory {
+    /// Count `part` as a later backup writes it.
+    pub(crate) fn add(&mut self, part: Part) {
+        let size = match part {
+            Part::Import(import) => size_in_list(&import),
+            Part::Own(entry) => size_in_list(&OldEntry {
+                source_as_of: Some(LONGEST_MOMENT.into()),
+                imported_at: Some(LONGEST_MOMENT.into()),
+                ..entry
+            }),
+            // What an archive never said is null in the store.
+            Part::Earlier(entry) => size_in_list(&OldEntry {
+                actor: entry.actor.or(Some(Value::Null)),
+                outcome: entry.outcome.or(Some(Value::Null)),
+                ..entry
+            }),
+        };
+        self.lists = self.lists.saturating_add(size);
     }
-    // Entries of an owner backup would be left behind here.
-    if !entries.is_empty() || !archive.is_sound() {
-        return Err(Error::BackupDamaged);
-    }
-    Ok(archive)
-}
 
-/// The imports of `entries` that say nothing of them: one, of which nothing else is known.
-fn one_unknown(entries: &[OldEntry]) -> Vec<OldImport> {
-    match count(entries) {
-        0 => Vec::new(),
-        held => vec![OldImport::unknown(held)],
+    pub(crate) fn bytes(&self) -> u64 {
+        let newest = OldImport {
+            source_as_of: Some(LONGEST_MOMENT.to_string()),
+            imported_at: Some(LONGEST_MOMENT.to_string()),
+            read_to_end: Some(false),
+            too_large: Some(false),
+            entry_count: Some(u64::MAX),
+            held: u64::MAX,
+        };
+        let without_lists = HistoryFile {
+            verified: false,
+            too_large: false,
+            read_to_end: false,
+            imports: &[newest],
+            entries: &[],
+            earlier_archive: &[],
+        };
+        json_size(&without_lists).bytes.saturating_add(self.lists)
     }
 }
 
-fn count(entries: &[OldEntry]) -> u64 {
-    u64::try_from(entries.len()).unwrap_or(u64::MAX)
+/// The size of `value` as an item of one of the file's lists: each line two steps further in, and the comma and line
+/// break before it.
+fn size_in_list(value: &impl Serialize) -> u64 {
+    let JsonSize { bytes, line_breaks } = json_size(value);
+    let lines = line_breaks.saturating_add(1);
+    bytes
+        .saturating_add(lines.saturating_mul(4))
+        .saturating_add(2)
 }

@@ -7,13 +7,12 @@
 
 use crate::history_check::{HistoryFile, HistoryFound};
 use crate::layout;
-use crate::manifest::{self, FORMAT_VERSION, LeftOut, Manifest, RecordWarnings, Rescue};
+use crate::manifest::{self, LeftOut, Manifest, RecordWarnings, Rescue, is_newer};
 use crate::rescue::HistoryKept;
 use crate::rescue_text::{self, Omission};
 use crate::verify::Fault;
 use meep_core::address::Address;
 use meep_core::clock::parse_rfc3339;
-use meep_core::fragment::FormatVersion;
 use meep_core::ids::RecordId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::rescue::UnreadRecord;
@@ -35,10 +34,6 @@ pub struct RescueReport {
     /// How many warnings its records have (FR-053).
     pub record_warnings: u64,
     pub history: HistoryFound,
-    /// It holds an entry that this Meep does not know, from a newer version. A restore would leave that out, so
-    /// it must be told before one can start; no text says it yet. A member of the manifest that this Meep does
-    /// not know is not noticed yet.
-    pub unknown_parts: bool,
 }
 
 impl RescueReport {
@@ -93,7 +88,7 @@ pub(crate) fn carried(manifest: &Manifest, history: Option<&HistoryFile>) -> Res
 
 fn is_an_archive(history: &HistoryFile) -> bool {
     let only_kept = history.found.kept != HistoryKept::TooLarge && history.found.entries == 0;
-    let has_imports = history.imports.is_some_and(|count| count > 0);
+    let has_imports = history.imports > 0;
     only_kept && has_imports && !history.unfit_number
 }
 
@@ -105,9 +100,8 @@ fn agreed(manifest: &Manifest, held: &HeldRecords, history: &HistoryFile) -> Opt
     if rescue.warning.message_id != MessageId::RestoreRescueWarning.as_str() {
         return None;
     }
-    let unknown_parts = lists_an_unknown_path(manifest);
     let reasons = reasons(rescue, held)?;
-    let unknown = history.unknown_members || unknown_parts || reasons.unknown;
+    let unknown = history.unknown_members || reasons.unknown;
     if unknown && !is_newer(manifest) {
         return None;
     }
@@ -122,29 +116,13 @@ fn agreed(manifest: &Manifest, held: &HeldRecords, history: &HistoryFile) -> Opt
         unread: reasons.unread,
         record_warnings: warnings(&rescue.record_warnings, held)?,
         history: history.found,
-        unknown_parts,
     })
-}
-
-/// Whether a newer Meep wrote the backup, one whose format this Meep still reads (FR-039).
-fn is_newer(manifest: &Manifest) -> bool {
-    FormatVersion::parse(&manifest.format_version).is_some_and(|v| v > FORMAT_VERSION)
 }
 
 /// Whether the manifest lists old history beside the one file this Meep knows.
 fn lists_more_history(manifest: &Manifest) -> bool {
     let mut paths = manifest.files.iter().map(|f| f.path.as_str());
     paths.any(|path| layout::is_history(path) && path != layout::HISTORY)
-}
-
-/// Whether the manifest lists an entry that a rescue backup of its features does not have.
-fn lists_an_unknown_path(manifest: &Manifest) -> bool {
-    let mut known: BTreeSet<String> = layout::RESCUE_ENTRIES.map(str::to_string).into();
-    for feature in &manifest.features {
-        known.insert(layout::data_path(&feature.fragment_id));
-        known.insert(layout::schema_path(&feature.fragment_id));
-    }
-    manifest.files.iter().any(|f| !known.contains(&f.path))
 }
 
 /// `rescue.left_out`, checked.

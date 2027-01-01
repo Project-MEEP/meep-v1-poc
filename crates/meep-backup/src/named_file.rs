@@ -3,8 +3,9 @@
 //! gets decided from one open handle, and the name is compared with that handle afterwards.
 //!
 //! - **Windows:** a link itself is opened, not what it leads to, and the handle does not share "delete", so the
-//!   name cannot be moved or replaced while the handle lives. No reparse point passes. One that is no link, such
-//!   as a file that a cloud service keeps as a placeholder, says nothing about the content.
+//!   name cannot be moved or replaced while the handle lives. A link never passes. Another reparse point, such as
+//!   a file that a folder synchroniser marked or keeps as a placeholder, says nothing about the content: it passes
+//!   only `is_still_at_marked`, whose caller has proved every byte.
 //! - **Unix:** the name must be a regular file with the handle's device and file number.
 //!
 //! "No" and "it cannot be told" are different answers: after the first there is no backup under that name, after
@@ -36,10 +37,52 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
 /// cannot be told. Ask it after the last read: the answer covers everything read before.
 #[cfg(windows)]
 pub(crate) fn is_still_at(file: &File, _path: &Path) -> io::Result<bool> {
-    use std::os::windows::fs::MetadataExt;
     let open = file.metadata()?;
-    is_plain(open.is_file(), open.file_attributes())
+    is_plain(open.is_file(), attributes(&open))
 }
+
+/// `is_still_at` for a file whose every byte was read and is right: then a reparse point that is no link passes
+/// too, if all its content is on this drive.
+#[cfg(windows)]
+pub(crate) fn is_still_at_marked(file: &File, _path: &Path) -> io::Result<bool> {
+    let open = file.metadata()?;
+    is_plain_or_marked(open.is_file(), attributes(&open))
+}
+
+/// Only Windows has such marks.
+#[cfg(not(windows))]
+pub(crate) fn is_still_at_marked(file: &File, path: &Path) -> io::Result<bool> {
+    is_still_at(file, path)
+}
+
+/// Whether all the content of `file` is on this drive, as far as its attributes tell; `false` also when they
+/// cannot be read. Ask it before the first read: reading a placeholder can fetch its content.
+#[cfg(windows)]
+pub(crate) fn is_all_here(file: &File) -> bool {
+    use std::io::Seek;
+    let mut asked = file;
+    debug_assert!(
+        matches!(asked.stream_position(), Ok(0)),
+        "asked after a read"
+    );
+    file.metadata()
+        .is_ok_and(|open| holds_all(attributes(&open)))
+}
+
+/// Only Windows tells.
+#[cfg(not(windows))]
+pub(crate) fn is_all_here(_file: &File) -> bool {
+    true
+}
+
+#[cfg(all(windows, not(test)))]
+fn attributes(open: &fs::Metadata) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    open.file_attributes()
+}
+
+#[cfg(all(windows, test))]
+use marks::attributes;
 
 /// A link is not a file for the standard library, so a file with the attribute is a reparse point of another kind.
 #[cfg(windows)]
@@ -50,6 +93,24 @@ fn is_plain(is_file: bool, attributes: u32) -> io::Result<bool> {
         return Err(io::ErrorKind::Unsupported.into());
     }
     Ok(is_file)
+}
+
+#[cfg(windows)]
+fn is_plain_or_marked(is_file: bool, attributes: u32) -> io::Result<bool> {
+    match is_plain(is_file, attributes) {
+        Err(_) if holds_all(attributes) => Ok(true),
+        answer => answer,
+    }
+}
+
+/// Whether no attribute says that content is elsewhere. FILE_ATTRIBUTE_RECALL_ON_OPEN is not asked for: only the
+/// listing of a folder gives it, and its value has another meaning for an open file.
+#[cfg(windows)]
+fn holds_all(attributes: u32) -> bool {
+    // winnt.h
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) == 0
 }
 
 #[cfg(unix)]
@@ -104,6 +165,41 @@ fn is_gone(e: &io::Error, path: &Path) -> bool {
         && path
             .parent()
             .is_some_and(|folder| fs::metadata(folder).is_ok_and(|m| m.is_dir()))
+}
+
+/// What a folder synchroniser does to a file's attributes, for this crate's own tests: none of them can make a file
+/// that has content and is a reparse point but no link.
+#[cfg(all(windows, test))]
+pub(crate) mod marks {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::fs::Metadata;
+    use std::os::windows::fs::MetadataExt;
+
+    // winnt.h
+    pub(crate) const REPARSE_POINT: u32 = 0x400;
+    pub(crate) const OFFLINE: u32 = 0x1000;
+    pub(crate) const PINNED: u32 = 0x0008_0000;
+    pub(crate) const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+    thread_local! {
+        static NEXT: RefCell<VecDeque<u32>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// Add `marks` to what this thread's next looks at an open file find, one to each look.
+    pub(crate) fn at_next_looks(marks: &[u32]) {
+        NEXT.set(marks.iter().copied().collect());
+    }
+
+    /// How many marks no look has found yet; they are dropped.
+    pub(crate) fn not_found() -> usize {
+        NEXT.take().len()
+    }
+
+    pub(super) fn attributes(open: &Metadata) -> u32 {
+        let mark = NEXT.with_borrow_mut(VecDeque::pop_front);
+        open.file_attributes() | mark.unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -168,8 +264,51 @@ mod tests {
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
         socket.bind(&SockAddr::unix(&path).unwrap()).unwrap();
         drop(socket);
-        let answer = is_still_at(&open(&path).unwrap(), &path);
+        let file = open(&path).unwrap();
+        let answer = is_still_at(&file, &path);
         assert_eq!(answer.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+        // Breaks: Windows's own mark refused although the caller has proved the content, or taken for a placeholder's.
+        assert!(super::is_all_here(&file));
+        assert!(super::is_still_at_marked(&file, &path).unwrap());
+    }
+
+    /// Breaks: a link passed because its content was right; a placeholder whose content is elsewhere passed; a mark
+    /// beside the reparse point that says nothing about the content refused.
+    #[cfg(windows)]
+    #[test]
+    fn a_mark_passes_only_on_a_file_that_is_all_here() {
+        use super::is_plain_or_marked;
+        use super::marks::{OFFLINE, PINNED, RECALL_ON_DATA_ACCESS, REPARSE_POINT};
+        const ARCHIVE: u32 = 0x20;
+        for passes in [
+            ARCHIVE,
+            ARCHIVE | REPARSE_POINT,
+            ARCHIVE | REPARSE_POINT | PINNED,
+        ] {
+            assert!(is_plain_or_marked(true, passes).unwrap(), "{passes:#x}");
+        }
+        for elsewhere in [OFFLINE, RECALL_ON_DATA_ACCESS] {
+            let answer = is_plain_or_marked(true, REPARSE_POINT | elsewhere);
+            assert!(answer.is_err(), "{elsewhere:#x}");
+        }
+        // A link or a junction: no file for the standard library.
+        assert!(!is_plain_or_marked(false, REPARSE_POINT).unwrap());
+    }
+
+    /// Break: a link to a file, opened for what it leads to or passed for its mark.
+    #[test]
+    fn a_link_never_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, aside) = (dir.path().join("backup.zip"), dir.path().join("aside"));
+        fs::write(&aside, b"synthetic").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&aside, &path).unwrap();
+        // Needs developer mode or an administrator, as the build machines have.
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&aside, &path).unwrap();
+        let file = open(&path).unwrap();
+        assert!(!is_still_at(&file, &path).unwrap());
+        assert!(!super::is_still_at_marked(&file, &path).unwrap());
     }
 
     /// Breaks: the path as written compared, and not the file; a name that nothing has taken for an answer.

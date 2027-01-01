@@ -21,7 +21,8 @@ use crate::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
     KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
 };
-use crate::rescue::KeptArchive;
+use crate::rescue::{KeptArchive, OldArchive, OldEntry, OldImport};
+use crate::restore::OldHistorySink;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -705,6 +706,49 @@ impl RestoreSink for FakeRestoreSink {
             return Err(Error::BackupDamaged);
         }
         records.push(record);
+        Ok(())
+    }
+}
+
+/// The place for old history that keeps what it is given, for tests of an import (T105).
+pub struct FakeOldHistory {
+    imported_at: OffsetDateTime,
+    imports: RefCell<Vec<OldImport>>,
+    entries: RefCell<Vec<(u64, OldEntry)>>,
+}
+
+impl FakeOldHistory {
+    pub fn at(imported_at: OffsetDateTime) -> FakeOldHistory {
+        FakeOldHistory {
+            imported_at,
+            imports: RefCell::default(),
+            entries: RefCell::default(),
+        }
+    }
+
+    /// Each import with its entries, which keep their order.
+    pub fn kept(&self) -> OldArchive {
+        let mut entries = self.entries.borrow().clone();
+        entries.sort_by_key(|(import, _)| *import);
+        OldArchive {
+            imports: self.imports.borrow().clone(),
+            entries: entries.into_iter().map(|(_, entry)| entry).collect(),
+        }
+    }
+}
+
+impl OldHistorySink for FakeOldHistory {
+    fn imported_at(&self) -> OffsetDateTime {
+        self.imported_at
+    }
+
+    fn import(&self, import: &OldImport) -> Result<(), Error> {
+        self.imports.borrow_mut().push(import.clone());
+        Ok(())
+    }
+
+    fn entry(&self, import: u64, entry: OldEntry) -> Result<(), Error> {
+        self.entries.borrow_mut().push((import, entry));
         Ok(())
     }
 }

@@ -7,6 +7,9 @@
 use crate::errors::Error;
 use crate::fragment::{FormatVersion, Problem, RestoreSink, Snapshot};
 use crate::ids::AccountId;
+use crate::messages::OwnerMessage;
+use crate::rescue::{OldEntry, OldImport, UnreadRecord};
+use time::OffsetDateTime;
 
 /// The words the owner types to replace a store that holds data (FR-017, T143, NAMES-07, DL18).
 pub const REPLACE_EVERYTHING: &str = "Replace everything";
@@ -19,6 +22,45 @@ pub struct StoreData {
     pub format_version: FormatVersion,
 }
 
+/// What a restore starts from. It decides the new store's format version, which is written before the backup is
+/// read again, and the first entry of its history (FR-031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoredFrom {
+    OwnerBackup,
+    /// Its store kept old history from an earlier rescue, and so does the new one.
+    OwnerBackupWithOldHistory,
+    /// It always brings old history.
+    RescueBackup,
+}
+
+impl RestoredFrom {
+    pub fn brings_old_history(self) -> bool {
+        self != RestoredFrom::OwnerBackup
+    }
+}
+
+/// What a restore of a rescue backup repeats to the owner (FR-030).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RescueNotice {
+    /// `restore-rescue-warning`.
+    pub warning: OwnerMessage,
+    /// The records that could not be read, as many as the backup names.
+    pub unread: Vec<UnreadRecord>,
+}
+
+/// Where a restore puts a backup's old, unverified history, one row at a time (FR-031), in the transaction that
+/// keeps the records. A store made without a place for it answers `RestoreBackupChanged`.
+pub trait OldHistorySink {
+    /// The moment of this restore, which its log entry has too.
+    fn imported_at(&self) -> OffsetDateTime;
+
+    /// The next import, numbered from 1.
+    fn import(&self, import: &OldImport) -> Result<(), Error>;
+
+    /// The next entry of import number `import`, which may be given later than its entries.
+    fn entry(&self, import: u64, entry: OldEntry) -> Result<(), Error>;
+}
+
 /// What one import pass found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
@@ -29,6 +71,8 @@ pub struct Imported {
     /// The named warnings of the archive (`STOREVAL-06`, and each fragment's unknown members,
     /// XDL11), which the preview showed before the owner confirmed.
     pub warnings: Vec<Problem>,
+    /// `None` for an owner backup.
+    pub rescue: Option<RescueNotice>,
 }
 
 /// One pass over an archive into a restore's staged store (directive 7c2b Q1).
@@ -36,8 +80,13 @@ pub trait RestoreImport {
     /// One pass over the archive: check it, hand each known fragment's checked value to
     /// `apply(value, sink)`, and return the whole-file SHA-256 computed in that same pass. A read
     /// error at any point is `BackupUnreadable`, damage `BackupDamaged`, and a fragment whose data
-    /// breaks its own rules `BackupDamaged`: the caller's transaction then keeps nothing.
-    fn import(&mut self, sink: &dyn RestoreSink) -> Result<Imported, Error>;
+    /// breaks its own rules `BackupDamaged`: the caller's transaction then keeps nothing. Old history goes to
+    /// `old_history` as it is read, before its own SHA-256 is known (contracts/backup-archive-format.md).
+    fn import(
+        &mut self,
+        sink: &dyn RestoreSink,
+        old_history: &dyn OldHistorySink,
+    ) -> Result<Imported, Error>;
 
     /// Build criterion R7 (XDL11; FR-018, SC-004, DL20): compare the staged store, read through
     /// `staged` after the import's transaction and verify, with what the last `import` handed the
@@ -159,9 +208,10 @@ pub struct PreviewPin {
     pub live_account: LiveAccount,
     /// The account the backup's store data names, which the staged store is made with (P4).
     pub account_id: AccountId,
-    /// The size of the known fragments' data the manifest lists: the staged store's estimate for
-    /// the free-space pre-flight (D168, EXE review Q8).
+    /// The size of the known fragments' data and of the old history the manifest lists: the staged store's
+    /// estimate for the free-space pre-flight (D168, EXE review Q8).
     pub known_data_bytes: u64,
+    pub restored_from: RestoredFrom,
 }
 
 /// The owner's answer to "Replace everything" (FR-017, T143, NAMES-07, DL18).

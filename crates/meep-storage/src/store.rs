@@ -12,6 +12,7 @@ use data_encoding::HEXLOWER;
 use meep_core::clock::{Clock, to_rfc3339};
 use meep_core::errors::{Cause, Error, OpenStep};
 use meep_core::ids::{AccountId, StoreId};
+use meep_core::restore::RestoredFrom;
 use rusqlite::{Connection, OpenFlags, params};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -144,37 +145,24 @@ impl Store {
 
     /// Create a restore's staged store in `dir` (directive 7c2b P4): as `create`, but with the store
     /// id the restore chose first (WDP-7c N5) and the backup's account id (R9, FR-032), so its
-    /// records carry the account they were exported with.
-    pub(crate) fn create_for_restore(
+    /// records carry the account they were exported with. `from` decides the format version (FR-031), which is
+    /// written with the header, before `Records::restore_backup` makes the tables of the old history.
+    pub fn create_for_restore(
         dir: &Path,
         key: &DbKey,
         clock: &dyn Clock,
         store_id: StoreId,
         account_id: AccountId,
+        from: RestoredFrom,
     ) -> Result<Store, Error> {
         let new = NewStore {
             store_id,
             account_id,
-            format_version: FORMAT_VERSION,
-        };
-        Store::create_with(dir, Some(key), clock, &new)
-    }
-
-    /// As `create_for_restore`, for a backup that carries an old, unverified history. The version is written with
-    /// the header, so it has to be known before `Records::restore_records_with_old_log` makes the tables. Only for
-    /// tests until the restore of a rescue backup exists (T105), so that no program writes such a store yet.
-    #[cfg(feature = "failpoints")]
-    pub fn create_with_old_log(
-        dir: &Path,
-        key: &DbKey,
-        clock: &dyn Clock,
-        store_id: StoreId,
-        account_id: AccountId,
-    ) -> Result<Store, Error> {
-        let new = NewStore {
-            store_id,
-            account_id,
-            format_version: FORMAT_VERSION_WITH_OLD_LOG,
+            format_version: if from.brings_old_history() {
+                FORMAT_VERSION_WITH_OLD_LOG
+            } else {
+                FORMAT_VERSION
+            },
         };
         Store::create_with(dir, Some(key), clock, &new)
     }

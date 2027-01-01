@@ -346,7 +346,7 @@ fn publish(partial: &Path, final_path: &Path) -> Result<meep_durable::Moved, Err
 
 /// Verify the file at `path` and that it holds what this call built: the manifest has the SHA-256 of every other
 /// part, so an equal one is the same content. Any other file there, however whole, is refused.
-pub(crate) fn verify_as_built(
+fn verify_as_built(
     path: &Path,
     fragments: &[&dyn BackupFragment],
     built: &Manifest,
@@ -917,6 +917,16 @@ mod tests {
             let dir = not_read_back_after(act);
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         }
+    }
+
+    /// Break: the rule for a rescue's finished file (owner decision of 2026-12-31) used for an ordinary backup.
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_file_that_a_synchroniser_marked_is_refused_and_removed() {
+        use crate::named_file::marks;
+        let dir = not_read_back_after(|_| marks::at_next_looks(&[marks::REPARSE_POINT]));
+        assert_eq!(marks::not_found(), 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// As above, for a file whose bytes cannot be read, though it may be removed.
