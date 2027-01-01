@@ -1,6 +1,7 @@
 //! Injectable clock (PLAN-24): UTC time, RFC 3339 text, and a fixed clock for tests.
 //! Used for store_header.created_at, records.created_at, records.updated_at and change_log.ts.
 
+use crate::log::DiagnosticCode;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use time::error::IndeterminateOffset;
 use time::format_description::well_known::Rfc3339;
@@ -17,17 +18,18 @@ pub trait Clock: Send + Sync {
 }
 
 /// The diagnostic code when the local offset cannot be determined (contracts/diagnostic-codes.md).
-pub const CLOCK_NO_LOCAL_OFFSET: &str = "E-CLOCK-NO-LOCAL-OFFSET";
+pub const CLOCK_NO_LOCAL_OFFSET: &str = DiagnosticCode::CLOCK_NO_LOCAL_OFFSET.as_str();
 
 static OFFSET_ONCE: OnceLock<()> = OnceLock::new();
 static OFFSET_SINK: OnceLock<fn(&'static str)> = OnceLock::new();
 
-/// Where `SystemClock` reports a local offset it could not determine, once per process. Set at
-/// start-up; the first call wins. Until the diagnostic log exists (the LOG wave), no sink is set
-/// and the code is dropped silently; the UTC fallback applies either way (LOG-01: code only).
-pub fn set_diagnostic_sink(f: fn(&'static str)) {
+/// Where `SystemClock` reports a local offset it could not determine, once per process. The first
+/// call wins, and `meep_storage::startup` makes it at the first start, so the code reaches the
+/// Diagnostic log. Where no sink is set, the code is dropped silently; the UTC fallback applies
+/// either way (LOG-01: code only). Says whether this call set the sink.
+pub fn set_diagnostic_sink(f: fn(&'static str)) -> bool {
     // A second call is ignored by design: the first sink set stays.
-    let _ = OFFSET_SINK.set(f);
+    OFFSET_SINK.set(f).is_ok()
 }
 
 /// The offset to use: the platform's, or UTC when it cannot tell. The `time` crate refuses the
@@ -84,11 +86,14 @@ impl Clock for SystemClock {
     }
 
     fn offset_at(&self, t: OffsetDateTime) -> UtcOffset {
-        resolve(UtcOffset::local_offset_at(t), &OFFSET_ONCE, &mut |code| {
-            if let Some(sink) = OFFSET_SINK.get() {
-                sink(code)
-            }
-        })
+        resolve(UtcOffset::local_offset_at(t), &OFFSET_ONCE, &mut report)
+    }
+}
+
+/// Give `code` to the sink, if one is set.
+fn report(code: &'static str) {
+    if let Some(sink) = OFFSET_SINK.get() {
+        sink(code);
     }
 }
 
@@ -261,5 +266,24 @@ mod tests {
             assert_eq!(offset, UtcOffset::UTC);
         }
         assert_eq!(codes, vec![CLOCK_NO_LOCAL_OFFSET]);
+    }
+
+    static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+    fn remember(code: &'static str) {
+        SEEN.lock().unwrap().push(code);
+    }
+
+    fn forget(_: &'static str) {}
+
+    /// The only test that sets the sink: it is one per process and the first call wins.
+    #[test]
+    fn the_first_sink_set_gets_the_code_and_a_second_is_refused() {
+        report(CLOCK_NO_LOCAL_OFFSET);
+        assert!(SEEN.lock().unwrap().is_empty(), "no sink is set yet");
+        assert!(set_diagnostic_sink(remember));
+        assert!(!set_diagnostic_sink(forget));
+        report(CLOCK_NO_LOCAL_OFFSET);
+        assert!(SEEN.lock().unwrap().contains(&CLOCK_NO_LOCAL_OFFSET));
     }
 }

@@ -35,7 +35,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::log::{self, DiagnosticCode, Entry, Place, StoredEntry};
 use rusqlite::{Connection, Row, params};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
 
@@ -147,6 +147,25 @@ pub struct Reading {
     pub left_out: u64,
 }
 
+/// The clock reported a missing local offset, and no log has taken it yet. The sink may be called
+/// from any thread, in the middle of anything, so it writes nothing itself: the next log that is
+/// kept takes the code, before its next entry or as it closes, as `E-LOG-ENTRIES-LOST` is.
+static CLOCK_CODE_WAITING: AtomicBool = AtomicBool::new(false);
+
+/// The sink for `meep_core::clock::set_diagnostic_sink`. Only the clock's own code is taken; any
+/// other text is dropped, as the registry accepts no other.
+pub fn note_clock_code(text: &'static str) {
+    if DiagnosticCode::find(text) == Some(DiagnosticCode::CLOCK_NO_LOCAL_OFFSET) {
+        CLOCK_CODE_WAITING.store(true, Ordering::Release);
+    }
+}
+
+/// Make `note_clock_code` the clock's sink, once per process: the first sink set stays. Every start
+/// calls it (`startup::try_lock`), because no other code runs in every process that keeps a log.
+pub(crate) fn connect_clock_sink() {
+    let _ = meep_core::clock::set_diagnostic_sink(note_clock_code);
+}
+
 /// The Diagnostic log of an open store.
 pub struct DiagnosticLog {
     /// `None` for a store whose diagnostics are not kept.
@@ -193,6 +212,24 @@ impl DiagnosticLog {
 
     /// As `append`, saying whether the entry was kept.
     pub(crate) fn keep(&self, entry: Entry) -> bool {
+        self.keep_waiting_clock_code();
+        self.keep_entry(entry)
+    }
+
+    /// The clock's code, if one waits and this log can hold it. A log that keeps nothing leaves it
+    /// for one that does. The flag is cleared before the write, so a write that fails loses the
+    /// code for this process, which reports once: the log then holds only the gap mark
+    /// (`E-LOG-ENTRIES-LOST`), not the code.
+    fn keep_waiting_clock_code(&self) {
+        if self.file.is_some() && CLOCK_CODE_WAITING.swap(false, Ordering::AcqRel) {
+            log::write_code(
+                |entry| self.keep_entry(entry),
+                DiagnosticCode::CLOCK_NO_LOCAL_OFFSET,
+            );
+        }
+    }
+
+    fn keep_entry(&self, entry: Entry) -> bool {
         let kept = self
             .with_file(|file| file.append(entry.to_stored()))
             .is_some();
@@ -251,6 +288,7 @@ impl DiagnosticLog {
 /// file, or its lock is poisoned.
 impl Drop for DiagnosticLog {
     fn drop(&mut self) {
+        self.keep_waiting_clock_code();
         let unsaid = match &self.file {
             None => self.lost() > 0,
             Some(file) => file.is_poisoned(),
