@@ -3,7 +3,7 @@
 //! `foundation.ftl`, and this loader reads them too.
 
 use fluent_templates::fluent_bundle::FluentValue;
-use fluent_templates::{LanguageIdentifier, Loader, static_loader};
+use fluent_templates::{LanguageIdentifier, Loader, StaticLoader, static_loader};
 use meep_core::messages::OwnerMessage;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -26,8 +26,8 @@ pub fn render(message: &OwnerMessage) -> Option<String> {
 /// The text of `message` in `language` from `loader`. A text the language lacks comes from the loader's
 /// fallback language, English; a message no catalog has gives `None`, never the raw ID (spec 010 FR-036).
 /// Tests pass their own loader, built from a made-up catalogue.
-pub fn render_in<L: Loader>(
-    loader: &L,
+pub fn render_in(
+    loader: &StaticLoader,
     language: &LanguageIdentifier,
     message: &OwnerMessage,
 ) -> Option<String> {
