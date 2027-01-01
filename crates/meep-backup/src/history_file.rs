@@ -1,7 +1,7 @@
 //! `unverified-history/change-log.json` (contracts/backup-archive-format.md; FR-031), written into a backup. Reading
 //! it is `history_check`'s.
 
-use crate::fragment::json_bytes;
+use crate::fragment::{json_bytes, json_size};
 use crate::history_check::Part;
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
@@ -110,7 +110,7 @@ pub(crate) fn of_archive(kept: &KeptArchive) -> Result<Vec<u8>, Error> {
 }
 
 /// The longest text `to_rfc3339` gives.
-const LONGEST_MOMENT: &str = "9999-12-31T23:59:59.999999999Z";
+pub(crate) const LONGEST_MOMENT: &str = "9999-12-31T23:59:59.999999999Z";
 
 /// How large this file will be in an owner backup of the store that a restore makes: never less than it is then, and
 /// more only by digits its times and counts do not have and by one import.
@@ -156,7 +156,7 @@ impl LaterHistory {
             entries: &[],
             earlier_archive: &[],
         };
-        size_of(&without_lists).saturating_add(self.lists)
+        json_size(&without_lists).saturating_add(self.lists)
     }
 }
 
@@ -168,9 +168,4 @@ fn size_in_list(value: &impl Serialize) -> u64 {
     };
     let lines = json.iter().filter(|byte| **byte == b'\n').count() + 1;
     u64::try_from(json.len() + 4 * lines + 2).unwrap_or(u64::MAX)
-}
-
-/// JSON Meep makes itself always writes; 0 stands for none.
-fn size_of(value: &impl Serialize) -> u64 {
-    json_bytes(value).map_or(0, |json| u64::try_from(json.len()).unwrap_or(u64::MAX))
 }

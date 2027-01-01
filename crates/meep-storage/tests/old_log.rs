@@ -64,6 +64,17 @@ fn part(bytes: &[u8], path: &str) -> Option<Vec<u8>> {
     Some(content)
 }
 
+/// The path and the size, uncompressed, of every entry of the archive `bytes`.
+fn entry_sizes(bytes: &[u8]) -> Vec<(String, u64)> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..zip.len())
+        .map(|index| {
+            let entry = zip.by_index(index).unwrap();
+            (entry.name().unwrap().to_string(), entry.size())
+        })
+        .collect()
+}
+
 fn history(bytes: &[u8]) -> Value {
     serde_json::from_slice(&part(bytes, HISTORY).unwrap()).unwrap()
 }
@@ -963,9 +974,10 @@ fn the_first_entry_says_what_was_restored() {
 }
 
 /// Owner, 2026-12-31: the preview says when the restored store could no longer have an ordinary backup, because its
-/// old history grows with the restore. The size it works out is that of the file the store then writes, or a little
-/// more. (Breaks: the backup's own size taken; the moments, the values an archive never said, or the new import left
-/// out; only one of the two limits looked at; a backup without old history, or one that is refused, warned about.)
+/// old history grows with the restore. The sizes it works out are those of the backup the store then makes, or a
+/// little more. (Breaks: the backup's own size taken; the moments, the values an archive never said, or the new import
+/// left out; the manifest not counted; a rescue backup's own read-me, schema or manifest section counted; only one of
+/// the two limits looked at; a backup without old history, or one that is refused, warned about.)
 #[test]
 fn a_preview_says_when_later_backups_would_be_too_large() {
     const SECOND: &str = "2026-12-12T08:00:00Z";
@@ -1008,19 +1020,18 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
         ("a second rescue", &second, RestoredFrom::RescueBackup),
     ] {
         let later = owner_backup(&restored_from(bytes, from, SECOND));
-        let size = |bytes: &[u8]| part(bytes, HISTORY).unwrap().len() as u64;
+        let sizes = entry_sizes(&later);
+        let is_data = |path: &str| path.starts_with("data/") || path == HISTORY;
+        let data = sizes.iter().filter(|(path, _)| is_data(path));
+        let largest = data.map(|(_, size)| *size).max().unwrap();
         let entries = history(&later)["earlier_archive"].as_array().unwrap().len() as u64;
-        assert!(too_large(bytes, size(&later) - 1, HUGE), "{case}");
-        // Nine digits and a point for each of two times an entry, and one import.
+        assert!(too_large(bytes, largest - 1, HUGE), "{case}");
+        // Nine digits and a point for each of two times an entry; one import, and the manifest's and read-me's moment.
         let more = 20 * entries + 400;
-        assert!(!too_large(bytes, size(&later) + more, HUGE), "{case}");
+        assert!(!too_large(bytes, largest + more, HUGE), "{case}");
 
-        let others = |bytes: &[u8]| {
-            let manifest = read_archive_manifest(bytes).unwrap();
-            let files = manifest.files.iter().filter(|f| f.path != HISTORY);
-            files.map(|f| f.size).sum::<u64>()
-        };
-        let whole = others(bytes) + size(&later);
+        // Every entry of it, the manifest too, which lists only the others.
+        let whole: u64 = sizes.iter().map(|(_, size)| size).sum();
         assert!(too_large(bytes, HUGE, whole - 1), "{case}");
         assert!(!too_large(bytes, HUGE, whole + more), "{case}");
     }

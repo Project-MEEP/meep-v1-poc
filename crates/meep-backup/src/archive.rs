@@ -2,7 +2,6 @@
 //! FOUND-05, FOUND-10, PLAN-21): one zip, entries in a fixed order, deflate, no encryption, no
 //! archive comment, every entry dated `as_of`. Writing it to disk is wave 7b's (FR-043).
 
-use crate::entry::Limits;
 use crate::fragment::{collect, json_bytes};
 use crate::history_file::{self, CarriedHistory};
 use crate::layout;
@@ -273,28 +272,15 @@ fn pack(plan: Plan, limits: &SizeLimits) -> Result<Built, Error> {
     })
 }
 
-/// The largest data part and the whole, as the reader counts them (uncompressed), against `limits`; and
-/// every other entry against the reader's own limit for it. Whether the records alone would fit is for the caller
-/// to say.
+/// Every entry, the manifest too, against `limits`. Whether the records alone would fit is for the caller to say.
 fn judge_size(entries: &[(String, Vec<u8>)], limits: &SizeLimits) -> Result<Fullness, Error> {
     let size = |bytes: &Vec<u8>| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let part = entries
+    let sizes: Vec<(&str, u64)> = entries
         .iter()
-        .filter(|(path, _)| layout::has_data_limit(path))
-        .map(|(_, bytes)| size(bytes))
-        .max()
-        .unwrap_or(0);
-    let whole = entries
-        .iter()
-        .fold(0u64, |sum, (_, bytes)| sum.saturating_add(size(bytes)));
-    let small_one_over = entries.iter().any(|(path, bytes)| {
-        !layout::has_data_limit(path) && size(bytes) > Limits::D159.for_path(path)
-    });
-    if small_one_over {
-        return Err(Error::BackupTooLarge { records_fit: false });
-    }
+        .map(|(path, bytes)| (path.as_str(), size(bytes)))
+        .collect();
     let too_large = Error::BackupTooLarge { records_fit: false };
-    limits.judge(part, whole).map_err(|_| too_large)
+    limits.judge_entries(&sizes).map_err(|_| too_large)
 }
 
 /// An entry's path, size and the SHA-256 of its content (`layout::sha256_hex`).

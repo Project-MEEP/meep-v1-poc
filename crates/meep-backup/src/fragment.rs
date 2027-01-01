@@ -114,3 +114,8 @@ fn valid_id(id: &str) -> bool {
 pub(crate) fn json_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, Error> {
     serde_json::to_vec_pretty(value).map_err(|_| Error::BackupBuildRefused)
 }
+
+/// The size of `json_bytes(value)`. JSON Meep makes itself always writes; 0 stands for none.
+pub(crate) fn json_size(value: &impl serde::Serialize) -> u64 {
+    json_bytes(value).map_or(0, |json| u64::try_from(json.len()).unwrap_or(u64::MAX))
+}

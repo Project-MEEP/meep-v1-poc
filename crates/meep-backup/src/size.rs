@@ -6,6 +6,7 @@
 //! would refuse is never made, and says when one is half way there.
 
 use crate::entry::Limits;
+use crate::layout;
 
 /// The two limits that decide a backup's size: the largest data part, and the whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +39,28 @@ pub(crate) enum Fullness {
 pub(crate) struct TooLarge;
 
 impl SizeLimits {
+    /// Judge a backup by all its entries, the manifest too: each one's path and its size, uncompressed, as the reader
+    /// counts them. An entry that is no data part has the reader's own limit for it.
+    pub(crate) fn judge_entries(&self, entries: &[(&str, u64)]) -> Result<Fullness, TooLarge> {
+        let small_one_over = entries.iter().any(|(path, size)| {
+            !layout::has_data_limit(path) && *size > Limits::D159.for_path(path)
+        });
+        if small_one_over {
+            return Err(TooLarge);
+        }
+        let parts = entries
+            .iter()
+            .filter(|(path, _)| layout::has_data_limit(path));
+        let part = parts.map(|(_, size)| *size).max().unwrap_or(0);
+        let whole = entries
+            .iter()
+            .fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+        self.judge(part, whole)
+    }
+
     /// Judge a backup whose largest data part is `part` bytes and whose entries together are
     /// `whole` bytes. Exactly at a limit fits; one byte over does not.
-    pub(crate) fn judge(&self, part: u64, whole: u64) -> Result<Fullness, TooLarge> {
+    fn judge(&self, part: u64, whole: u64) -> Result<Fullness, TooLarge> {
         if part > self.data || whole > self.total {
             return Err(TooLarge);
         }
