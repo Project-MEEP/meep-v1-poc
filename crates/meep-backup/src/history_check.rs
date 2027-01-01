@@ -6,13 +6,16 @@
 //! is read, one at a time, and nothing is kept but what is counted.
 
 use crate::rescue::HistoryKept;
-use meep_core::rescue::{OldEntry, OldImport};
+use meep_core::rescue::{OLD_ROW_LIMIT, OldEntry, OldImport};
 use serde::Deserialize as _;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 use std::fmt;
 use std::io::{self, BufReader, Read};
+
+/// The longest text `to_rfc3339` gives.
+pub(crate) const LONGEST_MOMENT: &str = "9999-12-31T23:59:59.999999999Z";
 
 /// The members an entry of one list has.
 struct Members {
@@ -73,6 +76,51 @@ pub(crate) enum Part {
     Earlier(OldEntry),
 }
 
+impl Part {
+    /// The bytes its values take as a row of a store. A time that a restore adds counts as the longest one.
+    fn size_in_store(&self) -> u64 {
+        match self {
+            Part::Import(import) => [&import.source_as_of, &import.imported_at]
+                .into_iter()
+                .flatten()
+                .map(|time| len(time))
+                .sum(),
+            Part::Own(entry) | Part::Earlier(entry) => {
+                let always = [
+                    &entry.seq,
+                    &entry.ts,
+                    &entry.record_id,
+                    &entry.kind,
+                    &entry.details,
+                    &entry.stored_prev_hash,
+                    &entry.stored_hash,
+                ];
+                let who = [&entry.actor, &entry.outcome].into_iter().flatten();
+                let times = [&entry.source_as_of, &entry.imported_at]
+                    .map(|time| time.as_ref().map_or(len(LONGEST_MOMENT), value_size));
+                let values = always.into_iter().chain(who).map(value_size);
+                values.chain(times).sum()
+            }
+        }
+    }
+}
+
+/// The bytes `value` takes in a store: a text and bytes what they have, a number at most eight.
+fn value_size(value: &Value) -> u64 {
+    match value {
+        Value::Null => 0,
+        Value::String(text) => len(text),
+        other => match other.get("hex").and_then(Value::as_str) {
+            Some(hex) => len(hex) / 2,
+            None => 8,
+        },
+    }
+}
+
+fn len(text: &str) -> u64 {
+    u64::try_from(text.len()).unwrap_or(u64::MAX)
+}
+
 /// Takes the parts as they are read. Nothing is known of the file yet: its size and SHA-256 are checked after it.
 type Take<'t> = dyn FnMut(Part) + 't;
 
@@ -89,8 +137,28 @@ pub(crate) struct HistoryFile {
 
 /// The history file in `reader`, or `None` when it is not in the shape Meep writes: a member that is missing or
 /// there twice, imports that do not come before both lists, a value no stored value has, a claim that it is
-/// verified, or flags or imports that contradict the lists. `take` has then been given parts of it already.
+/// verified, flags or imports that contradict the lists, or an entry or import that no store can hold
+/// (`OLD_ROW_LIMIT`). `take` has then been given parts of it already.
 pub(crate) fn read(reader: impl Read, take: &mut Take<'_>) -> Option<HistoryFile> {
+    read_within(reader, OLD_ROW_LIMIT, take)
+}
+
+/// `read` with another limit for an entry or import, so no test needs a gigabyte. One over it is not handed on.
+fn read_within(reader: impl Read, row_limit: u64, take: &mut Take<'_>) -> Option<HistoryFile> {
+    let mut all_fit = true;
+    let mut take_fitting = |part: Part| {
+        if part.size_in_store() > row_limit {
+            all_fit = false;
+        } else {
+            take(part);
+        }
+    };
+    let file = read_shape(reader, &mut take_fitting);
+    file.filter(|_| all_fit)
+}
+
+/// `read` without a limit for an entry or import.
+fn read_shape(reader: impl Read, take: &mut Take<'_>) -> Option<HistoryFile> {
     let mut numbers = WholeNumbers::of(reader);
     let file = {
         let mut json = serde_json::Deserializer::from_reader(BufReader::new(&mut numbers));
@@ -528,6 +596,53 @@ mod tests {
         let mut buf = vec![0; at_once];
         while reader.read(&mut buf).unwrap() > 0 {}
         !reader.unfit
+    }
+
+    /// An entry or import whose values are larger than a row of a store may be is damage, and is not handed on.
+    /// (Breaks: no limit; one value judged by itself; hexadecimal counted as text; the times that a restore adds left
+    /// out; an import, or an entry of one of the two lists, not judged.)
+    #[test]
+    fn an_entry_that_no_store_can_hold_is_refused() {
+        let entry = json!({
+            "seq": 1, "ts": "then", "record_id": null, "kind": "old", "details": {"hex": "00ff"},
+            "stored_prev_hash": "aa", "stored_hash": "bb"
+        });
+        let with = |more: Value| {
+            let mut entry = entry.clone();
+            for (name, value) in more.as_object().unwrap() {
+                entry[name.as_str()] = value.clone();
+            }
+            entry
+        };
+        let own = with(json!({"actor": "owner", "outcome": "ok"}));
+        let earlier = with(json!({"source_as_of": "0123456789", "imported_at": {"real": "inf"}}));
+        let import = |time: &str, held: u64| {
+            json!({
+                "source_as_of": time, "imported_at": null, "read_to_end": null, "too_large": null,
+                "entry_count": null, "held": held
+            })
+        };
+        // 8 for the number, 4, 3, 2 for the four hexadecimal digits, 2 and 2; then what each has more.
+        let common = 21;
+        for (file, parts, largest) in [
+            (json!([[], [own], []]), 1, common + 7 + 2 * 30),
+            (json!([[import("", 1)], [], [earlier]]), 2, common + 10 + 8),
+            (json!([[import("0123456789", 0)], [], []]), 1, 10),
+        ] {
+            let json = format!(
+                "{{\"verified\": false, \"too_large\": false, \"read_to_end\": true,
+                \"imports\": {}, \"entries\": {}, \"earlier_archive\": {}}}",
+                file[0], file[1], file[2]
+            );
+            let read_with = |row_limit: u64| {
+                let mut taken = 0;
+                let file = read_within(json.as_bytes(), row_limit, &mut |_| taken += 1);
+                (file.is_some(), taken)
+            };
+            assert_eq!(read_with(OLD_ROW_LIMIT), (true, parts), "{json}");
+            assert_eq!(read_with(largest), (true, parts), "{json}");
+            assert_eq!(read_with(largest - 1), (false, parts - 1), "{json}");
+        }
     }
 
     /// (Breaks: digits in a text judged; an escaped quote taken for the end of a text; a real number refused; a

@@ -2,7 +2,7 @@
 //! it is `history_check`'s.
 
 use crate::fragment::{JsonSize, json_bytes, json_size};
-use crate::history_check::Part;
+use crate::history_check::{LONGEST_MOMENT, Part};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
 use meep_core::rescue::{KeptArchive, OldEntries, OldEntry, OldImport};
@@ -108,9 +108,6 @@ pub(crate) fn of_archive(kept: &KeptArchive) -> Result<Vec<u8>, Error> {
         earlier_archive: &kept.archive.entries,
     })
 }
-
-/// The longest text `to_rfc3339` gives.
-pub(crate) const LONGEST_MOMENT: &str = "9999-12-31T23:59:59.999999999Z";
 
 /// How large this file will be in an owner backup of the store that a restore makes: never less than it is then, and
 /// more only by digits its times and counts do not have and by one import.

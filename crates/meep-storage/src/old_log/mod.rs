@@ -358,6 +358,23 @@ mod tests {
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+    use meep_core::rescue::OLD_ROW_LIMIT;
+
+    const LENGTH_OF_ZEROS: &str = "SELECT length(zeroblob(?1))";
+
+    /// A backup's check counts on it (`OLD_ROW_LIMIT`). SQLite only notes the length of such zeros, so this needs no
+    /// gigabyte.
+    #[test]
+    fn a_row_can_be_as_large_as_a_backup_check_allows() {
+        let db = Connection::open_in_memory().unwrap();
+        let length = |bytes: u64| {
+            let bytes = i64::try_from(bytes).unwrap();
+            sql::query_row(&db, LENGTH_OF_ZEROS, [bytes], |row| row.get::<_, i64>(0))
+        };
+        // A header of at most ten bytes a column and the number of the import take less than 1,000.
+        assert!(length(OLD_ROW_LIMIT + 1_000).is_ok());
+        assert!(length(OLD_ROW_LIMIT + 1_001).is_err());
+    }
 
     const EVERY_TYPE: &str =
         "SELECT NULL, -7, 'text', x'00ff', CAST(x'41ff' AS TEXT), 1.5, 9e999, -9e999";

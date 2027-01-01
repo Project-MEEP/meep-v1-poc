@@ -64,6 +64,11 @@ pub struct OldEntry {
 /// (D159). A source stops reading past it, so a very large history never fills the memory.
 pub const OLD_HISTORY_LIMIT: u64 = 1024 * 1024 * 1024;
 
+/// The most bytes that the values of one old entry, or of one import, take in a store. SQLite holds no row over
+/// 1,000,000,000 bytes, by its default limit; the rest is for what a row has beside these values: its header and the
+/// number of its import.
+pub const OLD_ROW_LIMIT: u64 = 999_999_000;
+
 /// The old history as a source found it.
 #[derive(Clone, PartialEq)]
 pub enum OldHistory {

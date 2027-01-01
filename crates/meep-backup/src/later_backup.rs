@@ -3,7 +3,7 @@
 //! writer's own rule, so the preview can tell it before anything is replaced.
 
 use crate::fragment::json_size;
-use crate::history_file::LONGEST_MOMENT;
+use crate::history_check::LONGEST_MOMENT;
 use crate::layout;
 use crate::manifest::{FORMAT_VERSION, FileEntry, Head, Kind, Manifest, manifest_schema};
 use crate::readme::render_owner_with_old_history;
