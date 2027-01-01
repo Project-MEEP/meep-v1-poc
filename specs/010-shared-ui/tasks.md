@@ -44,9 +44,11 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 - [x] T018 [P] [US1] Failing tests in `crates/meep-core/tests/ui_settings.rs`: defaults without a record; unknown values; nothing is stored until the owner changes something (data-model.md)
   - Note 2027-01-01: written, and not seen to fail: nothing was compiled before the code stood
-- [ ] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
+- [x] T019 [P] [US1] Failing tests for the backup part `interface`: made, checked, restored and equal again; a newer major refused; the backup claims every record
+  - Note 2027-01-01: `crates/meep-core/tests/ui_fragment.rs` and `crates/meep-backup/tests/interface_fragment.rs`; written, and not seen to fail or pass: nothing was compiled before the code stood
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
-  - Note 2027-01-01: `settings.rs` is written. Open: `fragment.rs`, and with it the registration of the address. Until then the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
+  - Note 2027-01-01 (later): `fragment.rs` is written (`InterfaceFragment`, version 1.0, settings record only) with `register_addresses`, and the page `docs/format/fragments/interface.txt`, whose text the owner confirmed word for word on 2027-01-01 (button card, "Use it"). Still open: nothing calls `register_addresses`, because no start-up code opens the store and registers addresses yet; the call goes where that start-up is made. Not ticked for that reason.
+  - Note 2027-01-01: `settings.rs` is written. Until the registration is called the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
 - [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
   - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T023 (data-model.md, Settings)
@@ -81,6 +83,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
 - [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
 - [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
+  - Note 2027-01-01: notices go into the part `interface` at version 1.0, beside `settings` in `crates/meep-core/src/ui/fragment.rs` (data-model.md "In the backup"), before the first release; the part's `validate` refuses only what no store can hold.
 - [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
 - [ ] T040 [US3] The toast script: queue, 8 seconds (info and success only), pause, waiting for a dialog, live area (FR-010, FR-011)
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person

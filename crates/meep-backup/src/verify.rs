@@ -593,6 +593,10 @@ fn read_entry(
             found.store = Some(check_store_data(Some(parsed), manifest));
         }
         Kind::Fragment(fragment, feature) => {
+            // Before the parse, which can take many times the size in memory (CWE-400).
+            if size > fragment.data_limit() {
+                return Err(Fault::Damaged);
+            }
             let value = parse(&mut reader).map_err(|_| Fault::Damaged)?;
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);

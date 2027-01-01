@@ -26,6 +26,8 @@ pub(crate) struct Collected {
 /// out and another claimed twice cannot cancel, so no record is ever left out of a backup silently
 /// (owner decision D152; no-silent-skip audit, DL27; Codex P1 on #143).
 ///
+/// Data over its fragment's own limit is `BackupTooLarge`: the reader would refuse it.
+///
 /// With `Addresses::Enforced` (an owner backup), after those counts, no two fragments may name the same address, and every listed
 /// record must be at an address some fragment names: a restore registers each address once and refuses a record
 /// at any other (T154, FOUND-13), so a backup that breaks either could be made and never restored, and is
@@ -61,11 +63,15 @@ pub(crate) fn collect(
             for record in ids {
                 *claims.entry(record).or_insert(0) += 1;
             }
+            let data = json_bytes(&data)?;
+            if u64::try_from(data.len()).map_or(true, |size| size > fragment.data_limit()) {
+                return Err(Error::BackupTooLarge { records_fit: false });
+            }
             Ok(Collected {
                 id: id.to_string(),
                 version: fragment.fragment_version(),
                 record_count,
-                data: json_bytes(&data)?,
+                data,
                 schema: json_bytes(&fragment.schema())?,
             })
         })

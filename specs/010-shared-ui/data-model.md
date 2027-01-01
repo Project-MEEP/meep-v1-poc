@@ -39,6 +39,8 @@ Address: `Alpha.Meep.Personal.Interface.Notices`
 
 One backup part, `interface`, version 1.0, holds both kinds. It brings a schema, a read-me section and its own checks. It arrives in the same PR as the first of these records, because a record no part claims makes the whole backup refuse.
 
+The part is at most 4 MiB (**Proposed**); settings take a few hundred bytes. A larger one in a backup is damage, refused before it is parsed, so that a made-up backup cannot fill memory. A store that held more could not be backed up (`E-BACKUP-TOO-LARGE`), as for the limits of every backup (D159).
+
 After a restore, the tray and the theme are those of the backup. That is what Q3 decided.
 
 ## In memory only
