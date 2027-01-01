@@ -217,11 +217,16 @@ pub(super) fn read(
     }))
 }
 
-/// `None` when the damaged change log does not say it.
+/// `None` when the damaged change log does not say it, or is not there to say it.
 fn import_count(open: &impl Fn() -> Result<store::Store, Error>) -> Result<Option<u32>, Error> {
     let Some(copy) = copy_result(open())? else {
         return Ok(None);
     };
+    // Asked first, so a lost or changed table is damage and not an SQL error, which would end the rescue.
+    let there = store::has_columns(copy.conn(), LIVE.name, &["seq", "kind", "details"]);
+    if copy_result(there)? != Some(true) {
+        return Ok(None);
+    }
     copy_result(old_log::import_count(copy.conn())).map(Option::flatten)
 }
 

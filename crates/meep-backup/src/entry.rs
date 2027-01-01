@@ -114,7 +114,13 @@ pub(crate) fn open<'a>(
             return Err(Refusal::Damaged);
         }
     }
-    zip::ZipArchive::new(source).map_err(|_| Refusal::Damaged)
+    let zip = zip::ZipArchive::new(source).map_err(|_| Refusal::Damaged)?;
+    // The ZIP reader keeps one entry for each name (zip 9.10.1, `zip_archive.rs` line 378), so a name that is
+    // there twice makes it hold fewer than the end record says.
+    if zip.len() != usize::from(count) {
+        return Err(Refusal::Damaged);
+    }
+    Ok(zip)
 }
 
 /// Fill `buf` from `at`; `None` when the file ends first or the read fails.
