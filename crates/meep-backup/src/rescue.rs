@@ -33,10 +33,10 @@ use crate::readme::render_rescue;
 use crate::rescue_text::{self, Reason};
 use crate::size::SizeLimits;
 use crate::time_text;
-use crate::verify::verify_file;
+use crate::verify::{check_finished_rescue, verify_file};
 use crate::writer::{
     Class, classify, io_failed, made_messages, not_finished, note_kept, note_publish,
-    verify_as_built, write_verify_publish,
+    write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
 use meep_core::clock::{Clock, parse_rfc3339};
@@ -173,7 +173,7 @@ fn write_within(
     let partial = target_dir.join(name.partial_name());
     let moved = write_verify_publish(&rescue.built, fragments, &partial, &in_place)?;
     // Told only of a file that was read back under its final name. Anything else there stays.
-    verify_as_built(&in_place, fragments, &rescue.built.manifest).map_err(|e| {
+    check_finished_rescue(&in_place, fragments, &rescue.built).map_err(|e| {
         // The naming may have kept the partial name too.
         not_finished(
             e.cause(),
@@ -605,6 +605,8 @@ mod tests {
     };
     use crate::history_check::{entry_size, read_within};
     use crate::layout;
+    #[cfg(windows)]
+    use crate::named_file::marks;
     use crate::size::SizeLimits;
     use crate::writer::meanwhile;
     use crate::{build_archive, read_archive_manifest};
@@ -1080,6 +1082,171 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Rescue while another program does `act` to the finished file and a synchroniser marks it: `marks` are found
+    /// before and after it is read back. Also how many of them no look found.
+    #[cfg(windows)]
+    fn finished_while_marked(
+        marks: [u32; 2],
+        act: impl FnOnce(&Path) + 'static,
+    ) -> (TempDir, Result<RescueOutcome, Error>, usize) {
+        let (dir, result) = rescued_while("backup.published", NAME, move |path| {
+            act(path);
+            marks::at_next_looks(&marks);
+        });
+        (dir, result, marks::not_found())
+    }
+
+    /// Owner decision of 2026-12-31, break: a good rescue backup that a synchroniser marked told as "could not
+    /// confirm".
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_finished_file_that_reads_back_right_is_a_backup() {
+        const MARK: u32 = marks::REPARSE_POINT;
+        for found in [[0, MARK], [MARK, MARK], [MARK, MARK | marks::PINNED]] {
+            let (dir, result, not_found) = finished_while_marked(found, |_| ());
+            assert!(
+                matches!(result, Ok(RescueOutcome::Made(_))),
+                "{found:x?}: {result:?}"
+            );
+            assert_eq!(not_found, 0, "{found:x?}");
+            assert!(dir.path().join("folder").join(NAME).is_file());
+        }
+    }
+
+    /// Breaks: a placeholder whose content is elsewhere taken for a backup; its attributes looked at only after the
+    /// read, which can fetch the content, or only before it.
+    #[cfg(windows)]
+    #[test]
+    fn a_placeholder_without_its_content_is_not_confirmed_and_stays() {
+        const MARK: u32 = marks::REPARSE_POINT;
+        for elsewhere in [marks::OFFLINE, marks::RECALL_ON_DATA_ACCESS] {
+            for found in [[MARK | elsewhere, MARK], [MARK, MARK | elsewhere]] {
+                let (dir, result, not_found) = finished_while_marked(found, |_| ());
+                let cause = Cause::Io(io::ErrorKind::Unsupported);
+                let unconfirmed = Err(Error::BackupUnconfirmed { cause });
+                assert_eq!(result, unconfirmed, "{found:x?}");
+                assert_eq!(not_found, 0, "{found:x?}");
+                assert!(dir.path().join("folder").join(NAME).is_file());
+            }
+        }
+    }
+
+    /// Break: a mark that makes up for a file that is shorter, cannot be read or is another backup. Every byte is
+    /// held to the written one in `verify`'s own test.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_finished_file_that_does_not_read_back_is_not_confirmed_and_stays() {
+        type Act = Box<dyn FnOnce(&Path) -> Option<fs::File>>;
+        let other = another();
+        let replaced: Act = Box::new(move |path| {
+            fs::remove_file(path).unwrap();
+            fs::write(path, other).unwrap();
+            None
+        });
+        let spoiled = spoilings()
+            .into_iter()
+            .map(|spoil| -> Act { Box::new(move |path| Some(spoil(path))) });
+        for (index, act) in spoiled.chain([replaced]).enumerate() {
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let keep = std::rc::Rc::clone(&held);
+            let (dir, result, _) = finished_while_marked([marks::REPARSE_POINT; 2], move |path| {
+                *keep.borrow_mut() = act(path);
+            });
+            assert!(
+                matches!(result, Err(Error::BackupUnconfirmed { .. })),
+                "{index}: {result:?}"
+            );
+            drop(held.take());
+            assert!(dir.path().join("folder").join(NAME).is_file(), "{index}");
+        }
+    }
+
+    /// Break: a real mark believed without content. A Unix socket is a reparse point that is no link, and empty.
+    #[cfg(windows)]
+    #[test]
+    fn a_socket_at_the_final_name_is_not_confirmed() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+        let (_dir, result) = rescued_while("backup.published", NAME, |path| {
+            fs::remove_file(path).unwrap();
+            let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+            socket.bind(&SockAddr::unix(path).unwrap()).unwrap();
+        });
+        assert!(
+            matches!(result, Err(Error::BackupUnconfirmed { .. })),
+            "{result:?}"
+        );
+    }
+
+    /// Break: a link at the final name taken for the backup because it leads to the very file that was written.
+    #[test]
+    fn a_link_to_the_finished_file_is_refused() {
+        let (dir, result) = rescued_while("backup.published", NAME, |path| {
+            let aside = path.parent().unwrap().with_file_name("aside");
+            fs::rename(path, &aside).unwrap();
+            link(&aside, path).unwrap();
+        });
+        assert!(
+            matches!(result, Err(Error::BackupFailed { .. })),
+            "{result:?}"
+        );
+        assert!(dir.path().join("aside").is_file());
+    }
+
+    /// As above, for a junction, which leads to a folder and needs no rights.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_at_the_final_name_is_refused() {
+        let (_dir, result) = rescued_while("backup.published", NAME, |path| {
+            let target = path.parent().unwrap().with_file_name("target");
+            fs::create_dir(&target).unwrap();
+            fs::remove_file(path).unwrap();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(path)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        });
+        assert!(
+            matches!(result, Err(Error::BackupFailed { .. })),
+            "{result:?}"
+        );
+    }
+
+    /// Break: the rule for the finished file used before the naming. A marked partial file is kept and not named.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_partial_file_is_not_confirmed_and_stays() {
+        let name = format!("{NAME}.partial");
+        let (dir, result) = rescued_while("backup.partial.written", &name, |_| {
+            marks::at_next_looks(&[marks::REPARSE_POINT]);
+        });
+        assert_eq!(marks::not_found(), 0);
+        let cause = Cause::Io(io::ErrorKind::Unsupported);
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
+        let folder = dir.path().join("folder");
+        assert!(folder.join(&name).is_file());
+        assert!(!folder.join(NAME).exists());
+    }
+
+    /// Break: the rule for the finished file used for a file that was there before: a marked one is no reason not to
+    /// make another.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_file_does_not_count_as_already_there() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let (bytes, wanted) = backup(&notes);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.zip");
+        fs::write(&path, &bytes).unwrap();
+        marks::at_next_looks(&[marks::REPARSE_POINT]);
+        assert!(whole_with(&path, &wanted, &fragments).is_none());
+        assert_eq!(marks::not_found(), 0);
+        assert!(whole_with(&path, &wanted, &fragments).is_some());
     }
 
     /// Break: a folder that is away before anything was written told as "may still be in the folder".
