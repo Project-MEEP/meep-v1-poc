@@ -827,15 +827,18 @@ impl Records {
     }
 
     /// The change log's present head for the History view (FOUND-10, T158): the last entry's `seq` and
-    /// the first 12 hex characters of its hash, or `None` for an empty log. It only reads, so a view-only
-    /// store gives it too. The head is checked as every write checks it (D66-A): one that does not name the
-    /// last entry is `ChainBroken`, never shown as the newest. The chain before it is `verify`'s.
-    pub fn history_head(&self) -> Result<Option<HistoryHead>, Error> {
+    /// the first 12 hex characters of its hash. It only reads, so a view-only store gives it too. The head
+    /// is checked as every write checks it (D66-A): one that does not name the last entry is `ChainBroken`,
+    /// never shown as the newest. An empty log has lost its whole history, so it is `ChainBroken` at 0, as
+    /// `verify` says (D152). A break before the last entry is not seen here: the head then reads as any
+    /// other, so the page must show the history warning beside it.
+    pub fn history_head(&self) -> Result<HistoryHead, Error> {
         let head = log_store::head(self.store()?.conn())?;
-        Ok(head.map(|head| HistoryHead {
+        let head = head.ok_or(Error::ChainBroken { first_seq: 0 })?;
+        Ok(HistoryHead {
             seq: head.seq,
             hash: head.hash.short(),
-        }))
+        })
     }
 
     fn count_left_out(&self) {
