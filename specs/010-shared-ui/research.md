@@ -59,12 +59,13 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 - SEC-05, LANG-02 and spec 001 T097 already name them. They run in the existing `acceptance-web` job.
 - Needs the owner's card: a workflow change, and test-only packages with a lock file.
 
-## Trial of the template engine (T001, 2026-12-31): input for the owner's card T002, not a decision
+## Trial of the template engine (T001, 2026-12-31): input for the owner's card T002
 
-Code: `tests/template-trial/`, tests only. Written from the source of `askama` 0.16.1. **Not compiled or run yet**; GitHub's run is the proof.
+The engine is decided: PLAN-07 (D210) confirms `askama`. T002 covers only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
 
-- By its source, `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006).
+- `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006). The names of a message's values are not checked at build time either.
 - For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.
+- The macro runs when the program is built, with the rights of whoever builds it. By reading the four packages, it reads only templates and its environment (variables and the current folder), starts no program and opens no connection. The packages they depend on were not read; all were in the lock file before.
 
 | | `askama` 0.16.1 | `minijinja` 3.1.0 (read, not tried) | No engine, as today |
 |---|---|---|---|

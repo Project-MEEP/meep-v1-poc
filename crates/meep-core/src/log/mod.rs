@@ -7,10 +7,12 @@ use crate::errors::{Cause, Error};
 use std::fmt;
 
 mod codes;
+mod debug_view;
 mod place;
 mod stored;
 
 pub use codes::DiagnosticCode;
+pub use debug_view::{AliasResolver, DebugView, DisplayedLine};
 pub use place::Place;
 pub use stored::StoredEntry;
 

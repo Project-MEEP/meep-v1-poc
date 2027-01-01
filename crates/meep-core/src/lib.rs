@@ -22,6 +22,7 @@ pub mod restore;
 pub mod testing;
 pub mod text;
 pub mod ui;
+pub mod validation_state;
 
 /// Test-only markers the release check looks for (FOUND-07, ERR-01 item 9). Each is present only
 /// with its feature.

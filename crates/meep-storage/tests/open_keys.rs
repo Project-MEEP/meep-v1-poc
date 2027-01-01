@@ -36,7 +36,7 @@ fn the_store_opens_with_the_normal_key_and_with_the_recovery_key() {
 }
 
 /// FR-003, R2: with no key the owner is asked for the recovery key, and a wrong key is refused.
-/// Neither refusal carries anything from the store, and neither changes a file.
+/// Neither refusal carries anything from the store, and neither changes a file but the boot log.
 #[test]
 fn no_key_and_a_wrong_key_are_refused_and_reveal_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -59,8 +59,13 @@ fn no_key_and_a_wrong_key_are_refused_and_reveal_nothing() {
         let shown = format!("{refusal:?}");
         assert!(!shown.contains(&store_id.to_string()), "{shown}");
     }
+    let lines = ["E-STORE-NEEDS-RECOVERY-KEY", "E-STORE-KEY-REJECTED"];
     let after = files(dir.path());
-    assert_eq!(before, after, "a refused start changes no file");
+    let expected = with_boot_log(before, dir.path(), &lines);
+    assert_eq!(
+        after, expected,
+        "only the boot log is new, with a line for each"
+    );
 }
 
 /// FR-004: a key on this computer that does not open the slot counts as lost, so the owner is

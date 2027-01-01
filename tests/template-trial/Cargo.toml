@@ -1,6 +1,6 @@
-# The trial of a template engine (spec 010 T001, spec 001 T024). Tests only: no product crate uses `askama`
-# until the owner has chosen the engine (spec 010 T002). Delete this folder and its line in the workspace
-# when that is settled.
+# The trial of the template engine (spec 010 T001, spec 001 T024). The engine is confirmed (PLAN-07, D210).
+# Tests only: no product crate has its packages until the owner has said yes to them (spec 010 T002). Delete
+# this folder and its line in the workspace when that is settled.
 [package]
 name = "meep-template-trial"
 version = "0.0.0"

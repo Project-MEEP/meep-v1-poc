@@ -106,7 +106,7 @@ fn a_reachable_key_that_does_not_open_the_slot_asks_for_the_recovery_key() {
     assert_eq!(refusal, Refusal::NeedsRecoveryKey);
 }
 
-/// A refusal changes no file and leaves the keychain's entry: once the keychain is back, the
+/// A refusal changes no file but the boot log, and leaves the keychain's entry: once the keychain is back, the
 /// store opens with no typing.
 #[test]
 fn a_refusal_changes_nothing_on_disk_or_in_the_keychain() {
@@ -116,7 +116,8 @@ fn a_refusal_changes_nothing_on_disk_or_in_the_keychain() {
     let refusal = start(dir.path(), &keys, Recovery::NotGiven).err().unwrap();
 
     assert_eq!(refusal, Refusal::KeychainUnreachable);
-    assert!(files(dir.path()) == before, "a file changed");
+    let expected = with_boot_log(before, dir.path(), &["E-STORE-KEYCHAIN-UNREACHABLE"]);
+    assert!(files(dir.path()) == expected, "a file changed");
     assert_eq!(keys.sets.get(), sets, "a key was stored");
     keys.refuse_get.set(false);
     assert!(matches!(
