@@ -12,7 +12,8 @@ pub const BACKUP_RECORD_FAILED: &str = "E-BACKUP-RECORD-FAILED";
 pub const BACKUP_CHANGES_UNKNOWN: &str = "E-BACKUP-CHANGES-UNKNOWN";
 
 /// A `.partial` file left by an earlier crash is still there: an ordinary backup could not remove it (owner
-/// decision D103-A), or a rescue backup found it, which removes none. The backup goes on (warn, never block).
+/// decision D103-A) or kept it, because a finished backup's name is a link that may lead to it, or a rescue
+/// backup found it, which removes none. The backup goes on (warn, never block).
 pub const BACKUP_STALE_PARTIAL_KEPT: &str = "E-BACKUP-STALE-PARTIAL-KEPT";
 
 /// The backup has its final name, but a folder flush after publishing failed, so the name may not survive

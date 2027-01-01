@@ -605,6 +605,15 @@ mod launched {
         assert_eq!(meep.close().await, StoreEnd::Released);
     }
 
+    /// A panic of the opener is not swallowed: the launch fails at once with its message, and does not wait
+    /// 60 seconds to say `NoSignIn`. Only under `testing` (`surface_panic`).
+    #[tokio::test(flavor = "multi_thread")]
+    #[should_panic(expected = "the opener broke")]
+    async fn an_opener_that_panics_fails_the_launch_at_once() {
+        let setup = setup();
+        let _ = setup.launch(|_| panic!("the opener broke")).await;
+    }
+
     /// The opener was started and nothing more is known: the browser may have the page, so Meep waits
     /// for the token's end.
     #[tokio::test(flavor = "multi_thread")]
