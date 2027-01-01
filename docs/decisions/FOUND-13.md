@@ -15,6 +15,8 @@
 5. A feature registers an address with `register_address(address)` on the same port as `register_kind` (`ChangeLog`), so one registry serves both checks. Registering the same address twice is an error.
 6. An unregistered address is refused with `E-ADDRESS-UNREGISTERED` and nothing is written. The owner sees the generic `internal-error` message, because an unregistered address is a programmer error, not something the owner entered.
 
+- **Update 2026-12-31 (owner, T154):** item 4's "later, backup import too": a backup that holds a record at an address this version does not know is refused whole, each such record is listed with its diagnostic code, and nothing is partly restored (FR-017).
+
 ## Notes
 
 - Why: a syntactically valid address could carry a surname in a segment, and addresses are written to the permanent change log. A closed registry keeps owner-chosen text out of addresses.

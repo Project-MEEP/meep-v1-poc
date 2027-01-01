@@ -72,6 +72,12 @@ impl BackupFragment for InterfaceFragment {
         VERSION
     }
 
+    /// The same addresses as `register_addresses`. One that does not parse would be left out, and every restore
+    /// of its records refused.
+    fn addresses(&self) -> Vec<Address> {
+        Address::parse(settings::ADDRESS).into_iter().collect()
+    }
+
     fn record_count(&self, data: &Value) -> Option<u64> {
         u64::try_from(settings_of(data)?.len()).ok()
     }
