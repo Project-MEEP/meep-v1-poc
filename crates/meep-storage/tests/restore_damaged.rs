@@ -27,7 +27,7 @@ use kit::{Kit, Plenty};
 use meep_backup::restore_check::History;
 use meep_backup::restore_import::StreamingImport;
 use meep_core::clock::Clock;
-use meep_core::errors::Error;
+use meep_core::errors::{Cause, Error};
 use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::messages::{MessageId, OwnerMessage};
@@ -423,6 +423,32 @@ fn a_file_that_cannot_be_read_refuses_before_anything_is_written() {
         let calls = case.kit.keys.take_calls();
         assert!(!calls.iter().any(|c| c.starts_with("set")), "{calls:?}");
     }
+}
+
+/// T104, #273 (break: the failure only logged, and the restore goes on): the private copy the live store was read
+/// from cannot be removed as prepare closes it. The restore stops before anything is replaced, because a copy that
+/// stays would differ from the new store. The store opens again, and a later restore goes ahead.
+#[test]
+fn a_working_copy_that_stays_stops_the_restore() {
+    let _serial = serial();
+    let case = Case::damaged(Damage::PageWithLog);
+    let old = case.kit.store_id();
+    let files = store_bytes(&case.kit.dir);
+    let records = case.kit.records();
+    let pin = case.pin(&records);
+    let refused = {
+        let denied = Action::ErrorAt(io::ErrorKind::PermissionDenied, 1);
+        let _armed = armed("damaged.removed", denied);
+        case.prepare(&StdFs, records, &pin, kit::replace())
+    };
+    let refusal = refused.expect_err("the restore is refused");
+    let cause = Cause::Io(io::ErrorKind::PermissionDenied);
+    assert_eq!(refusal.reason, Error::WorkCopyRemoveFailed { cause });
+    drop(refusal.reopened.expect("nothing to undo").expect("opens"));
+    case.nothing_changed(&files, old);
+    assert!(!case.kit.dir.join(".meep-damaged").exists());
+    let restored = commit(case.prepared(&StdFs)).expect("restored");
+    case.kept_and_marked(&restored.safety_folder, &files);
 }
 
 /// Every file and folder in the store folder but `restored-keys/` and what a prepared restore adds beside
