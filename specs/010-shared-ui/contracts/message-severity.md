@@ -7,14 +7,17 @@
 | Level | Rule used here (Proposed) | Messages |
 |---|---|---|
 | info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. | 26 |
-| error | What was asked for did not happen. Meep itself goes on. | 36 |
-| blocking | Meep did not start, or the store is not open, or it is open for reading only. | 40 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 31 |
+| error | What was asked for did not happen. Meep itself goes on. | 37 |
+| blocking | Meep did not start, or the store cannot be opened, or not yet. | 34 |
 
-## Open questions
+## Answered by the owner
 
-1. **A store that is open for reading only.** FR-032 calls it a blocking screen. [shared-elements.md](shared-elements.md), "Where a failure shows", and T030 give it a line at the top of every page. The rows say `blocking`, after FR-032. They are `store-read-only`, `records-missing-readonly`, `history-does-not-verify` and `restore-finished-read-only`.
-2. **How long a warning toast stays.** FR-010 covers info, success and error, not warning.
+- **A store that can only be read** (2026-12-31, button card): a line at the top of every page, which stays and says why. Blocking screens are for a store that cannot be opened. So the messages that say why are `warning`, and show in that line, not as a toast: `store-damaged-readonly`, `store-damaged-readonly-interim`, `records-missing-readonly`, `history-does-not-verify` and `restore-finished-read-only`. `store-read-only` answers a refused write, so it is `error`.
+
+## Open question
+
+**How long a warning toast stays.** FR-010 covers info, success and error, not warning. **Proposed:** until the owner closes it, like an error. By [WCAG 2.2, SC 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html), a toast that goes away by itself is a time limit when its information cannot be found elsewhere. The tray keeps it, so 8 seconds could pass too; but a notice that cannot be stored is not kept (FR-041), and a warning tells of something missing or at risk, which slow readers and people who use a magnifier must not miss.
 
 ## Info
 
@@ -39,7 +42,11 @@
 |---|---|---|---|
 | `first-run-restarted` | warning | Proposed | An earlier key opens nothing |
 | `store-created-recovery-key` | warning | Proposed | Shown only once, and data can be lost without it |
+| `store-damaged-readonly` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
+| `store-damaged-readonly-interim` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `wal-copy-kept` | warning | Proposed | The store is open, but newest changes may be missing |
+| `history-does-not-verify` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
+| `records-missing-readonly` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `backup-not-encrypted-warning` | warning | Proposed | Before a backup: anyone with the file can read it |
 | `rescue-backup-made` | warning | Proposed | It worked, but something is not in it |
 | `rescue-backup-already-there` | warning | Proposed | Nothing new was needed, but something is not in the file |
@@ -59,6 +66,7 @@
 | `restore-replaced-unverified` | warning | Proposed | It worked, but the earlier data may not open again |
 | `restore-undone-at-start` | warning | Proposed | The store is open, but the restore did not happen |
 | `restore-finished-at-start-unverified` | warning | Proposed | It worked, but the earlier data may not open again |
+| `restore-finished-read-only` | warning | Proposed | The store can only be read: the line at the top (FR-032) |
 | `restore-live-unreadable` | warning | Proposed | Before a restore: the loss cannot be told |
 | `store-recovered-key-not-stored` | warning | Proposed | The store is open, but the key is asked for again next time |
 | `record-delete-backups-note` | warning | Proposed | Before a deletion: what it does not reach |
@@ -96,6 +104,7 @@
 | `address-invalid-segments` | error | Proposed | The typed address was refused |
 | `address-invalid-segment` | error | Proposed | The typed address was refused |
 | `save-failed` | error | Proposed | A failed save (FR-032) |
+| `store-read-only` | error | Proposed | A refused write. Second use: a start shows it beside `history-does-not-verify` |
 | `request-refused` | error | Proposed | The request was refused |
 | `record-changed` | error | Proposed | The save was refused |
 | `record-not-found` | error | Proposed | The item cannot be shown |
@@ -114,8 +123,6 @@
 | `store-keychain-unreachable` | blocking | Proposed | The store is not open until the key is typed |
 | `store-lost-both-keys` | blocking | Proposed | The store cannot be opened |
 | `store-wrong-key` | blocking | Proposed | FR-032 names it |
-| `store-damaged-readonly` | blocking | Proposed | FR-032 names it |
-| `store-damaged-readonly-interim` | blocking | Proposed | FR-032 names it |
 | `work-copy-folder-refused` | blocking | Proposed | The store was not opened |
 | `work-copy-no-space` | blocking | Proposed | The store was not opened |
 | `work-copy-failed` | blocking | Proposed | The store was not opened |
@@ -127,8 +134,6 @@
 | `store-unreadable` | blocking | Proposed | The store was not opened |
 | `store-first-run-unproven` | blocking | Proposed | The store was not opened |
 | `store-version-too-new` | blocking | Proposed | The store was not opened |
-| `history-does-not-verify` | blocking | Proposed | The store is open for reading only: open question 1 |
-| `records-missing-readonly` | blocking | Proposed | The store is open for reading only: open question 1 |
 | `restore-record-unreadable` | blocking | Proposed | An interrupted restore; the store was not opened |
 | `restore-inconsistent` | blocking | Proposed | An interrupted restore; the store was not opened |
 | `restore-old-stranded` | blocking | Proposed | An interrupted restore; the store was not opened |
@@ -140,8 +145,6 @@
 | `restore-ask-old-key` | blocking | Proposed | The store is not open until the key is typed |
 | `restore-ask-new-key` | blocking | Proposed | The store is not open until the key is typed |
 | `restore-recovery-failed` | blocking | Proposed | An interrupted restore; the store was not opened |
-| `restore-finished-read-only` | blocking | Proposed | The store is open for reading only: open question 1 |
-| `store-read-only` | blocking | Proposed | FR-032 names it. The contract "Where a failure shows" gives a read-only store a line at the top instead: open question 1 |
 | `launch-check-failed` | blocking | Proposed | Meep did not start |
 | `launch-needs-javascript` | blocking | Proposed | Meep did not start |
 | `start-no-address` | blocking | Proposed | Meep did not start |

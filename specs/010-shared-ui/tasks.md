@@ -20,7 +20,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
   - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so all 114 rows are Proposed and wait for the owner. Not run, and not seen to fail
 - [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
-  - Note 2026-12-31: written, each row marked Proposed; a lint refuses a default case added later. Not compiled. Two questions stand in the table's file: a store open for reading only, and how long a warning toast stays
+  - Note 2026-12-31: written, each row marked Proposed; a lint refuses a default case added later. Not compiled. One question stands in the table's file: how long a warning toast stays. The other, a store that can only be read, the owner answered on 2026-12-31 (FR-032)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
 - [ ] T007 [US2] `crates/meep-web/locales/en/ui.ftl`, `src/ui/text.rs` and `templates/ui/layout.html`: header, navigation, skip link, place for toasts, one `<h1>`
 - [ ] T008 [P] [US2] `crates/meep-web/static/meep.css`: names for colours, spacing and sizes; both themes; reduced motion
@@ -54,7 +54,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T027 [P] [US5] Failing tests in `crates/meep-core/tests/ui_form_errors.rs`: all problems at once, in field order; no typed text in an error or a log (FR-025, FR-029, SC-006)
 - [ ] T028 [P] [US5] Failing router and browser tests: the summary has focus and links; values are kept; a stale save keeps the typed text (FR-023, FR-024, FR-030)
 - [ ] T029 [US5] `form_errors.rs` and its templates, with the result message for a form that holds several saves (VAL-01)
-- [ ] T030 [US5] Blocking screens: wrong key, damaged, unreadable. The line for a read-only store (FR-032)
+- [ ] T030 [US5] Blocking screens: wrong key, unreadable. The line at the top of every page for a store that can only be read, a damaged one among them: it stays and says why (FR-032; owner, 2026-12-31)
 - [ ] T031 [US5] A build check: every rule ID and every notice has a message (FR-027, SC-007)
 
 ## PR U5: confirmations

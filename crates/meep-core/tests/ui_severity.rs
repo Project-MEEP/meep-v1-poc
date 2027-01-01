@@ -54,20 +54,24 @@ fn every_message_has_the_severity_of_its_row() {
     }
 }
 
-/// The failures that FR-032 names (ERR-01 item 7, Confirmed), so that a change of the table and the code
-/// together cannot move them unseen: a wrong key, a damaged or a read-only store blocks, and a save or a
-/// backup that failed is an error.
+/// The failures that FR-032 names (ERR-01 item 7, as the owner amended it on 2026-12-31), so that a change
+/// of the table and the code together cannot move them unseen: a store that cannot be opened blocks, one
+/// that can only be read warns, and a refused write, a failed save and a failed backup are errors.
 #[test]
 fn the_failures_that_the_spec_names_keep_their_severity() {
-    for id in [
-        MessageId::StoreWrongKey,
-        MessageId::StoreDamagedReadonly,
-        MessageId::StoreDamagedReadonlyInterim,
-        MessageId::StoreReadOnly,
-    ] {
-        assert_eq!(severity_of(id), Severity::Blocking, "{}", id.as_str());
-    }
-    for id in [MessageId::SaveFailed, MessageId::BackupFailed] {
-        assert_eq!(severity_of(id), Severity::Error, "{}", id.as_str());
+    let named = [
+        (MessageId::StoreWrongKey, Severity::Blocking),
+        (MessageId::StoreUnreadable, Severity::Blocking),
+        (MessageId::StoreDamagedReadonly, Severity::Warning),
+        (MessageId::StoreDamagedReadonlyInterim, Severity::Warning),
+        (MessageId::RecordsMissingReadonly, Severity::Warning),
+        (MessageId::HistoryDoesNotVerify, Severity::Warning),
+        (MessageId::RestoreFinishedReadOnly, Severity::Warning),
+        (MessageId::StoreReadOnly, Severity::Error),
+        (MessageId::SaveFailed, Severity::Error),
+        (MessageId::BackupFailed, Severity::Error),
+    ];
+    for (id, severity) in named {
+        assert_eq!(severity_of(id), severity, "{}", id.as_str());
     }
 }

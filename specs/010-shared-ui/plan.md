@@ -86,7 +86,7 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | U1 | The page frame, header and texts in place; every message has a severity; the gallery page; the browser test job | about 700 lines |
 | U2 | The seven elements in both themes | about 700 |
 | U3 | Settings with theme and language, remembered, and in the backup | about 600 |
-| U4 | Form errors and the blocking screens (wrong key, damaged, read-only) | about 500 |
+| U4 | Form errors, the blocking screens (a store that cannot be opened) and the line for a store that can only be read | about 500 |
 | U5 | Plain and typed confirmations | about 400 |
 | U6 | Toasts and the notification tray, in the backup | about 700 |
 

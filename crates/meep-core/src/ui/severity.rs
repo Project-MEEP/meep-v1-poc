@@ -11,11 +11,11 @@ use crate::messages::MessageId;
 pub enum Severity {
     /// It worked, or it is a fact, a label or the next step.
     Info,
-    /// Meep goes on, or asks first, but something is missing, lost or at risk.
+    /// Meep goes on, or asks first, but something is missing, lost or at risk. A store that can only be read too.
     Warning,
     /// What was asked for did not happen. Meep itself goes on.
     Error,
-    /// Meep did not start, or the store is not open, or it is open for reading only.
+    /// Meep did not start, or the store cannot be opened, or not yet.
     Blocking,
 }
 
@@ -39,7 +39,11 @@ pub const fn severity_of(message: MessageId) -> Severity {
 
         MessageId::FirstRunRestarted => Severity::Warning, // Proposed
         MessageId::StoreCreatedRecoveryKey => Severity::Warning, // Proposed
+        MessageId::StoreDamagedReadonly => Severity::Warning, // Proposed
+        MessageId::StoreDamagedReadonlyInterim => Severity::Warning, // Proposed
         MessageId::WalCopyKept => Severity::Warning,       // Proposed
+        MessageId::HistoryDoesNotVerify => Severity::Warning, // Proposed
+        MessageId::RecordsMissingReadonly => Severity::Warning, // Proposed
         MessageId::BackupNotEncryptedWarning => Severity::Warning, // Proposed
         MessageId::RescueBackupMade => Severity::Warning,  // Proposed
         MessageId::RescueBackupAlreadyThere => Severity::Warning, // Proposed
@@ -59,6 +63,7 @@ pub const fn severity_of(message: MessageId) -> Severity {
         MessageId::RestoreReplacedUnverified => Severity::Warning, // Proposed
         MessageId::RestoreUndoneAtStart => Severity::Warning, // Proposed
         MessageId::RestoreFinishedAtStartUnverified => Severity::Warning, // Proposed
+        MessageId::RestoreFinishedReadOnly => Severity::Warning, // Proposed
         MessageId::RestoreLiveUnreadable => Severity::Warning, // Proposed
         MessageId::StoreRecoveredKeyNotStored => Severity::Warning, // Proposed
         MessageId::RecordDeleteBackupsNote => Severity::Warning, // Proposed
@@ -92,6 +97,7 @@ pub const fn severity_of(message: MessageId) -> Severity {
         MessageId::AddressInvalidSegments => Severity::Error, // Proposed
         MessageId::AddressInvalidSegment => Severity::Error, // Proposed
         MessageId::SaveFailed => Severity::Error,        // Proposed
+        MessageId::StoreReadOnly => Severity::Error,     // Proposed
         MessageId::RequestRefused => Severity::Error,    // Proposed
         MessageId::RecordChanged => Severity::Error,     // Proposed
         MessageId::RecordNotFound => Severity::Error,    // Proposed
@@ -106,8 +112,6 @@ pub const fn severity_of(message: MessageId) -> Severity {
         MessageId::StoreKeychainUnreachable => Severity::Blocking, // Proposed
         MessageId::StoreLostBothKeys => Severity::Blocking, // Proposed
         MessageId::StoreWrongKey => Severity::Blocking,    // Proposed
-        MessageId::StoreDamagedReadonly => Severity::Blocking, // Proposed
-        MessageId::StoreDamagedReadonlyInterim => Severity::Blocking, // Proposed
         MessageId::WorkCopyFolderRefused => Severity::Blocking, // Proposed
         MessageId::WorkCopyNoSpace => Severity::Blocking,  // Proposed
         MessageId::WorkCopyFailed => Severity::Blocking,   // Proposed
@@ -119,8 +123,6 @@ pub const fn severity_of(message: MessageId) -> Severity {
         MessageId::StoreUnreadable => Severity::Blocking,  // Proposed
         MessageId::StoreFirstRunUnproven => Severity::Blocking, // Proposed
         MessageId::StoreVersionTooNew => Severity::Blocking, // Proposed
-        MessageId::HistoryDoesNotVerify => Severity::Blocking, // Proposed
-        MessageId::RecordsMissingReadonly => Severity::Blocking, // Proposed
         MessageId::RestoreRecordUnreadable => Severity::Blocking, // Proposed
         MessageId::RestoreInconsistent => Severity::Blocking, // Proposed
         MessageId::RestoreOldStranded => Severity::Blocking, // Proposed
@@ -132,8 +134,6 @@ pub const fn severity_of(message: MessageId) -> Severity {
         MessageId::RestoreAskOldKey => Severity::Blocking, // Proposed
         MessageId::RestoreAskNewKey => Severity::Blocking, // Proposed
         MessageId::RestoreRecoveryFailed => Severity::Blocking, // Proposed
-        MessageId::RestoreFinishedReadOnly => Severity::Blocking, // Proposed
-        MessageId::StoreReadOnly => Severity::Blocking,    // Proposed
         MessageId::LaunchCheckFailed => Severity::Blocking, // Proposed
         MessageId::LaunchNeedsJavascript => Severity::Blocking, // Proposed
         MessageId::StartNoAddress => Severity::Blocking,   // Proposed
