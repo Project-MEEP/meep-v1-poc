@@ -14,7 +14,9 @@ use meep_core::errors::Error;
 use meep_core::fragment::BackupFragment;
 use meep_core::ports::RecordStore;
 use meep_core::testing::{FakeRestoreSink, FakeStore, SampleFragment};
-use meep_core::ui::fragment::{FRAGMENT_ID, InterfaceFragment, register_addresses};
+use meep_core::ui::fragment::{
+    FRAGMENT_ID, InterfaceFragment, MAX_VALUES_DEPTH, register_addresses,
+};
 use meep_core::ui::settings::{self, Choice, Theme};
 use serde_json::json;
 use std::io::Cursor;
@@ -106,6 +108,30 @@ fn the_schema_accepts_the_export_and_refuses_a_record_without_values() {
     let mut bad = data.clone();
     bad["settings"][0].as_object_mut().unwrap().remove("values");
     assert!(!validator.is_valid(&bad));
+}
+
+#[test]
+fn the_schema_takes_exactly_one_of_values_and_text() {
+    let store = with_settings();
+    settings::change(&store, Choice::Theme(Theme::Light)).unwrap();
+    let data = InterfaceFragment.export(&store.snapshot()).unwrap();
+    let validator = jsonschema::draft202012::new(&InterfaceFragment.schema()).unwrap();
+    let with = |values: Option<serde_json::Value>, text: Option<&str>| {
+        let mut data = data.clone();
+        let record = data["settings"][0].as_object_mut().unwrap();
+        record.remove("values");
+        if let Some(values) = values {
+            record.insert("values".into(), values);
+        }
+        if let Some(text) = text {
+            record.insert("text".into(), json!(text));
+        }
+        data
+    };
+    assert!(validator.is_valid(&with(Some(json!({})), None)));
+    assert!(validator.is_valid(&with(None, Some("not json"))));
+    assert!(!validator.is_valid(&with(Some(json!({})), Some("x"))));
+    assert!(!validator.is_valid(&with(None, None)));
 }
 
 #[test]
@@ -247,6 +273,22 @@ fn many_values_come_back_equal() {
 fn content_that_is_no_json_object_comes_back_equal_as_text() {
     for content in ["not json", "[1,2]", "{ \"theme\": \"dark\" }"] {
         let store = with_settings();
+        save_settings(&store, content.as_bytes());
+        comes_back_equal(&store);
+    }
+}
+
+/// Objects nested down to the limit, and beyond it far enough that the finished file would pass serde's
+/// parse limit, are made, checked and restored equal.
+#[test]
+fn deep_objects_come_back_equal_at_the_limit_and_beyond() {
+    for levels in [MAX_VALUES_DEPTH, MAX_VALUES_DEPTH + 1, 126, 400] {
+        let store = with_settings();
+        let content = format!(
+            "{}{{}}{}",
+            "{\"a\":".repeat(levels - 1),
+            "}".repeat(levels - 1)
+        );
         save_settings(&store, content.as_bytes());
         comes_back_equal(&store);
     }

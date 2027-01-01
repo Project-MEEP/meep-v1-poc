@@ -209,21 +209,48 @@ A setting you did not change is missing, and Meep uses its default. \
 Values Meep does not know are kept as they are. \
 Each record also has an id, an address, where it came from (entered, imported or restored), \
 and the time it was made and the time it last changed, in RFC 3339, UTC. \
-If what Meep held was not a list of settings, it is kept unchanged under the name text, in place of values.";
+If what Meep held was not in the form Meep writes, it is kept unchanged under the name text, in place of values.";
 
 /// The records of `data`, when it has the shape `{"settings": [...]}`.
 fn settings_of(data: &Value) -> Option<&Vec<Value>> {
     data.get(SETTINGS)?.as_array()
 }
 
+/// The deepest nesting of `values` the part carries as an object, the record's own object counting as
+/// 1. The finished file holds it three levels down (the data, the list, the record), and a reader's
+/// parse stops at 128 levels (serde_json), so a deeper object is carried as `text`, which a file of any
+/// depth holds. Well under 125, so the limit holds with room.
+pub const MAX_VALUES_DEPTH: usize = 100;
+
+/// Whether `value` nests at most `limit` levels of arrays and objects, looked at without recursion.
+fn within_depth(value: &Value, limit: usize) -> bool {
+    let mut pending = vec![(value, 1usize)];
+    while let Some((value, depth)) = pending.pop() {
+        let children: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(members) => members.values().collect(),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => continue,
+        };
+        if depth > limit {
+            return false;
+        }
+        pending.extend(children.into_iter().map(|child| (child, depth + 1)));
+    }
+    true
+}
+
 /// One record as a backup holds it. Content that is a JSON object and is written back byte for byte by
 /// `Value::to_string` (the form `settings` writes) is `values`; any other UTF-8 content is `text`, as it
-/// is. Content that is not UTF-8 is `Unreadable`, so the backup refuses (D145-C).
+/// is, and so is an object nested deeper than `MAX_VALUES_DEPTH`. Content that is not UTF-8 is `Unreadable`, so the backup refuses (D145-C).
 fn exported(snapshot: &dyn Snapshot, envelope: &Envelope) -> Result<Value, Error> {
     let record = snapshot.read(envelope.id)?;
     let object = serde_json::from_slice::<Value>(&record.content)
         .ok()
-        .filter(|value| value.is_object() && value.to_string().as_bytes() == record.content);
+        .filter(|value| {
+            value.is_object()
+                && within_depth(value, MAX_VALUES_DEPTH)
+                && value.to_string().as_bytes() == record.content
+        });
     let (member, content) = match object {
         Some(values) => (VALUES, values),
         None => {

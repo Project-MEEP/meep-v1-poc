@@ -14,7 +14,7 @@ use meep_core::ids::{AccountId, RecordId};
 use meep_core::ports::{ChangeLog, Envelope, Provenance, Record, RecordStore};
 use meep_core::rescue::KeptArchive;
 use meep_core::testing::{FakeRestoreSink, FakeSnapshot, FakeStore};
-use meep_core::ui::fragment::{InterfaceFragment, register_addresses};
+use meep_core::ui::fragment::{InterfaceFragment, MAX_VALUES_DEPTH, register_addresses};
 use meep_core::ui::settings::{self, ADDRESS, Choice, Theme};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -129,6 +129,8 @@ fn content_that_is_not_a_json_object_travels_as_text_byte_for_byte() {
     let fragment = InterfaceFragment;
     let contents = [
         "not json",
+        "not json\n",
+        " \t{\"a\":1}\n",
         "[1,2]",
         "\"x\"",
         "{ \"theme\": \"dark\" }",
@@ -142,12 +144,42 @@ fn content_that_is_not_a_json_object_travels_as_text_byte_for_byte() {
         assert_eq!(data["settings"][0]["text"], content);
         assert!(data["settings"][0].get("values").is_none());
         assert!(fragment.validate(&data).is_empty());
+        assert!(fragment.unknown_members(&data).is_empty());
         let sink = FakeRestoreSink::new();
         fragment.apply(&data, &sink).unwrap();
         assert_eq!(sink.records()[0].content, content.as_bytes());
         // The settings page shows the defaults for it.
         let shown = settings::load(&source).unwrap();
         assert_eq!(shown.theme(), Theme::Device);
+    }
+}
+
+/// `{"a":{"a":...{}...}}` with `levels` objects.
+fn nested(levels: usize) -> String {
+    format!(
+        "{}{{}}{}",
+        "{\"a\":".repeat(levels - 1),
+        "}".repeat(levels - 1)
+    )
+}
+
+#[test]
+fn an_object_is_carried_as_values_down_to_the_limit_and_as_text_beyond() {
+    for (levels, member, other) in [
+        (MAX_VALUES_DEPTH, "values", "text"),
+        (MAX_VALUES_DEPTH + 1, "text", "values"),
+        (400, "text", "values"),
+    ] {
+        let source = store();
+        let content = nested(levels);
+        save(&source, &content);
+        let data = InterfaceFragment.export(&source.snapshot()).unwrap();
+        assert!(data["settings"][0].get(member).is_some(), "{levels}");
+        assert!(data["settings"][0].get(other).is_none(), "{levels}");
+        assert!(InterfaceFragment.validate(&data).is_empty());
+        let sink = FakeRestoreSink::new();
+        InterfaceFragment.apply(&data, &sink).unwrap();
+        assert_eq!(sink.records()[0].content, content.as_bytes());
     }
 }
 
