@@ -31,3 +31,11 @@ static TESTING_MARKER: &str = "MEEP_TEST_FEATURE_TESTING";
 
 #[cfg(all(feature = "testing", not(debug_assertions)))]
 compile_error!("the test-only feature `testing` is never in a release build (FOUND-07)");
+
+/// The marker of the browser trial (`src/bin/browser_trial.rs`), for the same check.
+#[cfg(feature = "browser-trial")]
+#[used]
+static BROWSER_TRIAL_MARKER: &str = "MEEP_TEST_FEATURE_BROWSER_TRIAL";
+
+#[cfg(all(feature = "browser-trial", not(debug_assertions)))]
+compile_error!("the test-only feature `browser-trial` is never in a release build (FOUND-07)");

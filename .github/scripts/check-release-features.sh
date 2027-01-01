@@ -5,8 +5,9 @@
 set -euo pipefail
 # ERR-01 item 9: the fault-injection (failpoints) and fake-store (testing) features are test-only too.
 # meep-durable's flush probe is test-only too (review F33).
-FEATURES="plaintext-test-store in-memory-key-store failpoints testing probe"
-MARKERS="MEEP_TEST_FEATURE_PLAINTEXT_STORE MEEP_TEST_FEATURE_IN_MEMORY_KEY_STORE MEEP_TEST_FEATURE_TESTING MEEP_TEST_FEATURE_FAILPOINTS MEEP_TEST_FEATURE_DURABLE_PROBE MEEP_TEST_FEATURE_BACKUP_FAILPOINTS"
+# browser-trial builds the trial program of the runs in real browsers (T139).
+FEATURES="plaintext-test-store in-memory-key-store failpoints testing probe browser-trial"
+MARKERS="MEEP_TEST_FEATURE_PLAINTEXT_STORE MEEP_TEST_FEATURE_IN_MEMORY_KEY_STORE MEEP_TEST_FEATURE_TESTING MEEP_TEST_FEATURE_FAILPOINTS MEEP_TEST_FEATURE_DURABLE_PROBE MEEP_TEST_FEATURE_BACKUP_FAILPOINTS MEEP_TEST_FEATURE_BROWSER_TRIAL"
 
 if [ ! -f Cargo.toml ]; then
   echo "No Cargo.toml yet; release-feature check skipped."
