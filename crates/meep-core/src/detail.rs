@@ -79,6 +79,7 @@ closed_set! {
         ChangedParts => "changed_parts",
         AsOf => "as_of",
         RecordCount => "record_count",
+        ImportCount => "import_count",
         Date => "date",
         NoticeId => "notice_id",
         NameUse => "name_use",
@@ -180,6 +181,8 @@ pub enum DetailValue {
     ChangedParts(Vec<(PartRole, u16)>),
     AsOf(OffsetDateTime),
     RecordCount(u32),
+    /// How many imports of old, unverified history a store keeps (FR-031).
+    ImportCount(u32),
     Date(Date),
     NoticeId(NoticeId),
     NameUse(NameUse),
@@ -202,6 +205,7 @@ impl DetailValue {
             DetailValue::ChangedParts(_) => DetailKey::ChangedParts,
             DetailValue::AsOf(_) => DetailKey::AsOf,
             DetailValue::RecordCount(_) => DetailKey::RecordCount,
+            DetailValue::ImportCount(_) => DetailKey::ImportCount,
             DetailValue::Date(_) => DetailKey::Date,
             DetailValue::NoticeId(_) => DetailKey::NoticeId,
             DetailValue::NameUse(_) => DetailKey::NameUse,
@@ -217,7 +221,9 @@ impl DetailValue {
     /// ending in `Z`, `YYYY-MM-DD`, the address as written, a notice's code.
     pub fn to_stored(&self) -> String {
         match self {
-            DetailValue::FormatVersion(n) | DetailValue::RecordCount(n) => n.to_string(),
+            DetailValue::FormatVersion(n)
+            | DetailValue::RecordCount(n)
+            | DetailValue::ImportCount(n) => n.to_string(),
             DetailValue::Address(a) => a.as_str().to_string(),
             DetailValue::ChangedParts(parts) => parts
                 .iter()
@@ -250,6 +256,9 @@ impl DetailValue {
             }
             DetailKey::RecordCount => {
                 DetailValue::RecordCount(text.parse().map_err(|_| malformed)?)
+            }
+            DetailKey::ImportCount => {
+                DetailValue::ImportCount(text.parse().map_err(|_| malformed)?)
             }
             DetailKey::Address => {
                 DetailValue::Address(Address::parse(text).map_err(|_| malformed)?)

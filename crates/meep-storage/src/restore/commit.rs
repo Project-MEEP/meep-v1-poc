@@ -44,6 +44,7 @@ use crate::startup::{self, OpenStore, Refusal};
 use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
+use meep_core::restore::RescueNotice;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -107,6 +108,8 @@ pub struct Restored {
     pub safety_folder: String,
     pub verified: bool,
     pub cleanup_pending: Option<CleanupStep>,
+    /// What the owner is told again after the restore of a rescue backup, beside `message` (FR-030).
+    pub rescue: Option<RescueNotice>,
 }
 
 impl Restored {
@@ -637,6 +640,7 @@ pub fn restore_commit(
                 safety_folder: safety_folder(&parts.stamp),
                 verified,
                 cleanup_pending: pending,
+                rescue: parts.rescue,
             })
         }
         (Err(failed), Some(lock)) => {

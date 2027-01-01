@@ -11,7 +11,7 @@
 //! The archive is read from its source, never from memory, once and in file order (`source`); each
 //! entry goes through an `EntryReader` that hashes and counts it, and nothing is held whole. A known
 //! fragment's data is parsed from that reader and handed, once its size, SHA-256 and record count are
-//! the manifest's, to a `FragmentVisitor`, which owns it from there: the check holds one fragment's
+//! the manifest's, to a `ArchiveVisitor`, which owns it from there: the check holds one fragment's
 //! parsed data at a time (accepted risk AR-01, revision 2).
 
 use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
@@ -80,16 +80,22 @@ pub(crate) enum Entry {
 /// Strategy pattern): the restore preview validates it, and prepare (7c2b) will apply it to staging. The
 /// data comes only after its entry's size, SHA-256 and record count are the manifest's, and the visitor
 /// owns it from there, so the check holds no fragment's data past this call.
-pub(crate) trait FragmentVisitor {
+///
+/// The old history is the one exception: it may be as large as a data file, so it is handed on as it is read, and
+/// whoever keeps it must be able to drop it all when the check fails.
+pub(crate) trait ArchiveVisitor {
     fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value);
+
+    fn old_history(&mut self, manifest: &Manifest, part: history_check::Part);
 }
 
 /// The writer's visitor: it keeps nothing, because the writer checks the archive, not the fragments' own
 /// rules.
 struct Discard;
 
-impl FragmentVisitor for Discard {
+impl ArchiveVisitor for Discard {
     fn fragment(&mut self, _: &dyn BackupFragment, _: Value) {}
+    fn old_history(&mut self, _: &Manifest, _: history_check::Part) {}
 }
 
 /// A checked archive: its manifest, each fragment it lists, known or not, in manifest order, its
@@ -251,7 +257,7 @@ fn verify_source(
 pub(crate) fn check_archive(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<Checked, Fault> {
     check_archive_within(source, fragments, &Limits::D159, visitor)
 }
@@ -261,7 +267,7 @@ pub(crate) fn check_archive_within(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<Checked, Fault> {
     let watch = Watch::default();
     let checked = check_watched(source, &watch, fragments, limits, visitor);
@@ -278,7 +284,7 @@ fn check_watched(
     watch: &Watch,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<Checked, Fault> {
     let len = source.byte_len().map_err(|e| Fault::Unreadable(e.kind()))?;
     // D168, before a byte is read: the file's length bounds its central directory.
@@ -464,7 +470,7 @@ enum Kind<'f> {
     /// A known fragment's data, and its listing.
     Fragment(&'f dyn BackupFragment, &'f Feature),
     /// Old, unverified history (FR-031), by its path.
-    History(String),
+    History(&'f Manifest, String),
     /// A schema, or a fragment's data this Meep does not know: read, checked and kept nowhere.
     Other,
 }
@@ -478,7 +484,7 @@ fn kind_of<'f>(
         layout::README => Kind::ReadMe,
         layout::MANIFEST => Kind::Manifest,
         STORE_DATA_PATH => Kind::Store(manifest),
-        p if layout::is_history(p) => Kind::History(p.to_string()),
+        p if layout::is_history(p) => Kind::History(manifest, p.to_string()),
         _ => {
             let known = layout::data_id(path).and_then(|id| {
                 let feature = manifest.features.iter().find(|f| f.fragment_id == id)?;
@@ -492,14 +498,15 @@ fn kind_of<'f>(
 
 /// Every entry, once, in the ZIP directory's order, which must be file order (the streaming design, 4.1
 /// step 5): each through an `EntryReader`, checked against the manifest before what was parsed from it is
-/// used. The manifest, read once to plan, is read again in its place and must give the same bytes.
+/// used, but for the old history (`ArchiveVisitor`). The manifest, read once to plan, is read again in its place and
+/// must give the same bytes.
 fn read_in_order(
     zip: &mut Zip<'_>,
     manifest: &Manifest,
     manifest_read: &Drained,
     fragments: &[&dyn BackupFragment],
     limits: &Limits,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<InOrder, Fault> {
     let listed: BTreeMap<&str, &FileEntry> = manifest
         .files
@@ -533,14 +540,14 @@ fn read_in_order(
 }
 
 /// One entry, read through `reader` and checked against its `size` and `sha256`; what it holds is used only
-/// after that.
+/// after that, but for the old history (`ArchiveVisitor`).
 fn read_entry(
     kind: Kind<'_>,
     mut reader: EntryReader<impl Read>,
     size: u64,
     sha256: &str,
     found: &mut InOrder,
-    visitor: &mut dyn FragmentVisitor,
+    visitor: &mut dyn ArchiveVisitor,
 ) -> Result<(), Fault> {
     match kind {
         Kind::ReadMe | Kind::Manifest | Kind::Other => {
@@ -549,10 +556,12 @@ fn read_entry(
                 return Err(Fault::Damaged);
             }
         }
-        Kind::History(path) => {
+        Kind::History(manifest, path) => {
             // Only the file this Meep knows has a shape to check; any other is only named.
             let known = path == layout::HISTORY;
-            let history = known.then(|| history_check::read(&mut reader));
+            let history = known.then(|| {
+                history_check::read(&mut reader, &mut |part| visitor.old_history(manifest, part))
+            });
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
             }

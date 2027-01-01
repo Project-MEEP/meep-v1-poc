@@ -10,13 +10,18 @@ mod rescue_source;
 mod support;
 
 use meep_backup::restore_check::{Checked, RESCUE_UNSUPPORTED, check_backup};
-use meep_backup::{Import, build_archive, old_archive_of};
+use meep_backup::restore_import::StreamingImport;
+use meep_backup::{build_archive, write_rescue};
+use meep_core::clock::parse_rfc3339;
 use meep_core::errors::Error;
-use meep_core::rescue::{KeptArchive, OldArchive, OldEntry, OldImport};
-use meep_core::testing::FakeSnapshot;
-use rescue_source::{entry, import};
+use meep_core::rescue::{KeptArchive, OldArchive, OldEntries, OldEntry, OldHistory, OldImport};
+use meep_core::restore::{OldHistorySink, RestoreImport};
+use meep_core::testing::{FakeOldHistory, FakeRestoreSink, FakeSnapshot};
+use rescue_source::{Damaged, entry, import};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::io::Cursor;
+use time::OffsetDateTime;
 
 const HISTORY: &str = "unverified-history/change-log.json";
 
@@ -71,7 +76,11 @@ fn changed(bytes: &[u8], version: &str, change: &dyn Fn(&mut Value)) -> Vec<u8> 
         let mut value: Value = serde_json::from_slice(content).unwrap_or_default();
         match path.as_str() {
             "manifest.json" | "data/store.json" => value["format_version"] = json!(version),
-            HISTORY => change(&mut value),
+            HISTORY => {
+                change(&mut value);
+                *content = support::history_json(&value);
+                continue;
+            }
             _ => continue,
         }
         *content = serde_json::to_vec(&value).unwrap();
@@ -285,26 +294,36 @@ mod too_large {
     }
 }
 
-fn import_now() -> Import {
-    let at = |text| meep_core::clock::parse_rfc3339(text).unwrap();
-    Import {
-        source_as_of: at("2026-12-01T08:00:00Z"),
-        imported_at: at("2026-12-02T09:30:00.5Z"),
-    }
+/// What a restore of `bytes` at `IMPORTED_AT` keeps of its old history.
+const IMPORTED_AT: &str = "2026-12-02T09:30:00.5Z";
+
+fn kept_of(bytes: &[u8]) -> Result<OldArchive, Error> {
+    let (notes, tasks) = support::fragments();
+    let place = FakeOldHistory::at(parse_rfc3339(IMPORTED_AT).unwrap());
+    let mut source = Cursor::new(bytes.to_vec());
+    StreamingImport::new(&mut source, &[&notes, &tasks]).import(&FakeRestoreSink::new(), &place)?;
+    Ok(place.kept())
 }
 
-/// The history of a rescue backup with `entries` of the store's own.
-fn rescue_history(read_to_end: bool, too_large: bool, entries: &Value) -> Value {
-    let OldArchive {
-        imports,
-        entries: earlier,
-    } = archive();
-    json!({"verified": false, "too_large": too_large, "read_to_end": read_to_end, "imports": imports,
-        "entries": entries, "earlier_archive": earlier})
+/// The rescue backup of a damaged store with `history`, and the moment it was read.
+fn rescue_of(history: OldHistory) -> (Vec<u8>, String) {
+    let mut source = Damaged::with_notes(1);
+    source.history = history;
+    let dir = tempfile::tempdir().unwrap();
+    let (notes, tasks) = support::fragments();
+    let _ = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+    let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let bytes = std::fs::read(file.unwrap().path()).unwrap();
+    let as_of = support::json(&bytes, "manifest.json")["as_of"].clone();
+    (bytes, as_of.as_str().unwrap().to_string())
 }
 
-fn archive_of(file: &Value, import: Option<Import>) -> Result<OldArchive, Error> {
-    old_archive_of(&serde_json::to_vec(file).unwrap(), import)
+fn read(read_to_end: bool, entries: Vec<OldEntry>) -> OldHistory {
+    OldHistory::Read(OldEntries {
+        read_to_end,
+        entries,
+        earlier: archive(),
+    })
 }
 
 /// FR-031: a restore keeps the earlier imports as they are and adds one, with what the rescue said of the damaged
@@ -312,54 +331,91 @@ fn archive_of(file: &Value, import: Option<Import>) -> Result<OldArchive, Error>
 /// flags of one import given to another; the entries before the earlier ones, or without their moments.)
 #[test]
 fn a_rescue_backups_own_entries_become_one_more_import() {
-    let own = json!([entry(3), entry(3)]);
-    for (read_to_end, too_large, own) in [
-        (true, false, &own),
-        (false, false, &own),
-        (false, true, &json!([])),
+    let too_large = OldHistory::TooLarge {
+        imports: vec![import(2, 0), import(0, 0)],
+    };
+    let emptied = OldArchive {
+        imports: vec![import(2, 0), import(0, 0)],
+        entries: Vec::new(),
+    };
+    for (history, earlier, whole, count) in [
+        (read(true, vec![entry(3), entry(3)]), archive(), true, 2),
+        (read(false, vec![entry(3), entry(3)]), archive(), false, 2),
+        (read(true, Vec::new()), archive(), true, 0),
+        (too_large.clone(), emptied, false, 0),
     ] {
-        let count = own.as_array().unwrap().len() as u64;
-        let file = rescue_history(read_to_end, too_large, own);
-        let kept = archive_of(&file, Some(import_now())).unwrap();
-        let mut expected = archive();
+        let was_too_large = history == too_large;
+        let (bytes, as_of) = rescue_of(history);
+        let mut expected = earlier;
         expected.imports.push(OldImport {
-            source_as_of: Some("2026-12-01T08:00:00Z".to_string()),
-            imported_at: Some("2026-12-02T09:30:00.5Z".to_string()),
-            read_to_end: Some(read_to_end),
-            too_large: Some(too_large),
+            source_as_of: Some(as_of.clone()),
+            imported_at: Some(IMPORTED_AT.to_string()),
+            read_to_end: Some(whole),
+            too_large: Some(was_too_large),
             entry_count: Some(count),
             held: count,
         });
         expected.entries.extend((0..count).map(|_| OldEntry {
-            source_as_of: Some(json!("2026-12-01T08:00:00Z")),
-            imported_at: Some(json!("2026-12-02T09:30:00.5Z")),
+            source_as_of: Some(json!(as_of)),
+            imported_at: Some(json!(IMPORTED_AT)),
             ..entry(3)
         }));
+        let kept = kept_of(&bytes).unwrap();
         assert_eq!(kept.imports, expected.imports);
         assert!(kept == expected);
     }
 }
 
-/// An owner backup adds no import, and entries of its own would be lost, so they are refused.
+/// An import between two others that brought nothing takes none of their entries. (Break: the entries dealt out one
+/// import too early.)
 #[test]
-fn an_owner_backups_archive_is_kept_as_it_is() {
-    let file = rescue_history(true, false, &json!([]));
-    assert!(archive_of(&file, None) == Ok(archive()));
-    let own = rescue_history(true, false, &json!([entry(1)]));
-    assert!(archive_of(&own, None) == Err(Error::BackupDamaged));
+fn an_import_without_entries_takes_none() {
+    let earlier = OldArchive {
+        imports: vec![import(0, 0), import(2, 2), import(3, 0), import(1, 1)],
+        entries: vec![archived(1), archived(2), archived(3)],
+    };
+    let mut snapshot = support::store(2).0.snapshot();
+    snapshot.set_old_archive(whole(earlier));
+    let (notes, tasks) = support::fragments();
+    let given = Given::default();
+    StreamingImport::new(&mut Cursor::new(backup(&snapshot)), &[&notes, &tasks])
+        .import(&FakeRestoreSink::new(), &given)
+        .unwrap();
+    assert_eq!(*given.0.borrow(), [2, 2, 4]);
 }
 
-/// A file that does not say what was imported when has one import of which nothing is known. (Break: told as
-/// whole.)
+/// The import each entry is given to.
+#[derive(Default)]
+struct Given(RefCell<Vec<u64>>);
+
+impl OldHistorySink for Given {
+    fn imported_at(&self) -> OffsetDateTime {
+        support::taken_at()
+    }
+    fn import(&self, _: &OldImport) -> Result<(), Error> {
+        Ok(())
+    }
+    fn entry(&self, import: u64, _: OldEntry) -> Result<(), Error> {
+        self.0.borrow_mut().push(import);
+        Ok(())
+    }
+}
+
+/// An owner backup adds no import.
 #[test]
-fn an_archive_without_imports_is_one_of_which_nothing_is_known() {
-    let mut file = rescue_history(true, false, &json!([]));
-    file.as_object_mut().unwrap().remove("imports");
-    let kept = archive_of(&file, None).unwrap();
-    assert_eq!(kept.imports, [OldImport::unknown(3)]);
-    file["earlier_archive"] = json!([]);
-    let kept = archive_of(&file, None).unwrap();
-    assert_eq!(kept.imports, []);
+fn an_owner_backups_archive_is_kept_as_it_is() {
+    assert!(kept_of(&backup(&keeping())) == Ok(archive()));
+}
+
+/// The imports say whose each entry is, so they come first. (Break: a file read whole to find them.)
+#[test]
+fn a_history_whose_imports_come_after_an_entry_is_damaged() {
+    let mut entries = support::entries(&backup(&keeping()));
+    let (_, content) = entries.last_mut().unwrap();
+    let history: Value = serde_json::from_slice(content).unwrap();
+    // A `Value` puts "earlier_archive" and "entries" before "imports".
+    *content = serde_json::to_vec(&history).unwrap();
+    assert_eq!(check(&support::rezip(entries)), Err(Error::BackupDamaged));
 }
 
 /// FR-031: a real number is read back to its last bit; a fast parser gives another number for this one. (Break: the
@@ -370,8 +426,7 @@ fn a_real_number_is_read_back_exactly() {
     let mut odd = entry(1);
     odd.seq = json!(HARD);
     odd.ts = json!(-0.0);
-    let file = rescue_history(true, false, &json!([odd]));
-    let kept = archive_of(&file, Some(import_now())).unwrap();
+    let kept = kept_of(&rescue_of(read(true, vec![odd])).0).unwrap();
     let last = kept.entries.last().unwrap();
     let bits = |value: &Value| value.as_f64().unwrap().to_bits();
     assert_eq!(bits(&last.seq), HARD.to_bits());

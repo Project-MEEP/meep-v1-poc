@@ -22,7 +22,7 @@ use meep_core::ids::AccountId;
 use meep_core::messages::MessageId;
 use meep_core::ports::RecordStore;
 use meep_core::restore::{LiveAccount, LiveHead, RestoreImport};
-use meep_core::testing::{FakeRestoreSink, FakeStore, SampleFragment};
+use meep_core::testing::{FakeOldHistory, FakeRestoreSink, FakeStore, SampleFragment};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -1474,7 +1474,7 @@ fn read_with_id(id: &'static str) -> (Result<Checked, Error>, Result<(), Error>,
     let mut src = source(&bytes);
     let fragments: [&dyn BackupFragment; 2] = [&named, &tasks];
     let imported = StreamingImport::new(&mut src, &fragments)
-        .import(&sink)
+        .import(&sink, &FakeOldHistory::at(support::taken_at()))
         .map(|_| ());
     (checked, imported, sink.records().len())
 }

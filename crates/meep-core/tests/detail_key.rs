@@ -30,7 +30,7 @@ fn every_detail_key_has_a_unique_snake_case_code() {
         assert!(seen.insert(code), "duplicate {code}");
         assert_eq!(k.to_string(), code);
     }
-    assert_eq!(DetailKey::ALL.len(), 13);
+    assert_eq!(DetailKey::ALL.len(), 14);
 }
 
 #[test]
@@ -71,6 +71,7 @@ fn a_typed_value_knows_its_key_and_stores_as_canonical_text() {
     let cases = [
         (DetailValue::FormatVersion(1), DetailKey::FormatVersion, "1"),
         (DetailValue::RecordCount(42), DetailKey::RecordCount, "42"),
+        (DetailValue::ImportCount(3), DetailKey::ImportCount, "3"),
         (
             DetailValue::Address(Address::parse("Alpha.Meep.Personal.Notes.Sample").unwrap()),
             DetailKey::Address,
@@ -157,6 +158,11 @@ fn each_key_accepts_only_canonical_text_of_its_own_type() {
             DetailKey::RecordCount,
             &["0", "42"],
             &["", "-1", "4.2", "4294967296"],
+        ),
+        (
+            DetailKey::ImportCount,
+            &["1", "42"],
+            &["", "-1", "4.2", "4294967296", "Okafor"],
         ),
         (
             DetailKey::Date,

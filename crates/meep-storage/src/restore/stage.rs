@@ -3,8 +3,9 @@
 //! compared (R7) and closed. Everything here is SQLite's; the file operations around it are prepare's,
 //! through the file-system port.
 
-use super::prepare::{NewKeys, PrepareStore};
+use super::prepare::{Fill, NewKeys, PrepareStore};
 use crate::lock::StoreLock;
+use crate::old_log::WrittenHistory;
 use crate::records::{Access, Records};
 use crate::shred;
 use crate::slots;
@@ -12,9 +13,8 @@ use crate::store::Store;
 use meep_core::change_log::Registry;
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
-use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
-use meep_core::restore::{LiveAccount, LiveHead, RestoreImport};
+use meep_core::restore::{LiveAccount, LiveHead, RestoreImport, RestoredFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,6 +22,8 @@ use std::sync::Arc;
 pub(crate) struct SqlitePrepare {
     live: Option<Records>,
     staged: Option<Records>,
+    /// The staged store's old history as it was given, for R7.
+    old_history: Option<WrittenHistory>,
     registry: Registry,
     lock: StoreLock,
     dir: PathBuf,
@@ -42,6 +44,7 @@ impl SqlitePrepare {
         Ok(SqlitePrepare {
             live: Some(records),
             staged: None,
+            old_history: None,
             registry,
             lock,
             dir,
@@ -109,11 +112,12 @@ impl PrepareStore for SqlitePrepare {
         folder: &Path,
         store_id: StoreId,
         account: AccountId,
+        from: RestoredFrom,
         keys: &NewKeys,
     ) -> Result<(), Error> {
         let clock = self.clock.as_ref();
         let db_key = keys.data_key.db_key()?;
-        let store = Store::create_for_restore(folder, &db_key, clock, store_id, account)?;
+        let store = Store::create_for_restore(folder, &db_key, clock, store_id, account, from)?;
         slots::create(
             folder,
             &store_id,
@@ -134,11 +138,11 @@ impl PrepareStore for SqlitePrepare {
         Ok(())
     }
 
-    fn fill_staged(
-        &mut self,
-        fill: &mut dyn FnMut(&dyn RestoreSink) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.staged()?.restore_records(|sink| fill(sink))
+    fn fill_staged(&mut self, from: RestoredFrom, fill: &mut Fill<'_>) -> Result<(), Error> {
+        self.old_history = self
+            .staged()?
+            .restore_backup(from, |sink, old| fill(sink, old))?;
+        Ok(())
     }
 
     fn verify_staged(&mut self) -> Result<(), Error> {
@@ -147,7 +151,11 @@ impl PrepareStore for SqlitePrepare {
 
     fn compare_staged(&mut self, import: &dyn RestoreImport) -> Result<(), Error> {
         let snapshot = self.staged()?.snapshot()?;
-        import.compare(&snapshot)
+        import.compare(&snapshot)?;
+        match &self.old_history {
+            Some(written) => self.staged()?.compare_old_history(written),
+            None => Ok(()),
+        }
     }
 
     /// The staged store closed: SQLite folds its log into the file and removes it as the last

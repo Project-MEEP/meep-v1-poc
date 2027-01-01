@@ -93,7 +93,7 @@ pub(crate) fn carried(manifest: &Manifest, history: Option<&HistoryFile>) -> Res
 
 fn is_an_archive(history: &HistoryFile) -> bool {
     let only_kept = history.found.kept != HistoryKept::TooLarge && history.found.entries == 0;
-    let has_imports = history.imports.is_some_and(|count| count > 0);
+    let has_imports = history.imports > 0;
     only_kept && has_imports && !history.unfit_number
 }
 

@@ -13,7 +13,6 @@ mod support;
 
 use meep_backup::manifest::Kind;
 use meep_backup::restore_check::{Checked, RESCUE_UNSUPPORTED, check_backup, restore_preview};
-use meep_backup::restore_import::StreamingImport;
 use meep_backup::{
     HistoryKept, RescueOutcome, Rescued, build_archive, read_archive_manifest, verify::verify_file,
     write_rescue,
@@ -23,8 +22,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::ids::RecordId;
 use meep_core::messages::MessageId;
 use meep_core::rescue::{Missing, UnreadRecord};
-use meep_core::restore::RestoreImport;
-use meep_core::testing::{FakeRestoreSink, FakeSnapshot};
+use meep_core::testing::FakeSnapshot;
 use rescue_source::{Damaged, entry};
 use serde_json::{Value, json};
 use std::io::Cursor;
@@ -624,11 +622,6 @@ fn todays_restore_refuses_a_rescue_backup_by_name() {
     let snapshot = live.snapshot();
     let preview = restore_preview(&snapshot, &mut source(), &[&notes, &tasks]).unwrap();
     assert!(preview.pin.is_none(), "no pin, so prepare cannot run");
-
-    let sink = FakeRestoreSink::new();
-    let mut archive = source();
-    let imported = StreamingImport::new(&mut archive, &[&notes, &tasks]).import(&sink);
-    assert_eq!(imported.err(), Some(Error::BackupDamaged));
 }
 
 /// Its manifest reads against the schema it carries.

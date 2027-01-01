@@ -181,6 +181,11 @@ pub(super) fn read(
     limit: u64,
 ) -> Result<OldHistory, Error> {
     let mut room = Room { left: limit };
+    let count = if has_archive {
+        import_count(&open)?
+    } else {
+        None
+    };
     // First, because they are few and are told even when the entries are too many.
     let Some(imports) = read_table(&open, &IMPORTS, &mut room)? else {
         return Ok(OldHistory::TooLarge {
@@ -194,11 +199,11 @@ pub(super) fn read(
     };
     let (Some(live), Some(archived)) = (live, archived) else {
         return Ok(OldHistory::TooLarge {
-            imports: gather(imports.rows, []).archive.imports,
+            imports: gather(imports.rows, [], count).archive.imports,
         });
     };
     let names_imports = archived.rows.values().any(|(import, _)| import.is_some());
-    let gathered = gather(imports.rows, archived.rows.into_values());
+    let gathered = gather(imports.rows, archived.rows.into_values(), count);
     let archive_whole = if has_archive || imports.there || names_imports {
         imports.whole && archived.whole && gathered.sound
     } else {
@@ -210,6 +215,14 @@ pub(super) fn read(
         entries: live.rows.into_values().collect(),
         earlier: gathered.archive,
     }))
+}
+
+/// `None` when the damaged change log does not say it.
+fn import_count(open: &impl Fn() -> Result<store::Store, Error>) -> Result<Option<u32>, Error> {
+    let Some(copy) = copy_result(open())? else {
+        return Ok(None);
+    };
+    copy_result(old_log::import_count(copy.conn())).map(Option::flatten)
 }
 
 /// What one table gave, by row id.

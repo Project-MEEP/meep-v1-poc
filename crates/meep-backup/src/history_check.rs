@@ -2,13 +2,15 @@
 //! backup-archive-format.md). Only its shape: the history is kept as it was found, so gaps, duplicates and
 //! details that do not read are right, and no link of the old chain is followed.
 //!
-//! The file may be as large as a data file, so it is read as a stream: one stored value is held at a time and
-//! nothing is kept but what is counted.
+//! The file may be as large as a data file, so it is read as a stream: each import and entry is handed on as it
+//! is read, one at a time, and nothing is kept but what is counted.
 
 use crate::rescue::HistoryKept;
-use meep_core::rescue::OldImport;
+use meep_core::rescue::{OldEntry, OldImport};
+use serde::Deserialize as _;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value, json};
 use std::fmt;
 use std::io::{self, BufReader, Read};
 
@@ -62,11 +64,23 @@ pub struct HistoryFound {
     pub earlier_archive: u64,
 }
 
+/// A part of the file, in file order: every import first.
+pub(crate) enum Part {
+    Import(OldImport),
+    /// An entry of the damaged store's own change log.
+    Own(OldEntry),
+    /// An entry an earlier restore had archived. The imports, oldest first, say which it came with.
+    Earlier(OldEntry),
+}
+
+/// Takes the parts as they are read. Nothing is known of the file yet: its size and SHA-256 are checked after it.
+type Take<'t> = dyn FnMut(Part) + 't;
+
 /// A history file that reads.
 pub(crate) struct HistoryFile {
     pub(crate) found: HistoryFound,
-    /// The imports its earlier archive came from; `None` when the file does not say.
-    pub(crate) imports: Option<u64>,
+    /// The imports its earlier archive came from.
+    pub(crate) imports: u64,
     /// Whether it has members this Meep does not know. Their names and values are not kept.
     pub(crate) unknown_members: bool,
     /// Whether it has a whole number that no store can hold, in any member (`WholeNumbers`).
@@ -74,13 +88,13 @@ pub(crate) struct HistoryFile {
 }
 
 /// The history file in `reader`, or `None` when it is not in the shape Meep writes: a member that is missing or
-/// there twice, a value no stored value has, a claim that it is verified, or flags or imports that contradict the
-/// lists.
-pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
+/// there twice, imports that do not come before both lists, a value no stored value has, a claim that it is
+/// verified, or flags or imports that contradict the lists. `take` has then been given parts of it already.
+pub(crate) fn read(reader: impl Read, take: &mut Take<'_>) -> Option<HistoryFile> {
     let mut numbers = WholeNumbers::of(reader);
     let file = {
         let mut json = serde_json::Deserializer::from_reader(BufReader::new(&mut numbers));
-        let file = json.deserialize_map(FileVisitor).ok()?;
+        let file = json.deserialize_map(FileVisitor(take)).ok()?;
         json.end().ok()?;
         file
     };
@@ -94,12 +108,12 @@ pub(crate) fn read(reader: impl Read) -> Option<HistoryFile> {
         (true, false) if nothing_held => HistoryKept::TooLarge,
         (true, _) => return None,
     };
-    let imports = file.imports.unwrap_or_default();
-    if file.imports.is_some() && imports.held != Some(file.earlier_archive.count) {
+    let imports = file.imports;
+    if imports.held != Some(file.earlier_archive.count) {
         return None;
     }
     Some(HistoryFile {
-        imports: file.imports.map(|imports| imports.count),
+        imports: imports.count,
         found: HistoryFound {
             kept,
             entries: file.entries.count,
@@ -118,7 +132,7 @@ struct RawFile {
     verified: bool,
     too_large: bool,
     read_to_end: bool,
-    imports: Option<Imports>,
+    imports: Imports,
     entries: Tally,
     earlier_archive: Tally,
     unknown_members: bool,
@@ -150,9 +164,9 @@ impl Default for Imports {
     }
 }
 
-struct FileVisitor;
+struct FileVisitor<'t, 'a>(&'t mut Take<'a>);
 
-impl<'de> Visitor<'de> for FileVisitor {
+impl<'de> Visitor<'de> for FileVisitor<'_, '_> {
     type Value = RawFile;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -169,15 +183,19 @@ impl<'de> Visitor<'de> for FileVisitor {
                 "too_large" => set_once::<_, A::Error>(&mut too_large, map.next_value()?)?,
                 "read_to_end" => set_once::<_, A::Error>(&mut read_to_end, map.next_value()?)?,
                 "imports" => {
-                    set_once::<_, A::Error>(&mut imports, map.next_value_seed(ImportList)?)?
+                    set_once::<_, A::Error>(&mut imports, map.next_value_seed(ImportList(self.0))?)?
+                }
+                "entries" | "earlier_archive" if imports.is_none() => {
+                    return Err(de::Error::custom("the imports come first"));
                 }
                 "entries" => {
-                    set_once::<_, A::Error>(&mut entries, map.next_value_seed(EntryList(&LIVE))?)?
+                    let list = EntryList(&LIVE, Part::Own, self.0);
+                    set_once::<_, A::Error>(&mut entries, map.next_value_seed(list)?)?
                 }
-                "earlier_archive" => set_once::<_, A::Error>(
-                    &mut earlier_archive,
-                    map.next_value_seed(EntryList(&ARCHIVED))?,
-                )?,
+                "earlier_archive" => {
+                    let list = EntryList(&ARCHIVED, Part::Earlier, self.0);
+                    set_once::<_, A::Error>(&mut earlier_archive, map.next_value_seed(list)?)?
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                     unknown_members = true;
@@ -189,7 +207,7 @@ impl<'de> Visitor<'de> for FileVisitor {
             verified: verified.ok_or_else(|| missing("verified"))?,
             too_large: too_large.ok_or_else(|| missing("too_large"))?,
             read_to_end: read_to_end.ok_or_else(|| missing("read_to_end"))?,
-            imports,
+            imports: imports.ok_or_else(|| missing("imports"))?,
             entries: entries.ok_or_else(|| missing("entries"))?,
             earlier_archive: earlier_archive.ok_or_else(|| missing("earlier_archive"))?,
             unknown_members,
@@ -205,9 +223,9 @@ fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
     }
 }
 
-struct ImportList;
+struct ImportList<'t, 'a>(&'t mut Take<'a>);
 
-impl<'de> DeserializeSeed<'de> for ImportList {
+impl<'de> DeserializeSeed<'de> for ImportList<'_, '_> {
     type Value = Imports;
 
     fn deserialize<D: serde::Deserializer<'de>>(self, list: D) -> Result<Imports, D::Error> {
@@ -215,7 +233,7 @@ impl<'de> DeserializeSeed<'de> for ImportList {
     }
 }
 
-impl<'de> Visitor<'de> for ImportList {
+impl<'de> Visitor<'de> for ImportList<'_, '_> {
     type Value = Imports;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -224,57 +242,50 @@ impl<'de> Visitor<'de> for ImportList {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Imports, A::Error> {
         let mut imports = Imports::default();
-        while let Some(import) = list.next_element_seed(Import)? {
+        while let Some((import, unknown_members)) = list.next_element_seed(Import)? {
             imports.count += 1;
+            let held = import.is_sound().then_some(import.held);
             imports.held = imports
                 .held
-                .zip(import.held)
+                .zip(held)
                 .and_then(|(all, held)| all.checked_add(held));
-            imports.unknown_members |= import.unknown_members;
+            imports.unknown_members |= unknown_members;
+            self.0(Part::Import(import));
         }
         Ok(imports)
     }
 }
 
-/// One import; its value is what it adds to the count.
+/// One import, and whether it has members this Meep does not know.
 struct Import;
 
-struct FoundImport {
-    /// `None` when it contradicts itself.
-    held: Option<u64>,
-    unknown_members: bool,
-}
-
 impl<'de> DeserializeSeed<'de> for Import {
-    type Value = FoundImport;
+    type Value = (OldImport, bool);
 
-    fn deserialize<D: serde::Deserializer<'de>>(self, import: D) -> Result<FoundImport, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        import: D,
+    ) -> Result<(OldImport, bool), D::Error> {
         import.deserialize_map(self)
     }
 }
 
 impl<'de> Visitor<'de> for Import {
-    type Value = FoundImport;
+    type Value = (OldImport, bool);
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an import")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<FoundImport, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(OldImport, bool), A::Error> {
         let (mut source_as_of, mut imported_at) = (None, None);
         let (mut read_to_end, mut too_large, mut entry_count) = (None, None, None);
         let mut held = None;
         let mut unknown_members = false;
         while let Some(member) = map.next_key::<String>()? {
             match member.as_str() {
-                "source_as_of" => {
-                    map.next_value::<Option<String>>()?;
-                    set_once::<_, A::Error>(&mut source_as_of, ())?;
-                }
-                "imported_at" => {
-                    map.next_value::<Option<String>>()?;
-                    set_once::<_, A::Error>(&mut imported_at, ())?;
-                }
+                "source_as_of" => set_once::<_, A::Error>(&mut source_as_of, map.next_value()?)?,
+                "imported_at" => set_once::<_, A::Error>(&mut imported_at, map.next_value()?)?,
                 "read_to_end" => set_once::<_, A::Error>(&mut read_to_end, map.next_value()?)?,
                 "too_large" => set_once::<_, A::Error>(&mut too_large, map.next_value()?)?,
                 "entry_count" => set_once::<_, A::Error>(&mut entry_count, map.next_value()?)?,
@@ -286,25 +297,22 @@ impl<'de> Visitor<'de> for Import {
             }
         }
         let missing = <A::Error as de::Error>::missing_field;
-        source_as_of.ok_or_else(|| missing("source_as_of"))?;
-        imported_at.ok_or_else(|| missing("imported_at"))?;
         let import = OldImport {
+            source_as_of: source_as_of.ok_or_else(|| missing("source_as_of"))?,
+            imported_at: imported_at.ok_or_else(|| missing("imported_at"))?,
             read_to_end: read_to_end.ok_or_else(|| missing("read_to_end"))?,
             too_large: too_large.ok_or_else(|| missing("too_large"))?,
             entry_count: entry_count.ok_or_else(|| missing("entry_count"))?,
-            ..OldImport::unknown(held.ok_or_else(|| missing("held"))?)
+            held: held.ok_or_else(|| missing("held"))?,
         };
-        Ok(FoundImport {
-            held: import.is_sound().then_some(import.held),
-            unknown_members,
-        })
+        Ok((import, unknown_members))
     }
 }
 
 /// A list of entries, each with exactly these members, and perhaps some this Meep does not know.
-struct EntryList(&'static Members);
+struct EntryList<'t, 'a>(&'static Members, fn(OldEntry) -> Part, &'t mut Take<'a>);
 
-impl<'de> DeserializeSeed<'de> for EntryList {
+impl<'de> DeserializeSeed<'de> for EntryList<'_, '_> {
     type Value = Tally;
 
     fn deserialize<D: serde::Deserializer<'de>>(self, list: D) -> Result<Tally, D::Error> {
@@ -312,7 +320,7 @@ impl<'de> DeserializeSeed<'de> for EntryList {
     }
 }
 
-impl<'de> Visitor<'de> for EntryList {
+impl<'de> Visitor<'de> for EntryList<'_, '_> {
     type Value = Tally;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -321,57 +329,73 @@ impl<'de> Visitor<'de> for EntryList {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Tally, A::Error> {
         let mut tally = Tally::default();
-        while let Some(unknown_members) = list.next_element_seed(Entry(self.0))? {
+        while let Some((entry, unknown_members)) = list.next_element_seed(Entry(self.0))? {
             tally.count += 1;
             tally.unknown_members |= unknown_members;
+            self.2(self.1(entry));
         }
         Ok(tally)
     }
 }
 
-/// One entry; its value says whether it has members this Meep does not know.
+/// One entry, and whether it has members this Meep does not know, which are not in it.
 struct Entry(&'static Members);
 
 impl<'de> DeserializeSeed<'de> for Entry {
-    type Value = bool;
+    type Value = (OldEntry, bool);
 
-    fn deserialize<D: serde::Deserializer<'de>>(self, entry: D) -> Result<bool, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        entry: D,
+    ) -> Result<(OldEntry, bool), D::Error> {
         entry.deserialize_map(self)
     }
 }
 
 impl<'de> Visitor<'de> for Entry {
-    type Value = bool;
+    type Value = (OldEntry, bool);
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an old entry")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
-        let (mut always, mut together) = ([None::<()>; 9], [None::<()>; 2]);
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(OldEntry, bool), A::Error> {
+        let Members { always, together } = self.0;
+        let mut members = Map::new();
         let mut unknown_members = false;
         while let Some(member) = map.next_key::<String>()? {
-            let paired = self.0.together.iter().flatten().zip(&mut together);
-            let mut members = self.0.always.iter().zip(&mut always).chain(paired);
-            if let Some((_, slot)) = members.find(|(m, _)| **m == member) {
-                map.next_value::<Stored>()?;
-                set_once::<_, A::Error>(slot, ())?;
+            let mut known = always.iter().chain(together.iter().flatten());
+            if known.any(|name| *name == member) {
+                let Stored(value) = map.next_value()?;
+                if members.insert(member, value).is_some() {
+                    return Err(de::Error::custom("a member is there twice"));
+                }
             } else {
                 map.next_value::<IgnoredAny>()?;
                 unknown_members = true;
             }
         }
-        let one_of_two = together[0] != together[1];
-        if always.contains(&None) || one_of_two {
+        let has = |name: &&str| members.contains_key(*name);
+        let one_of_two = together.is_some_and(|[one, other]| has(&one) != has(&other));
+        if one_of_two || !always.iter().all(has) {
             return Err(de::Error::custom("an entry lacks a member"));
         }
-        Ok(unknown_members)
+        // A null `actor` is a member that is there, which `OldEntry` reads as one that is not.
+        let null = |name: &str| (members.get(name) == Some(&Value::Null)).then_some(Value::Null);
+        let (actor, outcome) = (null("actor"), null("outcome"));
+        let entry = OldEntry::deserialize(Value::Object(members)).map_err(de::Error::custom)?;
+        let entry = OldEntry {
+            actor: entry.actor.or(actor),
+            outcome: entry.outcome.or(outcome),
+            ..entry
+        };
+        Ok((entry, unknown_members))
     }
 }
 
 /// A stored value as a rescue gives it: text, a number, null, `{"real": "inf"}` or `{"real": "-inf"}` for an
 /// infinite number, or `{"hex": "..."}` for anything else.
-struct Stored;
+struct Stored(Value);
 
 impl<'de> de::Deserialize<'de> for Stored {
     fn deserialize<D: serde::Deserializer<'de>>(value: D) -> Result<Stored, D::Error> {
@@ -389,35 +413,37 @@ impl<'de> Visitor<'de> for StoredVisitor {
     }
 
     fn visit_unit<E>(self) -> Result<Stored, E> {
-        Ok(Stored)
+        Ok(Stored(Value::Null))
     }
 
-    fn visit_i64<E>(self, _: i64) -> Result<Stored, E> {
-        Ok(Stored)
+    fn visit_i64<E>(self, n: i64) -> Result<Stored, E> {
+        Ok(Stored(n.into()))
     }
 
-    fn visit_u64<E>(self, _: u64) -> Result<Stored, E> {
-        Ok(Stored)
+    fn visit_u64<E>(self, n: u64) -> Result<Stored, E> {
+        Ok(Stored(n.into()))
     }
 
-    fn visit_f64<E>(self, _: f64) -> Result<Stored, E> {
-        Ok(Stored)
+    fn visit_f64<E>(self, n: f64) -> Result<Stored, E> {
+        Ok(Stored(n.into()))
     }
 
-    fn visit_str<E>(self, _: &str) -> Result<Stored, E> {
-        Ok(Stored)
+    fn visit_str<E>(self, text: &str) -> Result<Stored, E> {
+        Ok(Stored(text.into()))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Stored, A::Error> {
         let known = match map.next_entry::<String, String>()? {
-            Some((member, bytes)) if member == "hex" => is_hex(&bytes),
-            Some((member, number)) if member == "real" => number == "inf" || number == "-inf",
-            _ => false,
+            Some((member, bytes)) if member == "hex" && is_hex(&bytes) => json!({"hex": bytes}),
+            Some((member, number)) if member == "real" && (number == "inf" || number == "-inf") => {
+                json!({"real": number})
+            }
+            _ => return Err(de::Error::custom("not a stored value")),
         };
-        if !known || map.next_key::<IgnoredAny>()?.is_some() {
+        if map.next_key::<IgnoredAny>()?.is_some() {
             return Err(de::Error::custom("not a stored value"));
         }
-        Ok(Stored)
+        Ok(Stored(known))
     }
 }
 

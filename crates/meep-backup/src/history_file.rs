@@ -1,13 +1,10 @@
-//! `unverified-history/change-log.json` (contracts/backup-archive-format.md; FR-031): written into a backup, and
-//! read back for a restore. Checking it is `history_check`'s.
+//! `unverified-history/change-log.json` (contracts/backup-archive-format.md; FR-031), written into a backup. Reading
+//! it is `history_check`'s.
 
 use crate::fragment::json_bytes;
-use meep_core::clock::to_rfc3339;
 use meep_core::errors::Error;
-use meep_core::rescue::{KeptArchive, OldArchive, OldEntries, OldEntry, OldImport};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use time::OffsetDateTime;
+use meep_core::rescue::{KeptArchive, OldEntries, OldEntry, OldImport};
+use serde::Serialize;
 
 /// The file's members. It says itself that nothing vouches for it (FR-031), also when the history was the part
 /// that did verify.
@@ -97,75 +94,4 @@ pub(crate) fn of_archive(kept: &KeptArchive) -> Result<Vec<u8>, Error> {
         entries: &[],
         earlier_archive: &kept.archive.entries,
     })
-}
-
-/// When a rescue backup's history was read, and when it is imported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Import {
-    /// The backup's `as_of`.
-    pub source_as_of: OffsetDateTime,
-    pub imported_at: OffsetDateTime,
-}
-
-/// The file's members, for a restore. A file without `imports` does not say what was imported when.
-#[derive(Deserialize)]
-struct ReadFile {
-    too_large: bool,
-    read_to_end: bool,
-    imports: Option<Vec<OldImport>>,
-    entries: Vec<OldEntry>,
-    earlier_archive: Vec<OldEntry>,
-}
-
-/// What a restored store keeps of the history `file`, which has passed the archive check: the earlier imports
-/// and, from a rescue backup, one more for the damaged store's own entries, also when there is none. `import` is
-/// `None` for an owner backup, which has no such entries. Nothing calls this until the restore of a rescue backup
-/// exists (T105).
-pub fn old_archive_of(file: &[u8], import: Option<Import>) -> Result<OldArchive, Error> {
-    let ReadFile {
-        too_large,
-        read_to_end,
-        imports,
-        mut entries,
-        earlier_archive,
-    } = serde_json::from_slice(file).map_err(|_| Error::BackupDamaged)?;
-    let mut archive = OldArchive {
-        imports: imports.unwrap_or_else(|| one_unknown(&earlier_archive)),
-        entries: earlier_archive,
-    };
-    if let Some(import) = import {
-        let text = |at| to_rfc3339(at).map_err(|_| Error::BackupDamaged);
-        let (source_as_of, imported_at) = (text(import.source_as_of)?, text(import.imported_at)?);
-        for entry in &mut entries {
-            entry.source_as_of = Some(Value::from(source_as_of.as_str()));
-            entry.imported_at = Some(Value::from(imported_at.as_str()));
-        }
-        let count = count(&entries);
-        archive.imports.push(OldImport {
-            source_as_of: Some(source_as_of),
-            imported_at: Some(imported_at),
-            read_to_end: Some(read_to_end),
-            too_large: Some(too_large),
-            entry_count: Some(count),
-            held: count,
-        });
-        archive.entries.append(&mut entries);
-    }
-    // Entries of an owner backup would be left behind here.
-    if !entries.is_empty() || !archive.is_sound() {
-        return Err(Error::BackupDamaged);
-    }
-    Ok(archive)
-}
-
-/// The imports of `entries` that say nothing of them: one, of which nothing else is known.
-fn one_unknown(entries: &[OldEntry]) -> Vec<OldImport> {
-    match count(entries) {
-        0 => Vec::new(),
-        held => vec![OldImport::unknown(held)],
-    }
-}
-
-fn count(entries: &[OldEntry]) -> u64 {
-    u64::try_from(entries.len()).unwrap_or(u64::MAX)
 }

@@ -85,7 +85,11 @@ fn edit(entries: &mut Entries, path: &str, change: impl FnOnce(&mut Value)) {
     let (_, content) = entries.iter_mut().find(|(name, _)| name == path).unwrap();
     let mut value: Value = serde_json::from_slice(content).unwrap();
     change(&mut value);
-    *content = serde_json::to_vec(&value).unwrap();
+    *content = if path == HISTORY {
+        support::history_json(&value)
+    } else {
+        serde_json::to_vec(&value).unwrap()
+    };
 }
 
 fn edited(bytes: &[u8], path: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
@@ -424,10 +428,7 @@ fn imports_that_do_not_divide_the_earlier_archive_are_damaged() {
     };
     let bytes = rescue_file(&source);
     assert_only_unsupported(&preview(&bytes).unwrap());
-    let sound: [Case<'_, Value>; 3] = [
-        ("no imports, as nothing is known of them", &|h| {
-            h.as_object_mut().unwrap().remove("imports");
-        }),
+    let sound: [Case<'_, Value>; 2] = [
         ("an import nothing is known of", &|h| {
             h["imports"][1] = json!({"source_as_of": null, "imported_at": null, "read_to_end": null,
                 "too_large": null, "entry_count": null, "held": 1});
@@ -441,7 +442,10 @@ fn imports_that_do_not_divide_the_earlier_archive_are_damaged() {
         let changed = preview(&edited(&bytes, HISTORY, change));
         assert_only_unsupported(&changed.unwrap_or_else(|e| panic!("{case}: {e:?}")));
     }
-    let damaged: [Case<'_, Value>; 12] = [
+    let damaged: [Case<'_, Value>; 13] = [
+        ("no word on the imports", &|h| {
+            h.as_object_mut().unwrap().remove("imports");
+        }),
         ("a count no store can keep", &|h| {
             h["imports"][0]["entry_count"] = json!(9_223_372_036_854_775_808_u64);
         }),

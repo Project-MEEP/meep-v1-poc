@@ -9,16 +9,17 @@
 //! (accepted risk AR-01, revision 2). Build criterion R8 is retired with it (owner decisions D164, D166).
 
 use crate::fragment::refuse_unwritable_ids;
+use crate::history_check::Part;
 use crate::layout::{self, STORE_DATA};
 use crate::manifest::{Kind, Manifest};
 use crate::rescue_check::RescueReport;
 pub use crate::source::ArchiveSource;
-use crate::verify::{Entry, Fault, FragmentVisitor, StoreData, check_archive};
+use crate::verify::{ArchiveVisitor, Entry, Fault, StoreData, check_archive};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
-use meep_core::restore::{LiveHead, PreviewPin, live_account};
+use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
 /// The one rule for an "empty" store, and the live store as it can be read, both shared with prepare
 /// (FR-017, T143, D197).
 pub use meep_core::restore::{LiveStore, store_is_empty};
@@ -127,13 +128,15 @@ struct Validate {
     warnings: BTreeMap<String, Vec<Problem>>,
 }
 
-impl FragmentVisitor for Validate {
+impl ArchiveVisitor for Validate {
     fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value) {
         let id = fragment.fragment_id().to_string();
         self.warnings
             .insert(id.clone(), fragment.unknown_members(&data));
         self.problems.insert(id, fragment.validate(&data));
     }
+
+    fn old_history(&mut self, _: &Manifest, _: Part) {}
 }
 
 /// A restore's reading of an archive check's fault (D91-B, FR-039, D170 B3 a, D185): one mapping for
@@ -376,6 +379,7 @@ pub fn restore_preview<'a>(
             live_account: live.account(),
             account_id: store.account_id,
             known_data_bytes: known_data_bytes(&found.manifest, fragments),
+            restored_from: restored_from(&found.manifest),
         }),
         _ => None,
     };
@@ -390,15 +394,25 @@ pub fn restore_preview<'a>(
     })
 }
 
-/// The bytes of the known fragments' data the manifest lists: what the staged store is built from, so
-/// D168's free-space pre-flight takes it as the staged store's estimate (EXE review Q8).
+fn restored_from(manifest: &Manifest) -> RestoredFrom {
+    let old_history = manifest.files.iter().any(|f| f.path == layout::HISTORY);
+    match manifest.kind {
+        Kind::RescueBackup => RestoredFrom::RescueBackup,
+        Kind::OwnerBackup if old_history => RestoredFrom::OwnerBackupWithOldHistory,
+        Kind::OwnerBackup => RestoredFrom::OwnerBackup,
+    }
+}
+
+/// The bytes of the known fragments' data and of the old history the manifest lists: what the staged store is built
+/// from, so D168's free-space pre-flight takes it as the staged store's estimate (EXE review Q8).
 fn known_data_bytes(manifest: &Manifest, fragments: &[&dyn BackupFragment]) -> u64 {
     manifest
         .files
         .iter()
         .filter(|f| {
-            layout::data_id(&f.path)
-                .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
+            f.path == layout::HISTORY
+                || layout::data_id(&f.path)
+                    .is_some_and(|id| fragments.iter().any(|g| g.fragment_id() == id))
         })
         .fold(0u64, |sum, f| sum.saturating_add(f.size))
 }
