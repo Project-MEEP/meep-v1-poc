@@ -91,6 +91,8 @@ Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-0
 
 Not an `Error` variant: `E-LOG-ENTRIES-LOST` (**Proposed**, T133) is an entry of the Diagnostic log, or a line of the boot log, about the log itself. It stands where entries are missing: one or more could not be written, or the earlier log could not be read with this store's key or was damaged and a new one was started, or part of the boot log did not read. It has no owner message.
 
+Not an `Error` variant: `E-HISTORY-NEWER` (T155) is an entry of the Diagnostic log, written once as a record store closes when history entries were read that a newer Meep wrote: a kind this version has not registered, or a detail key or value code it does not know, each well formed (a kind is `[a-z][a-z0-9_]*`, at most 64 characters; anything else is damage and counts as left out). The entries stay unchanged and still verify. Its owner message is `history-from-newer-version`. E-HISTORY-UNVERIFIED stays for integrity failures.
+
 Not an `Error` variant: `W-STORE-CHECKPOINT-FAILED` (**Proposed**, T133) is logged as a store closes, with the number of checkpoints after a deletion that could not finish (D56-A). Each was owed and tried again. It has no owner message.
 
 With a count, the code of `RecordUnreadable` in the Diagnostic log stands for everything lists and log reads left out while the store was open, one for each row that does not read and one for each query that failed (`Records::left_out`, D51-C; D54-A adds no code for it).

@@ -13,7 +13,7 @@ use meep_core::change_log::{
     ChainHash, ChainHead, ChainRow, ChainedEntry, head_break, verify_chain,
 };
 use meep_core::clock::{parse_rfc3339, to_rfc3339};
-use meep_core::detail::{DetailKey, DetailValue};
+use meep_core::detail::{DetailKey, DetailValue, StoredValueError};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::LogHead;
 use meep_core::ports::{Actor, EventKind, LogEntryView, Outcome};
@@ -268,10 +268,23 @@ fn chain_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChainRow> {
 }
 
 /// The entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md `read`; T077's
-/// read half, D63-A). An entry whose row is not what `append` writes is `None` in its place, so the
-/// caller can leave it out and count it (D51-C, D54-A); only an error from the query itself fails.
-/// The hash columns are not read: checking the chain is `verify` (T077).
+/// read half, D63-A). An entry whose row is not what `append` writes, or that a newer Meep wrote
+/// (`read_rows`), is `None` in its place, so the caller can leave it out; only an error from the
+/// query itself fails. The hash columns are not read: checking the chain is `verify` (T077).
 pub fn read(conn: &Connection, range: Range<u64>) -> Result<Vec<Option<LogEntryView>>, Error> {
+    read_rows(conn, range).map(|rows| {
+        rows.into_iter()
+            .map(|row| match row {
+                Reading::Entry(entry) => Some(entry),
+                Reading::Newer | Reading::Damaged => None,
+            })
+            .collect()
+    })
+}
+
+/// `read`, telling an entry a newer Meep wrote from a damaged row (T155; D51-C, D54-A). Reading
+/// writes nothing: a row this version cannot show stays as it is.
+pub fn read_rows(conn: &Connection, range: Range<u64>) -> Result<Vec<Reading>, Error> {
     let bound = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     sql::query_rows(
         conn,
@@ -281,6 +294,30 @@ pub fn read(conn: &Connection, range: Range<u64>) -> Result<Vec<Option<LogEntryV
     )
     .map(|rows| rows.into_iter().map(StoredEntry::view).collect())
     .map_err(|e| store_failed(&e))
+}
+
+/// How one stored row reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    /// A row this version shows. Its kind may still be one this version has not registered.
+    Entry(LogEntryView),
+    /// A well-formed row with a detail key or a value code this version does not know: written by
+    /// a newer Meep, kept as it is (T155).
+    Newer,
+    /// A row that is not what `append` writes, or whose kind is not a well-formed kind name.
+    Damaged,
+}
+
+/// The longest kind name a row may hold and still read as a kind name (T155).
+const MOST_KIND_CHARS: usize = 64;
+
+/// `^[a-z][a-z0-9_]*$`, at most `MOST_KIND_CHARS` long: the shape of every kind name written so far.
+/// Anything else is damage, never a newer version's kind.
+pub fn kind_is_well_formed(kind: &str) -> bool {
+    let mut chars = kind.chars();
+    kind.len() <= MOST_KIND_CHARS
+        && matches!(chars.next(), Some('a'..='z'))
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// One `change_log` row's body columns as stored. A column that is not what `append` writes is
@@ -317,35 +354,72 @@ impl StoredEntry {
         })
     }
 
-    /// The entry, or `None` when any column is not what `append` writes.
-    fn view(self) -> Option<LogEntryView> {
+    /// How this row reads: the entry, one a newer Meep wrote, or damage.
+    fn view(self) -> Reading {
+        self.entry().unwrap_or(Reading::Damaged)
+    }
+
+    fn entry(self) -> Option<Reading> {
         let ts_text = self.ts?;
         let ts = parse_rfc3339(&ts_text).ok()?;
         if to_rfc3339(ts).ok()? != ts_text {
             return None;
         }
-        Some(LogEntryView {
-            seq: u64::try_from(self.seq?).ok()?,
+        let seq = u64::try_from(self.seq?).ok()?;
+        let record_alias = self.record_alias?;
+        let actor = actor_from(&self.actor?)?;
+        let outcome = outcome_from(&self.outcome?)?;
+        let kind = self.kind?;
+        if !kind_is_well_formed(&kind) {
+            return None;
+        }
+        let details = match details_from(&self.details?)? {
+            Details::Known(details) => details,
+            Details::Newer => return Some(Reading::Newer),
+        };
+        Some(Reading::Entry(LogEntryView {
+            seq,
             ts,
-            record_alias: self.record_alias?,
-            actor: actor_from(&self.actor?)?,
-            outcome: outcome_from(&self.outcome?)?,
-            kind: EventKind::new(self.kind?),
-            details: details_from(&self.details?)?,
-        })
+            record_alias,
+            actor,
+            outcome,
+            kind: EventKind::new(kind),
+            details,
+        }))
     }
 }
 
-/// The details of a stored `details` member, in key order, or `None` when it is not a JSON object
-/// of known keys, each holding the canonical text of a value of its key's type.
-fn details_from(text: &str) -> Option<Vec<DetailValue>> {
+/// What a stored `details` member holds.
+enum Details {
+    Known(Vec<DetailValue>),
+    /// Every member is well formed, and at least one key or value code is not known here.
+    Newer,
+}
+
+/// The details of a stored `details` member, in key order; `None` when it is not a JSON object
+/// of text values or a member is malformed. A key or value code in the code grammar that this
+/// version does not know is `Newer`, not damage (T155); damage anywhere wins over it.
+fn details_from(text: &str) -> Option<Details> {
     let map: Map<String, Value> = serde_json::from_str(text).ok()?;
-    map.iter()
-        .map(|(key, value)| {
-            let key = DetailKey::from_code(key).ok()?;
-            DetailValue::from_stored(key, value.as_str()?).ok()
-        })
-        .collect()
+    let mut known = Vec::with_capacity(map.len());
+    let mut newer = false;
+    for (key, value) in &map {
+        let stored = value.as_str()?;
+        match DetailKey::from_code(key) {
+            Ok(key) => match DetailValue::from_stored(key, stored) {
+                Ok(value) => known.push(value),
+                Err(StoredValueError::UnknownCode) => newer = true,
+                Err(StoredValueError::Malformed) => return None,
+            },
+            Err(StoredValueError::UnknownCode) => newer = true,
+            Err(StoredValueError::Malformed) => return None,
+        }
+    }
+    Some(if newer {
+        Details::Newer
+    } else {
+        Details::Known(known)
+    })
 }
 
 /// The `details` member as stored: the canonical JSON object of each key's stored text, the same

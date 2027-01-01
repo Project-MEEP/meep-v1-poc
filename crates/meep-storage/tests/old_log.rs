@@ -1027,6 +1027,14 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
     drop(db);
     let first = rescue(&f);
     let one = restored_from(&first, RestoredFrom::RescueBackup, kit::AT);
+    // An earlier archive row whose times are null: the backup and the second rescue carry it, and the later backup
+    // writes both times as null, so the preview must count them (break: `Entry` in history_check.rs reads a null
+    // time as absent, and the estimate leaves the two members out).
+    edit(
+        &one,
+        "UPDATE unverified_log_archive SET source_as_of = NULL, imported_at = NULL
+         WHERE id = (SELECT min(id) FROM unverified_log_archive);",
+    );
     let backup = owner_backup(&one);
     let records = one.kit.records();
     kit::save(&records, kit::NOTES, "synthetic", Provenance::Entered);

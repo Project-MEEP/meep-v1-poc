@@ -24,7 +24,7 @@
 use crate::diagnostic::DiagnosticLog;
 use crate::keys::{self, Subkey};
 use crate::lock::StoreLock;
-use crate::log_store::{self, NewEntry, store_failed};
+use crate::log_store::{self, NewEntry, Reading, store_failed};
 use crate::old_log;
 pub use crate::old_log::WrittenHistory;
 use crate::shred;
@@ -44,6 +44,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{RestoreSink, RestoredRecord};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::log::{self, DiagnosticCode};
+use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, KeyCustody,
     LogEntryView, Outcome, Provenance, Record, RecordStore,
@@ -350,6 +351,8 @@ pub struct Records {
 /// entry for each count that is not zero: a list of a damaged store may be asked for many times.
 struct Session {
     left_out: AtomicU64,
+    /// Set when a history entry written by a newer Meep was read (T155); reported once, as the store closes.
+    newer_history: AtomicBool,
     checkpoints_failed: AtomicU64,
     diagnostics: DiagnosticLog,
 }
@@ -364,6 +367,12 @@ impl Drop for Session {
             if count > 0 {
                 log::write_count(|entry| self.diagnostics.append(entry), code, count);
             }
+        }
+        if self.newer_history.load(Ordering::Relaxed) {
+            log::write_code(
+                |entry| self.diagnostics.append(entry),
+                DiagnosticCode::HISTORY_NEWER,
+            );
         }
     }
 }
@@ -411,6 +420,7 @@ impl Records {
             failed_check: false,
             session: Session {
                 left_out: AtomicU64::new(0),
+                newer_history: AtomicBool::new(false),
                 checkpoints_failed: AtomicU64::new(0),
                 diagnostics,
             },
@@ -694,10 +704,13 @@ impl Records {
     /// The change log's entries whose `seq` lies in `range`, in `seq` order (contracts/ports.md
     /// `read`; T077, D63-A). An entry that cannot be read is left out, and a log that cannot be
     /// queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). An entry left out
-    /// here is still checked by `verify`.
+    /// here is still checked by `verify`. An entry a newer Meep wrote (a kind this record store has
+    /// not registered, or a detail key or value code it does not know, each well formed) is kept
+    /// unchanged and is not counted: it is reported once for the record store (`E-HISTORY-NEWER`,
+    /// `history_from_newer`, T155). A kind that is not a well-formed name is damage.
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         let rows = match self.store() {
-            Ok(mut store) => log_store::read(store.conn_mut(), range),
+            Ok(mut store) => log_store::read_rows(store.conn_mut(), range),
             Err(e) => Err(e),
         };
         let Ok(rows) = rows else {
@@ -705,13 +718,45 @@ impl Records {
             return Vec::new();
         };
         rows.into_iter()
-            .filter_map(|entry| {
-                if entry.is_none() {
-                    self.count_left_out();
+            .filter_map(|row| match row {
+                Reading::Entry(entry) => {
+                    if self.kind_is_unregistered(&entry) {
+                        self.session.newer_history.store(true, Ordering::Relaxed);
+                    }
+                    Some(entry)
                 }
-                entry
+                Reading::Newer => {
+                    self.session.newer_history.store(true, Ordering::Relaxed);
+                    None
+                }
+                Reading::Damaged => {
+                    self.count_left_out();
+                    None
+                }
             })
             .collect()
+    }
+
+    /// The owner's message when entries written by a newer Meep were read since this record
+    /// store was made, else `None`; it names no entry and no count (T155).
+    pub fn history_from_newer(&self) -> Option<OwnerMessage> {
+        self.session
+            .newer_history
+            .load(Ordering::Relaxed)
+            .then(|| OwnerMessage {
+                id: MessageId::HistoryFromNewerVersion,
+                args: Vec::new(),
+            })
+    }
+
+    /// Whether the entry's kind is one no feature registered here. A registry that cannot be read
+    /// says no, so a poisoned lock never reports history as newer.
+    fn kind_is_unregistered(&self, entry: &LogEntryView) -> bool {
+        self.registry().is_ok_and(|registry| {
+            !registry
+                .kinds()
+                .any(|(name, _)| name == entry.kind.as_str())
+        })
     }
 
     /// Recompute the change log's chain from its genesis entry (contracts/ports.md `verify`; T077,
