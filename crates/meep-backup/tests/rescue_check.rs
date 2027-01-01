@@ -65,7 +65,7 @@ fn partial() -> Damaged {
 fn previewed(bytes: &[u8], fragments: &[&dyn BackupFragment]) -> Result<Preview, Error> {
     let (live, _) = support::store(0);
     let mut file = Cursor::new(bytes.to_vec());
-    restore_preview(&live.snapshot(), &mut file, fragments)
+    restore_preview(&live.snapshot(), &mut file, fragments, &support::registry())
 }
 
 fn preview(bytes: &[u8]) -> Result<Preview, Error> {
@@ -272,7 +272,12 @@ fn a_preview_changes_nothing_on_disk() {
         let (live, _) = support::store(0);
         let (notes, tasks) = support::fragments();
         let mut file = std::fs::File::open(&path).unwrap();
-        let result = restore_preview(&live.snapshot(), &mut file, &[&notes, &tasks]);
+        let result = restore_preview(
+            &live.snapshot(),
+            &mut file,
+            &[&notes, &tasks],
+            &support::registry(),
+        );
         assert_eq!(result.is_err(), refused);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert!(std::fs::read(&path).unwrap() == bytes);

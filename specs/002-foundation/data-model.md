@@ -166,7 +166,7 @@ Destroying a record's wrapped key makes its content and every purpose subkey unr
 6. A record's content can be read only with its own key; deleting the key destroys the record (FR-009, FR-010).
 7. A store opens only with the unwrapped data key, through the keychain slot or the recovery slot; the file alone reveals nothing (FR-001, FR-003, FR-004).
 8. A restore targets an empty store unless the owner chooses "Replace everything"; any breached rule refuses the whole restore (FR-017).
-9. A restore's preview asks the address registry of the store it restores into about every record's address. Each record at an address no feature registered is listed with `E-ADDRESS-UNREGISTERED` and its address, never its content, in the same list, limited to 100 and counted beyond, as every other problem (FR-017, FOUND-13).
+9. A restore's preview asks the address registry of the store it restores into about the address of every record of each part whose data passes its own rules. Each record at an address no feature registered is listed with `E-ADDRESS-UNREGISTERED` and its address (cut to 120 characters), never its content, in the same list, limited to 100 and counted beyond, as every other problem; a part that breaks its own rules has its unknown addresses listed only after those are mended (FR-017, FOUND-13).
 
 ## State transitions
 

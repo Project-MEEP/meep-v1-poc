@@ -102,9 +102,14 @@ fn parsed_alone(data: &[u8]) -> usize {
 fn preview(path: &Path, fragments: &[&dyn BackupFragment]) -> Checked {
     let (empty, _) = support::store(0);
     let mut file = std::fs::File::open(path).unwrap();
-    restore_preview(&empty.snapshot(), &mut file, fragments)
-        .unwrap()
-        .checked
+    restore_preview(
+        &empty.snapshot(),
+        &mut file,
+        fragments,
+        &support::registry(),
+    )
+    .unwrap()
+    .checked
 }
 
 /// S6 (break: each fragment's parsed data kept, not dropped after it is checked): the preview of two fragments of
@@ -193,7 +198,13 @@ fn the_store_data_is_dropped_before_the_next_fragment() {
     let (empty, _) = support::store(0);
     let (preview, peak) = peak_of(|| {
         let mut file = std::fs::File::open(&path).unwrap();
-        restore_preview(&empty.snapshot(), &mut file, &[&notes, &tasks]).unwrap()
+        restore_preview(
+            &empty.snapshot(),
+            &mut file,
+            &[&notes, &tasks],
+            &support::registry(),
+        )
+        .unwrap()
     });
     eprintln!("store data: peak {peak}, the larger parsed alone {one}");
     assert_eq!(preview.checked, Checked::Ready);
@@ -247,7 +258,13 @@ fn an_old_history_is_checked_without_being_held() {
     let (empty, _) = support::store(0);
     let (preview, peak) = peak_of(|| {
         let mut file = std::fs::File::open(&path).unwrap();
-        restore_preview(&empty.snapshot(), &mut file, &[&notes, &tasks]).unwrap()
+        restore_preview(
+            &empty.snapshot(),
+            &mut file,
+            &[&notes, &tasks],
+            &support::registry(),
+        )
+        .unwrap()
     });
     eprintln!("old history: peak {peak}");
     assert_eq!(preview.rescue.unwrap().history.entries, RECORDS as u64);
@@ -308,7 +325,13 @@ fn an_unknown_member_of_an_import_is_not_held() {
     let (empty, _) = support::store(0);
     let (checked, peak) = peak_of(|| {
         let mut file = std::fs::File::open(&path).unwrap();
-        restore_preview(&empty.snapshot(), &mut file, &[&notes, &tasks]).map(|_| ())
+        restore_preview(
+            &empty.snapshot(),
+            &mut file,
+            &[&notes, &tasks],
+            &support::registry(),
+        )
+        .map(|_| ())
     });
     eprintln!("an import's unknown member: peak {peak}");
     assert_eq!(checked, Err(meep_core::errors::Error::BackupDamaged));

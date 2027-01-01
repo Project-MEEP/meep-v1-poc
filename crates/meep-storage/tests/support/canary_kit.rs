@@ -432,8 +432,9 @@ pub fn run(root: &Path) -> Seen {
     seen.error(&absent);
     drop(snapshot);
     let garbage = format!("{profile} {login} {street}").into_bytes();
-    let previewed =
-        records.read_live(|live| restore_preview(live, &mut Cursor::new(garbage), &fragments));
+    let registry = records.registry_copy().expect("registry");
+    let previewed = records
+        .read_live(|live| restore_preview(live, &mut Cursor::new(garbage), &fragments, &registry));
     seen.met(&previewed);
     let bytes = std::fs::read(out.join(&made.file_name)).expect("the backup file");
     drop(records);

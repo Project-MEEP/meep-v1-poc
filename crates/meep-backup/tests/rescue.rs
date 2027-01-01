@@ -626,8 +626,13 @@ fn a_rescue_backup_without_its_history_file_is_damaged() {
     let dir = tempfile::tempdir().unwrap();
     let (_, bytes) = made(&Damaged::with_notes(1), dir.path());
     let (notes, tasks) = support::fragments();
-    let check =
-        |entries| check_backup(&mut Cursor::new(support::rezip(entries)), &[&notes, &tasks]);
+    let check = |entries| {
+        check_backup(
+            &mut Cursor::new(support::rezip(entries)),
+            &[&notes, &tasks],
+            &support::registry(),
+        )
+    };
     let mut entries = support::entries(&bytes);
     assert_eq!(check(entries.clone()), Ok(Checked::Ready));
     entries.retain(|(name, _)| name != HISTORY);

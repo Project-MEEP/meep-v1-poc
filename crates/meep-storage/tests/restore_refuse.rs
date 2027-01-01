@@ -15,9 +15,10 @@ mod kit;
 
 use kit::{Kit, Plenty};
 use meep_backup::last_backup_message;
-use meep_backup::restore_check::{Checked, restore_preview_registered};
+use meep_backup::restore_check::{Checked, restore_preview};
 use meep_backup::restore_import::StreamingImport;
 use meep_core::address::Address;
+use meep_core::change_log::Registry;
 use meep_core::clock::Clock;
 use meep_core::errors::{AddressReason, Error};
 use meep_core::fragment::{BackupFragment, Problem};
@@ -64,6 +65,17 @@ fn unknown_addresses() -> (Kit, Records, Vec<u8>) {
     (live, records, bytes)
 }
 
+/// What the store that made the backup knows: the sample addresses and the two more.
+fn source_registry() -> Registry {
+    let mut registry = kit::registry();
+    for address in [OTHER, SECOND] {
+        registry
+            .register_address(&Address::parse(address).unwrap())
+            .unwrap();
+    }
+    registry
+}
+
 fn unregistered(address: &str) -> Problem {
     Problem {
         rule_id: CODE.to_string(),
@@ -81,9 +93,7 @@ fn the_preview_lists_every_record_at_an_unknown_address() {
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let registry = records.registry_copy().unwrap();
     let preview = records
-        .read_live(|live| {
-            restore_preview_registered(live, &mut Cursor::new(bytes), &fragments, &registry)
-        })
+        .read_live(|live| restore_preview(live, &mut Cursor::new(bytes), &fragments, &registry))
         .unwrap();
     let Checked::Refused(report) = &preview.checked else {
         panic!("the restore must be refused");
@@ -102,17 +112,24 @@ fn the_preview_lists_every_record_at_an_unknown_address() {
 }
 
 /// T097 (break: a restore that goes on past an address the live store does not know): prepare, handed a pin
-/// that a preview without the registry gave, still refuses with the refusal's code, and the store folder
+/// that a preview made with a registry that knew them gave, still refuses with the refusal's code, and the store folder
 /// is byte for byte what it was, with nothing of the restore left and the keychain unchanged.
 #[test]
 fn prepare_refuses_and_the_store_is_byte_for_byte_the_same() {
     let _serial = serial();
     let (kit, records, bytes) = unknown_addresses();
-    let pin = kit::pin(&records, &bytes);
-    let live = kit::all(&records);
-    let before = kit.listing();
     let (notes, tasks) = kit::fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let known = source_registry();
+    let pin = records
+        .read_live(|live| {
+            restore_preview(live, &mut Cursor::new(bytes.clone()), &fragments, &known)
+        })
+        .unwrap()
+        .pin
+        .expect("a preview that knows the addresses is ready");
+    let live = kit::all(&records);
+    let before = kit.listing();
     let mut source = Cursor::new(bytes);
     let mut import = StreamingImport::new(&mut source, &fragments);
     let refusal = restore_prepare(
@@ -195,7 +212,7 @@ fn a_good_backup_restores_as_before() {
     let registry = records.registry_copy().unwrap();
     let preview = records
         .read_live(|live| {
-            restore_preview_registered(live, &mut Cursor::new(bytes.clone()), &fragments, &registry)
+            restore_preview(live, &mut Cursor::new(bytes.clone()), &fragments, &registry)
         })
         .unwrap();
     assert_eq!(preview.checked, Checked::Ready);

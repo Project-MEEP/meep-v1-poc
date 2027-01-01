@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use meep_core::address::Address;
+use meep_core::change_log::Registry;
 use meep_core::clock::FixedClock;
 use meep_core::ports::{ChangeLog, Provenance, RecordStore};
 use meep_core::testing::{FakeStore, SampleFragment};
@@ -35,6 +36,18 @@ pub fn store(notes: usize) -> (FakeStore, Arc<FixedClock>) {
         save(&store, NOTES, &format!("synthetic note {i}"));
     }
     (store, clock)
+}
+
+/// The registry of a store that knows the two sample addresses, as `store` registers them: what a restore of
+/// these tests' backups is checked against (FOUND-13, T154).
+pub fn registry() -> Registry {
+    let mut registry = Registry::new();
+    for address in [NOTES, TASKS] {
+        registry
+            .register_address(&Address::parse(address).expect("address"))
+            .expect("register");
+    }
+    registry
 }
 
 pub fn save(store: &FakeStore, address: &str, text: &str) {

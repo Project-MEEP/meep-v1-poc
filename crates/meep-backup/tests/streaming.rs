@@ -57,7 +57,11 @@ fn large() -> Vec<u8> {
 
 fn check(bytes: &[u8]) -> Result<Checked, Error> {
     let (notes, tasks) = support::fragments();
-    check_backup(&mut Cursor::new(bytes.to_vec()), &[&notes, &tasks])
+    check_backup(
+        &mut Cursor::new(bytes.to_vec()),
+        &[&notes, &tasks],
+        &support::registry(),
+    )
 }
 
 /// A valid zip of `entries`, in order, each deflated with a correct CRC.
@@ -200,7 +204,12 @@ fn preview_of(
 ) -> Result<meep_backup::restore_check::Preview, Error> {
     let (store, _) = support::store(0);
     let (notes, tasks) = support::fragments();
-    restore_preview(&store.snapshot(), source, &[&notes, &tasks])
+    restore_preview(
+        &store.snapshot(),
+        source,
+        &[&notes, &tasks],
+        &support::registry(),
+    )
 }
 
 /// The index of the first read, in a clean preview of `bytes`, that `pick` chooses.
@@ -313,12 +322,12 @@ fn an_unknown_fragments_data_is_drained_and_its_digest_checked() {
     let tampered = replace(&bytes, path, changed.as_bytes(), false);
     let (notes, _) = support::fragments();
     assert_eq!(
-        check_backup(&mut Cursor::new(tampered), &[&notes]),
+        check_backup(&mut Cursor::new(tampered), &[&notes], &support::registry()),
         Err(Error::BackupDamaged)
     );
     // The same archive, untouched, names the unknown fragment instead.
     assert!(matches!(
-        check_backup(&mut Cursor::new(bytes), &[&notes]),
+        check_backup(&mut Cursor::new(bytes), &[&notes], &support::registry()),
         Ok(Checked::Refused(_))
     ));
 }

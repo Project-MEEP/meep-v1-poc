@@ -66,7 +66,11 @@ fn backup(snapshot: &FakeSnapshot) -> Vec<u8> {
 
 fn check(bytes: &[u8]) -> Result<Checked, Error> {
     let (notes, tasks) = support::fragments();
-    check_backup(&mut Cursor::new(bytes.to_vec()), &[&notes, &tasks])
+    check_backup(
+        &mut Cursor::new(bytes.to_vec()),
+        &[&notes, &tasks],
+        &support::registry(),
+    )
 }
 
 /// `bytes` with its history changed by `change`, as a file of format `version`.

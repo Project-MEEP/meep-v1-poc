@@ -10,11 +10,9 @@ mod support;
 
 use meep_backup::build_archive;
 use meep_backup::restore_check::{
-    Checked, PROBLEM_LIMIT, ProblemReport, check_backup, check_backup_registered,
-    restore_preview_registered,
+    Checked, LOCATION_LIMIT, PROBLEM_LIMIT, ProblemReport, check_backup, restore_preview,
 };
 use meep_core::address::Address;
-use meep_core::change_log::Registry;
 use meep_core::errors::{AddressReason, Error};
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem, RestoreSink, Snapshot};
 use meep_core::ports::RecordStore;
@@ -26,42 +24,54 @@ const OTHER: &str = "Alpha.Meep.Sample.Notes.Other";
 const SECOND: &str = "Alpha.Meep.Sample.Notes.Second";
 const CODE: &str = "E-ADDRESS-UNREGISTERED";
 
-/// The tasks fragment with one problem of its own rule, as a feature's own check would find.
-struct OneRule(SampleFragment);
+/// The tasks fragment with one problem of its own rule, as a feature's own check would find, or whose `apply`
+/// fails on data that passed `validate`.
+struct Wrapped {
+    inner: SampleFragment,
+    own_problem: bool,
+    apply_fails: bool,
+}
 
-impl BackupFragment for OneRule {
+impl BackupFragment for Wrapped {
     fn fragment_id(&self) -> &str {
-        self.0.fragment_id()
+        self.inner.fragment_id()
     }
     fn fragment_version(&self) -> FormatVersion {
-        self.0.fragment_version()
+        self.inner.fragment_version()
     }
     fn record_count(&self, data: &Value) -> Option<u64> {
-        self.0.record_count(data)
+        self.inner.record_count(data)
     }
     fn record_ids(&self, data: &Value) -> Option<Vec<meep_core::ids::RecordId>> {
-        self.0.record_ids(data)
+        self.inner.record_ids(data)
     }
     fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
-        self.0.export(snapshot)
+        self.inner.export(snapshot)
     }
     fn schema(&self) -> Value {
-        self.0.schema()
+        self.inner.schema()
     }
     fn readme_section(&self) -> String {
-        self.0.readme_section()
+        self.inner.readme_section()
     }
-    fn validate(&self, _data: &Value) -> Vec<Problem> {
+    fn validate(&self, data: &Value) -> Vec<Problem> {
+        if !self.own_problem {
+            return self.inner.validate(data);
+        }
         vec![Problem {
             rule_id: "SAMPLE-09".to_string(),
             location: "records[0]".to_string(),
         }]
     }
     fn unknown_members(&self, data: &Value) -> Vec<Problem> {
-        self.0.unknown_members(data)
+        self.inner.unknown_members(data)
     }
     fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
-        self.0.apply(data, sink)
+        self.inner.apply(data, sink)?;
+        if self.apply_fails {
+            return Err(Error::BackupDamaged);
+        }
+        Ok(())
     }
 }
 
@@ -75,17 +85,6 @@ fn store_with(extra: &[&str]) -> FakeStore {
         support::save(&store, address, "synthetic canary text");
     }
     store
-}
-
-/// What the store a restore goes into knows: the two sample addresses only.
-fn registry() -> Registry {
-    let mut registry = Registry::new();
-    for address in [support::NOTES, support::TASKS] {
-        registry
-            .register_address(&Address::parse(address).unwrap())
-            .unwrap();
-    }
-    registry
 }
 
 fn archive_of(store: &FakeStore, fragments: &[&dyn BackupFragment]) -> Vec<u8> {
@@ -112,13 +111,17 @@ fn unregistered(address: &str) -> Problem {
 fn every_unknown_address_and_every_rule_problem_is_listed() {
     let store = store_with(&[OTHER, SECOND]);
     let notes = SampleFragment::notes();
-    let tasks = OneRule(SampleFragment::tasks());
+    let tasks = Wrapped {
+        inner: SampleFragment::tasks(),
+        own_problem: true,
+        apply_fails: false,
+    };
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive_of(&store, &fragments);
-    let report = refused(check_backup_registered(
+    let report = refused(check_backup(
         &mut Cursor::new(bytes),
         &fragments,
-        &registry(),
+        &support::registry(),
     ));
     assert_eq!(
         report.groups,
@@ -157,11 +160,11 @@ fn the_preview_refuses_and_pins_nothing() {
     let (notes, tasks) = support::fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive_of(&store, &fragments);
-    let preview = restore_preview_registered(
+    let preview = restore_preview(
         &store.snapshot(),
         &mut Cursor::new(bytes),
         &fragments,
-        &registry(),
+        &support::registry(),
     )
     .unwrap();
     let report = refused(Ok(preview.checked.clone()));
@@ -178,10 +181,10 @@ fn the_listing_never_holds_a_records_value() {
     let (notes, tasks) = support::fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive_of(&store, &fragments);
-    let report = refused(check_backup_registered(
+    let report = refused(check_backup(
         &mut Cursor::new(bytes),
         &fragments,
-        &registry(),
+        &support::registry(),
     ));
     let shown = format!("{report:?} {:?}", report.message());
     assert!(!shown.contains("canary"), "{shown}");
@@ -201,10 +204,10 @@ fn a_hostile_backup_is_listed_up_to_the_limit_and_counted() {
     let (notes, tasks) = support::fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive_of(&store, &fragments);
-    let report = refused(check_backup_registered(
+    let report = refused(check_backup(
         &mut Cursor::new(bytes),
         &fragments,
-        &registry(),
+        &support::registry(),
     ));
     let listed: usize = report.groups.iter().map(|(_, p)| p.len()).sum();
     assert_eq!(listed, PROBLEM_LIMIT);
@@ -223,17 +226,12 @@ fn a_good_backup_is_ready() {
     let (notes, tasks) = support::fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive_of(&store, &fragments);
-    let mut known = registry();
+    let mut known = support::registry();
     known
         .register_address(&Address::parse(OTHER).unwrap())
         .unwrap();
     assert_eq!(
-        check_backup_registered(&mut Cursor::new(bytes.clone()), &fragments, &known),
-        Ok(Checked::Ready)
-    );
-    // Without a registry the check asks nothing, as before.
-    assert_eq!(
-        check_backup(&mut Cursor::new(bytes), &fragments),
+        check_backup(&mut Cursor::new(bytes), &fragments, &known),
         Ok(Checked::Ready)
     );
 }
@@ -245,12 +243,69 @@ fn the_address_is_compared_ignoring_letter_case() {
     let (notes, tasks) = support::fragments();
     let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
     let bytes = archive_of(&store, &fragments);
-    let mut known = registry();
+    let mut known = support::registry();
     known
         .register_address(&Address::parse(&OTHER.to_ascii_uppercase()).unwrap())
         .unwrap();
     assert_eq!(
-        check_backup_registered(&mut Cursor::new(bytes), &fragments, &known),
+        check_backup(&mut Cursor::new(bytes), &fragments, &known),
         Ok(Checked::Ready)
     );
+}
+
+/// T154 (break: the error of `apply` dropped): data that passed `validate` and whose `apply` fails is that
+/// error, never a backup that reads as ready or as refused for other reasons.
+#[test]
+fn an_apply_that_fails_on_valid_data_is_its_error() {
+    let store = store_with(&[OTHER]);
+    let notes = Wrapped {
+        inner: SampleFragment::notes(),
+        own_problem: false,
+        apply_fails: true,
+    };
+    let tasks = SampleFragment::tasks();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let bytes = archive_of(&store, &fragments);
+    assert_eq!(
+        check_backup(&mut Cursor::new(bytes), &fragments, &support::registry()),
+        Err(Error::BackupDamaged)
+    );
+}
+
+/// FR-017 (break: the address put whole into the list): an address has no length limit of its own, so a very
+/// long one is listed as a bounded beginning, marked as cut, in the group and in the owner's message.
+#[test]
+fn a_very_long_address_is_cut_in_the_listing() {
+    let long = format!("Alpha.Meep.Sample.Notes.{}", "a".repeat(10_000));
+    let store = store_with(&[&long]);
+    let (notes, tasks) = support::fragments();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let bytes = archive_of(&store, &fragments);
+    let report = refused(check_backup(
+        &mut Cursor::new(bytes),
+        &fragments,
+        &support::registry(),
+    ));
+    let listed = &report.groups[0].1[0];
+    assert_eq!(listed.rule_id, CODE);
+    assert!(listed.location.starts_with("Alpha.Meep.Sample.Notes.aaa"));
+    assert!(listed.location.ends_with("..."), "{}", listed.location);
+    assert_eq!(listed.location.chars().count(), LOCATION_LIMIT + 3);
+    let message = report.message().args[0].1.clone();
+    assert!(message.len() < 1000, "{}", message.len());
+}
+
+/// A short address is listed whole, not marked as cut.
+#[test]
+fn a_short_address_is_listed_whole() {
+    let store = store_with(&[OTHER]);
+    let (notes, tasks) = support::fragments();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let bytes = archive_of(&store, &fragments);
+    let report = refused(check_backup(
+        &mut Cursor::new(bytes),
+        &fragments,
+        &support::registry(),
+    ));
+    assert_eq!(report.groups[0].1, vec![unregistered(OTHER)]);
 }
