@@ -174,8 +174,10 @@ pub trait ChangeLog {
 }
 
 /// Foundation-internal appends for store-level kinds (`store_created`, `backup_made`,
-/// `restored_from_rescue_backup`). Features do not call this (FOUND-08).
+/// `restored_from_rescue_backup`, `notice_dismissed`). Features do not call this (FOUND-08).
 pub trait FoundationLog {
+    /// Append one entry in a transaction of its own. `record` is stored by its alias (FR-048); an id the
+    /// store does not have is `NotFound`.
     fn append(
         &self,
         kind: EventKind,
