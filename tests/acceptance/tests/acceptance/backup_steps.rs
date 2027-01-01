@@ -86,12 +86,12 @@ pub struct BackupWorld {
 /// A store on a computer that has nothing yet: where a backup is restored into.
 pub(super) struct Target {
     _tmp: TempDir,
-    dir: PathBuf,
-    keys: InMemoryKeyStore,
+    pub(super) dir: PathBuf,
+    pub(super) keys: InMemoryKeyStore,
     /// The recovery key the first run gave it.
-    first_key: RecoveryKey,
-    first_account: String,
-    records: Option<Records>,
+    pub(super) first_key: RecoveryKey,
+    pub(super) first_account: String,
+    pub(super) records: Option<Records>,
 }
 
 impl Target {
@@ -121,9 +121,9 @@ impl Target {
 
 /// What one restore attempt came to.
 pub(super) struct Attempt {
-    needs_replace_everything: bool,
-    preview_warning: Option<OwnerMessage>,
-    result: Outcome,
+    pub(super) needs_replace_everything: bool,
+    pub(super) preview_warning: Option<OwnerMessage>,
+    pub(super) result: Outcome,
 }
 
 pub(super) enum Outcome {

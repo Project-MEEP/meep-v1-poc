@@ -224,15 +224,17 @@ fn rescue_lists_left_out(computer: &mut Computer) {
     "the read-me in the rescue backup repeats what could not be read and keeps the old history apart"
 )]
 fn rescue_readme_repeats(computer: &mut Computer) {
-    let rescue = manifest(computer)
-        .rescue
-        .as_ref()
-        .expect("the rescue section");
+    let damaged = computer.backup.first_note.clone().expect("the note");
     let text = read_me_of(computer);
     assert!(text.contains("What could not be read"), "{text}");
+    // The read-me's own lines (crates/meep-backup/src/rescue_text.rs): the count, then each record.
     assert!(
-        text.contains(rescue.warning.unreadable.as_str()),
-        "the read-me repeats the list the warning gives: {text}"
+        text.contains("- Records that could not be read: 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("  - {SAMPLE_NOTES}, record {damaged}")),
+        "{text}"
     );
     assert!(text.contains("unverified archive"), "{text}");
     let paths: Vec<&str> = manifest(computer)
