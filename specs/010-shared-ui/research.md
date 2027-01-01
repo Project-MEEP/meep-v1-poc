@@ -1,6 +1,6 @@
 # Research: Shared UI Elements (v1.0)
 
-Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones get a decision record in `docs/decisions/`, which is an owner-card path.
+Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are working names; confirmed ones get a decision record in `docs/decisions/`, which is an owner-card path.
 
 ## Verification log (2026-12-10)
 
@@ -18,7 +18,8 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 ## Choices
 
 ### UIP-1. Server-written pages with `askama`
-- **Why**: templates are checked when the program is built, and text is escaped by default. PLAN-07 already proposes it.
+- **Confirmed**: the engine by PLAN-07 (D210); its four packages by the owner on 2027-01-01, button card ("Yes, pinned", see the trial below).
+- **Why**: templates are checked when the program is built, and text is escaped by default. PLAN-07 names it.
 - **Instead of**: `minijinja` (checked only when a page is shown); a browser application (against R3).
 
 ### UIP-2. One stylesheet, no inline style or script
@@ -36,13 +37,13 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 ### UIP-5. A severity for every message, checked by the compiler
 - A function from message ID to severity with no default case. A new message without one does not compile (FR-033).
-- Every message in the foundation catalog (81 once #215 is merged) gets its severity in U1, reviewed as a table.
+- Every message in the foundation catalog (81 once #215 is merged) gets its severity in U1, reviewed as a table. **Confirmed** (owner, 2027-01-01, button card): every row of [contracts/message-severity.md](contracts/message-severity.md).
 - **Instead of**: an attribute in the Fluent files, which only a test could check.
 
 ### UIP-6. A toast is shown on the next page
 - Every change is a form post followed by a redirect. The server keeps the notices waiting for that session in memory and the next page shows them.
 - The script moves the text into the live area after the page loads, queues several, runs the 8 seconds, pauses under pointer or focus, and waits while a dialog is open.
-- An error toast has only a close button, and no timer.
+- An error or warning toast has only a close button, and no timer (the warning: owner, 2027-01-01, button card).
 
 ### UIP-7. The tray entry is saved with the change it reports
 - Both go in one `RecordStore::apply`, so a change is never saved without its notice, or the reverse (FR-012, FR-020).
@@ -61,7 +62,9 @@ Every choice is **Proposed**. The IDs `UIP-n` are working names; confirmed ones 
 
 ## Trial of the template engine (T001, 2026-12-31): input for the owner's card T002
 
-The engine is decided: PLAN-07 (D210) confirms `askama`. T002 covers only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
+**Confirmed (owner, 2027-01-01, button card): "Yes, pinned".** The four packages of `askama` 0.16.1 may be in the product: the exact version and the checksums are pinned, only the web part (`crates/meep-web`) may use them, and a newer version comes only through a reviewed change. `crates/meep-web/tests/template_engine.rs` checks this.
+
+The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
 
 - `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006). The names of a message's values are not checked at build time either.
 - For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.

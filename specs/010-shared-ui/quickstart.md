@@ -11,7 +11,7 @@ Synthetic data only. Steps marked **person** are not proven by an automatic test
 | 5 | Set "Match my device", then change the device | Meep follows | FR-008 |
 | 6 | Measure the menus and the theme button | At least 44 by 44 pixels | SC-008 |
 | 7 | Raise one notice, then three at once | One toast at a time; all in the tray with their times | FR-012, SC-004 |
-| 8 | Leave an info toast, then an error toast | The first goes after 8 seconds; the second stays | FR-010 |
+| 8 | Leave an info toast, then a warning toast, then an error toast | The first goes after 8 seconds; the others stay until they are closed | FR-010 |
 | 9 | **person** Repeat 7 with a screen reader | Each is spoken once and focus does not move | FR-010 |
 | 10 | Dismiss a tray entry | It is gone, and the History has one new dismissal | FR-014 |
 | 11 | Dismiss one while the store is read-only | It is hidden for now, and the page says it could not be recorded | FR-015 |
