@@ -411,6 +411,19 @@ fn files_unchanged(computer: &mut Computer) {
     assert_eq!(files_but_the_lock(&computer.dir()), computer.files_before);
 }
 
+#[then(expr = "the store's files are unchanged but for one boot log line {string}")]
+fn files_unchanged_but_one_boot_line(computer: &mut Computer, code: String) {
+    // A refused start leaves one line, a time and a code, in a new boot log (T133; contracts/logging.md).
+    let time = meep_core::clock::to_rfc3339(clock().now()).unwrap();
+    let mut expected = computer.files_before.clone();
+    expected.push((
+        computer.dir().join(meep_storage::boot_log::BOOT_FILE),
+        format!("{time} {code}\n").into_bytes(),
+    ));
+    expected.sort();
+    assert_eq!(files_but_the_lock(&computer.dir()), expected);
+}
+
 #[then("the copied store file does not start with the plain SQLite header")]
 fn copy_is_encrypted(computer: &mut Computer) {
     let (other, _) = computer.other.as_ref().expect("the copy");

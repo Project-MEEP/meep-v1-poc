@@ -6,8 +6,10 @@
 //! saves an edit. Nothing here is wired up yet; the store's read path does that.
 //!
 //! - A value that decrypts but fails today's rules is [`StoredField::Warned`]: the value is
-//!   returned unchanged, with the rule IDs, and [`StoredField::render_safely`] is true so the
-//!   screen escapes and isolates it. It is never hidden.
+//!   returned unchanged, with the rule IDs, and [`StoredField::fails_a_rule`] is true so the screen
+//!   marks it with its warning. It is never hidden. FR-053 asks for safe rendering of such a value;
+//!   that is no flag here, because the screen escapes and isolates every value it shows, a valid one
+//!   too. What the flag adds is the warning.
 //! - A value that does not decrypt, or whose record fails its integrity check, is
 //!   [`StoredField::Unread`] with the reason. The validation rules never run on it.
 //! - The rules apply to a field only when the owner edits that field ([`rules_on_edit`]), so a
@@ -16,6 +18,7 @@
 use crate::errors::Error;
 use crate::ids::RecordId;
 use crate::log::{FieldRef, RuleId};
+use std::fmt;
 
 /// Why a record is unread (FR-053, FR-030). No content, only the kind of failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +37,9 @@ impl UnreadReason {
     }
 }
 
-/// One stored field as it is read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One stored field as it is read. Its `Debug` text names the field, the rules and the reason, and
+/// shows every value as `redacted` (LOG-01: no value reaches a log or a panic message).
+#[derive(Clone, PartialEq, Eq)]
 pub enum StoredField<V> {
     /// Decrypts and passes today's rules.
     Valid { field: FieldRef, value: V },
@@ -47,6 +51,38 @@ pub enum StoredField<V> {
     },
     /// The record does not decrypt or fails its integrity check.
     Unread { id: RecordId, reason: UnreadReason },
+}
+
+/// What `Debug` shows in place of a value.
+struct Redacted;
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("redacted")
+    }
+}
+
+impl<V> fmt::Debug for StoredField<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Valid { field, .. } => f
+                .debug_struct("Valid")
+                .field("field", field)
+                .field("value", &Redacted)
+                .finish(),
+            Self::Warned { field, rules, .. } => f
+                .debug_struct("Warned")
+                .field("field", field)
+                .field("value", &Redacted)
+                .field("rules", rules)
+                .finish(),
+            Self::Unread { id, reason } => f
+                .debug_struct("Unread")
+                .field("id", id)
+                .field("reason", reason)
+                .finish(),
+        }
+    }
 }
 
 impl<V> StoredField<V> {
@@ -71,8 +107,10 @@ impl<V> StoredField<V> {
         self.rules().iter().map(|rule| rule.as_str()).collect()
     }
 
-    /// Whether the screen must escape and isolate the value (FR-053): true for a value that fails a rule.
-    pub fn render_safely(&self) -> bool {
+    /// Whether the value fails a rule today, so the screen shows its warning (FR-053). It does not
+    /// say whether escaping is needed: every value is escaped and isolated on a page, and a failing
+    /// one is also marked. False for a value that passes and for one that is unread.
+    pub fn fails_a_rule(&self) -> bool {
         matches!(self, Self::Warned { .. })
     }
 
@@ -142,7 +180,7 @@ mod tests {
     }
 
     /// A made-up rule: text with a `!` fails NAMEVAL-03.
-    fn no_bang(value: &String) -> Vec<RuleId> {
+    fn no_bang(value: &str) -> Vec<RuleId> {
         if value.contains('!') {
             vec![RuleId::NameVal03]
         } else {
@@ -154,18 +192,20 @@ mod tests {
     fn a_value_that_fails_todays_rule_is_returned_unchanged_with_the_rule_and_flagged() {
         let field = part(0, PartRole::Family);
         let stored = "Synthetic!<b>".to_string();
-        let read = read_field(RecordId::new(), field, Ok(stored.clone()), no_bang);
+        let read = read_field(RecordId::new(), field, Ok(stored.clone()), |v| no_bang(v));
         assert_eq!(read.value(), Some(&stored));
         assert_eq!(read.rules(), &[RuleId::NameVal03]);
         assert_eq!(read.rule_codes(), vec!["NAMEVAL-03"]);
-        assert!(read.render_safely());
+        assert!(read.fails_a_rule());
         assert_eq!(read.unread_error(), None);
     }
 
     #[test]
     fn a_value_that_passes_is_returned_without_a_warning_or_flag() {
         let field = part(0, PartRole::Given);
-        let read = read_field(RecordId::new(), field, Ok("Synthetic".to_string()), no_bang);
+        let read = read_field(RecordId::new(), field, Ok("Synthetic".to_string()), |v| {
+            no_bang(v)
+        });
         assert_eq!(
             read,
             StoredField::Valid {
@@ -174,7 +214,7 @@ mod tests {
             }
         );
         assert!(read.rules().is_empty());
-        assert!(!read.render_safely());
+        assert!(!read.fails_a_rule());
     }
 
     #[test]
@@ -189,12 +229,33 @@ mod tests {
                 });
             assert_eq!(read, StoredField::Unread { id, reason });
             assert_eq!(read.value(), None);
-            assert!(!read.render_safely());
+            assert!(!read.fails_a_rule());
             assert_eq!(read.unread_error(), Some(Error::Unreadable { id }));
             assert_eq!(calls.get(), 0);
         }
         assert_eq!(UnreadReason::Decrypt.as_str(), "decrypt");
         assert_eq!(UnreadReason::Integrity.as_str(), "integrity");
+    }
+
+    #[test]
+    fn debug_shows_the_field_and_the_rules_and_never_the_value() {
+        let field = part(0, PartRole::Family);
+        let stored = "Synthetic!<canary>".to_string();
+        let warned = read_field(RecordId::new(), field, Ok(stored.clone()), |v| no_bang(v));
+        let valid = read_field(RecordId::new(), field, Ok("Canary".to_string()), |v| {
+            no_bang(v)
+        });
+        for shown in [format!("{warned:?}"), format!("{valid:?}")] {
+            assert!(!shown.to_lowercase().contains("canary"), "{shown}");
+            assert!(shown.contains("redacted"), "{shown}");
+            assert!(shown.contains(&format!("{field:?}")), "{shown}");
+        }
+        assert!(format!("{warned:?}").contains(&format!("{:?}", RuleId::NameVal03)));
+        let unread: StoredField<String> = StoredField::Unread {
+            id: RecordId::new(),
+            reason: UnreadReason::Integrity,
+        };
+        assert!(format!("{unread:?}").contains("Integrity"));
     }
 
     #[test]

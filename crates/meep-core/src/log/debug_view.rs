@@ -16,11 +16,33 @@ pub trait AliasResolver {
 }
 
 /// One line of the view as displayed: the same text the export has, and the value of the line's
-/// alias when there is one to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// alias when there is one to show. Its `Debug` text shows the line and only whether a value is
+/// there, as `redacted` (LOG-01: no value reaches a log or a panic message).
+#[derive(Clone, PartialEq, Eq)]
 pub struct DisplayedLine {
     pub text: String,
     pub value: Option<String>,
+}
+
+/// What `Debug` shows in place of a value.
+struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("redacted")
+    }
+}
+
+impl std::fmt::Debug for DisplayedLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("DisplayedLine");
+        shown.field("text", &self.text);
+        match self.value {
+            Some(_) => shown.field("value", &Redacted),
+            None => shown.field("value", &None::<Redacted>),
+        };
+        shown.finish()
+    }
 }
 
 /// The entries the owner is looking at.
@@ -98,6 +120,25 @@ mod tests {
     use std::collections::HashMap;
 
     const VALUE: &str = "Synthetic Value";
+
+    #[test]
+    fn debug_of_a_displayed_line_never_shows_the_value() {
+        let shown = DisplayedLine {
+            text: "warn E-RECORD-NOT-FOUND".to_string(),
+            value: Some(VALUE.to_string()),
+        };
+        let text = format!("{shown:?}");
+        assert!(!text.contains("Synthetic"), "{text}");
+        assert!(
+            text.contains("redacted") && text.contains("E-RECORD-NOT-FOUND"),
+            "{text}"
+        );
+        let none = DisplayedLine {
+            text: String::new(),
+            value: None,
+        };
+        assert!(format!("{none:?}").contains("None"));
+    }
 
     fn entry_for(alias: Option<Alias>) -> Entry {
         write(
