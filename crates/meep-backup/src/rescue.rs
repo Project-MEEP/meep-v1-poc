@@ -16,10 +16,12 @@
 //!
 //! Only a record that positively cannot be read is left out, and then it is told. Any other failure ends
 //! the backup, so a full disk or a locked file can never make a rescue backup smaller. The records come
-//! first: a history too large for the archive is left out, and told, rather than stop them.
+//! first: a history too large for the archive, or with a row that no store can hold, is left out, and told, rather
+//! than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
 use crate::fragment::json_bytes;
+use crate::history_check;
 use crate::history_file;
 use crate::layout::{self, BackupFileName};
 use crate::manifest::{
@@ -31,10 +33,10 @@ use crate::readme::render_rescue;
 use crate::rescue_text::{self, Reason};
 use crate::size::SizeLimits;
 use crate::time_text;
-use crate::verify::verify_file;
+use crate::verify::{check_finished_rescue, verify_file};
 use crate::writer::{
     Class, classify, io_failed, made_messages, not_finished, note_kept, note_publish,
-    verify_as_built, write_verify_publish,
+    write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
 use meep_core::clock::{Clock, parse_rfc3339};
@@ -44,7 +46,8 @@ use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Envelope, Record};
 use meep_core::rescue::{
-    KeptArchive, Missing, OldArchive, OldEntries, OldHistory, RescueSource, Unread, UnreadRecord,
+    KeptArchive, Missing, OLD_ROW_LIMIT, OldArchive, OldEntries, OldHistory, RescueSource, Unread,
+    UnreadRecord,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -99,7 +102,7 @@ pub enum HistoryKept {
     Whole,
     /// What could be read of it.
     Part,
-    /// None: it is over the size limit.
+    /// None: it is over the size limit, or has a row that no store can hold (`OLD_ROW_LIMIT`).
     TooLarge,
 }
 
@@ -143,6 +146,7 @@ fn write_within(
         fragments,
         &time_text::read_me(as_of, offset),
         limits,
+        OLD_ROW_LIMIT,
     )?;
     let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
@@ -169,7 +173,7 @@ fn write_within(
     let partial = target_dir.join(name.partial_name());
     let moved = write_verify_publish(&rescue.built, fragments, &partial, &in_place)?;
     // Told only of a file that was read back under its final name. Anything else there stays.
-    verify_as_built(&in_place, fragments, &rescue.built.manifest).map_err(|e| {
+    check_finished_rescue(&in_place, fragments, &rescue.built).map_err(|e| {
         // The naming may have kept the partial name too.
         not_finished(
             e.cause(),
@@ -242,14 +246,15 @@ impl Rescue {
 
 /// The archive in memory. Two things are given up on the way, and both are told: a record a feature finds it
 /// cannot read after all, and a history that does not fit beside the records. Each round gives up one more,
-/// so this ends.
+/// so this ends. A history with a row over `row_limit` bytes is given up from the start.
 fn build(
     source: &dyn RescueSource,
     fragments: &[&dyn BackupFragment],
     as_of: &str,
     limits: &SizeLimits,
+    row_limit: u64,
 ) -> Result<Rescue, Error> {
-    let mut readable = Readable::of(source);
+    let mut readable = Readable::of(source, row_limit);
     loop {
         match build_once(&readable, fragments, as_of, limits) {
             Err(Error::Unreadable { id }) if readable.drop_record(id) => {}
@@ -451,14 +456,21 @@ struct Readable<'a> {
     source: &'a dyn RescueSource,
     dropped: BTreeSet<RecordId>,
     history_dropped: bool,
+    row_limit: u64,
 }
 
 impl<'a> Readable<'a> {
-    fn of(source: &'a dyn RescueSource) -> Readable<'a> {
+    /// With a row over `row_limit` bytes the written file would fail its own check, and no record would be rescued.
+    fn of(source: &'a dyn RescueSource, row_limit: u64) -> Readable<'a> {
+        let fits = match source.old_history() {
+            OldHistory::Read(history) => history_check::fits_rows(history, row_limit),
+            OldHistory::TooLarge { .. } => true,
+        };
         Readable {
             source,
             dropped: BTreeSet::new(),
-            history_dropped: false,
+            history_dropped: !fits,
+            row_limit,
         }
     }
 
@@ -491,7 +503,8 @@ impl<'a> Readable<'a> {
                 ..
             })
             | OldHistory::TooLarge { imports } => {
-                Ok((HistoryKept::TooLarge, history_file::of_too_large(imports)?))
+                let file = history_file::of_too_large(imports, self.row_limit)?;
+                Ok((HistoryKept::TooLarge, file))
             }
         }
     }
@@ -585,9 +598,16 @@ mod tests {
     //! What another program does to a file between two looks at it. Synthetic values only.
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::rescue_source::Damaged;
+    use super::rescue_source::{Damaged, entry, import};
     use super::support;
-    use super::{RescueOutcome, content_hash, whole_with, whole_with_after, write_rescue};
+    use super::{
+        HistoryKept, RescueOutcome, build, content_hash, whole_with, whole_with_after, write_rescue,
+    };
+    use crate::history_check::{entry_size, read_within};
+    use crate::layout;
+    #[cfg(windows)]
+    use crate::named_file::marks;
+    use crate::size::SizeLimits;
     use crate::writer::meanwhile;
     use crate::{build_archive, read_archive_manifest};
     use meep_core::address::Address;
@@ -595,7 +615,9 @@ mod tests {
     use meep_core::errors::{Cause, Error};
     use meep_core::fragment::BackupFragment;
     use meep_core::ports::{ChangeLog, Provenance, RecordStore};
+    use meep_core::rescue::OldImport;
     use meep_core::testing::{FakeStore, SampleFragment};
+    use serde_json::{Value, json};
     use std::fs;
     use std::io;
     use std::path::Path;
@@ -618,6 +640,35 @@ mod tests {
         let bytes = build_archive(&store.snapshot(), &[notes], "Synthetic read-me.\n").unwrap();
         let hash = content_hash(&read_archive_manifest(&bytes).unwrap()).unwrap();
         (bytes, hash)
+    }
+
+    /// A history with a row that no store can hold is left out as one that is too large, and the file then passes the
+    /// check under the same limit. (Breaks: the history kept, so that no backup is made; a measure that is not the
+    /// check's; an import over the limit kept as it is.)
+    #[test]
+    fn a_row_that_no_store_can_hold_never_stops_the_records() {
+        let mut source = Damaged::with_notes(1);
+        source.keep(Vec::new());
+        let (notes, tasks) = support::fragments();
+        let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+        let largest = entry_size(&entry(0));
+        let (known, unknown) = (json!([import(0, 0)]), json!([OldImport::unknown(0)]));
+        for (row_limit, kept, imports) in [
+            (largest, HistoryKept::Whole, &known),
+            (largest - 1, HistoryKept::TooLarge, &known),
+            // Too little for the two times of the import.
+            (39, HistoryKept::TooLarge, &unknown),
+        ] {
+            let rescue = build(&source, &fragments, "", &SizeLimits::REAL, row_limit).unwrap();
+            assert_eq!(rescue.history, kept, "{row_limit}");
+            assert_eq!(rescue.record_count(), 1, "{row_limit}");
+            let entries = support::entries(&rescue.built.bytes);
+            let (_, file) = entries.iter().find(|(n, _)| n == layout::HISTORY).unwrap();
+            let read = read_within(file.as_slice(), row_limit, &mut |_| ());
+            assert_eq!(read.map(|read| read.found.kept), Some(kept), "{row_limit}");
+            let file: Value = serde_json::from_slice(file).unwrap();
+            assert_eq!(&file["imports"], imports, "{row_limit}");
+        }
     }
 
     /// Break: the first read's manifest believed once whatever is at the path verifies.
@@ -1031,6 +1082,171 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Rescue while another program does `act` to the finished file and a synchroniser marks it: `marks` are found
+    /// before and after it is read back. Also how many of them no look found.
+    #[cfg(windows)]
+    fn finished_while_marked(
+        marks: [u32; 2],
+        act: impl FnOnce(&Path) + 'static,
+    ) -> (TempDir, Result<RescueOutcome, Error>, usize) {
+        let (dir, result) = rescued_while("backup.published", NAME, move |path| {
+            act(path);
+            marks::at_next_looks(&marks);
+        });
+        (dir, result, marks::not_found())
+    }
+
+    /// Owner decision of 2026-12-31, break: a good rescue backup that a synchroniser marked told as "could not
+    /// confirm".
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_finished_file_that_reads_back_right_is_a_backup() {
+        const MARK: u32 = marks::REPARSE_POINT;
+        for found in [[0, MARK], [MARK, MARK], [MARK, MARK | marks::PINNED]] {
+            let (dir, result, not_found) = finished_while_marked(found, |_| ());
+            assert!(
+                matches!(result, Ok(RescueOutcome::Made(_))),
+                "{found:x?}: {result:?}"
+            );
+            assert_eq!(not_found, 0, "{found:x?}");
+            assert!(dir.path().join("folder").join(NAME).is_file());
+        }
+    }
+
+    /// Breaks: a placeholder whose content is elsewhere taken for a backup; its attributes looked at only after the
+    /// read, which can fetch the content, or only before it.
+    #[cfg(windows)]
+    #[test]
+    fn a_placeholder_without_its_content_is_not_confirmed_and_stays() {
+        const MARK: u32 = marks::REPARSE_POINT;
+        for elsewhere in [marks::OFFLINE, marks::RECALL_ON_DATA_ACCESS] {
+            for found in [[MARK | elsewhere, MARK], [MARK, MARK | elsewhere]] {
+                let (dir, result, not_found) = finished_while_marked(found, |_| ());
+                let cause = Cause::Io(io::ErrorKind::Unsupported);
+                let unconfirmed = Err(Error::BackupUnconfirmed { cause });
+                assert_eq!(result, unconfirmed, "{found:x?}");
+                assert_eq!(not_found, 0, "{found:x?}");
+                assert!(dir.path().join("folder").join(NAME).is_file());
+            }
+        }
+    }
+
+    /// Break: a mark that makes up for a file that is shorter, cannot be read or is another backup. Every byte is
+    /// held to the written one in `verify`'s own test.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_finished_file_that_does_not_read_back_is_not_confirmed_and_stays() {
+        type Act = Box<dyn FnOnce(&Path) -> Option<fs::File>>;
+        let other = another();
+        let replaced: Act = Box::new(move |path| {
+            fs::remove_file(path).unwrap();
+            fs::write(path, other).unwrap();
+            None
+        });
+        let spoiled = spoilings()
+            .into_iter()
+            .map(|spoil| -> Act { Box::new(move |path| Some(spoil(path))) });
+        for (index, act) in spoiled.chain([replaced]).enumerate() {
+            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let keep = std::rc::Rc::clone(&held);
+            let (dir, result, _) = finished_while_marked([marks::REPARSE_POINT; 2], move |path| {
+                *keep.borrow_mut() = act(path);
+            });
+            assert!(
+                matches!(result, Err(Error::BackupUnconfirmed { .. })),
+                "{index}: {result:?}"
+            );
+            drop(held.take());
+            assert!(dir.path().join("folder").join(NAME).is_file(), "{index}");
+        }
+    }
+
+    /// Break: a real mark believed without content. A Unix socket is a reparse point that is no link, and empty.
+    #[cfg(windows)]
+    #[test]
+    fn a_socket_at_the_final_name_is_not_confirmed() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+        let (_dir, result) = rescued_while("backup.published", NAME, |path| {
+            fs::remove_file(path).unwrap();
+            let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+            socket.bind(&SockAddr::unix(path).unwrap()).unwrap();
+        });
+        assert!(
+            matches!(result, Err(Error::BackupUnconfirmed { .. })),
+            "{result:?}"
+        );
+    }
+
+    /// Break: a link at the final name taken for the backup because it leads to the very file that was written.
+    #[test]
+    fn a_link_to_the_finished_file_is_refused() {
+        let (dir, result) = rescued_while("backup.published", NAME, |path| {
+            let aside = path.parent().unwrap().with_file_name("aside");
+            fs::rename(path, &aside).unwrap();
+            link(&aside, path).unwrap();
+        });
+        assert!(
+            matches!(result, Err(Error::BackupFailed { .. })),
+            "{result:?}"
+        );
+        assert!(dir.path().join("aside").is_file());
+    }
+
+    /// As above, for a junction, which leads to a folder and needs no rights.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_at_the_final_name_is_refused() {
+        let (_dir, result) = rescued_while("backup.published", NAME, |path| {
+            let target = path.parent().unwrap().with_file_name("target");
+            fs::create_dir(&target).unwrap();
+            fs::remove_file(path).unwrap();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(path)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        });
+        assert!(
+            matches!(result, Err(Error::BackupFailed { .. })),
+            "{result:?}"
+        );
+    }
+
+    /// Break: the rule for the finished file used before the naming. A marked partial file is kept and not named.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_partial_file_is_not_confirmed_and_stays() {
+        let name = format!("{NAME}.partial");
+        let (dir, result) = rescued_while("backup.partial.written", &name, |_| {
+            marks::at_next_looks(&[marks::REPARSE_POINT]);
+        });
+        assert_eq!(marks::not_found(), 0);
+        let cause = Cause::Io(io::ErrorKind::Unsupported);
+        assert_eq!(result, Err(Error::BackupUnconfirmed { cause }));
+        let folder = dir.path().join("folder");
+        assert!(folder.join(&name).is_file());
+        assert!(!folder.join(NAME).exists());
+    }
+
+    /// Break: the rule for the finished file used for a file that was there before: a marked one is no reason not to
+    /// make another.
+    #[cfg(windows)]
+    #[test]
+    fn a_marked_file_does_not_count_as_already_there() {
+        let notes = SampleFragment::notes();
+        let fragments: [&dyn BackupFragment; 1] = [&notes];
+        let (bytes, wanted) = backup(&notes);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.zip");
+        fs::write(&path, &bytes).unwrap();
+        marks::at_next_looks(&[marks::REPARSE_POINT]);
+        assert!(whole_with(&path, &wanted, &fragments).is_none());
+        assert_eq!(marks::not_found(), 0);
+        assert!(whole_with(&path, &wanted, &fragments).is_some());
     }
 
     /// Break: a folder that is away before anything was written told as "may still be in the folder".

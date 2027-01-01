@@ -414,9 +414,12 @@ fn preview_within(
         }),
         _ => None,
     };
+    // An estimate never stops a restore. It fails when a feature's read-me section does not fill in, which also fails
+    // every later backup, so the owner is warned.
     let later_backups_too_large = pin.is_some()
         && restored_from(&found.manifest).brings_old_history()
-        && later_backup::is_too_large(&found.manifest, found.later_history, fragments, later)?;
+        && later_backup::is_too_large(&found.manifest, found.later_history, fragments, later)
+            .unwrap_or(true);
     Ok(Preview {
         checked: found.checked,
         needs_replace_everything: live.account().holds_data(),

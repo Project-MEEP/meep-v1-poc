@@ -14,11 +14,12 @@ use meep_backup::restore_check::{Checked, Preview, UNKNOWN_FRAGMENT, restore_pre
 use meep_backup::{HistoryFound, HistoryKept, Omission, build_archive, write_rescue};
 use meep_core::address::Address;
 use meep_core::errors::Error;
-use meep_core::fragment::BackupFragment;
+use meep_core::fragment::{BackupFragment, FormatVersion, Problem, RestoreSink, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::MessageId;
 use meep_core::rescue::{Missing, OldArchive, OldHistory, UnreadRecord};
 use meep_core::restore::RestoredFrom;
+use meep_core::testing::SampleFragment;
 use rescue_source::{Damaged, entry, import};
 use serde_json::{Value, json};
 use std::io::Cursor;
@@ -197,6 +198,55 @@ fn each_other_kind_of_rescue_backup_is_reported() {
             earlier_archive: 0,
         }
     );
+}
+
+/// The notes fragment with a read-me section that no read-me takes.
+struct UnfillableReadMe(SampleFragment);
+
+impl BackupFragment for UnfillableReadMe {
+    fn fragment_id(&self) -> &str {
+        self.0.fragment_id()
+    }
+    fn fragment_version(&self) -> FormatVersion {
+        self.0.fragment_version()
+    }
+    fn record_count(&self, data: &Value) -> Option<u64> {
+        self.0.record_count(data)
+    }
+    fn record_ids(&self, data: &Value) -> Option<Vec<RecordId>> {
+        self.0.record_ids(data)
+    }
+    fn export(&self, snapshot: &dyn Snapshot) -> Result<Value, Error> {
+        self.0.export(snapshot)
+    }
+    fn schema(&self) -> Value {
+        self.0.schema()
+    }
+    fn readme_section(&self) -> String {
+        "{{unknown}}".to_string()
+    }
+    fn validate(&self, data: &Value) -> Vec<Problem> {
+        self.0.validate(data)
+    }
+    fn unknown_members(&self, data: &Value) -> Vec<Problem> {
+        self.0.unknown_members(data)
+    }
+    fn apply(&self, data: &Value, sink: &dyn RestoreSink) -> Result<(), Error> {
+        self.0.apply(data, sink)
+    }
+}
+
+/// What a later backup would be is an estimate: when it cannot be made, the preview warns and the restore stays
+/// possible. (Breaks: its error refuses the preview; its error taken as "fits".)
+#[test]
+fn an_estimate_that_fails_warns_and_refuses_nothing() {
+    let bytes = rescue_file(&Damaged::with_notes(1));
+    assert!(!preview(&bytes).unwrap().later_backups_too_large);
+    let (notes, tasks) = support::fragments();
+    let warned = previewed(&bytes, &[&UnfillableReadMe(notes), &tasks]).unwrap();
+    assert_eq!(warned.checked, Checked::Ready);
+    assert!(warned.pin.is_some());
+    assert!(warned.later_backups_too_large);
 }
 
 /// An owner backup has no report.

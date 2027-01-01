@@ -6,7 +6,7 @@
 //! is read, one at a time, and nothing is kept but what is counted.
 
 use crate::rescue::HistoryKept;
-use meep_core::rescue::{OLD_ROW_LIMIT, OldEntry, OldImport};
+use meep_core::rescue::{OLD_ROW_LIMIT, OldArchive, OldEntries, OldEntry, OldImport};
 use serde::Deserialize as _;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -77,32 +77,47 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    /// The bytes its values take as a row of a store. A time that a restore adds counts as the longest one.
     fn size_in_store(&self) -> u64 {
         match self {
-            Part::Import(import) => [&import.source_as_of, &import.imported_at]
-                .into_iter()
-                .flatten()
-                .map(|time| len(time))
-                .sum(),
-            Part::Own(entry) | Part::Earlier(entry) => {
-                let always = [
-                    &entry.seq,
-                    &entry.ts,
-                    &entry.record_id,
-                    &entry.kind,
-                    &entry.details,
-                    &entry.stored_prev_hash,
-                    &entry.stored_hash,
-                ];
-                let who = [&entry.actor, &entry.outcome].into_iter().flatten();
-                let times = [&entry.source_as_of, &entry.imported_at]
-                    .map(|time| time.as_ref().map_or(len(LONGEST_MOMENT), value_size));
-                let values = always.into_iter().chain(who).map(value_size);
-                values.chain(times).sum()
-            }
+            Part::Import(import) => import_size(import),
+            Part::Own(entry) | Part::Earlier(entry) => entry_size(entry),
         }
     }
+}
+
+/// Whether each entry and import of `history` fits in a row of `row_limit` bytes. A file with one that does not is
+/// refused when it is read.
+pub(crate) fn fits_rows(history: &OldEntries, row_limit: u64) -> bool {
+    let OldArchive { imports, entries } = &history.earlier;
+    let mut entries = history.entries.iter().chain(entries);
+    entries.all(|entry| entry_size(entry) <= row_limit)
+        && imports
+            .iter()
+            .all(|import| import_size(import) <= row_limit)
+}
+
+/// The bytes the values of `import` take as a row of a store, beside a few numbers.
+pub(crate) fn import_size(import: &OldImport) -> u64 {
+    let times = [&import.source_as_of, &import.imported_at];
+    times.into_iter().flatten().map(|time| len(time)).sum()
+}
+
+/// The bytes the values of `entry` take as a row of a store. A time that a restore adds counts as the longest one.
+pub(crate) fn entry_size(entry: &OldEntry) -> u64 {
+    let always = [
+        &entry.seq,
+        &entry.ts,
+        &entry.record_id,
+        &entry.kind,
+        &entry.details,
+        &entry.stored_prev_hash,
+        &entry.stored_hash,
+    ];
+    let who = [&entry.actor, &entry.outcome].into_iter().flatten();
+    let times = [&entry.source_as_of, &entry.imported_at]
+        .map(|time| time.as_ref().map_or(len(LONGEST_MOMENT), value_size));
+    let values = always.into_iter().chain(who).map(value_size);
+    values.chain(times).sum()
 }
 
 /// The bytes `value` takes in a store: a text and bytes what they have, a number at most eight.
@@ -144,7 +159,11 @@ pub(crate) fn read(reader: impl Read, take: &mut Take<'_>) -> Option<HistoryFile
 }
 
 /// `read` with another limit for an entry or import, so no test needs a gigabyte. One over it is not handed on.
-fn read_within(reader: impl Read, row_limit: u64, take: &mut Take<'_>) -> Option<HistoryFile> {
+pub(crate) fn read_within(
+    reader: impl Read,
+    row_limit: u64,
+    take: &mut Take<'_>,
+) -> Option<HistoryFile> {
     let mut all_fit = true;
     let mut take_fitting = |part: Part| {
         if part.size_in_store() > row_limit {
