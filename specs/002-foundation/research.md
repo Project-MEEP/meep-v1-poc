@@ -88,9 +88,26 @@ Phase 0 output. Every technology choice is **Proposed** until the owner confirms
 ### D8. Damaged-store handling (PLAN-20, implements FOUND-03)
 
 - **Decision**: never open the damaged file in place. Copy `store.db` and `store.db-wal` byte-for-byte into a private temporary folder, compute SHA-256 of the original files before and after, and work on the copy, so pending write-ahead-log content is included and the original cannot be changed by recovery steps the database engine performs on open. Then run, in order: key check, `cipher_integrity_check` and `integrity_check`, change-log verification, and a read and validate of every record. Outcomes: normal; read-only damaged (some records or the chain fail); refused (nothing readable). The read-only mode is a Meep mode in which every write operation returns `store-read-only`; the only offered action is the rescue backup. The rescue backup includes only records that decrypt and validate fully, lists the rest, and carries the old log as an unverified archive. The working copy lives in a private owner-only folder, holds only the encrypted store files, is deleted when the session ends, and a copy left by an interrupted session is deleted at the next start (FR-045, SC-017).
+- **Amended 2026-12-31 (owner, T104)**: the whole data file is copied only when the read-only start check finds damage, not at every start.
+- **Amended 2026-12-31 (owner, #273)**: a leftover copy whose `store.db` or log is longer than the live file is kept and the owner is told; version 1 has no automatic way back from it. Every other leftover is deleted as before.
 - **Rationale**: the database engine can write while opening a log-mode database (even for reading), so any in-place open risks altering the file; a copy plus a hash comparison makes "never modifies" provable (FR-029, SC-012).
 - **Alternatives**: opening in place with an immutable flag (ignores log content, so it would miss pending changes); asking the owner to copy files by hand (error-prone).
 - **Decided in the analysis fix**: the working copy is owner-only, encrypted-files-only and cleaned up at the next start (FR-045); the key is still required to read it.
+- **What a start ends in** (as built, T104; `startup.rs`). What a page may offer is `OpenStore::offered`.
+
+| State | How it is found | Before T104 | Now | Offered |
+|---|---|---|---|---|
+| First run | No store, no evidence of one | Created; usable once the key is typed back | Same | Nothing until then |
+| Sound | Pages, history and missing-record rule pass on the original | Opens read-write | Same, and nothing is copied | Everything |
+| Sound, beside a kept longer copy (#273) | Lengths of the two files | Opens read-write and says so | Same | Everything |
+| Sound, a restore's last step left | Restore record (Z5) | Opens read-only | Same | Viewing |
+| History does not verify, or records missing | The same check | Read-only on the original | Read-only on a private copy; every record is read once | Viewing, rescue backup |
+| A page cannot be read, some record can | The same check | Read-only on the original | The same copy | Viewing, rescue backup |
+| Damage found, and no record can be read | Reading every record of the copy | Read-only on the original | Refused, `store-unreadable` | Nothing |
+| The copy cannot be made | Full disk, folder not private, a longer copy kept (#273) | Not possible | Refused, `work-copy-*` | Nothing |
+| Every page and the history pass, but a record does not decrypt | Not looked for at a start | Opens read-write; the record says so when it is read | Same: open question | Everything |
+| The data file does not open, or is another store's | Key check, header | Refused, `store-unreadable` (DMG-01) | Same | Nothing |
+| No key, wrong key, held by another Meep, newer format, unfinished work | Before the check | Refused with its own text | Same | Nothing |
 
 ### D9. Owner backup archive (PLAN-21, implements FOUND-05, FOUND-06)
 

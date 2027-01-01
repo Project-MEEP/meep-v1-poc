@@ -40,11 +40,11 @@ const TASKS: &str = "Alpha.Meep.Sample.Tasks.Item";
 /// The live store's one log entry.
 const LOGGED: &str = "E-BACKUP-FLUSH-UNCONFIRMED";
 
-struct Row {
+pub(super) struct Row {
     _tmp: tempfile::TempDir,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     archive: PathBuf,
-    keychain: PathBuf,
+    pub(super) keychain: PathBuf,
     live: Vec<Record>,
     /// The records the backup holds: what a finished restore opens with.
     in_backup: Vec<Record>,
@@ -204,7 +204,7 @@ fn child(row: &Row, spec: &str) -> i32 {
 }
 
 /// Run the child's `op` (`restore`, `restore-commit` or `restore-start`) with the failpoints in `spec`.
-fn child_op(row: &Row, op: &str, spec: &str) -> i32 {
+pub(super) fn child_op(row: &Row, op: &str, spec: &str) -> i32 {
     support::exit_code(
         std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
             .arg(op)
@@ -590,7 +590,7 @@ fn a_kill_inside_the_roll_forward_is_finished_by_the_next_start() {
 
 /// `row`, its live store then left with a pending write-ahead log and a page that does not read, and its
 /// files as that leaves them.
-fn damaged_row() -> (Row, BTreeMap<String, Vec<u8>>) {
+pub(super) fn damaged_row() -> (Row, BTreeMap<String, Vec<u8>>) {
     let row = row();
     let keys = FileKeyStore::at(&row.keychain);
     let clock: Arc<dyn meep_core::clock::Clock> = Arc::new(SystemClock);

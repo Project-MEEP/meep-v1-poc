@@ -1,7 +1,7 @@
-//! T103, PLAN-20. The copy boundary owns the lock through cleanup and verification.
-//! Classification opens only the verified copy and returns no writable handle.
-//! The explicit T104 viewing entry consumes a LockedFolder. Automatic startup
-//! still uses its original check until copy-first startup is enabled.
+//! T103, PLAN-20. The store's lock is held from before the copy is made until it is removed and the originals
+//! are verified. Classification opens only the verified copy and returns no writable handle.
+//! The explicit T104 viewing entry consumes a LockedFolder. A start checks the original read-only and makes
+//! the copy only when it finds damage (owner, 2026-12-31): `start`.
 //! macOS remains unjudged. No writable store or ordinary backup source escapes. A session gives a
 //! rescue backup its source (T105), which the ordinary writer refuses.
 
@@ -9,6 +9,7 @@ mod classify;
 mod old_history;
 mod rescue;
 mod session;
+mod start;
 #[cfg(feature = "failpoints")]
 pub use classify::classify_fixture;
 pub use classify::{Inspection, State, Unlock, classify};
@@ -16,6 +17,7 @@ pub use rescue::DamagedSnapshot;
 #[cfg(any(feature = "failpoints", feature = "in-memory-key-store"))]
 pub use session::view_fixture;
 pub use session::{Session, View, view};
+pub(crate) use start::Damage;
 
 use crate::lock::{self, LockOutcome, StoreLock};
 use crate::restore::fs::{RestoreFs, StdFs};
@@ -87,6 +89,7 @@ enum Step {
     Lock,
     Source,
     Leftover,
+    Kept,
     Folder,
     Copy,
     Remove,
@@ -107,6 +110,7 @@ impl Failure {
             Step::Source if self.io.kind() == ErrorKind::NotFound => Error::StoreMissing,
             Step::Source => Error::StoreOpenFailed { cause },
             Step::Leftover => Error::WorkCopyCleanupFailed { cause },
+            Step::Kept => Error::WorkCopyKept { cause: Cause::None },
             Step::Folder | Step::Copy if self.io.kind() == ErrorKind::StorageFull => {
                 Error::WorkCopyNoSpace { cause }
             }
@@ -136,7 +140,7 @@ fn run<T>(
             io: ErrorKind::WouldBlock.into(),
         });
     };
-    let mut copy = WorkingCopy::begin(dir.to_owned(), lock, check)?;
+    let mut copy = WorkingCopy::begin(dir.to_owned(), &lock, check)?;
     let result = inspect(&copy.path).map_err(|io| Failure {
         step: Step::Copy,
         io,
@@ -145,14 +149,14 @@ fn run<T>(
     result
 }
 
-/// The lock outlives cleanup. Explicit close reports errors. A dropped session
+/// The private copy of a store's files. Whoever holds it holds the store's lock for longer, and has closed
+/// every connection to the copy before it goes. Explicit close reports errors. A dropped copy
 /// still attempts cleanup, and the next start sweeps interrupted work.
-struct WorkingCopy {
+pub(crate) struct WorkingCopy {
     dir: std::path::PathBuf,
     path: std::path::PathBuf,
     before: Originals,
     check: CheckFolder,
-    lock: StoreLock,
     active: bool,
     guard: Guard,
 }
@@ -160,7 +164,7 @@ struct WorkingCopy {
 impl WorkingCopy {
     fn begin(
         dir: std::path::PathBuf,
-        lock: StoreLock,
+        _held: &StoreLock,
         check: CheckFolder,
     ) -> Result<Self, Failure> {
         let path = dir.join(WORK);
@@ -173,7 +177,6 @@ impl WorkingCopy {
             path,
             before,
             check,
-            lock,
             active: false,
             guard: None,
         };
@@ -184,6 +187,16 @@ impl WorkingCopy {
         Ok(copy)
     }
 
+    /// The folder the copy is in.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Remove the copy and check that the originals are as they were.
+    pub(crate) fn close(mut self) -> Result<(), Refusal> {
+        self.finish().map_err(Failure::refusal)
+    }
+
     fn fill(&mut self) -> Result<(), Failure> {
         if self.before.db.is_none() || self.before.slots.is_none() {
             return Err(Failure {
@@ -191,10 +204,17 @@ impl WorkingCopy {
                 io: ErrorKind::NotFound.into(),
             });
         }
-        sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
+        let leftover = |io| Failure {
             step: Step::Leftover,
             io,
-        })?;
+        };
+        if holds_more(&self.path, &self.dir).map_err(leftover)? {
+            return Err(Failure {
+                step: Step::Kept,
+                io: ErrorKind::AlreadyExists.into(),
+            });
+        }
+        sweep(&self.path, self.check, self.guard.take()).map_err(leftover)?;
         self.guard = (self.check)(&self.path).map_err(|io| Failure {
             step: Step::Folder,
             io,
@@ -210,7 +230,7 @@ impl WorkingCopy {
 
     fn finish(&mut self) -> Result<(), Failure> {
         let removed = if std::mem::take(&mut self.active) {
-            sweep(&self.path, self.check, &self.lock, self.guard.take()).map_err(|io| Failure {
+            sweep(&self.path, self.check, self.guard.take()).map_err(|io| Failure {
                 step: Step::Remove,
                 io,
             })
@@ -265,11 +285,13 @@ impl Originals {
             if expected.is_some() {
                 let mut source = fs::File::open(dir.join(name))?;
                 let mut target = meep_durable::create_owner_only(&work.join(name))?;
+                meep_core::failpoint!("damaged.created")?;
                 io::copy(&mut source, &mut target)?;
             }
             if hash(&work.join(name))? != expected {
                 return Err(ErrorKind::InvalidData.into());
             }
+            meep_core::failpoint!("damaged.copied")?;
         }
         Ok(())
     }
@@ -292,8 +314,36 @@ fn hash(path: &Path) -> io::Result<Option<Hash>> {
     StdFs.sha256(path).map(Some)
 }
 
+/// What a start did with the working copy an earlier check left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leftover {
+    /// There was none, it was removed, or there is no live data to compare it with.
+    Settled,
+    /// It holds more than the live data, so it stays and the owner is told (#273).
+    Kept,
+}
+
+/// Whether the working copy in `work` holds more than the live data in `dir`: its database or its log is
+/// longer (#273; owner, 2026-12-31). A file that is not there has no length. Nothing is opened or followed.
+fn holds_more(work: &Path, dir: &Path) -> io::Result<bool> {
+    match work.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        // `sweep` answers for anything else that stands there.
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let length = |path: &Path| Ok::<u64, io::Error>(regular(path)?.map_or(0, |file| file.len()));
+    for name in [DB, WAL] {
+        if length(&work.join(name))? > length(&dir.join(name))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// After restore routing, before opening. The working copy may be the last database.
-pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
+pub(crate) fn at_start(dir: &Path, _held: &StoreLock) -> Result<Leftover, Error> {
     let cleanup = |e: io::Error| Error::WorkCopyCleanupFailed {
         cause: Cause::Io(e.kind()),
     };
@@ -302,22 +352,25 @@ pub(crate) fn at_start(dir: &Path, lock: &StoreLock) -> Result<(), Error> {
     };
     let work = dir.join(WORK);
     match work.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Leftover::Settled),
         other => {
             other.map_err(cleanup)?;
         }
     }
     let before = Originals::read(dir).map_err(original)?;
     if before.db.is_none() {
-        return Ok(());
+        return Ok(Leftover::Settled);
     }
-    let result = sweep(&work, private, lock, None).map_err(cleanup);
+    if holds_more(&work, dir).map_err(cleanup)? {
+        return Ok(Leftover::Kept);
+    }
+    let result = sweep(&work, private, None).map_err(cleanup);
     before
         .verify(dir)
         .map_err(|e| Error::StoreOriginalChanged {
             cause: Cause::Io(e.kind()),
         })?;
-    result
+    result.map(|()| Leftover::Settled)
 }
 
 // Only the exact empty probes made by older meep-durable builds. Both
@@ -334,8 +387,9 @@ fn legacy_probe(name: &str) -> bool {
         && count.parse::<u64>().is_ok_and(|n| n.to_string() == count)
 }
 
-// Validate every entry before deleting any. Never recursively remove an unknown tree.
-fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock, held: Guard) -> io::Result<()> {
+// Validate every entry before deleting any. Never recursively remove an unknown tree. Only under the store's
+// lock, which `at_start` and `WorkingCopy::begin` ask for.
+fn sweep(work: &Path, check: CheckFolder, held: Guard) -> io::Result<()> {
     let guard = match work.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Ok(meta) if meta.is_dir() => match held {
@@ -362,6 +416,7 @@ fn sweep(work: &Path, check: CheckFolder, _lock: &StoreLock, held: Guard) -> io:
     }
     for file in files {
         meep_durable::remove_if_present(&file)?;
+        meep_core::failpoint!("damaged.removed")?;
     }
     #[cfg(windows)]
     drop(guard);

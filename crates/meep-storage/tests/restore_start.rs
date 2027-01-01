@@ -4,12 +4,19 @@
 //! finds none. On the real file system, through the public start. Synthetic values only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/damage_kit.rs"]
+mod damage_kit;
+#[path = "support/faulty_fs.rs"]
+mod faulty_fs;
 #[path = "support/restore_kit.rs"]
 mod restore_kit;
 mod support;
 
-use meep_core::errors::{Error, RestoreFolder};
+use faulty_fs::{Fault, FaultyFs};
+use meep_core::errors::{Cause, Error, RestoreFolder};
+use meep_core::messages::MessageId;
 use meep_storage::lock::LOCK_FILE;
+use meep_storage::restore::at_start::at_start;
 use meep_storage::restore::record::{self, Phase, file_name};
 use meep_storage::startup::{self, Recovery, Refusal};
 use restore_kit::{IdKeys, OTHER, THIS};
@@ -281,4 +288,32 @@ mod with_a_store {
             "a later start makes the id the first run could not"
         );
     }
+}
+
+/// LIST-01 (owner, 2026-12-31): a store folder that cannot be listed is told as just that, with its own code,
+/// never as a data file that cannot be read or as a restore that stopped. The start changes nothing.
+#[test]
+fn a_store_folder_that_cannot_be_listed_is_named_and_nothing_is_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("store");
+    put(&dir, "store.db", b"synthetic");
+    put(&dir, &file_name(2), b"not a record");
+    let before = tree(&dir);
+    let keys = IdKeys::with(None);
+    let fs = FaultyFs::new("store", Fault::ListFails);
+    let refused = at_start(&fs, &dir, &keys).unwrap_err();
+    assert!(fs.fired());
+    assert_eq!(
+        refused,
+        Error::StoreFolderUnreadable {
+            cause: Cause::Io(std::io::ErrorKind::PermissionDenied)
+        }
+    );
+    assert_eq!(refused.to_string(), "E-STORE-FOLDER-UNREADABLE");
+    assert_eq!(
+        refused.message().unwrap().id,
+        MessageId::StoreFolderUnreadable
+    );
+    assert_eq!(tree(&dir), before);
+    assert!(!keys.calls().contains(&"set"));
 }

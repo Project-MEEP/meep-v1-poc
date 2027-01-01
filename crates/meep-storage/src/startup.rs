@@ -22,11 +22,14 @@
 //! Every later run checks the store before handing it over (T079, FR-034, FOUND-04): SQLite's page
 //! and structure checks, then the history chain (`verify`, FR-013). A store that passes both opens
 //! read-write. One whose history does not verify, or whose data cannot be read, opens read-only
-//! with the matching warning (T080, FR-033, owner decision D72-A); the rescue backup of User
-//! Story 5 is offered there later. Nothing is left to clear after a hard stop: the lock is the
+//! with the matching warning (T080, FR-033, owner decision D72-A), from a private copy of its files
+//! that is made only then (T104; owner, 2026-12-31); when no record can be read it is refused
+//! (FR-028). `OpenStore::offered` says what a page may offer. The table of every state a start ends
+//! in is in research.md, D8. Nothing is left to clear after a hard stop: the lock is the
 //! operating system's and goes with the process (FR-034).
 
 use crate::boot_log::BootLog;
+use crate::damaged::{Damage, Leftover, Session};
 use crate::diagnostic::{DiagnosticLog, SizeCap};
 use crate::keychain::{KeyStore, KeychainKey};
 use crate::keys::{DataKey, Subkey};
@@ -48,6 +51,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use meep_core::log::{self, DiagnosticCode, DiagnosticEvent};
 use meep_core::messages::{MessageId, OwnerMessage};
+use meep_core::ports::Record;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,6 +99,9 @@ pub struct OpenStore {
 /// gives nobody a way to the data: only `holding`, which takes the lock, makes an `OpenStore` of it.
 struct ReadyStore {
     store: Store,
+    /// What a damaged store is read from, and what reading every record found. After `store`, whose connection
+    /// to the copy must close first (fields drop in order). `Some` for every `health` but `Sound`.
+    damage: Option<Box<Damage>>,
     record_wrap: Subkey,
     dir: PathBuf,
     db_key: DbKey,
@@ -106,6 +113,8 @@ struct ReadyStore {
     /// The call that opened this store tells the owner how its restore ended, so `warnings` does not.
     restore_told: bool,
     wal_copies: Vec<PathBuf>,
+    /// A working copy of an earlier check holds more than this store and was kept (#273).
+    work_copy: Leftover,
     /// An earlier kept copy could not be checked; for the Diagnostic log.
     wal_reminder_skipped: bool,
 }
@@ -155,10 +164,23 @@ enum Health {
     RecordsMissing { count: u64 },
 }
 
+/// What a page may offer in the session a start opened (FR-028, T104).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// The store is sound and takes changes.
+    Everything,
+    /// A restore has a step left, so the store is read-only until the next start finishes it (Z5). Nothing is
+    /// damaged, so there is nothing to rescue.
+    ViewOnly,
+    /// The store is damaged: its records can be viewed, and the rescue backup is the only action.
+    RescueBackup,
+}
+
 impl ReadyStore {
     fn new(store: Store, dir: &Path, data_key: &DataKey) -> Result<ReadyStore, Error> {
         Ok(ReadyStore {
             store,
+            damage: None,
             record_wrap: data_key.record_wrap_subkey()?,
             dir: dir.to_path_buf(),
             db_key: data_key.db_key()?,
@@ -168,6 +190,7 @@ impl ReadyStore {
             restore: None,
             restore_told: false,
             wal_copies: Vec::new(),
+            work_copy: Leftover::Settled,
             wal_reminder_skipped: false,
         })
     }
@@ -206,6 +229,33 @@ impl OpenStore {
         self.ready.restore == Some(RestoreOutcome::FinishPending)
     }
 
+    /// What a page may offer in this session (FR-028).
+    pub fn offered(&self) -> Offered {
+        match self.ready.health {
+            Health::Sound if self.restore_finish_pending() => Offered::ViewOnly,
+            Health::Sound => Offered::Everything,
+            Health::HistoryBroken { .. } | Health::Unreadable | Health::RecordsMissing { .. } => {
+                Offered::RescueBackup
+            }
+        }
+    }
+
+    /// A damaged store as the session a rescue backup is made from (`Session::rescue_source`), over the copy
+    /// this start made and under the same lock. `validate` gives the features' current warnings (FR-053).
+    /// `None` for a store with nothing to rescue, which is closed: ask `offered` first.
+    pub fn into_damaged_session(
+        self,
+        validate: impl Fn(&Record) -> Vec<&'static str>,
+    ) -> Result<Option<Box<Session>>, Error> {
+        let Some(damage) = self.ready.damage else {
+            return Ok(None);
+        };
+        drop(self.ready.store);
+        let (db_key, wrap) = (self.ready.db_key, self.ready.record_wrap);
+        let session = damage.into_session(db_key, wrap, self.lock, validate)?;
+        Ok(Some(Box::new(session)))
+    }
+
     /// The call that opened this store tells the owner how its own restore ended, so the store shows no
     /// start-up message about it as well.
     pub(crate) fn restore_told(mut self) -> OpenStore {
@@ -229,6 +279,9 @@ impl OpenStore {
                 args: vec![("folder", crate::wal::archive::ROOT.to_owned())],
             });
         }
+        if self.ready.work_copy == Leftover::Kept {
+            out.extend(Error::WorkCopyKept { cause: Cause::None }.message());
+        }
         out.extend(self.health_warnings());
         out
     }
@@ -239,7 +292,21 @@ impl OpenStore {
         crate::wal::archive::acknowledge(&self.ready.dir, &mut self.ready.wal_copies)
     }
 
+    /// Once every record was read, a broken history or missing records may come with records that do not
+    /// read: both are told (FR-033). Unreadable data keeps its one message (D75-A).
     fn health_warnings(&self) -> Vec<OwnerMessage> {
+        let found = match (&self.ready.damage, self.ready.health) {
+            (_, Health::Unreadable) | (None, _) => Vec::new(),
+            (Some(damage), _) => damage.messages(),
+        };
+        if found.is_empty() {
+            self.start_check_warnings()
+        } else {
+            found
+        }
+    }
+
+    fn start_check_warnings(&self) -> Vec<OwnerMessage> {
         let message = |id| OwnerMessage {
             id,
             args: Vec::new(),
@@ -287,9 +354,10 @@ impl OpenStore {
             self.ready.record_wrap,
             clock.clone(),
             access,
-            Some(self.lock),
+            None,
         )?
-        .with_failed_check(damaged);
+        .with_failed_check(damaged)
+        .holding(self.ready.damage.map(|found| found.into_copy()), self.lock);
         let diagnostics = DiagnosticLog::open(
             &self.ready.dir,
             self.ready.diagnostic_key,
@@ -437,6 +505,16 @@ impl Ready {
             },
             created @ Ready::Created { .. } => created,
         }
+    }
+
+    /// Record whether this start kept a working copy (#273).
+    fn with_work_copy(mut self, found: Leftover) -> Ready {
+        match &mut self {
+            Ready::Opened(store)
+            | Ready::Recovered { store, .. }
+            | Ready::Created { store, .. } => store.work_copy = found,
+        }
+        self
     }
 }
 
@@ -647,7 +725,7 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
 /// The code a refusal leaves in the boot log. A wrong recovery key has the code of a key that does
 /// not open the store; the three refusals that were never errors have codes of their own. Only
 /// `AlreadyOpen` has none: it is another program's store, and the start writes nothing there.
-fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
+pub(crate) fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
     match refusal {
         Refusal::AlreadyOpen => None,
         Refusal::NeedsRecoveryKey => Some(DiagnosticCode::STORE_NEEDS_RECOVERY_KEY),
@@ -721,9 +799,11 @@ fn start_under(
             other => Refusal::Failed(other),
         },
     )?;
-    if !restarted {
-        crate::damaged::at_start(dir, lock).map_err(Refusal::Failed)?;
-    }
+    let work_copy = if restarted {
+        Leftover::Settled
+    } else {
+        crate::damaged::at_start(dir, lock).map_err(Refusal::Failed)?
+    };
     if restarted {
         // A restore and a first run cannot both own this store. Refuse before
         // cleanup, even if the restore folder happens to be empty (#175, N2).
@@ -763,7 +843,17 @@ fn start_under(
         }
         (false, false) => create(dir, key_store, clock, restarted),
         (true, true) => {
-            open(dir, key_store, recovery, clock, lock).map(|ready| ready.with_restore(proceed))
+            match open(dir, key_store, recovery, clock, lock) {
+                Ok(ready) => Ok(ready.with_restore(proceed).with_work_copy(work_copy)),
+                // The data file may be the shorter of the two. To send the owner to an older backup then,
+                // without a word about the copy, would hide the newer records (#273).
+                Err(Refusal::Failed(
+                    Error::StoreOpenFailed { cause } | Error::StoreFailed { cause },
+                )) if work_copy == Leftover::Kept => {
+                    Err(Refusal::Failed(Error::WorkCopyKept { cause }))
+                }
+                refused => refused,
+            }
         }
         // A store without its slots cannot be opened by anyone, and is kept as it is (D26).
         (true, false) => Err(Refusal::Failed(Error::StoreOpenFailed {
@@ -911,7 +1001,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | No database or live slots, store.keys.new | StoreMissing | None |
 /// | Absent database with leftover slots, WAL or SHM | Refuse incomplete store | None |
 /// | No evidence, including empty copy folders alone | First creation | None |
-/// | Live database | Open with slots or refuse | Work copy (see COPY-01 in the known issues), eligible restore keys under M6b |
+/// | Live database | Open with slots or refuse | A work copy that holds no more than the live files (#273), eligible restore keys under M6b |
 fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     use meep_core::errors::{CopyFolder, RestoreFolder};
     let marker = entry(&dir.join(CREATING_FILE))?;
@@ -943,8 +1033,11 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
     // A temporary record would conflict with the marker if setup were interrupted.
     if candidate {
-        for item in std::fs::read_dir(dir).map_err(|e| io_failed(&e))? {
-            let name = item.map_err(|e| io_failed(&e))?.file_name();
+        let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
+            cause: Cause::Io(e.kind()),
+        };
+        for item in std::fs::read_dir(dir).map_err(unlisted)? {
+            let name = item.map_err(unlisted)?.file_name();
             if name
                 .to_string_lossy()
                 .starts_with(restore::record::RECORD_PREFIX)
@@ -1166,8 +1259,8 @@ fn open(
 
 /// The start-up check runs on a read-only connection before anything can write to the store (T079,
 /// FR-029, owner decision D76-B). A store that passes is opened again read-write, and only then may
-/// a checkpoint run (D71-A); one that does not stays on the read-only connection, so its files are
-/// left as they were.
+/// a checkpoint run (D71-A). One that does not is closed and opened again from a private copy, so its
+/// files are left as they were (`open_damaged`).
 fn checked_open(
     dir: &Path,
     data_key: &DataKey,
@@ -1176,39 +1269,56 @@ fn checked_open(
 ) -> Result<ReadyStore, Refusal> {
     let mut store = open_checked(dir, data_key, store_id, Store::open_read_only)?;
     let health = health(&mut store);
-    let mut kept = Vec::new();
-    let mut skipped = false;
-    if health == Health::Sound {
-        drop(store);
+    drop(store);
+    if health != Health::Sound {
+        return open_damaged(dir, data_key, store_id, lock, health);
+    }
 
-        #[cfg(test)]
-        lock_test::observe(lock_test::Point::Inspect);
-        let copy = crate::wal::archive::keep_if_needed(dir, lock).map_err(|e| {
-            Refusal::Failed(Error::WalCopyFailed {
-                cause: Cause::Io(e.kind()),
-            })
-        })?;
-        // An old reminder is advisory. This start's own verified copy must still be present.
-        #[cfg(test)]
-        lock_test::observe(lock_test::Point::Reminders);
-        let pending = crate::wal::archive::pending(dir);
-        (kept, skipped) = (pending.paths, pending.skipped);
-        if let Some(ref path) = copy
-            && !kept.contains(path)
-        {
-            return Err(Refusal::Failed(Error::WalCopyFailed { cause: Cause::None }));
-        }
-        let _ = meep_core::failpoint!("wal.before_open");
-        store = open_checked(dir, data_key, store_id, Store::open)?;
-        let _ = meep_core::failpoint!("wal.after_open");
-        if copy.is_some() {
-            // A busy reader can defer this. The pair is already retained.
-            let _ = crate::shred::checkpoint(store.conn());
-        }
+    #[cfg(test)]
+    lock_test::observe(lock_test::Point::Inspect);
+    let copy = crate::wal::archive::keep_if_needed(dir, lock).map_err(|e| {
+        Refusal::Failed(Error::WalCopyFailed {
+            cause: Cause::Io(e.kind()),
+        })
+    })?;
+    // An old reminder is advisory. This start's own verified copy must still be present.
+    #[cfg(test)]
+    lock_test::observe(lock_test::Point::Reminders);
+    let pending = crate::wal::archive::pending(dir);
+    let (kept, skipped) = (pending.paths, pending.skipped);
+    if let Some(ref path) = copy
+        && !kept.contains(path)
+    {
+        return Err(Refusal::Failed(Error::WalCopyFailed { cause: Cause::None }));
+    }
+    let _ = meep_core::failpoint!("wal.before_open");
+    let store = open_checked(dir, data_key, store_id, Store::open)?;
+    let _ = meep_core::failpoint!("wal.after_open");
+    if copy.is_some() {
+        // A busy reader can defer this. The pair is already retained.
+        let _ = crate::shred::checkpoint(store.conn());
     }
     let mut open = ReadyStore::new(store, dir, data_key).map_err(Refusal::Failed)?;
     open.wal_copies = kept;
     open.wal_reminder_skipped = skipped;
+    Ok(open)
+}
+
+/// T104 (owner, 2026-12-31), FR-028, FR-045: a store whose check found damage is read from a private copy from
+/// here on. Every record is read there once; a store of which none can be read is refused.
+fn open_damaged(
+    dir: &Path,
+    data_key: &DataKey,
+    store_id: &StoreId,
+    lock: &StoreLock,
+    health: Health,
+) -> Result<ReadyStore, Refusal> {
+    let damage = Damage::read(dir, data_key, lock)?;
+    let store =
+        damage.open(|copy| open_checked(copy, data_key, store_id, Store::open_read_only))?;
+    let _ = meep_core::failpoint!("damaged.opened");
+    let mut open = ReadyStore::new(store, dir, data_key).map_err(Refusal::Failed)?;
+    open.damage = Some(Box::new(damage));
     open.health = health;
     Ok(open)
 }

@@ -98,11 +98,13 @@ impl PrepareStore for SqlitePrepare {
     /// is open read-only and is only closed, so its files stay byte for byte as they are (D197).
     fn close_live(&mut self) -> Result<(), Error> {
         let live = self.live.take().ok_or_else(failed)?;
-        let damaged = live.failed_check();
-        let store = live.into_store();
-        if !damaged {
-            let _ = shred::checkpoint(store.conn());
+        if live.failed_check() {
+            // Its connection, then the private copy it was read from (T104). This adapter holds the lock.
+            drop(live);
+            return Ok(());
         }
+        let store = live.into_store();
+        let _ = shred::checkpoint(store.conn());
         drop(store);
         Ok(())
     }
