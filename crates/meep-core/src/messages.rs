@@ -75,6 +75,7 @@ messages! {
     RestoreBackupUnreadable => "restore-backup-unreadable",
     RestoreRescueWarning => "restore-rescue-warning",
     RestoreUnknownParts => "restore-unknown-parts",
+    RestoreLaterBackupsTooLarge => "restore-later-backups-too-large",
     RestoreNewRecoveryKey => "restore-new-recovery-key",
     RestoreRecordUnreadable => "restore-record-unreadable",
     RestoreInconsistent => "restore-inconsistent",

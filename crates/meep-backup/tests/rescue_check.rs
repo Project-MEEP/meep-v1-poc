@@ -707,6 +707,13 @@ fn additions_of_a_newer_minor_version_are_said() {
         let plain = preview(&as_version(&bytes, "1.1", &|_| {})).unwrap();
         assert!(!plain.unknown_parts, "{kind}");
         assert_eq!(plain.unknown_parts_message(), None);
+        // A member that is null holds nothing that a restore would leave out.
+        let empty = |e: &mut Entries| edit(e, MANIFEST, |m| m["synthetic"] = json!(null));
+        assert!(
+            !preview(&as_version(&bytes, "1.1", &empty))
+                .unwrap()
+                .unknown_parts
+        );
         for (case, change) in additions {
             let newer = preview(&as_version(&bytes, "1.1", change)).unwrap();
             assert!(newer.unknown_parts, "{kind}: {case}");

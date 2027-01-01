@@ -335,8 +335,8 @@ pub struct Preview {
     /// does not know (FR-039). It can still be restored, without that part: see `unknown_parts_message`.
     pub unknown_parts: bool,
     /// The store this backup restores to would keep more old history than an ordinary backup can hold: it gains two
-    /// times for each newly imported entry, so it can fit here and not there. The restore is not refused. The
-    /// sentence for it is only proposed (contracts/owner-messages.md).
+    /// times for each newly imported entry, so it can fit here and not there. The restore is not refused for it: see
+    /// `later_backups_message`. Not asked of a backup that `checked` refuses.
     pub later_backups_too_large: bool,
     /// The SHA-256 of the whole backup file, taken in the same read as the check (R6 as restated, the
     /// streaming design section 5): prepare (7c2b) proves it reads the same bytes by taking it again.
@@ -352,6 +352,14 @@ impl Preview {
     pub fn unknown_parts_message(&self) -> Option<OwnerMessage> {
         self.unknown_parts.then(|| OwnerMessage {
             id: MessageId::RestoreUnknownParts,
+            args: Vec::new(),
+        })
+    }
+
+    /// `restore-later-backups-too-large`, before anything is replaced (owner, 2026-12-31).
+    pub fn later_backups_message(&self) -> Option<OwnerMessage> {
+        self.later_backups_too_large.then(|| OwnerMessage {
+            id: MessageId::RestoreLaterBackupsTooLarge,
             args: Vec::new(),
         })
     }
@@ -412,7 +420,8 @@ fn preview_within(
         warnings: found.warnings,
         rescue: found.rescue,
         unknown_parts: found.unknown_parts,
-        later_backups_too_large: is_too_large_later(&found.manifest, found.later_history, later),
+        later_backups_too_large: pin.is_some()
+            && is_too_large_later(&found.manifest, found.later_history, later),
         file_sha256: found.file_sha256,
         pin,
     })

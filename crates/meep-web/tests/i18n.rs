@@ -130,6 +130,14 @@ fn rendered_text_is_exact_and_values_are_isolated() {
         render(&unknown_parts).unwrap(),
         "This backup comes from a newer version of Meep. It holds parts that this version does not know, and they will not be restored. To keep them, update Meep first."
     );
+    let too_large_later = OwnerMessage {
+        id: MessageId::RestoreLaterBackupsTooLarge,
+        args: Vec::new(),
+    };
+    assert_eq!(
+        render(&too_large_later).unwrap(),
+        "After this restore, your data and its old, unverified history will together be larger than a Meep backup can hold. Meep will not be able to make new backups of it."
+    );
     let nearly = OwnerMessage {
         id: MessageId::BackupNearlyTooLarge,
         args: vec![("percent", "63".to_string())],

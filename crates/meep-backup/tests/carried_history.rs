@@ -359,6 +359,28 @@ fn a_rescue_backups_own_entries_become_one_more_import() {
     }
 }
 
+/// The old history is handed on before its own size and SHA-256 are known, so a file that changed is refused only
+/// after that, and the caller then keeps nothing (contracts/backup-archive-format.md). (Break: the SHA-256 of the
+/// history left unchecked, because its rows are already written.)
+#[test]
+fn a_history_that_is_not_the_listed_one_is_refused_after_it_was_handed_on() {
+    let (bytes, _) = rescue_of(read(true, vec![entry(3)]));
+    let mut entries = support::entries(&bytes);
+    let (_, content) = entries.last_mut().unwrap();
+    let mut history: Value = serde_json::from_slice(content).unwrap();
+    history["entries"][0]["seq"] = json!(4);
+    let size = content.len();
+    *content = support::history_json(&history);
+    assert_eq!(content.len(), size);
+    let (notes, tasks) = support::fragments();
+    let given = Given::default();
+    let mut source = Cursor::new(support::zipped(&entries));
+    let result = StreamingImport::new(&mut source, &[&notes, &tasks])
+        .import(&FakeRestoreSink::new(), &given);
+    assert_eq!(result.err(), Some(Error::BackupDamaged));
+    assert!(!given.0.borrow().is_empty());
+}
+
 /// An import between two others that brought nothing takes none of their entries. (Break: the entries dealt out one
 /// import too early.)
 #[test]

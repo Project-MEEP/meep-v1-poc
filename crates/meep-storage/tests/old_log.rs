@@ -22,7 +22,7 @@ use meep_core::address::Address;
 use meep_core::clock::parse_rfc3339;
 use meep_core::detail::DetailValue;
 use meep_core::errors::Error;
-use meep_core::fragment::{RestoreSink, RestoredRecord, Snapshot};
+use meep_core::fragment::{BackupFragment, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::MessageId;
 use meep_core::ports::{Provenance, RecordStore};
@@ -426,7 +426,8 @@ fn an_entry_without_its_import_is_never_kept() {
     assert_eq!(tables(&f), [""; 0]);
 }
 
-/// A store of version 1 has no place for an old history, so it takes none.
+/// A store of version 1 has no place for an old history, so it takes none; and one of version 2 is never filled
+/// without one, because no later backup of it could be made.
 #[test]
 fn a_store_of_the_first_version_takes_no_old_history() {
     let f = Fixture::new(Case::Empty);
@@ -435,6 +436,9 @@ fn a_store_of_the_first_version_takes_no_old_history() {
         fill(&records, &wide(2)),
         Err(Error::StoreFailed { .. })
     ));
+    let other = Fixture::new(Case::Empty);
+    let result = staged(&other, KEEPS).restore_backup(RestoredFrom::OwnerBackup, |_, _| Ok(()));
+    assert!(matches!(result, Err(Error::StoreFailed { .. })));
     // The preview saw no old history, so a file that has some is another one.
     let result = records.restore_backup(RestoredFrom::OwnerBackup, |sink, old_history| {
         one_note(sink)?;
@@ -825,6 +829,22 @@ fn a_lost_import_without_entries_is_told() {
     }
 }
 
+/// A damaged log that does not say how many imports there were blames none of them. (Break: no number taken for
+/// zero or for one import more.)
+#[test]
+fn a_log_without_the_number_of_imports_blames_none() {
+    let edited = "DROP TRIGGER change_log_no_update;
+        UPDATE change_log SET details = '{\"import_count\":\"many\"}' WHERE seq = 1;";
+    for statement in [ODD_LOG, edited] {
+        let f = restored(&wide(4));
+        edit(&f, statement);
+        let found = history(&rescue(&f));
+        let imports = json!([whole_import(2), whole_import(2)]);
+        assert_eq!(found["imports"], imports, "{statement}");
+        assert_eq!(found["read_to_end"], json!(true), "{statement}");
+    }
+}
+
 /// When a later rescue cannot hold the entries, it still tells what was imported before. (Break: the imports lost
 /// with the entries, or one that contradicts itself passed on.)
 #[test]
@@ -912,7 +932,7 @@ fn the_first_entry_says_what_was_restored() {
 /// Owner, 2026-12-31: the preview says when the restored store could no longer have an ordinary backup, because its
 /// old history grows with the restore. The size it works out is that of the file the store then writes, or a little
 /// more. (Breaks: the backup's own size taken; the moments, the values an archive never said, or the new import left
-/// out; only one of the two limits looked at; a backup without old history warned about.)
+/// out; only one of the two limits looked at; a backup without old history, or one that is refused, warned about.)
 #[test]
 fn a_preview_says_when_later_backups_would_be_too_large() {
     const SECOND: &str = "2026-12-12T08:00:00Z";
@@ -932,14 +952,23 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
 
     let live = Fixture::new(Case::Empty);
     let records = live.kit.records();
-    let too_large = |bytes: &[u8], data: u64, total: u64| {
-        let (notes, tasks) = kit::fragments();
+    let (notes, tasks) = kit::fragments();
+    let message = |bytes: &[u8], data: u64, total: u64, known: &[&dyn BackupFragment]| {
         let source = &mut Cursor::new(bytes.to_vec());
         let limits = SizeLimits { data, total };
-        let preview = records
-            .read_live(|live| restore_preview_within(live, source, &[&notes, &tasks], limits));
-        preview.unwrap().later_backups_too_large
+        let preview = records.read_live(|live| restore_preview_within(live, source, known, limits));
+        preview.unwrap().later_backups_message().map(|m| m.id)
     };
+    let too_large = |bytes: &[u8], data: u64, total: u64| {
+        let shown = message(bytes, data, total, &[&notes, &tasks]);
+        assert!(matches!(
+            shown,
+            None | Some(MessageId::RestoreLaterBackupsTooLarge)
+        ));
+        shown.is_some()
+    };
+    // Refused for the feature it does not know: there is no restore to speak of.
+    assert_eq!(message(&first, 1, 1, &[&notes]), None);
     for (case, bytes, from) in [
         ("a first rescue", &first, RestoredFrom::RescueBackup),
         ("an owner backup", &backup, KEEPS),

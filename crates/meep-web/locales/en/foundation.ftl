@@ -71,6 +71,8 @@ restore-backup-damaged = This backup file is damaged or incomplete, so it cannot
 restore-backup-unreadable = Meep could not finish reading the backup file, so it did not restore it. Nothing was changed. Check that the drive holding the backup is still connected, then try again. If another program opened and saved the backup file again, restore the original backup file Meep wrote instead.
 restore-rescue-warning = This is a rescue backup from a damaged store. It does not include: { $unreadable }. The old history is kept only as an unverified archive.
 restore-unknown-parts = This backup comes from a newer version of Meep. It holds parts that this version does not know, and they will not be restored. To keep them, update Meep first.
+# Confirmed (T105; owner, 2026-12-31, word for word)
+restore-later-backups-too-large = After this restore, your data and its old, unverified history will together be larger than a Meep backup can hold. Meep will not be able to make new backups of it.
 restore-new-recovery-key = This is the new recovery key for the data you are restoring. It is shown only once. Keep it somewhere safe. Nothing has been replaced yet: Meep finishes the restore only after you type this key. After that, your old recovery key does not open the restored data. Keep the old key too: it is the only key that opens the safety copy of your earlier data. You can discard it after you remove the safety copy.
 restore-record-unreadable = A restore was interrupted, and Meep cannot read its notes, so it has stopped there. Your data is still saved. You can restore your latest backup.
 restore-inconsistent = A restore was interrupted and its files do not match what Meep recorded, so Meep has stopped there. Restore your latest backup.

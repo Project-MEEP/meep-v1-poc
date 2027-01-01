@@ -68,9 +68,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // (#175), 101 with `store-in-sync-folder` (#182, D163), 103 with `backup-too-large` and `backup-nearly-too-large`
     // (#177), 104 with `records-missing-readonly` (#173), 106 with the two pending log texts (#262), 108 with
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
-    // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 113
-    // with `restore-unknown-parts` (T105).
-    assert_eq!(MessageId::ALL.len(), 113);
+    // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
+    // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105).
+    assert_eq!(MessageId::ALL.len(), 114);
 }
 
 #[test]
