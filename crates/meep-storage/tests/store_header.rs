@@ -15,7 +15,7 @@ use meep_core::errors::Error;
 use meep_core::messages::MessageId;
 use meep_storage::slots::SLOTS_FILE;
 use meep_storage::startup::{Recovery, Refusal};
-use meep_storage::store::FORMAT_VERSION;
+use meep_storage::store::{FORMAT_VERSION, NEWEST_FORMAT_VERSION};
 use sha2::Sha256;
 use support::STORE_FILE;
 use support::startup_kit::*;
@@ -46,7 +46,7 @@ fn a_store_with_a_newer_format_version_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     made_store(dir.path(), &keys);
-    set_format_version(dir.path(), FORMAT_VERSION + 1);
+    set_format_version(dir.path(), NEWEST_FORMAT_VERSION + 1);
     let slots_before = std::fs::read(dir.path().join(SLOTS_FILE)).unwrap();
 
     let refusal = start(dir.path(), &keys, Recovery::NotGiven).err().unwrap();
@@ -58,14 +58,16 @@ fn a_store_with_a_newer_format_version_is_refused() {
     );
 }
 
-/// The current version still opens, so the check compares and does not refuse every store.
+/// Every version up to the newest still opens, so the check compares and does not refuse every store.
 #[test]
-fn a_store_at_the_current_format_version_opens() {
-    let dir = tempfile::tempdir().unwrap();
-    let keys = Keys::new();
-    made_store(dir.path(), &keys);
-    set_format_version(dir.path(), FORMAT_VERSION);
-    assert!(start(dir.path(), &keys, Recovery::NotGiven).is_ok());
+fn a_store_up_to_the_newest_format_version_opens() {
+    for version in [FORMAT_VERSION, NEWEST_FORMAT_VERSION] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        made_store(dir.path(), &keys);
+        set_format_version(dir.path(), version);
+        assert!(start(dir.path(), &keys, Recovery::NotGiven).is_ok());
+    }
 }
 
 /// D24: a slot file with a newer layout is refused with the same message, and kept as it is.

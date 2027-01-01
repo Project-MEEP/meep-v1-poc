@@ -243,8 +243,11 @@ pub enum Error {
     /// An owner backup was refused before anything was written because it would pass the size limit
     /// the reader applies: its largest data part over 1 GiB, or its entries together over 2 GiB
     /// (issue #177; CWE-400, D159). No file is made and the store is unchanged; trying again
-    /// cannot help, so it has its own text, which carries the code.
-    BackupTooLarge,
+    /// cannot help, so it has its own text, which carries the code. With `records_fit` the records alone would
+    /// fit, and the old, unverified history the store keeps makes it too large (FR-031); its text then says so.
+    BackupTooLarge {
+        records_fit: bool,
+    },
     /// An owner backup was refused because `count` records could not be read: rows the snapshot
     /// left out, and records whose read failed while the backup was written (owner decisions
     /// D145-C, D146-A; EXE review N4). No file is written. Shown with the interim text until the
@@ -482,8 +485,12 @@ impl Error {
                 vec![("count", count.to_string())],
             ),
             Error::WalCopyFailed { .. } => (MessageId::WalCopyFailed, Vec::new()),
-            Error::BackupTooLarge => (
-                MessageId::BackupTooLarge,
+            Error::BackupTooLarge { records_fit } => (
+                if *records_fit {
+                    MessageId::BackupTooLargeOldHistory
+                } else {
+                    MessageId::BackupTooLarge
+                },
                 vec![("code", self.diagnostic_code().to_string())],
             ),
             Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
@@ -607,7 +614,7 @@ impl Error {
             Error::BackupDamaged => "E-BACKUP-DAMAGED",
             Error::BackupBuildRefused => "E-BACKUP-BUILD-REFUSED",
             Error::BackupFailed { .. } => "E-BACKUP-FAILED",
-            Error::BackupTooLarge => "E-BACKUP-TOO-LARGE",
+            Error::BackupTooLarge { .. } => "E-BACKUP-TOO-LARGE",
             Error::BackupRecordsLeftOut { .. } => "E-BACKUP-RECORDS-LEFT-OUT",
             Error::BackupRecordsUnclaimed { .. } => "E-BACKUP-RECORDS-UNCLAIMED",
             Error::BackupUnconfirmed { .. } => "E-BACKUP-UNCONFIRMED",
@@ -675,7 +682,7 @@ impl Error {
             | Error::BackupBuildRefused
             | Error::BackupFailed { .. }
             | Error::BackupUnconfirmed { .. }
-            | Error::BackupTooLarge
+            | Error::BackupTooLarge { .. }
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
             | Error::BackupUnreadable
@@ -745,7 +752,7 @@ impl Error {
             | Error::BackupTooNew
             | Error::BackupDamaged
             | Error::BackupBuildRefused
-            | Error::BackupTooLarge
+            | Error::BackupTooLarge { .. }
             | Error::BackupRecordsLeftOut { .. }
             | Error::BackupRecordsUnclaimed { .. }
             | Error::BackupUnreadable

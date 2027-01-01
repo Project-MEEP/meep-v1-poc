@@ -250,6 +250,35 @@ fn an_old_history_is_checked_without_being_held() {
     assert!(peak < FIXED, "peak {peak}");
 }
 
+/// T105 (break: an import read whole before its unknown members are dropped): what a file says beside an import's
+/// own members is passed over one value at a time, so about 8 MiB of it add nothing to the fixed terms.
+#[test]
+fn an_unknown_member_of_an_import_is_not_held() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut source = rescue_source::Damaged::with_notes(1);
+    source.old().earlier.imports = vec![rescue_source::import(0, 0)];
+    let dir = tempfile::tempdir().unwrap();
+    let (notes, tasks) = support::fragments();
+    let _ = write_rescue(&source, &[&notes, &tasks], &source.clock, dir.path()).unwrap();
+    let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let path = file.unwrap().path();
+    let mut entries = support::entries(&std::fs::read(&path).unwrap());
+    let history = &mut entries.last_mut().unwrap().1;
+    let mut value: serde_json::Value = serde_json::from_slice(history).unwrap();
+    value["imports"][0]["synthetic"] = (0..RECORDS).map(hex_text).collect();
+    *history = serde_json::to_vec(&value).unwrap();
+    assert!(history.len() > 7 * MIB);
+    std::fs::write(&path, support::rezip(entries)).unwrap();
+    let (empty, _) = support::store(0);
+    let (checked, peak) = peak_of(|| {
+        let mut file = std::fs::File::open(&path).unwrap();
+        restore_preview(&empty.snapshot(), &mut file, &[&notes, &tasks]).map(|_| ())
+    });
+    eprintln!("an import's unknown member: peak {peak}");
+    assert_eq!(checked, Err(meep_core::errors::Error::BackupDamaged));
+    assert!(peak < FIXED, "peak {peak}");
+}
+
 /// S10 (break: `verify_file` reads the file whole): the writer verifies its backup from the file as a stream, so
 /// its peak is the one fragment's parsed data plus 2 MiB, though the file is several MiB. The design named a
 /// 64 MiB backup under 20 MiB; one fragment of a 64 MiB backup parses to far more than 20 MiB by itself, and

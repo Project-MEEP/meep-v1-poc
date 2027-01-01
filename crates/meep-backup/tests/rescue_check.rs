@@ -19,8 +19,8 @@ use meep_core::errors::Error;
 use meep_core::fragment::BackupFragment;
 use meep_core::ids::{AccountId, RecordId};
 use meep_core::messages::MessageId;
-use meep_core::rescue::{Missing, OldHistory, UnreadRecord};
-use rescue_source::{Damaged, entry};
+use meep_core::rescue::{Missing, OldArchive, OldHistory, UnreadRecord};
+use rescue_source::{Damaged, entry, import};
 use serde_json::{Value, json};
 use std::io::Cursor;
 
@@ -181,7 +181,9 @@ fn each_other_kind_of_rescue_backup_is_reported() {
 
     let mut source = Damaged::with_notes(1);
     source.unread.missing = Missing::NotChecked;
-    source.history = OldHistory::TooLarge;
+    source.history = OldHistory::TooLarge {
+        imports: Vec::new(),
+    };
     let report = preview(&rescue_file(&source)).unwrap().rescue.unwrap();
     assert_eq!(
         report.left_out,
@@ -336,7 +338,7 @@ fn a_section_that_contradicts_the_file_is_damaged() {
 #[test]
 fn a_history_file_in_another_shape_is_damaged() {
     let mut source = Damaged::with_notes(1);
-    source.old().earlier_archive = vec![archived(7)];
+    source.keep(vec![archived(7)]);
     let bytes = rescue_file(&source);
     let cases: [Case<'_, Value>; 16] = [
         ("verified", &|h| h["verified"] = json!(true)),
@@ -411,6 +413,101 @@ fn a_history_file_in_another_shape_is_damaged() {
     }
 }
 
+/// FR-031 (one break per case): the imports say which entries of the earlier archive came together, so they have to
+/// divide it, and none can hold more than came with it. One that lost entries since is sound.
+#[test]
+fn imports_that_do_not_divide_the_earlier_archive_are_damaged() {
+    let mut source = Damaged::with_notes(1);
+    source.old().earlier = OldArchive {
+        imports: vec![import(2, 2), import(3, 1), import(0, 0)],
+        entries: vec![archived(1), archived(1), archived(5)],
+    };
+    let bytes = rescue_file(&source);
+    assert_only_unsupported(&preview(&bytes).unwrap());
+    let sound: [Case<'_, Value>; 3] = [
+        ("no imports, as nothing is known of them", &|h| {
+            h.as_object_mut().unwrap().remove("imports");
+        }),
+        ("an import nothing is known of", &|h| {
+            h["imports"][1] = json!({"source_as_of": null, "imported_at": null, "read_to_end": null,
+                "too_large": null, "entry_count": null, "held": 1});
+        }),
+        ("an import of a history that was too large", &|h| {
+            h["imports"][2]["too_large"] = json!(true);
+            h["imports"][2]["read_to_end"] = json!(false);
+        }),
+    ];
+    for (case, change) in sound {
+        let changed = preview(&edited(&bytes, HISTORY, change));
+        assert_only_unsupported(&changed.unwrap_or_else(|e| panic!("{case}: {e:?}")));
+    }
+    let damaged: [Case<'_, Value>; 12] = [
+        ("a count no store can keep", &|h| {
+            h["imports"][0]["entry_count"] = json!(9_223_372_036_854_775_808_u64);
+        }),
+        ("one more than there are", &|h| {
+            h["imports"][1]["held"] = json!(2)
+        }),
+        ("one fewer than there are", &|h| {
+            h["imports"][0]["held"] = json!(1)
+        }),
+        ("no import for the entries", &|h| h["imports"] = json!([])),
+        ("more held than came with it", &|h| {
+            h["imports"][1]["entry_count"] = json!(0)
+        }),
+        ("entries of a history that was too large", &|h| {
+            h["imports"][2] = json!({"source_as_of": null, "imported_at": null, "read_to_end": false,
+                "too_large": true, "entry_count": 4, "held": 0});
+        }),
+        ("too large, and read to its end", &|h| {
+            h["imports"][2]["too_large"] = json!(true);
+        }),
+        ("no word on how many came", &|h| {
+            h["imports"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("entry_count");
+        }),
+        ("no word on how many are here", &|h| {
+            h["imports"][2].as_object_mut().unwrap().remove("held");
+        }),
+        ("a flag that is none", &|h| {
+            h["imports"][0]["read_to_end"] = json!("yes")
+        }),
+        ("a count below zero", &|h| {
+            h["imports"][0]["entry_count"] = json!(-1)
+        }),
+        ("a number for a moment", &|h| {
+            h["imports"][0]["source_as_of"] = json!(7)
+        }),
+    ];
+    for (case, change) in damaged {
+        assert_damaged(&edited(&bytes, HISTORY, change), case);
+    }
+    let text = String::from_utf8(entry_of(&bytes, HISTORY)).unwrap();
+    let twice = text.replacen("\"held\": 2", "\"held\": 2, \"held\": 2", 1);
+    assert_ne!(twice, text);
+    let twice = resealed(&bytes, |entries| {
+        entries.last_mut().unwrap().1 = twice.into_bytes();
+    });
+    assert_damaged(&twice, "a member twice");
+}
+
+/// FR-031: when the entries do not fit, what was imported before is still told, as holding none of them here.
+/// (Breaks: the imports dropped with the entries; their counts left, so the file contradicts itself.)
+#[test]
+fn the_earlier_imports_stay_when_the_entries_are_too_large() {
+    let mut source = Damaged::with_notes(1);
+    source.history = OldHistory::TooLarge {
+        imports: vec![import(4, 0), import(2, 0)],
+    };
+    let bytes = rescue_file(&source);
+    assert_only_unsupported(&preview(&bytes).unwrap());
+    let history: Value = serde_json::from_slice(&entry_of(&bytes, HISTORY)).unwrap();
+    assert_eq!(history["imports"], json!([import(4, 0), import(2, 0)]));
+    assert_eq!(history["too_large"], json!(true));
+}
+
 fn entry_of(bytes: &[u8], path: &str) -> Vec<u8> {
     let mut entries = support::entries(bytes);
     entries.retain(|(name, _)| name == path);
@@ -447,7 +544,7 @@ fn a_history_is_taken_as_it_was_found() {
         outcome: Some(json!(null)),
         ..archived(1)
     };
-    source.old().earlier_archive = vec![archived(0), archived(0), with_who];
+    source.keep(vec![archived(0), archived(0), with_who]);
     let preview = preview(&rescue_file(&source)).unwrap();
     assert_only_unsupported(&preview);
     assert_eq!(
@@ -602,8 +699,10 @@ fn additions_of_a_newer_minor_version_are_said() {
 /// damage. (Break: read, with the addition only noted, so a restore would drop it.)
 #[test]
 fn additions_to_the_old_history_are_too_new() {
-    let bytes = rescue_file(&partial());
-    let additions: [Case<'_, Entries>; 4] = [
+    let mut source = partial();
+    source.keep(vec![archived(7)]);
+    let bytes = rescue_file(&source);
+    let additions: [Case<'_, Entries>; 5] = [
         ("a number no store can hold", &|e| {
             edit(e, HISTORY, |h| {
                 h["synthetic"] = json!(9_223_372_036_854_775_808_u64)
@@ -617,6 +716,9 @@ fn additions_to_the_old_history_are_too_new() {
         }),
         ("a member of an old entry", &|e| {
             edit(e, HISTORY, |h| h["entries"][1]["synthetic"] = json!([]));
+        }),
+        ("a member of an import", &|e| {
+            edit(e, HISTORY, |h| h["imports"][0]["synthetic"] = json!({}));
         }),
     ];
     for (case, change) in additions {

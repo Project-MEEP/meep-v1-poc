@@ -6,6 +6,7 @@ use super::old_history;
 use super::session::Session;
 use crate::log_store::store_failed;
 use crate::sql;
+use crate::store::FORMAT_VERSION_WITH_OLD_LOG;
 use meep_core::{
     address::Address,
     change_log::ChainHash,
@@ -14,7 +15,9 @@ use meep_core::{
     fragment::{LogHead, Snapshot},
     ids::{AccountId, RecordId},
     ports::{Envelope, Record},
-    rescue::{Missing, OLD_HISTORY_LIMIT, OldHistory, RescueSource, Unread, UnreadRecord},
+    rescue::{
+        KeptArchive, Missing, OLD_HISTORY_LIMIT, OldHistory, RescueSource, Unread, UnreadRecord,
+    },
 };
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
@@ -63,17 +66,16 @@ impl Session {
         // Before `unread` and `warnings`: a record that fails now moves to the session's unreadable ones.
         let envelopes = self.list(None)?;
         let header = self.open_copy().and_then(|copy| copy.header());
-        let account_id = copy_result(header)?
-            .ok_or(Error::StoreFailed { cause: Cause::None })?
-            .account_id;
+        let header = copy_result(header)?.ok_or(Error::StoreFailed { cause: Cause::None })?;
+        let has_archive = header.format_version >= FORMAT_VERSION_WITH_OLD_LOG;
         Ok(DamagedSnapshot {
             session: self,
             as_of,
-            account_id,
+            account_id: header.account_id,
             envelopes,
             unread: self.unread()?,
             warnings: self.warnings(),
-            old_history: old_history::read(|| self.open_copy(), history_limit)?,
+            old_history: old_history::read(|| self.open_copy(), has_archive, history_limit)?,
         })
     }
 
@@ -169,6 +171,11 @@ impl Snapshot for DamagedSnapshot<'_> {
     /// None: a record without its key is damage here (D152 B), so it is unread, not destroyed on purpose.
     fn key_destroyed(&self) -> &[RecordId] {
         &[]
+    }
+
+    /// An error, never "none": `old_history` has it.
+    fn old_archive(&self, _: u64) -> Result<Option<KeptArchive>, Error> {
+        Err(Error::StoreFailed { cause: Cause::None })
     }
 }
 

@@ -237,7 +237,8 @@ fn verify_source(
 ///   known fragment's data reads as JSON and, counted the fragment's own way, holds the manifest's record
 ///   count, and goes to `visitor`;
 /// - `data/store.json` is checked against Meep's own store data and the manifest (`check_store_data`, WDP-7c N1);
-/// - a rescue backup holds each record once, and its reasons, records and old history agree (`rescue_check`);
+/// - a rescue backup holds each record once, and its reasons, records and old history agree, and the old history an
+///   owner backup carries is one that Meep writes there (`rescue_check`);
 /// - the file is read to its end and its SHA-256 recorded.
 ///
 /// A fragment the manifest lists that no given fragment knows is returned as `Entry::Unknown`, in
@@ -307,9 +308,13 @@ fn check_watched(
         Ok(WholeFile::WrongLength) | Err(_) => return Err(Fault::Damaged),
     };
     let entries = entries(&manifest, fragments, &read.visited)?;
-    let rescue = match read.rescue {
-        Some(found) => Some(found.report(&manifest, &entries)?),
-        None => None,
+    let rescue = match (read.rescue, &read.history) {
+        (Some(_), None) => return Err(Fault::Damaged),
+        (Some(found), Some(history)) => Some(found.report(&manifest, &entries, history)?),
+        (None, history) => {
+            rescue_check::carried(&manifest, history.as_ref())?;
+            None
+        }
     };
     let (store, warnings) = read
         .store
@@ -415,6 +420,8 @@ struct InOrder {
     visited: BTreeSet<String>,
     /// The old history files read and checked, by path.
     old_history: Vec<String>,
+    /// The one history file this Meep knows, `layout::HISTORY`.
+    history: Option<HistoryFile>,
     /// What only a rescue backup is checked for; `None` for an owner backup.
     rescue: Option<RescueFound>,
 }
@@ -424,7 +431,6 @@ struct InOrder {
 struct RescueFound {
     /// The records of the features this Meep knows.
     ids: BTreeSet<RecordId>,
-    history: Option<HistoryFile>,
 }
 
 impl RescueFound {
@@ -435,13 +441,17 @@ impl RescueFound {
         ids.into_iter().all(|id| self.ids.insert(id)).then_some(())
     }
 
-    fn report(self, manifest: &Manifest, entries: &[Entry]) -> Result<RescueReport, Fault> {
+    fn report(
+        self,
+        manifest: &Manifest,
+        entries: &[Entry],
+        history: &HistoryFile,
+    ) -> Result<RescueReport, Fault> {
         let held = HeldRecords {
             ids: self.ids,
             complete: entries.iter().all(|e| matches!(e, Entry::Known { .. })),
         };
-        let history = self.history.ok_or(Fault::Damaged)?;
-        rescue_check::report(manifest, &held, &history)
+        rescue_check::report(manifest, &held, history)
     }
 }
 
@@ -500,6 +510,7 @@ fn read_in_order(
         store: None,
         visited: BTreeSet::new(),
         old_history: Vec::new(),
+        history: None,
         rescue: (manifest.kind == BackupKind::RescueBackup).then(RescueFound::default),
     };
     for index in 0..zip.len() {
@@ -539,14 +550,14 @@ fn read_entry(
             }
         }
         Kind::History(path) => {
-            // Only a rescue backup's own history file has a shape to check; any other is only named.
-            let rescue = found.rescue.as_mut().filter(|_| path == layout::HISTORY);
-            let history = rescue.is_some().then(|| history_check::read(&mut reader));
+            // Only the file this Meep knows has a shape to check; any other is only named.
+            let known = path == layout::HISTORY;
+            let history = known.then(|| history_check::read(&mut reader));
             if !reader.matches(size, sha256) {
                 return Err(Fault::Damaged);
             }
-            if let (Some(rescue), Some(history)) = (rescue, history) {
-                rescue.history = Some(history.ok_or(Fault::Damaged)?);
+            if let Some(history) = history {
+                found.history = Some(history.ok_or(Fault::Damaged)?);
             }
             found.old_history.push(path);
         }

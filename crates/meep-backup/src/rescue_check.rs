@@ -73,6 +73,30 @@ pub(crate) fn report(
     agreed(manifest, held, history).ok_or(Fault::Damaged)
 }
 
+/// Whether the old history an owner backup carries is one that Meep writes there: only what the store keeps from
+/// rescue restores, with its imports, all of it or as far as the imports are known. The store's own change log is never in it. `history` is `None`
+/// when the backup lacks the one file this Meep knows; another one is never passed over.
+pub(crate) fn carried(manifest: &Manifest, history: Option<&HistoryFile>) -> Result<(), Fault> {
+    if lists_more_history(manifest) || history.is_some_and(|history| history.unknown_members) {
+        return Err(if is_newer(manifest) {
+            Fault::TooNew
+        } else {
+            Fault::Damaged
+        });
+    }
+    if history.is_none_or(is_an_archive) {
+        Ok(())
+    } else {
+        Err(Fault::Damaged)
+    }
+}
+
+fn is_an_archive(history: &HistoryFile) -> bool {
+    let only_kept = history.found.kept != HistoryKept::TooLarge && history.found.entries == 0;
+    let has_imports = history.imports.is_some_and(|count| count > 0);
+    only_kept && has_imports && !history.unfit_number
+}
+
 fn agreed(manifest: &Manifest, held: &HeldRecords, history: &HistoryFile) -> Option<RescueReport> {
     if history.unfit_number {
         return None;
