@@ -638,7 +638,7 @@ const PROVEN: &[(&str, &str, &str)] = &[
     (
         "backup-too-large",
         "../meep-backup/src/archive.rs",
-        "return Err(Error::BackupTooLarge { records_fit: false });",
+        "let too_large = Error::BackupTooLarge { records_fit: false };",
     ),
     (
         "backup-too-large-old-history",
