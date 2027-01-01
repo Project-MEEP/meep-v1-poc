@@ -389,6 +389,55 @@ fn only_exact_stale_partials_are_removed() {
     assert_eq!(names(dir.path()), expected);
 }
 
+/// D103-A: a partial file that a finished backup's name leads to may be the only copy, so it is kept and
+/// reported, whether the link leads there by itself or through another one. The others still go.
+#[cfg(unix)]
+#[test]
+fn a_partial_file_that_a_finished_name_leads_to_is_kept() {
+    use std::os::unix::fs::symlink;
+    let linked = "meep-backup-20250101T000000Z.zip.partial";
+    let stale = "meep-backup-20250102T000000Z.zip.partial";
+    for (finished, leads_to) in [
+        ("meep-backup-20250101T000000Z.zip", linked),
+        ("meep-backup-20250101T000000Z.zip", "another-link"),
+        ("meep-rescue-backup-20250101T000000Z-2.zip", linked),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, clock) = support::store(1);
+        std::fs::write(dir.path().join(linked), b"synthetic, the only copy").unwrap();
+        std::fs::write(dir.path().join(stale), b"synthetic").unwrap();
+        symlink(dir.path().join(linked), dir.path().join("another-link")).unwrap();
+        let named = dir.path().join(finished);
+        symlink(leads_to, &named).unwrap();
+
+        let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
+        let kept = std::fs::read(&named).unwrap();
+        assert_eq!(kept, b"synthetic, the only copy", "{finished} {leads_to}");
+        assert!(!dir.path().join(stale).exists(), "{finished} {leads_to}");
+        assert_eq!(outcome.diagnostics, [codes::BACKUP_STALE_PARTIAL_KEPT]);
+    }
+}
+
+/// D103-A: a finished backup's name that leads nowhere holds no partial file back. When it cannot be told where
+/// one leads, as in a circle of links, every partial file is kept.
+#[cfg(unix)]
+#[test]
+fn a_finished_name_keeps_partial_files_only_where_it_may_lead_to_one() {
+    let finished = "meep-backup-20250101T000000Z.zip";
+    for (leads_to, kept) in [("nothing-there", false), (finished, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, clock) = support::store(1);
+        let partial = dir.path().join("meep-backup-20250102T000000Z.zip.partial");
+        std::fs::write(&partial, b"synthetic").unwrap();
+        std::os::unix::fs::symlink(leads_to, dir.path().join(finished)).unwrap();
+
+        let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
+        assert_eq!(partial.exists(), kept, "{leads_to}");
+        let reported = outcome.diagnostics == [codes::BACKUP_STALE_PARTIAL_KEPT];
+        assert_eq!(reported, kept, "{leads_to}");
+    }
+}
+
 /// Review item 7: a folder that does not exist fails the backup before anything is written.
 #[test]
 fn a_missing_folder_fails_the_backup() {
