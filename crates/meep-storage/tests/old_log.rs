@@ -12,7 +12,7 @@ mod kit;
 mod support;
 
 use damaged::{Case, Fixture, session};
-use meep_backup::restore_check::restore_preview_within;
+use meep_backup::restore_check::{later_backup_entries, restore_preview_within};
 use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_bytes;
 use meep_backup::{
@@ -35,6 +35,7 @@ use meep_storage::store::{
     FORMAT_VERSION, FORMAT_VERSION_WITH_OLD_LOG, NEWEST_FORMAT_VERSION, Store,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use std::num::NonZeroU64;
 
@@ -973,6 +974,28 @@ fn the_first_entry_says_what_was_restored() {
     }
 }
 
+/// Each entry of the later backup beside what the preview of `bytes` expected of it: the path, its size, and the
+/// expected one. `None` is an entry that only the other has.
+fn beside_the_estimate(bytes: &[u8], later: &[(String, u64)]) -> String {
+    let (notes, tasks) = kit::fragments();
+    let source = &mut Cursor::new(bytes.to_vec());
+    let expected = later_backup_entries(source, &[&notes, &tasks]).unwrap();
+    let size_in = |entries: &[(String, u64)], path: &str| {
+        let entry = entries.iter().find(|(name, _)| name == path);
+        entry.map(|(_, size)| *size)
+    };
+    let paths: BTreeSet<&str> = later
+        .iter()
+        .chain(&expected)
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let line = |path: &str| {
+        let (found, expected) = (size_in(later, path), size_in(&expected, path));
+        format!("\n{path}: {found:?}, expected {expected:?}")
+    };
+    paths.into_iter().map(line).collect()
+}
+
 /// Owner, 2026-12-31: the preview says when the restored store could no longer have an ordinary backup, because its
 /// old history grows with the restore. The sizes it works out are those of the backup the store then makes, or a
 /// little more. (Breaks: the backup's own size taken; the moments, the values an archive never said, or the new import
@@ -1019,21 +1042,26 @@ fn a_preview_says_when_later_backups_would_be_too_large() {
         ("an owner backup", &backup, KEEPS),
         ("a second rescue", &second, RestoredFrom::RescueBackup),
     ] {
-        let later = owner_backup(&restored_from(bytes, from, SECOND));
+        // By the product's own writer: the kit's has a read-me of one line, and the whole is measured here.
+        let (outcome, later) = made(&restored_from(bytes, from, SECOND));
+        assert!(outcome.is_ok(), "{case}: {outcome:?}");
+        let later = later.unwrap();
         let sizes = entry_sizes(&later);
+        let compared = beside_the_estimate(bytes, &sizes);
         let is_data = |path: &str| path.starts_with("data/") || path == HISTORY;
         let data = sizes.iter().filter(|(path, _)| is_data(path));
         let largest = data.map(|(_, size)| *size).max().unwrap();
         let entries = history(&later)["earlier_archive"].as_array().unwrap().len() as u64;
-        assert!(too_large(bytes, largest - 1, HUGE), "{case}");
-        // Nine digits and a point for each of two times an entry; one import, and the manifest's and read-me's moment.
+        assert!(too_large(bytes, largest - 1, HUGE), "{case}{compared}");
+        // Nine digits and a point for each of two times an entry. The rest is about 100 bytes here: about 60 for the
+        // new import's times, counts and flags, 30 for the manifest's moment and head, and 10 for the read-me's moment.
         let more = 20 * entries + 400;
-        assert!(!too_large(bytes, largest + more, HUGE), "{case}");
+        assert!(!too_large(bytes, largest + more, HUGE), "{case}{compared}");
 
         // Every entry of it, the manifest too, which lists only the others.
         let whole: u64 = sizes.iter().map(|(_, size)| size).sum();
-        assert!(too_large(bytes, HUGE, whole - 1), "{case}");
-        assert!(!too_large(bytes, HUGE, whole + more), "{case}");
+        assert!(too_large(bytes, HUGE, whole - 1), "{case}{compared}");
+        assert!(!too_large(bytes, HUGE, whole + more), "{case}{compared}");
     }
     let plain = kit::backup(&Fixture::new(Case::Healthy).kit.records());
     assert!(!too_large(&plain, 1, 1));

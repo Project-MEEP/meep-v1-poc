@@ -390,6 +390,17 @@ pub fn restore_preview_within<'a>(
     preview_within(live.into(), source, fragments, &later)
 }
 
+/// The path and size of each entry that the preview of `source` expects in a later owner backup, so that a test can
+/// say which one is wrong (FOUND-07: only with `failpoints`).
+#[cfg(feature = "failpoints")]
+pub fn later_backup_entries(
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Vec<(String, u64)>, Error> {
+    let found = check_once(source, fragments)?;
+    later_backup::entry_sizes(&found.manifest, found.later_history, fragments)
+}
+
 fn preview_within(
     live: LiveStore<'_>,
     source: &mut dyn ArchiveSource,

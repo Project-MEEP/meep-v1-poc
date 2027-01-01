@@ -15,15 +15,29 @@ use meep_core::fragment::BackupFragment;
 const LONGEST_AS_OF: &str = "30 September 2026, 08:30 (UTC-06:00); 14:30 UTC";
 
 /// Whether the next owner backup of the store that `restored` restores to is over `limits`, with `history` bytes of
-/// old history. Each size is never less than it is then, and more only by digits, by the length of a moment's text, or
-/// by the read-me's paragraph on old history when none has entries. The records are taken as they are now; a feature
-/// that `restored` does not list yet is not counted.
+/// old history.
 pub(crate) fn is_too_large(
     restored: &Manifest,
     history: u64,
     fragments: &[&dyn BackupFragment],
     limits: &SizeLimits,
 ) -> Result<bool, Error> {
+    let entries = entry_sizes(restored, history, fragments)?;
+    let sizes: Vec<(&str, u64)> = entries
+        .iter()
+        .map(|(path, size)| (path.as_str(), *size))
+        .collect();
+    Ok(limits.judge_entries(&sizes).is_err())
+}
+
+/// The path and size of every entry of that backup, the manifest too. Each size is never less than it is then, and
+/// more only by digits, by the length of a moment's text, or by the read-me's paragraph on old history when none has
+/// entries. The records are taken as they are now; a feature that `restored` does not list yet is not counted.
+pub(crate) fn entry_sizes(
+    restored: &Manifest,
+    history: u64,
+    fragments: &[&dyn BackupFragment],
+) -> Result<Vec<(String, u64)>, Error> {
     let readme = readme_size(fragments)?;
     let schema = json_size(&manifest_schema()).bytes;
     // A rescue backup has a read-me and a manifest schema of its own.
@@ -50,9 +64,9 @@ pub(crate) fn is_too_large(
         rescue: None,
     };
     // The manifest does not list itself.
-    let mut entries = vec![(layout::MANIFEST, json_size(&manifest).bytes)];
-    entries.extend(manifest.files.iter().map(|f| (f.path.as_str(), f.size)));
-    Ok(limits.judge_entries(&entries).is_err())
+    let mut entries = vec![(layout::MANIFEST.to_string(), json_size(&manifest).bytes)];
+    entries.extend(manifest.files.into_iter().map(|f| (f.path, f.size)));
+    Ok(entries)
 }
 
 fn readme_size(fragments: &[&dyn BackupFragment]) -> Result<u64, Error> {
