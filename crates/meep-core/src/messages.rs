@@ -46,6 +46,7 @@ messages! {
     StoreFirstRunUnproven => "store-first-run-unproven",
     StoreVersionTooNew => "store-version-too-new",
     HistoryDoesNotVerify => "history-does-not-verify",
+    HistoryFromNewerVersion => "history-from-newer-version",
     RecordsMissingReadonly => "records-missing-readonly",
     BackupNotEncryptedWarning => "backup-not-encrypted-warning",
     BackupMade => "backup-made",
