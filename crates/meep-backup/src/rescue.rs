@@ -90,7 +90,7 @@ pub struct Rescued {
     pub record_warnings: u64,
     pub history: HistoryKept,
     /// For a new file: `backup-not-encrypted-warning`; `rescue-backup-made` with `count`, `time` and
-    /// `unreadable`; then, from half of a size limit on, `backup-nearly-too-large`. Otherwise
+    /// `unreadable`; then, from 80 percent of a size limit on, `backup-nearly-too-large`. Otherwise
     /// `rescue-backup-already-there` with `file` and `unreadable`.
     pub messages: Vec<OwnerMessage>,
     /// Codes from `crate::codes`, as `BackupOutcome::diagnostics`.

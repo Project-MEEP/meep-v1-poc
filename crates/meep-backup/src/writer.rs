@@ -48,7 +48,7 @@ pub struct BackupOutcome {
     pub old_history: Option<CarriedHistory>,
     /// Records whose key alone was destroyed, skipped and not in the backup (D147).
     pub key_destroyed_skipped: u64,
-    /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from half of a
+    /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from 80 percent of a
     /// size limit on, `backup-nearly-too-large` with `percent`; then, when old entries lost
     /// their import, `backup-old-history-unknown`, and when old entries are gone,
     /// `backup-old-history-missing`; then, exactly when a
@@ -193,7 +193,7 @@ fn write_within(
     })
 }
 
-/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from half of a size limit
+/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from 80 percent of a size limit
 /// on, how full it is (issue #177).
 pub(crate) fn made_messages(made: OwnerMessage, fullness: Fullness) -> Vec<OwnerMessage> {
     let mut messages = vec![message(MessageId::BackupNotEncryptedWarning, None), made];

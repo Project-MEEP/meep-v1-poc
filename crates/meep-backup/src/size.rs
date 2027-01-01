@@ -3,7 +3,7 @@
 //!
 //! The reader refuses a data part over `Limits::D159.data` and a whole over `Limits::D159.total`,
 //! counted uncompressed. The writer applies the same two numbers first, so a backup the reader
-//! would refuse is never made, and says when one is half way there.
+//! would refuse is never made, and says when one is at 80 percent of a limit (owner, 2026-12-31).
 
 use crate::entry::Limits;
 use crate::layout;
@@ -25,12 +25,15 @@ impl SizeLimits {
     };
 }
 
+/// The warning starts at this whole percent of a limit (owner, 2026-12-31, #177: 80, not 50).
+const WARN_FROM_PERCENT: u8 = 80;
+
 /// What the size check found for a backup that fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fullness {
-    /// Under half of both limits.
+    /// Under 80 percent of both limits.
     Roomy,
-    /// From half of a limit on: how full the closest limit is, in whole percent, 50 to 99.
+    /// From 80 percent of a limit on: how full the closest limit is, in whole percent, 80 to 99.
     NearlyFull { percent: u8 },
 }
 
@@ -66,7 +69,7 @@ impl SizeLimits {
         }
         let percent = percent_of(part, self.data).max(percent_of(whole, self.total));
         // A backup that was written is not "100 percent": that would read as refused.
-        Ok(if percent >= 50 {
+        Ok(if percent >= WARN_FROM_PERCENT {
             Fullness::NearlyFull {
                 percent: percent.min(99),
             }
@@ -115,41 +118,43 @@ mod tests {
         assert_eq!(LIMITS.judge(10, 201), Err(TooLarge));
     }
 
+    /// Planted fault: the old start at 50 percent, or only one of the two limits looked at.
     #[test]
-    fn the_warning_starts_at_half_of_either_limit() {
-        assert_eq!(LIMITS.judge(49, 99), Ok(Fullness::Roomy));
+    fn the_warning_starts_at_80_percent_of_either_limit() {
+        assert_eq!(LIMITS.judge(50, 100), Ok(Fullness::Roomy));
+        assert_eq!(LIMITS.judge(79, 0), Ok(Fullness::Roomy));
+        assert_eq!(LIMITS.judge(0, 159), Ok(Fullness::Roomy));
         assert_eq!(
-            LIMITS.judge(50, 0),
-            Ok(Fullness::NearlyFull { percent: 50 })
+            LIMITS.judge(80, 0),
+            Ok(Fullness::NearlyFull { percent: 80 })
         );
         assert_eq!(
-            LIMITS.judge(0, 100),
-            Ok(Fullness::NearlyFull { percent: 50 })
+            LIMITS.judge(0, 160),
+            Ok(Fullness::NearlyFull { percent: 80 })
         );
     }
 
+    /// Planted fault: the first limit or the last one used, rounding up, or 100 shown for a backup that fits.
     #[test]
     fn the_closest_limit_decides_rounded_down_and_never_100() {
         assert_eq!(
-            LIMITS.judge(60, 100),
-            Ok(Fullness::NearlyFull { percent: 60 })
+            LIMITS.judge(85, 100),
+            Ok(Fullness::NearlyFull { percent: 85 })
         );
         assert_eq!(
-            LIMITS.judge(10, 150),
-            Ok(Fullness::NearlyFull { percent: 75 })
-        );
-        assert_eq!(
-            LIMITS.judge(67, 0),
-            Ok(Fullness::NearlyFull { percent: 67 })
+            LIMITS.judge(10, 190),
+            Ok(Fullness::NearlyFull { percent: 95 })
         );
         let odd = SizeLimits { data: 3, total: 3 };
-        assert_eq!(odd.judge(2, 0), Ok(Fullness::NearlyFull { percent: 66 }));
+        assert_eq!(odd.judge(2, 0), Ok(Fullness::Roomy));
+        let odd = SizeLimits { data: 7, total: 7 };
+        assert_eq!(odd.judge(6, 0), Ok(Fullness::NearlyFull { percent: 85 }));
         assert_eq!(
-            LIMITS.judge(100, 200),
+            LIMITS.judge(99, 0),
             Ok(Fullness::NearlyFull { percent: 99 })
         );
         assert_eq!(
-            LIMITS.judge(99, 0),
+            LIMITS.judge(100, 200),
             Ok(Fullness::NearlyFull { percent: 99 })
         );
     }

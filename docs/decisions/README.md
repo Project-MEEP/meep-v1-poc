@@ -3,6 +3,8 @@
 One short record per owner decision. Only the owner marks a decision Confirmed.
 Every future confirmation lands as a reviewable pull request (ENG-03).
 
+A number that starts with D, such as D210, in a decision file or elsewhere in this repository is an entry in the owner's decision register, which is kept outside this repository and is not copied here. A decision file's own Status line is the public record of its confirmation. A reviewer who needs the evidence behind a D-number opens an issue in this repository that names the number and the file that cites it, and the owner answers there.
+
 Naming rules for IDs, files and statuses: [STD-01](STD-01.md) (Confirmed) and [NAMING.md](../standards/NAMING.md).
 
 | ID | Decision | Status | Date |
