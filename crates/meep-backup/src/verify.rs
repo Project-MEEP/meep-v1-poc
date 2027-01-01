@@ -159,8 +159,9 @@ pub(crate) fn check_file(
 
 /// `check_file` of the finished file of a rescue backup, which has to hold what `built` does. A folder synchroniser
 /// may have marked it since it was written (`named_file`). It then counts only when every byte is the one that was
-/// written (owner decision of 2026-12-31) and was on this drive before the first read: the SHA-256 is of exactly as
-/// many bytes as the file is long, so an equal one is also the same size.
+/// written (owner decision of 2026-12-31) and its attributes, before the first read and after the last, did not say
+/// that content is elsewhere. The SHA-256 is of exactly as many bytes as the file is long, so an equal one is also
+/// the same size.
 pub(crate) fn check_finished_rescue(
     path: &Path,
     fragments: &[&dyn BackupFragment],
