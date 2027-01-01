@@ -157,7 +157,7 @@ pub fn create(
 /// reads is `StoreTooNew` (T051, D24); any other file that is not a slot file is
 /// `StoreOpenFailed`.
 pub fn read(dir: &Path) -> Result<Slots, Error> {
-    let bytes = match std::fs::read(dir.join(SLOTS_FILE)) {
+    let bytes = match crate::plain_file::read(&dir.join(SLOTS_FILE)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::StoreMissing),
         Err(e) => return Err(io_failed(&e)),

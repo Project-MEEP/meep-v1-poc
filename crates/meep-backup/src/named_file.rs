@@ -129,6 +129,26 @@ pub(crate) fn is_still_at(_file: &File, _path: &Path) -> io::Result<bool> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Which file a name leads to, so that two names of one file can be told.
+#[cfg(unix)]
+pub(crate) type FileId = (u64, u64);
+#[cfg(not(unix))]
+pub(crate) type FileId = std::path::PathBuf;
+
+/// The file that `path` leads to, links followed: its device and file number.
+#[cfg(unix)]
+pub(crate) fn id_of(path: &Path) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let found = fs::metadata(path)?;
+    Ok((found.dev(), found.ino()))
+}
+
+/// The file that `path` leads to, links followed: the one path the system gives it.
+#[cfg(not(unix))]
+pub(crate) fn id_of(path: &Path) -> io::Result<FileId> {
+    fs::canonicalize(path)
+}
+
 /// Whether `path` is known to name no regular file: something else has the name, or nothing has it. `false` also
 /// when that cannot be told.
 pub(crate) fn names_no_file(path: &Path) -> bool {
@@ -186,7 +206,7 @@ pub(crate) mod marks {
 mod tests {
     // ERR-01: tests may unwrap and expect.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::{is_still_at, names_no_file, open};
+    use super::{id_of, is_still_at, names_no_file, open};
     use std::fs;
 
     /// Breaks: "delete" shared on Windows; the name not compared with the handle on Unix. Either the name cannot
@@ -289,6 +309,21 @@ mod tests {
         let file = open(&path).unwrap();
         assert!(!is_still_at(&file, &path).unwrap());
         assert!(!super::is_still_at_marked(&file, &path).unwrap());
+    }
+
+    /// Breaks: the path as written compared, and not the file; a name that nothing has taken for an answer.
+    #[test]
+    fn two_paths_to_one_file_lead_to_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, other) = (dir.path().join("backup.zip"), dir.path().join("other"));
+        fs::write(&file, b"synthetic").unwrap();
+        fs::write(&other, b"synthetic").unwrap();
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        let detour = dir.path().join("folder").join("..").join("backup.zip");
+        assert_eq!(id_of(&detour).unwrap(), id_of(&file).unwrap());
+        assert_ne!(id_of(&other).unwrap(), id_of(&file).unwrap());
+        let nothing = id_of(&dir.path().join("nothing"));
+        assert_eq!(nothing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     /// Breaks: a folder at the name taken for a file; "not found" believed when the folder itself is away.
