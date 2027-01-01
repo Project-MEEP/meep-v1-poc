@@ -9,6 +9,7 @@
 //! The port names what the design's persistence rules are about: content written and flushed,
 //! names made, removed and flushed. It has no overwrite: the restore never rewrites a file in place.
 
+use crate::plain_file;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -70,11 +71,11 @@ impl RestoreFs for StdFs {
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        fs::read(path)
+        plain_file::read(path)
     }
 
     fn sha256(&self, path: &Path) -> io::Result<[u8; 32]> {
-        let mut file = fs::File::open(path)?;
+        let mut file = plain_file::open(path)?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {

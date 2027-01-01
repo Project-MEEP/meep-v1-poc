@@ -14,6 +14,7 @@ mod old_log;
 /// Test-only: editing a store outside Meep for the acceptance tests (D74-B, FOUND-07).
 #[cfg(feature = "in-memory-key-store")]
 pub mod outside_edit;
+mod plain_file;
 pub mod records;
 pub mod recovery;
 pub mod restore;
