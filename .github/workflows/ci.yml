@@ -404,6 +404,8 @@ jobs:
           node-version: "22.23.5"
           package-manager-cache: false
       - run: node --test crates/meep-web/tests/launch_page.test.mjs
+      # T139: the own tests of the kit for the runs in real browsers. No browser, no package, loopback only.
+      - run: python3 -m unittest discover scripts/browser-runs/tests
 
   all-green:
     name: all-green

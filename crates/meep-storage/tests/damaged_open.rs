@@ -16,7 +16,7 @@ use meep_core::clock::Clock;
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::damaged::{Unlock, view_fixture, with_fixture_copy};
 use meep_storage::lock::{self, LockOutcome};
-use meep_storage::startup::{self, FolderOutcome, Started};
+use meep_storage::startup::{self, FolderOutcome, Offered, Started};
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path, sync::Arc};
 
@@ -336,16 +336,20 @@ fn blocked_cleanup_before_healthy_open_names_copy_not_database() {
     assert!(work.join("unknown").is_file());
 }
 
+/// DMG-02: an original that does not read as a leftover copy is looked at does not refuse the start. The copy
+/// stays for a later start that can read, and a sound store opens as it would without a copy.
 #[test]
-fn original_read_failure_is_not_reported_as_cleanup() {
+fn an_original_that_does_not_read_leaves_the_copy_and_the_start_goes_on() {
     let fixture = Fixture::new(Case::Healthy);
     let kit = &fixture.kit;
-    fs::create_dir(kit.dir.join(".meep-damaged")).unwrap();
+    let work = kit.dir.join(".meep-damaged");
+    fs::create_dir(&work).unwrap();
     fs::create_dir(kit.dir.join("store.keys.new")).unwrap();
-    let refusal = support::start(&kit.dir, &kit.keys, kit.clock.as_ref())
-        .err()
-        .unwrap();
-    assert_eq!(refusal.message().id.as_str(), "store-unreadable");
+    let Ok(Started::Opened(open)) = support::start(&kit.dir, &kit.keys, kit.clock.as_ref()) else {
+        panic!("the start must go on")
+    };
+    assert_eq!(open.offered(), Offered::Everything);
+    assert!(work.is_dir());
 }
 
 #[test]
