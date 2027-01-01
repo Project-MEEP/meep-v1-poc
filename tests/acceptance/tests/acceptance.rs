@@ -1263,8 +1263,9 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 /// The acceptance program overflowed the 1 MB that Windows gives the main thread before its first scenario;
 /// the cause is not measured (cucumber boxes each step's future). It runs on a thread with a stack of its own.
-/// The product is not hidden by this: a whole restore on a 1 MB thread is tested in
-/// crates/meep-storage/tests/restore_commit.rs.
+/// So that this hides no large value of the product, a whole restore runs on a 1 MB thread in
+/// crates/meep-storage/tests/restore_commit.rs. CI runs that test on Linux only;
+/// frames differ on Windows, so there it is not shown.
 const RUNNER_STACK: usize = 64 * 1024 * 1024;
 
 fn main() {
