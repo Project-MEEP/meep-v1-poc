@@ -317,3 +317,38 @@ fn a_store_folder_that_cannot_be_listed_is_named_and_nothing_is_changed() {
     assert_eq!(tree(&dir), before);
     assert!(!keys.calls().contains(&"set"));
 }
+
+/// LIST-01 on a real file system, through the public start, with and without the marker of an unfinished first
+/// run: the two meet the unlisted folder at different places. The folder may be entered and written, not listed.
+#[cfg(unix)]
+#[test]
+fn an_unlisted_folder_is_named_with_and_without_a_first_run_marker() {
+    use std::os::unix::fs::PermissionsExt;
+    for marker in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("store");
+        std::fs::create_dir(&dir).unwrap();
+        if marker {
+            put(&dir, startup::CREATING_FILE, b"");
+        }
+        let before = tree(&dir);
+        let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode));
+        mode(0o300).unwrap();
+        assert!(
+            std::fs::read_dir(&dir).is_err(),
+            "this account may list any folder, so the test shows nothing"
+        );
+        let keys = IdKeys::with(None);
+        let refused = refusal(&dir, &keys);
+        mode(0o700).unwrap();
+        assert_eq!(
+            refused,
+            Refusal::Failed(Error::StoreFolderUnreadable {
+                cause: Cause::Io(std::io::ErrorKind::PermissionDenied)
+            }),
+            "marker: {marker}"
+        );
+        assert_eq!(tree(&dir), before, "marker: {marker}");
+        assert!(!keys.calls().contains(&"set"), "marker: {marker}");
+    }
+}
