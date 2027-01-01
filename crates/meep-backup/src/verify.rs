@@ -18,7 +18,8 @@ use crate::entry::{self, Drained, EntryReader, Limits, Refusal, Zip};
 use crate::history_check::{self, HistoryFile};
 use crate::layout::{self, STORE_DATA, STORE_DATA_PATH};
 use crate::manifest::{
-    Feature, FileEntry, Kind as BackupKind, Manifest, check_fragment_versions, read_zip_manifest,
+    Feature, FileEntry, Kind as BackupKind, Manifest, ZipManifest, check_fragment_versions,
+    is_newer, read_zip_manifest,
 };
 use crate::named_file;
 use crate::rescue_check::{self, HeldRecords, RescueReport};
@@ -114,6 +115,9 @@ pub(crate) struct Checked {
     pub(crate) old_history: Vec<String>,
     /// What a rescue backup holds and what it does not, checked; `None` for an owner backup.
     pub(crate) rescue: Option<RescueReport>,
+    /// A newer Meep added an entry, or a member of the manifest, that this one does not know and a restore leaves
+    /// out.
+    pub(crate) unknown_parts: bool,
     /// The SHA-256 of the whole file, in `layout`'s hex form.
     pub(crate) file_sha256: String,
 }
@@ -296,7 +300,11 @@ fn check_watched(
             Refusal::Damaged => Fault::Damaged,
             Refusal::Foreign => Fault::Foreign,
         })?;
-    let (manifest, manifest_read) = read_zip_manifest(&mut zip, limits).map_err(fault)?;
+    let ZipManifest {
+        manifest,
+        unknown_members,
+        drained: manifest_read,
+    } = read_zip_manifest(&mut zip, limits).map_err(fault)?;
     check_fragment_versions(&manifest, fragments).map_err(fault)?;
     plan(&zip, &manifest, manifest_read.size, limits)?;
     watch.start_digest();
@@ -322,6 +330,11 @@ fn check_watched(
             None
         }
     };
+    // FR-039: what a newer minor version added is told. In a file of this version it is damage.
+    let unknown_parts = unknown_members || lists_an_unknown_path(&manifest);
+    if unknown_parts && !is_newer(&manifest) {
+        return Err(Fault::Damaged);
+    }
     let (store, warnings) = read
         .store
         .unwrap_or_else(|| check_store_data(None, &manifest));
@@ -332,8 +345,19 @@ fn check_watched(
         warnings,
         old_history: read.old_history,
         rescue,
+        unknown_parts,
         file_sha256,
     })
+}
+
+/// Whether the manifest lists an entry that a backup of its features does not have.
+fn lists_an_unknown_path(manifest: &Manifest) -> bool {
+    let mut known: BTreeSet<String> = layout::FIXED_ENTRIES.map(str::to_string).into();
+    for feature in &manifest.features {
+        known.insert(layout::data_path(&feature.fragment_id));
+        known.insert(layout::schema_path(&feature.fragment_id));
+    }
+    manifest.files.iter().any(|f| !known.contains(&f.path))
 }
 
 /// A restore's reading of a manifest error: a newer major version, or damage.
@@ -719,7 +743,7 @@ mod tests {
     use crate::build_archive;
     use crate::entry::{self, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
-    use crate::manifest::{read_archive_manifest, read_zip_manifest};
+    use crate::manifest::{ZipManifest, read_archive_manifest, read_zip_manifest};
     use crate::source::{ArchiveSource, Watch, Watched};
     use meep_core::address::Address;
     use meep_core::clock::{FixedClock, parse_rfc3339};
@@ -1006,7 +1030,11 @@ mod tests {
             let len = bytes.len() as u64;
             let mut zip =
                 entry::open(Watched::new(&mut source, &watch), len, &Limits::D159).unwrap();
-            let (manifest, mut read) = read_zip_manifest(&mut zip, &Limits::D159).unwrap();
+            let ZipManifest {
+                manifest,
+                drained: mut read,
+                ..
+            } = read_zip_manifest(&mut zip, &Limits::D159).unwrap();
             if let Some(other) = planned_sha256 {
                 read.sha256 = other;
             }

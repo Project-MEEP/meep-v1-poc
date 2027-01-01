@@ -12,10 +12,11 @@ mod kit;
 mod support;
 
 use damaged::{Case, Fixture, session};
+use meep_backup::restore_check::restore_preview_within;
 use meep_backup::restore_import::StreamingImport;
 use meep_backup::verify::verify_bytes;
 use meep_backup::{
-    BackupOutcome, CarriedHistory, read_archive_manifest, write_backup, write_rescue,
+    BackupOutcome, CarriedHistory, SizeLimits, read_archive_manifest, write_backup, write_rescue,
 };
 use meep_core::address::Address;
 use meep_core::clock::parse_rfc3339;
@@ -874,6 +875,63 @@ fn the_first_entry_says_what_was_restored() {
         let missing = missing_records(&db).unwrap();
         assert_eq!(missing, NonZeroU64::new(1), "{from:?}");
     }
+}
+
+/// Owner, 2026-12-31: the preview says when the restored store could no longer have an ordinary backup, because its
+/// old history grows with the restore. The size it works out is that of the file the store then writes, or a little
+/// more. (Breaks: the backup's own size taken; the moments, the values an archive never said, or the new import left
+/// out; only one of the two limits looked at; a backup without old history warned about.)
+#[test]
+fn a_preview_says_when_later_backups_would_be_too_large() {
+    const SECOND: &str = "2026-12-12T08:00:00Z";
+    const HUGE: u64 = u64::MAX;
+    let f = Fixture::new(Case::Healthy);
+    let db = support::keyed(&f.kit.dir, &f.data_key);
+    db.execute_batch(ODD_LOG).unwrap();
+    drop(db);
+    let first = rescue(&f);
+    let one = restored_from(&first, RestoredFrom::RescueBackup, kit::AT);
+    let backup = owner_backup(&one);
+    let records = one.kit.records();
+    kit::save(&records, kit::NOTES, "synthetic", Provenance::Entered);
+    drop(records);
+    damage_kit::break_history(&one.kit.dir, &one.data_key);
+    let second = rescue(&one);
+
+    let live = Fixture::new(Case::Empty);
+    let records = live.kit.records();
+    let too_large = |bytes: &[u8], data: u64, total: u64| {
+        let (notes, tasks) = kit::fragments();
+        let source = &mut Cursor::new(bytes.to_vec());
+        let limits = SizeLimits { data, total };
+        let preview = records
+            .read_live(|live| restore_preview_within(live, source, &[&notes, &tasks], limits));
+        preview.unwrap().later_backups_too_large
+    };
+    for (case, bytes, from) in [
+        ("a first rescue", &first, RestoredFrom::RescueBackup),
+        ("an owner backup", &backup, KEEPS),
+        ("a second rescue", &second, RestoredFrom::RescueBackup),
+    ] {
+        let later = owner_backup(&restored_from(bytes, from, SECOND));
+        let size = |bytes: &[u8]| part(bytes, HISTORY).unwrap().len() as u64;
+        let entries = history(&later)["earlier_archive"].as_array().unwrap().len() as u64;
+        assert!(too_large(bytes, size(&later) - 1, HUGE), "{case}");
+        // Nine digits and a point for each of two times an entry, and one import.
+        let more = 20 * entries + 400;
+        assert!(!too_large(bytes, size(&later) + more, HUGE), "{case}");
+
+        let others = |bytes: &[u8]| {
+            let manifest = read_archive_manifest(bytes).unwrap();
+            let files = manifest.files.iter().filter(|f| f.path != HISTORY);
+            files.map(|f| f.size).sum::<u64>()
+        };
+        let whole = others(bytes) + size(&later);
+        assert!(too_large(bytes, HUGE, whole - 1), "{case}");
+        assert!(!too_large(bytes, HUGE, whole + more), "{case}");
+    }
+    let plain = kit::backup(&Fixture::new(Case::Healthy).kit.records());
+    assert!(!too_large(&plain, 1, 1));
 }
 
 /// Build criterion R7: what the store then holds is compared with what the backup gave, row by row. (Breaks: the old

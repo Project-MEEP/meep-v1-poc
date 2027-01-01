@@ -25,7 +25,7 @@ meep-backup-20261119T223000Z.zip
 
 | Member | Meaning |
 |---|---|
-| `format_version` | `"1.0"`: major.minor, two decimal numbers without leading zeros. A reader refuses a **greater major** version with the plain message "version-too-new" and never guesses; a greater minor with the same major is read, ignoring members it does not know (FR-039) |
+| `format_version` | `"1.0"`: major.minor, two decimal numbers without leading zeros. A reader refuses a **greater major** version with the plain message "version-too-new" and never guesses; a greater minor with the same major is read without the members it does not know, and the preview of a restore says that they will be left out (FR-039) |
 | `as_of` | UTC time the backup's snapshot was taken, RFC 3339 (FR-041) |
 | `kind` | `"owner-backup"` or `"rescue-backup"` |
 | `account_id` | The account ID a restore adopts (R9, FR-032) |
@@ -87,7 +87,7 @@ The one archive check also decides whether a rescue backup agrees with itself, b
 - **Entries:** only those of the layout above, for the features the manifest lists.
 - **Warning:** `message_id` is `restore-rescue-warning`.
 
-The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason that a newer minor version added is kept, and told with a phrase of its own (**Confirmed**, owner, 2026-12-31: "something this version of Meep does not know about"). An entry that such a version added is no damage either; the report notes it (`unknown_parts`), and no text says it yet. A member of the history file, or another file under `unverified-history/`, that such a version added is `BackupTooNew` (**Confirmed**, owner, 2026-12-31): a restore would lose it, and the old history is kept as found (FR-031) or not restored. In a file of this version each of these is damage. A member of `manifest.json` that this Meep does not know is ignored in any file, and the report does not note it yet.
+The preview's `rescue` then says what the backup holds and what it does not. The phrase in the warning is made again from the checked reasons; the manifest's `unreadable` text is never shown, and a difference between the two is no damage, because the wording may change. A reason that a newer minor version added is kept, and told with a phrase of its own (**Confirmed**, owner, 2026-12-31: "something this version of Meep does not know about"). An entry, or a member of `manifest.json`, that such a version added is no damage either, in either kind of backup: the preview says that it will not be restored (`restore-unknown-parts`; **Confirmed**, owner, 2026-12-31). A member of the history file, or another file under `unverified-history/`, that such a version added is `BackupTooNew` (**Confirmed**, owner, 2026-12-31): a restore would lose it, and the old history is kept as found (FR-031) or not restored. In a file of this version each of these is damage.
 
 A member that stands twice in one object of `manifest.json` or of a data file is not refused: the last one counts, for an owner backup too. Only the history file refuses it.
 

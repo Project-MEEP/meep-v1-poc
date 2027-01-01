@@ -2,9 +2,11 @@
 //! it is `history_check`'s.
 
 use crate::fragment::json_bytes;
+use crate::history_check::Part;
 use meep_core::errors::Error;
 use meep_core::rescue::{KeptArchive, OldEntries, OldEntry, OldImport};
 use serde::Serialize;
+use serde_json::Value;
 
 /// The file's members. It says itself that nothing vouches for it (FR-031), also when the history was the part
 /// that did verify.
@@ -94,4 +96,70 @@ pub(crate) fn of_archive(kept: &KeptArchive) -> Result<Vec<u8>, Error> {
         entries: &[],
         earlier_archive: &kept.archive.entries,
     })
+}
+
+/// The longest text `to_rfc3339` gives.
+const LONGEST_MOMENT: &str = "9999-12-31T23:59:59.999999999Z";
+
+/// How large this file will be in an owner backup of the store that a restore makes: never less than it is then, and
+/// more only by digits its times and counts do not have and by one import.
+#[derive(Default)]
+pub(crate) struct LaterHistory {
+    lists: u64,
+}
+
+impl LaterHistory {
+    /// Count `part` as a later backup writes it.
+    pub(crate) fn add(&mut self, part: Part) {
+        let size = match part {
+            Part::Import(import) => size_in_list(&import),
+            Part::Own(entry) => size_in_list(&OldEntry {
+                source_as_of: Some(LONGEST_MOMENT.into()),
+                imported_at: Some(LONGEST_MOMENT.into()),
+                ..entry
+            }),
+            // What an archive never said is null in the store.
+            Part::Earlier(entry) => size_in_list(&OldEntry {
+                actor: entry.actor.or(Some(Value::Null)),
+                outcome: entry.outcome.or(Some(Value::Null)),
+                ..entry
+            }),
+        };
+        self.lists = self.lists.saturating_add(size);
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        let newest = OldImport {
+            source_as_of: Some(LONGEST_MOMENT.to_string()),
+            imported_at: Some(LONGEST_MOMENT.to_string()),
+            read_to_end: Some(false),
+            too_large: Some(false),
+            entry_count: Some(u64::MAX),
+            held: u64::MAX,
+        };
+        let without_lists = HistoryFile {
+            verified: false,
+            too_large: false,
+            read_to_end: false,
+            imports: &[newest],
+            entries: &[],
+            earlier_archive: &[],
+        };
+        size_of(&without_lists).saturating_add(self.lists)
+    }
+}
+
+/// The size of `value` as an item of one of the file's lists: each line two steps further in, and the comma and line
+/// break before it.
+fn size_in_list(value: &impl Serialize) -> u64 {
+    let Ok(json) = json_bytes(value) else {
+        return 0;
+    };
+    let lines = json.iter().filter(|byte| **byte == b'\n').count() + 1;
+    u64::try_from(json.len() + 4 * lines + 2).unwrap_or(u64::MAX)
+}
+
+/// JSON Meep makes itself always writes; 0 stands for none.
+fn size_of(value: &impl Serialize) -> u64 {
+    json_bytes(value).map_or(0, |json| u64::try_from(json.len()).unwrap_or(u64::MAX))
 }

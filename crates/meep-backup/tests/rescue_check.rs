@@ -163,7 +163,7 @@ fn a_partial_rescue_backup_reports_what_it_does_not_hold() {
             earlier_archive: 0,
         }
     );
-    assert!(!report.unknown_left_out && !report.unknown_parts);
+    assert!(!report.unknown_left_out);
     let message = report.message();
     assert_eq!(message.id, MessageId::RestoreRescueWarning);
     let phrase = "records that could not be read (2), records missing from the data file (4), any records \
@@ -685,17 +685,41 @@ fn a_newer_major_version_is_too_new() {
 }
 
 /// FR-039: what a newer minor version adds does not make the file damaged, and it is never passed over in
-/// silence: the report says so. The same in a file of this version is damage. (Breaks: damage told of a sound
-/// newer file; the additions dropped with nothing said.)
+/// silence, in either kind of backup: the preview says so, and the backup can still be restored (owner,
+/// 2026-12-31). The same in a file of this version is damage. (Breaks: damage told of a sound newer file; the
+/// additions dropped with nothing said; an owner backup, or the manifest, not looked at.)
 #[test]
 fn additions_of_a_newer_minor_version_are_said() {
-    let bytes = rescue_file(&partial());
-    let plain = preview(&as_version(&bytes, "1.1", &|_| {})).unwrap();
-    assert!(!plain.rescue.unwrap().unknown_parts);
-    let entry = |e: &mut Entries| e.push(("extra.txt".to_string(), b"synthetic".to_vec()));
-    let newer = preview(&as_version(&bytes, "1.1", &entry)).unwrap();
-    assert!(newer.rescue.unwrap().unknown_parts);
-    assert_damaged(&as_version(&bytes, "1.0", &entry), "this version");
+    let (store, _) = support::store(2);
+    let (notes, tasks) = support::fragments();
+    let owner = build_archive(&store.snapshot(), &[&notes, &tasks], support::README).unwrap();
+    let additions: [Case<'_, Entries>; 4] = [
+        ("an entry", &|e| {
+            e.push(("extra.txt".to_string(), b"synthetic".to_vec()));
+        }),
+        ("a schema of no feature", &|e| {
+            e.push(("schema/extra.schema.json".to_string(), b"{}".to_vec()));
+        }),
+        ("a member", &|e| {
+            edit(e, MANIFEST, |m| m["synthetic"] = json!({"deep": [1]}));
+        }),
+        ("a member of a feature", &|e| {
+            edit(e, MANIFEST, |m| m["features"][1]["synthetic"] = json!(0));
+        }),
+    ];
+    for (kind, bytes) in [("rescue", rescue_file(&partial())), ("owner", owner)] {
+        let plain = preview(&as_version(&bytes, "1.1", &|_| {})).unwrap();
+        assert!(!plain.unknown_parts, "{kind}");
+        assert_eq!(plain.unknown_parts_message(), None);
+        for (case, change) in additions {
+            let newer = preview(&as_version(&bytes, "1.1", change)).unwrap();
+            assert!(newer.unknown_parts, "{kind}: {case}");
+            let message = newer.unknown_parts_message().unwrap();
+            assert_eq!(message.id, MessageId::RestoreUnknownParts);
+            assert_eq!(newer.checked == Checked::Ready, kind == "owner", "{case}");
+            assert_damaged(&as_version(&bytes, "1.0", change), case);
+        }
+    }
 }
 
 /// FR-031, FR-039: a table of this version has no place for what a newer minor version added to the old history,
