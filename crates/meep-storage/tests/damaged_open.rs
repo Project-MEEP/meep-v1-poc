@@ -12,8 +12,9 @@ mod support;
 
 use damage_kit::{DB, KEYS, LOG};
 use damaged::{Case, Fixture};
-use meep_storage::damaged::with_fixture_copy;
+use meep_storage::damaged::{Unlock, view_fixture, with_fixture_copy};
 use meep_storage::lock::{self, LockOutcome};
+use meep_storage::startup::{self, FolderOutcome, Started};
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
 
@@ -88,6 +89,98 @@ fn normal_start_clears_a_stale_copy_even_when_refused() {
     fs::copy(kit.dir.join(DB), work.join(DB)).unwrap();
     assert!(support::start(&kit.dir, &kit.keys, kit.clock.as_ref()).is_err());
     assert!(!work.exists());
+    assert!(hashes(&kit.dir) == before);
+}
+
+/// Leaves the live files as the working copy of an earlier check that was stopped.
+fn leave_copy(dir: &Path) -> std::path::PathBuf {
+    let work = dir.join(".meep-damaged");
+    fs::create_dir(&work).unwrap();
+    for name in [DB, LOG] {
+        if dir.join(name).exists() {
+            fs::copy(dir.join(name), work.join(name)).unwrap();
+        }
+    }
+    work
+}
+
+/// What a start tells the owner, as message ids with their folder: its refusal, or the open store's warnings.
+fn start_tells(kit: &kit::Kit) -> Vec<(&'static str, Option<String>)> {
+    let messages = match support::start(&kit.dir, &kit.keys, kit.clock.as_ref()) {
+        Err(refusal) => vec![refusal.message()],
+        Ok(Started::Opened(open)) => open.warnings(),
+        Ok(_) => panic!("the store was there"),
+    };
+    messages
+        .into_iter()
+        .map(|m| {
+            let folder = m.args.iter().find(|(name, _)| *name == "folder");
+            (m.id.as_str(), folder.map(|(_, folder)| folder.clone()))
+        })
+        .collect()
+}
+
+fn kept_copy() -> (&'static str, Option<String>) {
+    ("work-copy-kept", Some(".meep-damaged".to_owned()))
+}
+
+/// #273, first state (owner, 2026-12-31): the live log is gone and the copy still has the saves that waited in
+/// it. The copy survives each start, the store opens, and the owner is told every time.
+#[test]
+fn a_copy_whose_log_is_longer_survives_and_the_owner_is_told() {
+    let fixture = Fixture::new(Case::PendingLog);
+    let kit = &fixture.kit;
+    let work = leave_copy(&kit.dir);
+    let copied = hashes(&work);
+    assert!(copied[1].is_some());
+    fs::remove_file(kit.dir.join(LOG)).unwrap();
+    for start in ["first", "second"] {
+        assert!(start_tells(kit).contains(&kept_copy()), "{start} start");
+        assert!(hashes(&work) == copied, "{start} start");
+    }
+}
+
+/// #273, second state: the live data file was emptied or cut short and the copy is whole. The copy survives, the
+/// live file stays as it was, and a start that cannot open the file names the copy, not an older backup.
+#[test]
+fn a_copy_whose_database_is_longer_survives_and_the_owner_is_told() {
+    for cut in ["emptied", "cut short"] {
+        let fixture = Fixture::new(Case::Healthy);
+        let kit = &fixture.kit;
+        let work = leave_copy(&kit.dir);
+        let copied = hashes(&work);
+        let live = fs::read(kit.dir.join(DB)).unwrap();
+        let left = if cut == "emptied" { 0 } else { live.len() / 2 };
+        fs::write(kit.dir.join(DB), &live[..left]).unwrap();
+        let before = hashes(&kit.dir);
+        let told = start_tells(kit);
+        assert!(told.contains(&kept_copy()), "{cut}: {told:?}");
+        assert!(
+            !told.iter().any(|(id, _)| *id == "store-unreadable"),
+            "{cut}: {told:?}"
+        );
+        assert!(hashes(&work) == copied, "{cut}");
+        assert!(hashes(&kit.dir) == before, "{cut}");
+    }
+}
+
+/// #273: a new check needs the copy's place, so it is refused and the copy is not replaced.
+#[test]
+fn a_new_check_does_not_replace_a_copy_that_holds_more() {
+    let fixture = Fixture::new(Case::PendingLog);
+    let kit = &fixture.kit;
+    let work = leave_copy(&kit.dir);
+    let copied = hashes(&work);
+    fs::remove_file(kit.dir.join(LOG)).unwrap();
+    let before = hashes(&kit.dir);
+    let FolderOutcome::Locked(folder) = startup::try_lock(&kit.dir).unwrap() else {
+        panic!("lock")
+    };
+    let refusal = view_fixture(folder, Unlock::Keychain(&kit.keys), |_| Vec::new())
+        .err()
+        .expect("the copy is in the way");
+    assert_eq!(refusal.message().id.as_str(), "work-copy-kept");
+    assert!(hashes(&work) == copied);
     assert!(hashes(&kit.dir) == before);
 }
 

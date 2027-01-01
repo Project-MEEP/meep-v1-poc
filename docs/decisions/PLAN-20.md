@@ -5,6 +5,8 @@
 - **Date:** 2026-11-19
 - **Owner:** Owner (proposed in the plan for spec 002)
 - **Update 2026-11-28 (owner, D15-A):** a refused unlock must leave a store and its log as they were. `Store::open` proves the key on a read-only connection before any read-write open (T028, #54). Until that landed, the owner accepted at the #51 merge that a refused read-write open could checkpoint or remove the log beside the store.
+- **Update 2026-12-31 (owner, #273):** a leftover copy whose `store.db` or log is longer than the live file is kept and the owner is told; version 1 has no automatic way back from it. All other leftovers are deleted as before. This amends "a leftover is deleted at the next start" below.
+- **Update 2026-12-31 (owner, T104):** the whole data file is copied only when the read-only start check finds damage, not at every start. This amends "never open the damaged file in place" below for that check, which opens read-only. Not built yet.
 
 ## Decision
 

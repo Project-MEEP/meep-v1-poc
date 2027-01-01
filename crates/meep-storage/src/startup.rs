@@ -27,6 +27,7 @@
 //! operating system's and goes with the process (FR-034).
 
 use crate::boot_log::BootLog;
+use crate::damaged::Leftover;
 use crate::diagnostic::{DiagnosticLog, SizeCap};
 use crate::keychain::{KeyStore, KeychainKey};
 use crate::keys::{DataKey, Subkey};
@@ -106,6 +107,8 @@ struct ReadyStore {
     /// The call that opened this store tells the owner how its restore ended, so `warnings` does not.
     restore_told: bool,
     wal_copies: Vec<PathBuf>,
+    /// A working copy of an earlier check holds more than this store and was kept (#273).
+    work_copy: Leftover,
     /// An earlier kept copy could not be checked; for the Diagnostic log.
     wal_reminder_skipped: bool,
 }
@@ -168,6 +171,7 @@ impl ReadyStore {
             restore: None,
             restore_told: false,
             wal_copies: Vec::new(),
+            work_copy: Leftover::Settled,
             wal_reminder_skipped: false,
         })
     }
@@ -228,6 +232,9 @@ impl OpenStore {
                 id: MessageId::WalCopyKept,
                 args: vec![("folder", crate::wal::archive::ROOT.to_owned())],
             });
+        }
+        if self.ready.work_copy == Leftover::Kept {
+            out.extend(Error::WorkCopyKept { cause: Cause::None }.message());
         }
         out.extend(self.health_warnings());
         out
@@ -437,6 +444,16 @@ impl Ready {
             },
             created @ Ready::Created { .. } => created,
         }
+    }
+
+    /// Record whether this start kept a working copy (#273).
+    fn with_work_copy(mut self, found: Leftover) -> Ready {
+        match &mut self {
+            Ready::Opened(store)
+            | Ready::Recovered { store, .. }
+            | Ready::Created { store, .. } => store.work_copy = found,
+        }
+        self
     }
 }
 
@@ -721,9 +738,11 @@ fn start_under(
             other => Refusal::Failed(other),
         },
     )?;
-    if !restarted {
-        crate::damaged::at_start(dir, lock).map_err(Refusal::Failed)?;
-    }
+    let work_copy = if restarted {
+        Leftover::Settled
+    } else {
+        crate::damaged::at_start(dir, lock).map_err(Refusal::Failed)?
+    };
     if restarted {
         // A restore and a first run cannot both own this store. Refuse before
         // cleanup, even if the restore folder happens to be empty (#175, N2).
@@ -763,7 +782,17 @@ fn start_under(
         }
         (false, false) => create(dir, key_store, clock, restarted),
         (true, true) => {
-            open(dir, key_store, recovery, clock, lock).map(|ready| ready.with_restore(proceed))
+            match open(dir, key_store, recovery, clock, lock) {
+                Ok(ready) => Ok(ready.with_restore(proceed).with_work_copy(work_copy)),
+                // The data file may be the shorter of the two. To send the owner to an older backup then,
+                // without a word about the copy, would hide the newer records (#273).
+                Err(Refusal::Failed(
+                    Error::StoreOpenFailed { cause } | Error::StoreFailed { cause },
+                )) if work_copy == Leftover::Kept => {
+                    Err(Refusal::Failed(Error::WorkCopyKept { cause }))
+                }
+                refused => refused,
+            }
         }
         // A store without its slots cannot be opened by anyone, and is kept as it is (D26).
         (true, false) => Err(Refusal::Failed(Error::StoreOpenFailed {
@@ -911,7 +940,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | No database or live slots, store.keys.new | StoreMissing | None |
 /// | Absent database with leftover slots, WAL or SHM | Refuse incomplete store | None |
 /// | No evidence, including empty copy folders alone | First creation | None |
-/// | Live database | Open with slots or refuse | Work copy (see COPY-01 in the known issues), eligible restore keys under M6b |
+/// | Live database | Open with slots or refuse | A work copy that holds no more than the live files (#273), eligible restore keys under M6b |
 fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     use meep_core::errors::{CopyFolder, RestoreFolder};
     let marker = entry(&dir.join(CREATING_FILE))?;
@@ -943,8 +972,11 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
     // A temporary record would conflict with the marker if setup were interrupted.
     if candidate {
-        for item in std::fs::read_dir(dir).map_err(|e| io_failed(&e))? {
-            let name = item.map_err(|e| io_failed(&e))?.file_name();
+        let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
+            cause: Cause::Io(e.kind()),
+        };
+        for item in std::fs::read_dir(dir).map_err(unlisted)? {
+            let name = item.map_err(unlisted)?.file_name();
             if name
                 .to_string_lossy()
                 .starts_with(restore::record::RECORD_PREFIX)

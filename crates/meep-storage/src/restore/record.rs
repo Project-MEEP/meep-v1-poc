@@ -223,10 +223,23 @@ fn write_failed(e: &io::Error) -> Error {
     }
 }
 
+/// Why no record could be read: the folder itself, or the record it lists.
+pub(crate) enum NotRead {
+    Folder(io::Error),
+    Record(io::Error),
+}
+
 /// The highest generation, as start-up and every restore step read it (D1, R5, N21).
 pub fn read_highest(fs: &dyn RestoreFs, dir: &Path) -> Result<RecordRead, Error> {
+    find_highest(fs, dir).map_err(|e| match e {
+        NotRead::Folder(e) | NotRead::Record(e) => read_failed(&e),
+    })
+}
+
+/// `read_highest`, which also tells what could not be read (LIST-01).
+pub(crate) fn find_highest(fs: &dyn RestoreFs, dir: &Path) -> Result<RecordRead, NotRead> {
     let mut highest: Option<u64> = None;
-    for name in fs.list(dir).map_err(|e| read_failed(&e))? {
+    for name in fs.list(dir).map_err(NotRead::Folder)? {
         match classify(&name) {
             Name::Other | Name::Temporary(_) => {}
             Name::Unplaceable => return Ok(RecordRead::Unreadable),
@@ -238,17 +251,8 @@ pub fn read_highest(fs: &dyn RestoreFs, dir: &Path) -> Result<RecordRead, Error>
     };
     let bytes = fs
         .read(&dir.join(file_name(generation)))
-        .map_err(|e| read_failed(&e))?;
+        .map_err(NotRead::Record)?;
     Ok(decode(&bytes, generation))
-}
-
-/// Whether the folder `dir` lists a record of any generation, read or not.
-pub fn is_listed(fs: &dyn RestoreFs, dir: &Path) -> bool {
-    fs.list(dir).is_ok_and(|names| {
-        names
-            .iter()
-            .any(|name| matches!(classify(name), Name::Generation(_)))
-    })
 }
 
 /// Write `record` as its generation, then remove every older one (Revision 5 section 1, V1). It
