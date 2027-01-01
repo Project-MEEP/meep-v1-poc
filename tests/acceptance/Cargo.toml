@@ -17,6 +17,10 @@ meep-core = { path = "../../crates/meep-core", version = "0.0.0", features = ["t
 meep-storage = { path = "../../crates/meep-storage", version = "0.0.0", features = ["in-memory-key-store"] }
 meep-backup = { path = "../../crates/meep-backup", version = "0.0.0" }
 meep-web = { path = "../../crates/meep-web", version = "0.0.0" }
+# Story 6 (T116): the stand-in page is an axum router and the server runs on a tokio runtime, as meep-web's own
+# tests do. Both are already in the lock file through meep-web; only features meep-web turns on already.
+axum = { version = "0.8.9", default-features = false }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time"] }
 cucumber = "0.23.0"
 proptest = "1.12.0"
 serde_json = "1"
