@@ -456,10 +456,7 @@ fn outcome_text(outcome: Outcome) -> &'static str {
 }
 
 pub(crate) fn store_failed(e: &rusqlite::Error) -> Error {
-    let cause = match e {
-        rusqlite::Error::SqliteFailure(err, _) => Cause::Sqlite(err.extended_code.get()),
-        rusqlite::Error::SqlInputError { error, .. } => Cause::Sqlite(error.extended_code.get()),
-        _ => Cause::None,
-    };
-    Error::StoreFailed { cause }
+    Error::StoreFailed {
+        cause: sql::cause_of(e),
+    }
 }

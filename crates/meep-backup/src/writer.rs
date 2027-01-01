@@ -18,7 +18,7 @@ use crate::named_file::{self, FileId};
 use crate::readme::{render_owner, render_owner_with_old_history};
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
-use crate::verify::{NotVerified, check_file};
+use crate::verify::check_file;
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, Snapshot};
@@ -48,7 +48,7 @@ pub struct BackupOutcome {
     pub old_history: Option<CarriedHistory>,
     /// Records whose key alone was destroyed, skipped and not in the backup (D147).
     pub key_destroyed_skipped: u64,
-    /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from half of a
+    /// In order: `backup-not-encrypted-warning`; `backup-made` with `time`; then, from 80 percent of a
     /// size limit on, `backup-nearly-too-large` with `percent`; then, when old entries lost
     /// their import, `backup-old-history-unknown`, and when old entries are gone,
     /// `backup-old-history-missing`; then, exactly when a
@@ -193,7 +193,7 @@ fn write_within(
     })
 }
 
-/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from half of a size limit
+/// The messages for a backup that was made: the not-encrypted warning, `made`, and, from 80 percent of a size limit
 /// on, how full it is (issue #177).
 pub(crate) fn made_messages(made: OwnerMessage, fullness: Fullness) -> Vec<OwnerMessage> {
     let mut messages = vec![message(MessageId::BackupNotEncryptedWarning, None), made];
@@ -278,7 +278,7 @@ pub(crate) fn write_verify_publish(
         return Err(not_finished(e.cause(), owned.remove()));
     }
 
-    if let Err(e) = verify_as_built(partial, fragments, &built.manifest) {
+    if let Err(cause) = verify_as_built(partial, fragments, &built.manifest) {
         let none_left = match built.manifest.kind {
             // The file is not encrypted, and the next ordinary backup would sweep the name anyway (D103-A).
             Kind::OwnerBackup => owned.remove(),
@@ -288,7 +288,7 @@ pub(crate) fn write_verify_publish(
                 named_file::names_no_file(partial)
             }
         };
-        return Err(not_finished(e.cause(), none_left));
+        return Err(not_finished(cause, none_left));
     }
     match publish(partial, final_path) {
         Ok(moved) => {
@@ -350,7 +350,7 @@ fn verify_as_built(
     path: &Path,
     fragments: &[&dyn BackupFragment],
     built: &Manifest,
-) -> Result<(), NotVerified> {
+) -> Result<(), Cause> {
     check_file(path, fragments, |found| found == built).map(|_| ())
 }
 
@@ -945,6 +945,26 @@ mod tests {
         let dir = not_read_back_after(move |path| {
             let mut options = fs::OpenOptions::new();
             *keep.borrow_mut() = Some(options.read(true).share_mode(SHARED).open(path).unwrap());
+        });
+        assert!(held.take().is_some(), "held until now");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// As above, for a file that another program holds with delete access, which the read-back does not share: it
+    /// cannot be opened, though the holder lets it be removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_file_that_another_program_holds_with_delete_access_is_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // winnt.h: DELETE and GENERIC_READ; FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE.
+        const ACCESS: u32 = 0x0001_0000 | 0x8000_0000;
+        const SHARED: u32 = 0x1 | 0x2 | 0x4;
+        let held = Rc::new(RefCell::new(None));
+        let keep = Rc::clone(&held);
+        let dir = not_read_back_after(move |path| {
+            let mut options = fs::OpenOptions::new();
+            let file = options.access_mode(ACCESS).share_mode(SHARED).open(path);
+            *keep.borrow_mut() = Some(file.unwrap());
         });
         assert!(held.take().is_some(), "held until now");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
