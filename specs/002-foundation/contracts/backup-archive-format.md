@@ -164,7 +164,7 @@ If the file itself fails while it is read, for example because its drive was unp
 
 1. Read `manifest.json`; refuse a newer major version (FR-039).
 2. Check the store: restore into an empty store, or require the owner to choose "Replace everything" (FR-017). Before the owner confirms, say how the backup's history compares with the live store's: the same history, how many changes back, or that it cannot be compared; an empty store shows no comparison (FOUND-10, T159; D153).
-3. Validate **everything first** without writing: each fragment through `BackupFragment::validate`, every address through the shared checker, every limit; collect every problem.
+3. Validate **everything first** without writing: each fragment through `BackupFragment::validate`, every address through the shared checker and, in `restore_preview_registered`, through the registry of the store restored into (a record at an unregistered address is a problem with `E-ADDRESS-UNREGISTERED`, listed by address), every limit; collect every problem.
 4. If any problem exists, refuse the whole restore and list every problem; nothing is written (FR-017).
 5. Otherwise apply all fragments in one transaction, adopt the backup's `account_id`, create a new store key and a **new recovery key** shown once, and tell the owner plainly that the old recovery key does not open the new store (FR-032).
 6. A rescue backup repeats its warning and unread-items list on import, restores only the readable records, keeps `unverified-history/change-log.json` in `unverified_log_archive` and `unverified_log_import`, and starts a fresh chain whose first normal entry is `restored_from_rescue_backup` (FR-030, FR-031).

@@ -682,7 +682,7 @@ impl Records {
 
     /// The addresses and kinds registered on this record store, so a restore's staged store
     /// refuses exactly what this one refuses (FOUND-13).
-    pub(crate) fn registry_copy(&self) -> Result<Registry, Error> {
+    pub fn registry_copy(&self) -> Result<Registry, Error> {
         Ok(self.registry()?.clone())
     }
 

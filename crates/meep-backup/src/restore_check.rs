@@ -18,8 +18,9 @@ use crate::rescue_check::RescueReport;
 use crate::size::SizeLimits;
 pub use crate::source::ArchiveSource;
 use crate::verify::{ArchiveVisitor, Entry, Fault, StoreData, check_archive};
+use meep_core::change_log::Registry;
 use meep_core::errors::Error;
-use meep_core::fragment::{BackupFragment, Problem, Snapshot};
+use meep_core::fragment::{BackupFragment, Problem, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::AccountId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
@@ -27,6 +28,7 @@ use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
 /// (FR-017, T143, D197).
 pub use meep_core::restore::{LiveStore, store_is_empty};
 use serde_json::Value;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 /// The most problems a refusal lists; the rest are counted (FR-017, CHK033).
@@ -99,7 +101,19 @@ pub fn check_backup(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Checked, Error> {
-    check_once(source, fragments).map(|found| found.checked)
+    check_once(source, fragments, None).map(|found| found.checked)
+}
+
+/// `check_backup` that also asks `registry`, the one the store restored into will ask, about the address of
+/// every record: each record at an address no feature registered is a problem with the diagnostic code of the
+/// refusal, in the same list as every other problem, so the restore is refused whole with all of them before
+/// anything is written (FOUND-13, FR-017, T154).
+pub fn check_backup_registered(
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+    registry: &Registry,
+) -> Result<Checked, Error> {
+    check_once(source, fragments, Some(registry)).map(|found| found.checked)
 }
 
 /// What one archive check found, read for a restore (R6): the result, and the manifest, store data,
@@ -119,19 +133,98 @@ struct Found {
 /// The preview's visitor: each known fragment's data is checked against its own rules (`validate`) as the
 /// check hands it over, and only the problems and the warnings about members it does not know are kept
 /// (XDL11); the data is dropped here.
-#[derive(Default)]
-struct Validate {
+struct Validate<'r> {
+    /// At most `PROBLEM_LIMIT` for each fragment: a hostile backup's thousands of bad records are counted
+    /// in `uncounted`, never held.
     problems: BTreeMap<String, Vec<Problem>>,
+    /// The problems beyond what `problems` holds, of all fragments.
+    uncounted: u64,
     warnings: BTreeMap<String, Vec<Problem>>,
     later_history: LaterHistory,
+    /// Asked about every record's address, when the caller has one (FOUND-13).
+    registry: Option<&'r Registry>,
 }
 
-impl ArchiveVisitor for Validate {
+impl<'r> Validate<'r> {
+    fn new(registry: Option<&'r Registry>) -> Validate<'r> {
+        Validate {
+            problems: BTreeMap::new(),
+            uncounted: 0,
+            warnings: BTreeMap::new(),
+            later_history: LaterHistory::default(),
+            registry,
+        }
+    }
+
+    /// Every record of `data` at an address `registry` does not know, found by handing the records to a sink
+    /// that writes nothing. Asked only of data that passed its own rules: `apply` of data that did not is not
+    /// defined. What `apply` itself says is `validate`'s to say.
+    fn unregistered(
+        &mut self,
+        fragment: &dyn BackupFragment,
+        data: &Value,
+        registry: &Registry,
+    ) -> Vec<Problem> {
+        let probe = AddressProbe::new(registry);
+        if fragment.apply(data, &probe).is_err() {
+            return Vec::new();
+        }
+        self.uncounted = self.uncounted.saturating_add(probe.skipped.get());
+        probe.found.into_inner()
+    }
+}
+
+/// A restore sink that keeps nothing: it asks the registry about each record's address (FOUND-13) and
+/// notes the ones it refuses, by address and code, never by content. At most `PROBLEM_LIMIT` are held; the
+/// rest are counted.
+struct AddressProbe<'r> {
+    registry: &'r Registry,
+    found: RefCell<Vec<Problem>>,
+    skipped: Cell<u64>,
+}
+
+impl<'r> AddressProbe<'r> {
+    fn new(registry: &'r Registry) -> AddressProbe<'r> {
+        AddressProbe {
+            registry,
+            found: RefCell::new(Vec::new()),
+            skipped: Cell::new(0),
+        }
+    }
+}
+
+impl RestoreSink for AddressProbe<'_> {
+    fn restore(&self, record: RestoredRecord) -> Result<(), Error> {
+        let Err(refusal) = self.registry.check_address(&record.address) else {
+            return Ok(());
+        };
+        let mut found = self.found.borrow_mut();
+        if found.len() < PROBLEM_LIMIT {
+            found.push(Problem {
+                rule_id: refusal.diagnostic_code().to_string(),
+                location: record.address.as_str().to_string(),
+            });
+        } else {
+            self.skipped.set(self.skipped.get().saturating_add(1));
+        }
+        Ok(())
+    }
+}
+
+impl ArchiveVisitor for Validate<'_> {
     fn fragment(&mut self, fragment: &dyn BackupFragment, data: Value) {
         let id = fragment.fragment_id().to_string();
         self.warnings
             .insert(id.clone(), fragment.unknown_members(&data));
-        self.problems.insert(id, fragment.validate(&data));
+        let mut problems = fragment.validate(&data);
+        if let (true, Some(registry)) = (problems.is_empty(), self.registry) {
+            problems = self.unregistered(fragment, &data, registry);
+        }
+        let held = problems.len().min(PROBLEM_LIMIT);
+        let beyond = u64::try_from(problems.len() - held).unwrap_or(u64::MAX);
+        self.uncounted = self.uncounted.saturating_add(beyond);
+        problems.truncate(held);
+        self.problems.insert(id, problems);
     }
 
     fn old_history(&mut self, _: &Manifest, part: Part) {
@@ -153,9 +246,10 @@ pub(crate) fn restore_error(fault: Fault) -> Error {
 fn check_once(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
+    registry: Option<&Registry>,
 ) -> Result<Found, Error> {
     refuse_unwritable_ids(fragments)?;
-    let mut validated = Validate::default();
+    let mut validated = Validate::new(registry);
     let checked = check_archive(source, fragments, &mut validated).map_err(restore_error)?;
     let mut warnings = checked.warnings;
     // The store's own data first, where the archive holds it, then one pass in manifest order,
@@ -186,7 +280,7 @@ fn check_once(
         checked: if all.is_empty() {
             Checked::Ready
         } else {
-            Checked::Refused(limit(all))
+            Checked::Refused(limit(all, validated.uncounted))
         },
         manifest: checked.manifest,
         store: checked.store.ok(),
@@ -198,10 +292,11 @@ fn check_once(
     })
 }
 
-/// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest.
-fn limit(all: Vec<(String, Vec<Problem>)>) -> ProblemReport {
+/// Keep the first `PROBLEM_LIMIT` problems, in group order, and count the rest, with `uncounted` the ones
+/// the check never held.
+fn limit(all: Vec<(String, Vec<Problem>)>, uncounted: u64) -> ProblemReport {
     let mut room = PROBLEM_LIMIT;
-    let mut more: u64 = 0;
+    let mut more: u64 = uncounted;
     let mut groups = Vec::new();
     for (id, problems) in all {
         let take = problems.len().min(room);
@@ -375,7 +470,24 @@ pub fn restore_preview<'a>(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Preview, Error> {
-    preview_within(live.into(), source, fragments, &SizeLimits::REAL)
+    preview_within(live.into(), source, fragments, &SizeLimits::REAL, None)
+}
+
+/// `restore_preview` that also asks `registry` about every record's address, as `check_backup_registered` does:
+/// the preview of a restore into a store whose features have registered their addresses (FOUND-13, T154).
+pub fn restore_preview_registered<'a>(
+    live: impl Into<LiveStore<'a>>,
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+    registry: &Registry,
+) -> Result<Preview, Error> {
+    preview_within(
+        live.into(),
+        source,
+        fragments,
+        &SizeLimits::REAL,
+        Some(registry),
+    )
 }
 
 /// `restore_preview` with other limits for later backups: the test seam for that check, so no test needs gigabytes
@@ -387,7 +499,7 @@ pub fn restore_preview_within<'a>(
     fragments: &[&dyn BackupFragment],
     later: SizeLimits,
 ) -> Result<Preview, Error> {
-    preview_within(live.into(), source, fragments, &later)
+    preview_within(live.into(), source, fragments, &later, None)
 }
 
 /// The path and size of each entry that the preview of `source` expects in a later owner backup, so that a test can
@@ -397,7 +509,7 @@ pub fn later_backup_entries(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Vec<(String, u64)>, Error> {
-    let found = check_once(source, fragments)?;
+    let found = check_once(source, fragments, None)?;
     later_backup::entry_sizes(&found.manifest, found.later_history, fragments)
 }
 
@@ -406,8 +518,9 @@ fn preview_within(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
     later: &SizeLimits,
+    registry: Option<&Registry>,
 ) -> Result<Preview, Error> {
-    let found = check_once(source, fragments)?;
+    let found = check_once(source, fragments, registry)?;
     let compared = match (&found.checked, &found.store) {
         (Checked::Ready, Some(store)) => Some(compare(live, &found.manifest, store.account_id)),
         _ => None,

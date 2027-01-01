@@ -13,7 +13,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 |---|---|---|---|
 | `E-ADDRESS-SEGMENT-COUNT` | `AddressInvalid` (`WrongSegmentCount`) | The address does not have exactly five parts | `address-invalid-segments` |
 | `E-ADDRESS-SEGMENT-CHARS` | `AddressInvalid` (`BadSegment`) | A part does not start with a letter or holds a character other than letters, digits or hyphens | `address-invalid-segment` |
-| `E-ADDRESS-UNREGISTERED` | `AddressInvalid` (`Unregistered`) | The address is well formed but no feature registered it (FOUND-13) | `internal-error` |
+| `E-ADDRESS-UNREGISTERED` | `AddressInvalid` (`Unregistered`) | The address is well formed but no feature registered it (FOUND-13). Also listed, with the address, for each record of a backup at such an address (`restore-refused`, T154) | `internal-error` |
 | `E-ADDRESS-ALREADY-REGISTERED` | `AddressInvalid` (`AlreadyRegistered`) | A feature registered the same address twice (a programmer error) | `internal-error` |
 | `E-STORE-READ-ONLY` | `StoreReadOnly` | A write was attempted on a read-only store; also an ordinary owner backup asked of a store that was opened read-only because of damage (unreadable data, a history that does not verify, missing records): only the rescue backup is made from such a store (FR-028, #173) | `store-read-only` |
 | `E-STORE-WRITE-FAILED` | `StoreFailed` | A save, delete or append failed and nothing was changed; carries a content-free `Cause` | `save-failed` |
