@@ -23,11 +23,11 @@ mod restore_kit;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{FormatVersion, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::{AccountId, StoreId};
+use meep_core::rescue::{OldEntry, OldImport};
 use meep_core::restore::{
     Imported, LiveAccount, LiveHead, OldHistorySink, PreviewPin, REPLACE_EVERYTHING,
     ReplaceConfirmation, RestoreImport, RestoredFrom, StoreData,
 };
-use meep_core::testing::FakeOldHistory;
 use meep_storage::restore::at_start::{Proceed, at_start};
 use meep_storage::restore::fs::RestoreFs;
 use meep_storage::restore::prepare::{
@@ -94,8 +94,7 @@ impl PrepareStore for ModelStore<'_> {
             .map_err(|e| io_failed(&e))
     }
     fn fill_staged(&mut self, _: RestoredFrom, fill: &mut Fill<'_>) -> Result<(), Error> {
-        let at = OffsetDateTime::UNIX_EPOCH;
-        fill(&Nothing, &FakeOldHistory::at(at))
+        fill(&Nothing, &Nothing)
     }
     fn verify_staged(&mut self) -> Result<(), Error> {
         Ok(())
@@ -116,6 +115,18 @@ struct Nothing;
 
 impl RestoreSink for Nothing {
     fn restore(&self, _: RestoredRecord) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl OldHistorySink for Nothing {
+    fn imported_at(&self) -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH
+    }
+    fn import(&self, _: &OldImport) -> Result<(), Error> {
+        Ok(())
+    }
+    fn entry(&self, _: u64, _: OldEntry) -> Result<(), Error> {
         Ok(())
     }
 }
