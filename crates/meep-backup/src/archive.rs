@@ -40,6 +40,10 @@ pub fn build_archive(
     fragments: &[&dyn BackupFragment],
     readme: &str,
 ) -> Result<Vec<u8>, Error> {
+    let readme = OwnerReadMe {
+        plain: readme,
+        with_old_history: readme,
+    };
     build_archive_within(snapshot, fragments, readme, &SizeLimits::REAL)
         .map(|owner| owner.built.bytes)
 }
@@ -49,6 +53,13 @@ pub(crate) struct Built {
     pub(crate) bytes: Vec<u8>,
     pub(crate) fullness: Fullness,
     pub(crate) manifest: Manifest,
+}
+
+/// An owner backup's read-me: which of the two is known only once the old history is read.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnerReadMe<'a> {
+    pub(crate) plain: &'a str,
+    pub(crate) with_old_history: &'a str,
 }
 
 /// An owner backup's archive, and what it carries of an old history, when its store keeps one.
@@ -86,7 +97,7 @@ pub(crate) struct RescueParts {
 pub(crate) fn build_archive_within(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
-    readme: &str,
+    readme: OwnerReadMe<'_>,
     limits: &SizeLimits,
 ) -> Result<OwnerBuilt, Error> {
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
@@ -94,8 +105,12 @@ pub(crate) fn build_archive_within(
         seq: head.seq,
         hash: head.hash.to_hex(),
     };
-    let planned = |history| {
+    let planned = |history: Option<Vec<u8>>| {
         let head = head.clone();
+        let readme = match history {
+            Some(_) => readme.with_old_history,
+            None => readme.plain,
+        };
         let nature = Nature::Owner(OwnerParts { head, history });
         plan(snapshot, fragments, readme, nature)
     };

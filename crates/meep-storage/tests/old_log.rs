@@ -516,6 +516,22 @@ fn an_owner_backup_says_that_old_entries_are_missing() {
     }
 }
 
+/// FR-037: the read-me of an owner backup speaks of the old history exactly when the backup holds it. (Breaks: left
+/// out; said of every backup.)
+#[test]
+fn the_read_me_speaks_of_old_history_when_the_backup_holds_it() {
+    let sentence = "\n\nThis backup also holds old history from a damaged store, in \
+        unverified-history/change-log.json. Meep could not verify it. It is kept only as a record.\n\n";
+    let words = |text: &str| text.replace("\n\n", "\u{b6}").replace('\n', " ");
+    for (f, expected) in [(restored(&wide(4)), 1), (Fixture::new(Case::Healthy), 0)] {
+        let file = made(&f).1.unwrap();
+        let read_me = String::from_utf8(part(&file, "READ-ME-FIRST.txt").unwrap()).unwrap();
+        let found = words(&read_me).matches(&words(sentence)).count();
+        assert_eq!(found, expected, "{read_me}");
+        assert_eq!(part(&file, HISTORY).is_some(), expected == 1);
+    }
+}
+
 /// An import of a history that was too large: it brought no entry.
 fn empty_import() -> OldImport {
     OldImport {

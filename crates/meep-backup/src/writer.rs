@@ -9,13 +9,13 @@
 //! After publishing, the backup counts as made whatever happens; what could not be done is reported in
 //! `diagnostics`.
 
-use crate::archive::{Built, OwnerBuilt, build_archive_within};
+use crate::archive::{Built, OwnerBuilt, OwnerReadMe, build_archive_within};
 use crate::codes;
 use crate::history_file::CarriedHistory;
 use crate::layout::BackupFileName;
 use crate::manifest::{FORMAT_VERSION, Kind, Manifest};
 use crate::named_file;
-use crate::readme::render_owner;
+use crate::readme::{render_owner, render_owner_with_old_history};
 use crate::size::{Fullness, SizeLimits};
 use crate::time_text;
 use crate::verify::{NotVerified, check_file};
@@ -122,13 +122,16 @@ fn write_within(
     let mut ordered: Vec<&&dyn BackupFragment> = fragments.iter().collect();
     ordered.sort_by(|a, b| a.fragment_id().cmp(b.fragment_id()));
     let sections: Vec<String> = ordered.iter().map(|f| f.readme_section()).collect();
-    let readme = render_owner(
-        &FORMAT_VERSION.to_string(),
-        &time_text::read_me(as_of, offset),
-        &sections,
-    )?;
+    let (version, covers) = (
+        FORMAT_VERSION.to_string(),
+        time_text::read_me(as_of, offset),
+    );
+    let readme = OwnerReadMe {
+        plain: &render_owner(&version, &covers, &sections)?,
+        with_old_history: &render_owner_with_old_history(&version, &covers, &sections)?,
+    };
     let head = snapshot.log_head().ok_or(Error::BackupBuildRefused)?;
-    let built = build_archive_within(snapshot, fragments, &readme, limits);
+    let built = build_archive_within(snapshot, fragments, readme, limits);
     let OwnerBuilt { built, old_history } = built.map_err(|e| match classify(&e) {
         Class::LeftOut => Error::BackupRecordsLeftOut {
             count: count_unreadable(snapshot, unreadable_id(&e)),
