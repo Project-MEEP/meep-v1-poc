@@ -9,13 +9,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_backup::format_docs::{
-    docs_dir, fragment_sections, normalize_line_endings, owner_backup_format, render_page,
-    section_of,
+    fragment_sections, normalize_line_endings, owner_backup_format, render_page, section_of,
 };
 use meep_backup::readme::TEMPLATE;
 use std::fs;
 
 const REGENERATE: &str = "run: cargo run -p meep-backup --bin gen_format_docs";
+
+/// `docs/format/`, as the generator finds it. Not in the library: a released program would hold the path of the
+/// computer that built it.
+fn docs_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/format")
+}
 
 fn published(name: &str) -> String {
     normalize_line_endings(&fs::read_to_string(docs_dir().join(name)).unwrap())

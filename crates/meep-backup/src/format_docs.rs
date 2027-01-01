@@ -6,7 +6,7 @@
 
 use crate::manifest::FORMAT_VERSION;
 use crate::readme::TEMPLATE;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{fs, io};
 
 /// The page's fixed text; `{{format_version}}` and `{{read_me}}` are filled by `owner_backup_format`.
@@ -15,11 +15,6 @@ const PAGE: &str = include_str!("../templates/owner-backup-format.md");
 const FEATURE_SECTIONS: &str = "{{feature_sections}}";
 const FORMAT_VERSION_MARK: &str = "{{format_version}}";
 const READ_ME_MARK: &str = "{{read_me}}";
-
-/// `docs/format/`, found from this crate's folder so the binary and the test read the same files.
-pub fn docs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/format")
-}
 
 /// A published text as the sources mean it: Windows line endings read as LF.
 pub fn normalize_line_endings(text: &str) -> String {

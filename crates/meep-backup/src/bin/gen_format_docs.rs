@@ -6,18 +6,14 @@
 //! repository packages it. It is not declared in Cargo.toml, as `crash_child` is, because no cargo feature
 //! fits: `failpoints` is test-only, and a release build that compiles this tool adds nothing to Meep itself.
 
-use meep_backup::format_docs::{docs_dir, owner_backup_format};
-use std::process::ExitCode;
+#![forbid(unsafe_code)]
 
-fn main() -> ExitCode {
-    let docs = docs_dir();
-    let result = owner_backup_format(&docs.join("fragments"))
-        .and_then(|page| std::fs::write(docs.join("owner-backup-format.md"), page));
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("gen_format_docs: {error}");
-            ExitCode::FAILURE
-        }
-    }
+use meep_backup::format_docs::owner_backup_format;
+use std::path::Path;
+
+/// `docs/format/` is found from this crate's folder. An error is the program's exit code and its text on standard error, both by the standard library.
+fn main() -> std::io::Result<()> {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/format");
+    let page = owner_backup_format(&docs.join("fragments"))?;
+    std::fs::write(docs.join("owner-backup-format.md"), page)
 }
