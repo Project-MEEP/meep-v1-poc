@@ -45,7 +45,7 @@ fn with_the_normal_key_missing_the_recovery_key_opens_and_a_fresh_key_is_stored(
 }
 
 /// FR-004, R7: with both keys missing the store stays closed, the owner is told plainly, and no
-/// file changes.
+/// file changes but the boot log, which holds one line for the refusal (T133).
 #[test]
 fn with_both_keys_missing_the_store_stays_closed_with_store_lost_both_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -59,7 +59,8 @@ fn with_both_keys_missing_the_store_stays_closed_with_store_lost_both_keys() {
     let message = refusal.message();
     assert_eq!(message.id, MessageId::StoreLostBothKeys);
     assert!(message.args.is_empty());
-    assert_eq!(files(dir.path()), before);
+    let lines = ["E-STORE-LOST-BOTH-KEYS"];
+    assert_eq!(files(dir.path()), with_boot_log(before, dir.path(), &lines));
 }
 
 /// FR-004: no bypass. With the normal key missing, every input but the store's own recovery key
