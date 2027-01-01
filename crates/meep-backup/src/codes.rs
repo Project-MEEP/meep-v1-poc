@@ -20,8 +20,13 @@ pub const BACKUP_STALE_PARTIAL_KEPT: &str = "E-BACKUP-STALE-PARTIAL-KEPT";
 /// a power loss (review of #140, N3); the backup still counts as made (warn, never block).
 pub const BACKUP_FLUSH_UNCONFIRMED: &str = "E-BACKUP-FLUSH-UNCONFIRMED";
 
+/// A rescue backup holds a record at an address no fragment names. It is written, with every readable record; a
+/// restore of it lists the record and refuses, until a Meep that names the address reads it (T154; log only).
+pub const BACKUP_ADDRESS_UNNAMED: &str = "E-BACKUP-ADDRESS-UNNAMED";
+
 /// Every code above, for the registry test.
 pub const ALL: &[&str] = &[
+    BACKUP_ADDRESS_UNNAMED,
     BACKUP_RECORD_FAILED,
     BACKUP_CHANGES_UNKNOWN,
     BACKUP_STALE_PARTIAL_KEPT,
