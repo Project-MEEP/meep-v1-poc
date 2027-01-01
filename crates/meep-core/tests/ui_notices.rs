@@ -10,7 +10,7 @@ use meep_core::clock::FixedClock;
 use meep_core::detail::{DetailValue, NoticeId};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
-use meep_core::ports::{Change, ChangeLog, Provenance, RecordStore};
+use meep_core::ports::{Change, ChangeLog, KeyCustody, Provenance, RecordStore};
 use meep_core::testing::FakeStore;
 use meep_core::ui::notices::{
     ADDRESS, ArgKind, ArgValue, EntryKey, Notice, Raised, Shown, Tray, dismiss, message_of,
@@ -54,7 +54,6 @@ fn sample(id: NoticeId) -> Notice {
         .map(|(name, kind)| {
             let value = match kind {
                 ArgKind::Time => ArgValue::Time(T0),
-                ArgKind::Count => ArgValue::Count(3),
             };
             (*name, value)
         })
@@ -119,15 +118,11 @@ fn values_outside_what_the_catalog_allows_are_refused() {
     assert!(Notice::new(NoticeId::BackupMade, vec![("time", time)]).is_ok());
     let refused = [
         (NoticeId::BackupMade, vec![]),
-        (NoticeId::BackupMade, vec![("time", ArgValue::Count(1))]),
         (NoticeId::BackupMade, vec![("other", time)]),
         (NoticeId::BackupMade, vec![("time", time), ("time", time)]),
-        (
-            NoticeId::BackupMade,
-            vec![("time", time), ("count", ArgValue::Count(1))],
-        ),
+        (NoticeId::BackupMade, vec![("time", time), ("other", time)]),
         (NoticeId::SaveFailed, vec![("time", time)]),
-        (NoticeId::BackupFailed, vec![("count", ArgValue::Count(1))]),
+        (NoticeId::BackupFailed, vec![("time", time)]),
     ];
     for (id, args) in refused {
         assert!(Notice::new(id, args).is_err(), "{id}");
@@ -315,6 +310,8 @@ fn a_notice_this_version_cannot_read_is_one_neutral_entry_and_hides_no_other() {
         );
         tray.dismiss(&rig.store, strange.key).unwrap();
         assert_eq!(tray.entries(&rig.store).len(), 1, "{content}");
+        // Every dismissal leaves exactly one entry, with no detail when the code is not one this version knows.
+        assert_eq!(kinds(&rig.store, "notice_dismissed"), 1, "{content}");
     }
 }
 
@@ -431,4 +428,99 @@ fn a_notice_that_cannot_be_stored_is_held_until_meep_closes() {
     assert_eq!(kinds(&rig.store, "notice_dismissed"), 0);
     // A new Meep has no memory of it.
     assert!(Tray::new().entries(&rig.store).iter().all(|e| !e.is_held()));
+}
+
+/// FR-013: notices raised at one instant keep the order raised, however many there are.
+#[test]
+fn many_notices_raised_at_one_instant_keep_the_order_raised() {
+    let rig = rig();
+    let tray = Tray::new();
+    for n in 0..30 {
+        let time = ArgValue::Time(T0 + Duration::seconds(n));
+        let notice = Notice::new(NoticeId::BackupMade, vec![("time", time)]).unwrap();
+        tray.raise(&rig.store, rig.clock.as_ref(), notice);
+    }
+    let seen: Vec<OffsetDateTime> = tray
+        .entries(&rig.store)
+        .iter()
+        .map(|entry| match &entry.shown {
+            Shown::Known(notice) => match notice.args().get("time") {
+                Some(ArgValue::Time(t)) => *t,
+                None => T0,
+            },
+            Shown::Unknown => T0,
+        })
+        .collect();
+    let expected: Vec<OffsetDateTime> = (0..30).map(|n| T0 + Duration::seconds(n)).collect();
+    assert_eq!(seen, expected);
+}
+
+/// Held notices come after stored ones raised at the same time, and keep the order raised among themselves.
+#[test]
+fn held_notices_follow_stored_ones_of_the_same_time_in_the_order_raised() {
+    let rig = rig();
+    let tray = Tray::new();
+    rig.store.set_read_only(true);
+    tray.raise(&rig.store, rig.clock.as_ref(), sample(NoticeId::SaveFailed));
+    tray.raise(
+        &rig.store,
+        rig.clock.as_ref(),
+        sample(NoticeId::BackupFailed),
+    );
+    rig.store.set_read_only(false);
+    tray.raise(&rig.store, rig.clock.as_ref(), sample(NoticeId::BackupMade));
+    assert_eq!(
+        ids(&tray, &rig.store),
+        vec![
+            Some(NoticeId::BackupMade),
+            Some(NoticeId::SaveFailed),
+            Some(NoticeId::BackupFailed)
+        ]
+    );
+}
+
+/// A notice whose key is destroyed cannot be read: it is one unknown entry, and the others are shown.
+#[test]
+fn a_notice_that_cannot_be_decrypted_hides_no_other() {
+    let rig = rig();
+    let tray = Tray::new();
+    for id in [
+        NoticeId::SaveFailed,
+        NoticeId::BackupFailed,
+        NoticeId::BackupMade,
+    ] {
+        tray.raise(&rig.store, rig.clock.as_ref(), sample(id));
+    }
+    let middle = rig.store.list(Some(ADDRESS)).remove(1).id;
+    rig.store.destroy_record_key(middle).unwrap();
+    let entries = tray.entries(&rig.store);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries.iter().filter(|e| e.shown == Shown::Unknown).count(),
+        1
+    );
+    let unreadable = entries
+        .iter()
+        .find(|e| e.key == EntryKey::Stored(middle))
+        .unwrap();
+    assert_eq!(unreadable.shown, Shown::Unknown);
+    // Dismissing it still works, and leaves one entry.
+    tray.dismiss(&rig.store, unreadable.key).unwrap();
+    assert_eq!(tray.entries(&rig.store).len(), 2);
+    assert_eq!(kinds(&rig.store, "notice_dismissed"), 1);
+}
+
+/// The held list has a bound, so a loop of failing saves cannot grow it without end; the newest stay.
+#[test]
+fn the_held_list_is_bounded() {
+    let rig = rig();
+    let tray = Tray::new();
+    rig.store.set_read_only(true);
+    for _ in 0..(meep_core::ui::notices::MAX_HELD + 5) {
+        tray.raise(&rig.store, rig.clock.as_ref(), sample(NoticeId::SaveFailed));
+    }
+    assert_eq!(
+        tray.entries(&rig.store).len(),
+        meep_core::ui::notices::MAX_HELD
+    );
 }

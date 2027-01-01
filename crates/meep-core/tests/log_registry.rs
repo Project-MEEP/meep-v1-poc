@@ -37,6 +37,9 @@ fn a_feature_event_may_not_carry_a_foundation_kind() {
         .map(|(n, k)| (n.to_string(), k.clone()))
         .collect::<Vec<_>>()
     {
+        if name == "notice_dismissed" {
+            continue;
+        }
         let event = meep_core::ports::Event {
             kind: kind(&name),
             details: vec![],
@@ -47,6 +50,29 @@ fn a_feature_event_may_not_carry_a_foundation_kind() {
             "{name}"
         );
     }
+}
+
+/// Spec 010 FR-014: `notice_dismissed` alone may come with a feature's events, so that a dismissal is in the
+/// transaction of the deletion. Only its allowed detail passes.
+#[test]
+fn a_feature_event_may_carry_notice_dismissed_with_its_detail_only() {
+    let registry = Registry::new();
+    let event = |details| meep_core::ports::Event {
+        kind: kind("notice_dismissed"),
+        details,
+    };
+    let notice = DetailValue::NoticeId(meep_core::detail::NoticeId::SaveFailed);
+    assert_eq!(
+        registry.check_events(&[event(vec![notice.clone()])]),
+        Ok(())
+    );
+    assert_eq!(registry.check_events(&[event(vec![])]), Ok(()));
+    assert_eq!(
+        registry.check_events(&[event(vec![notice, DetailValue::RecordCount(1)])]),
+        Err(Error::DetailRefused {
+            key: DetailKey::RecordCount
+        })
+    );
 }
 
 const NAMES: &str = "Alpha.Meep.Personal.Identity.Names";

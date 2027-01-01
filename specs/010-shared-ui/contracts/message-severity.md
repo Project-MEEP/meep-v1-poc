@@ -35,7 +35,7 @@
 | `store-recovered-new-key` | info | Proposed | It worked |
 | `recovery-key-id` | info | Proposed | A fact |
 | `start-waiting` | info | Proposed | A fact |
-| `notice-unknown` | info | Proposed | A fact: a notice of a newer Meep, shown as one neutral sentence |
+| `notice-unknown` | info | Proposed | A fact: a notice this version cannot show (a newer Meep's, or damaged), as one neutral sentence |
 
 ## Warning
 

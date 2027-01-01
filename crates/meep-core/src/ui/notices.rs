@@ -4,15 +4,14 @@
 //! - **A closed list.** `NoticeId` (`detail.rs`) is the list. Each notice has a catalog message
 //!   (`message_of`, with no default case, so a notice without one does not compile, FR-027) and through it
 //!   a severity. Its message takes only the values `params_of` names, each of a kind the catalog allows
-//!   (a time or a count), so typed text has no way in (FR-026).
+//!   (a time), so typed text has no way in (FR-026).
 //! - **No text is stored.** A notice is one record at `ADDRESS`: the code of the notice, its values, the
 //!   time it was raised and a number that keeps the order of notices raised at the same time.
 //! - **Together with the change.** `raise_with` puts the notice into the same `RecordStore::apply` as the
 //!   change it reports, so both land or neither does (FR-012).
 //! - **Dismissing** deletes the record, destroys its key and appends one `notice_dismissed` entry, in the one
 //!   transaction of `RecordStore::delete` (FR-014). When that fails the notice stays and the error comes back
-//!   (FR-015). A notice of a newer Meep whose code is not in the list leaves no such entry: the log can only
-//!   hold a code this version knows.
+//!   (FR-015). A notice whose code is not in the list leaves the same entry without details.
 //! - **A notice that cannot be stored** is held in memory by the `Tray` until Meep closes, and is shown with
 //!   the message `notice-not-saved` (FR-041). Nothing is written anywhere else.
 //! - **A notice this version cannot read** (a newer Meep's, or damage) shows as one neutral sentence,
@@ -54,8 +53,6 @@ pub const fn message_of(notice: NoticeId) -> MessageId {
 pub enum ArgKind {
     /// A time, shown in the owner's zone by the page.
     Time,
-    /// A whole number.
-    Count,
 }
 
 /// The values the text of a notice uses, by the names of its placeholders in the catalog (tested).
@@ -71,14 +68,12 @@ pub const fn params_of(notice: NoticeId) -> &'static [(&'static str, ArgKind)] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgValue {
     Time(OffsetDateTime),
-    Count(u32),
 }
 
 impl ArgValue {
     fn kind(&self) -> ArgKind {
         match self {
             ArgValue::Time(_) => ArgKind::Time,
-            ArgValue::Count(_) => ArgKind::Count,
         }
     }
 }
@@ -239,7 +234,6 @@ fn known(id: NoticeId, map: &Map<String, Value>) -> Option<Notice> {
         let value = given.get(*name)?;
         let parsed = match kind {
             ArgKind::Time => ArgValue::Time(parse_rfc3339(value.as_str()?).ok()?),
-            ArgKind::Count => ArgValue::Count(u32::try_from(value.as_u64()?).ok()?),
         };
         args.insert(*name, parsed);
     }
@@ -253,7 +247,6 @@ fn to_content(notice: &Notice, raised_at: OffsetDateTime, order: u64) -> Result<
     for (name, value) in &notice.args {
         let stored = match value {
             ArgValue::Time(t) => Value::from(time(*t)?),
-            ArgValue::Count(n) => Value::from(*n),
         };
         args.insert((*name).to_string(), stored);
     }
@@ -297,17 +290,18 @@ pub fn raise_with(
     store.apply(changes)
 }
 
-fn dismissed(notice: NoticeId) -> Event {
+fn dismissed(notice: Option<NoticeId>) -> Event {
     Event {
         kind: EventKind::new("notice_dismissed"),
-        details: vec![DetailValue::NoticeId(notice)],
+        details: notice.map(DetailValue::NoticeId).into_iter().collect(),
     }
 }
 
 /// Dismiss the stored notice `id`: the record is deleted, its key destroyed and one `notice_dismissed` entry
 /// with the notice's code appended, in one transaction (FR-014). When that fails the notice stays and the error
 /// comes back, for the owner to be told (FR-015). A record that is no notice, or is gone, is `NotFound`. A
-/// notice whose code this version does not know leaves only the deletion in the log.
+/// notice whose code this version does not know leaves the same entry, without details: the log can only hold
+/// a code this version knows, and every dismissal leaves exactly one entry.
 pub fn dismiss(store: &impl RecordStore, id: RecordId) -> Result<(), Error> {
     if !store
         .list(Some(ADDRESS))
@@ -321,17 +315,20 @@ pub fn dismiss(store: &impl RecordStore, id: RecordId) -> Result<(), Error> {
         Err(Error::Unreadable { .. } | Error::RecordKeyDestroyed) => None,
         Err(error) => return Err(error),
     };
-    let events: Vec<Event> = notice.map(dismissed).into_iter().collect();
-    store.delete(id, events)
+    store.delete(id, vec![dismissed(notice)])
 }
 
-/// A notice held in memory.
+/// A notice held in memory: its code, its values (times, never text) and the time it was raised. It is not
+/// wiped, because it holds nothing secret. It lives until Meep closes or the owner dismisses it.
 #[derive(Debug)]
 struct Held {
     key: u64,
     notice: Notice,
     raised_at: OffsetDateTime,
 }
+
+/// The most notices held in memory at once.
+pub const MAX_HELD: usize = 100;
 
 /// The tray of one running Meep: the notices of the store, and the ones that could not be stored.
 #[derive(Debug, Default)]
@@ -366,7 +363,12 @@ impl Tray {
     /// still has to tell the owner why (a failed save, Q-D).
     pub fn hold(&self, clock: &dyn Clock, notice: Notice) {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
-        self.held().push(Held {
+        let mut held = self.held();
+        if held.len() >= MAX_HELD {
+            // A loop of failing saves cannot grow the list without end: the oldest leaves.
+            held.remove(0);
+        }
+        held.push(Held {
             key,
             notice,
             raised_at: clock.now(),

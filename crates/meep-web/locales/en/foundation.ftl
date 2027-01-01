@@ -143,4 +143,4 @@ start-waiting = Meep is waiting for the last start to finish. This can take up t
 store-in-sync-folder = Your Meep data is in a folder that a sync service copies to other computers. This can damage your data if Meep is open on two computers at once. Make a backup, then ask someone who looks after this computer to keep Meep's folder out of that service.
 # Proposed (spec 010 T038): the tray
 notice-not-saved = This notice could not be saved, so it is shown only until Meep closes.
-notice-unknown = A newer version of Meep made this notice, and this version cannot show it. You can dismiss it.
+notice-unknown = This version of Meep cannot show this notice. You can dismiss it.

@@ -79,12 +79,12 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U6: toasts and the tray
 
-- [x] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
+- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
   - Note 2027-01-01: `crates/meep-core/tests/ui_notices.rs`; written, and not seen to fail or pass: nothing was compiled on this PC. Also covers FR-026, FR-027 and the two new messages.
-- [x] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
+- [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
   - Note 2027-01-01: `crates/meep-storage/tests/notices.rs` (real store) and `crates/meep-storage/tests/crash/notices.rs` with two new commands of `crash_child`; the crash tests run only on Linux. Written, and not seen to fail or pass.
-- [x] T038 [US3] `notices.rs`, and notices in the `interface` backup part
-  - Note 2027-01-01: `crates/meep-core/src/ui/notices.rs`, and the part `interface` holds a `notices` list beside `settings`, still version 1.0 (tests in `ui_fragment.rs` and `crates/meep-backup/tests/interface_fragment.rs`). Two new Proposed messages, `notice-not-saved` and `notice-unknown`. Data model gains `order` (see data-model.md). A notice whose code this version does not know leaves no `notice_dismissed` entry. Not compiled yet.
+- [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
+  - Note 2027-01-01: `crates/meep-core/src/ui/notices.rs`, and the part `interface` holds a `notices` list beside `settings`, still version 1.0 (tests in `ui_fragment.rs` and `crates/meep-backup/tests/interface_fragment.rs`). Two new Proposed messages, `notice-not-saved` and `notice-unknown`. Data model gains `order` (see data-model.md). A notice whose code this version does not know leaves no `notice_dismissed` entry. Not compiled yet; not ticked until a run is green. The dismissal of an unknown code leaves the same entry without details.
   - Note 2027-01-01: notices go into the part `interface` at version 1.0, beside `settings` in `crates/meep-core/src/ui/fragment.rs` (data-model.md "In the backup"), before the first release; the part's `validate` refuses only what no store can hold.
 - [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
 - [ ] T040 [US3] The toast script: queue, 8 seconds, pause, waiting for a dialog, live area (FR-010, FR-011)

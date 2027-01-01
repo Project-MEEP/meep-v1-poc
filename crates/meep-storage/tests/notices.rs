@@ -10,7 +10,7 @@ mod support;
 use meep_core::address::Address;
 use meep_core::detail::{DetailValue, NoticeId};
 use meep_core::errors::Error;
-use meep_core::ports::{Change, ChangeLog, Provenance, RecordStore};
+use meep_core::ports::{Change, Provenance, RecordStore};
 use meep_core::ui::notices::{self, ADDRESS, EntryKey, Notice, Raised, Tray, raise_with};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};

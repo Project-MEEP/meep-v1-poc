@@ -443,11 +443,17 @@ impl Registry {
     /// foundation kind: a feature's `record_created` after a restore, or in a store never restored,
     /// would raise a permanent false missing-records alarm (#173). `KindExists`, as registering the
     /// same kind is refused.
+    ///
+    /// One foundation kind is exempt, by name: `notice_dismissed`. The ban guards the count of records, and a
+    /// dismissal entry changes no count; FR-014 and FR-015 need it in the same transaction as the deletion of
+    /// the notice, which only a feature's `events` can give. It still passes `check_details` with its one
+    /// allowed detail. Every other foundation kind stays refused.
     pub fn check_events(&self, events: &[Event]) -> Result<(), Error> {
         events.iter().try_for_each(|event| {
-            if FOUNDATION_KINDS
-                .iter()
-                .any(|(name, _)| *name == event.kind.as_str())
+            if event.kind.as_str() != "notice_dismissed"
+                && FOUNDATION_KINDS
+                    .iter()
+                    .any(|(name, _)| *name == event.kind.as_str())
             {
                 return Err(Error::KindExists);
             }
