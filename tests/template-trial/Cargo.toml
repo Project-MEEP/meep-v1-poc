@@ -1,6 +1,6 @@
 # The trial of the template engine (spec 010 T001, spec 001 T024). The engine is confirmed (PLAN-07, D210).
-# Tests only: no product crate has its packages until the owner has said yes to them (spec 010 T002). Delete
-# this folder and its line in the workspace when that is settled.
+# Tests only. The owner has agreed to its packages for the web part, pinned (spec 010 T002, 2027-01-01). Delete
+# this folder and its line in the workspace when the first page of meep-web uses the engine (T007).
 [package]
 name = "meep-template-trial"
 version = "0.0.0"
@@ -16,7 +16,8 @@ workspace = true
 meep-core = { path = "../../crates/meep-core", version = "0.0.0" }
 meep-web = { path = "../../crates/meep-web", version = "0.0.0" }
 # Without the default features `config` and `urlencode`: they add packages that nothing here needs.
-askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
+# Pinned exactly (PLAN-07): a newer version only through a reviewed change.
+askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 
 [[test]]
 name = "askama_trial"
