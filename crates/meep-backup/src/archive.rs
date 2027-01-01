@@ -55,7 +55,8 @@ pub(crate) struct Built {
     pub(crate) manifest: Manifest,
 }
 
-/// An owner backup's read-me: which of the two is known only once the old history is read.
+/// An owner backup's read-me, without and with the paragraph on old history. Which of the two it is depends on
+/// whether the old history has entries, known only once it is read.
 #[derive(Clone, Copy)]
 pub(crate) struct OwnerReadMe<'a> {
     pub(crate) plain: &'a str,
@@ -105,33 +106,36 @@ pub(crate) fn build_archive_within(
         seq: head.seq,
         hash: head.hash.to_hex(),
     };
-    let planned = |history: Option<Vec<u8>>| {
+    let planned = |readme: &str, history| {
         let head = head.clone();
-        let readme = match history {
-            Some(_) => readme.with_old_history,
-            None => readme.plain,
-        };
         let nature = Nature::Owner(OwnerParts { head, history });
         plan(snapshot, fragments, readme, nature)
     };
     let with_history = match snapshot.old_archive(limits.data) {
         Ok(None) => {
             return Ok(OwnerBuilt {
-                built: pack(planned(None)?, limits)?,
+                built: pack(planned(readme.plain, None)?, limits)?,
                 old_history: None,
             });
         }
-        Ok(Some(kept)) => history_file::of_archive(&kept)
-            .and_then(|history| pack(planned(Some(history))?, limits))
-            .map(|built| OwnerBuilt {
-                built,
-                old_history: Some(CarriedHistory::of(&kept)),
-            }),
+        Ok(Some(kept)) => {
+            let text = if kept.archive.entries.is_empty() {
+                readme.plain
+            } else {
+                readme.with_old_history
+            };
+            history_file::of_archive(&kept)
+                .and_then(|history| pack(planned(text, Some(history))?, limits))
+                .map(|built| OwnerBuilt {
+                    built,
+                    old_history: Some(CarriedHistory::of(&kept)),
+                })
+        }
         Err(e) => Err(e),
     };
     match with_history {
         Err(Error::BackupTooLarge { .. }) => {
-            let records_fit = judge_size(&planned(None)?.entries, limits).is_ok();
+            let records_fit = judge_size(&planned(readme.plain, None)?.entries, limits).is_ok();
             Err(Error::BackupTooLarge { records_fit })
         }
         built => built,

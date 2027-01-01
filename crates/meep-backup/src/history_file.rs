@@ -30,6 +30,8 @@ pub struct CarriedHistory {
     pub import_lost: bool,
     /// The entries that the backup marks as from an unknown import.
     pub entries_of_unknown: u64,
+    /// The unknown imports without an entry. Whether one ever had any, nobody can tell.
+    pub unknown_without_entries: u64,
     /// The entries that came with an import and are no longer there. Of an unknown import nobody can tell.
     pub entries_missing: u64,
 }
@@ -37,13 +39,15 @@ pub struct CarriedHistory {
 impl CarriedHistory {
     pub(crate) fn of(kept: &KeptArchive) -> CarriedHistory {
         let imports = &kept.archive.imports;
-        let unknown = imports.iter().filter(|import| import.is_unknown());
+        let unknown = || imports.iter().filter(|import| import.is_unknown());
+        let without_entries = unknown().filter(|import| import.held == 0).count();
         let missing = imports
             .iter()
             .filter_map(|import| import.entry_count?.checked_sub(import.held));
         CarriedHistory {
             import_lost: !kept.read_to_end,
-            entries_of_unknown: unknown
+            unknown_without_entries: u64::try_from(without_entries).unwrap_or(u64::MAX),
+            entries_of_unknown: unknown()
                 .map(|import| import.held)
                 .fold(0, u64::saturating_add),
             entries_missing: missing.fold(0, u64::saturating_add),
@@ -51,11 +55,13 @@ impl CarriedHistory {
     }
 
     /// What the owner is told of it: that an import is lost, when the backup marks entries for it, and that entries
-    /// are missing. Each is a fact of its own.
+    /// are missing, also when an import is lost and no entry is left of it. Each is a fact of its own.
     pub(crate) fn messages(&self) -> impl Iterator<Item = MessageId> + use<> {
         let marks_a_part = self.import_lost && self.entries_of_unknown > 0;
         let unknown = marks_a_part.then_some(MessageId::BackupOldHistoryUnknown);
-        let missing = (self.entries_missing > 0).then_some(MessageId::BackupOldHistoryMissing);
+        let lost_whole = self.import_lost && self.unknown_without_entries > 0;
+        let is_missing = self.entries_missing > 0 || lost_whole;
+        let missing = is_missing.then_some(MessageId::BackupOldHistoryMissing);
         unknown.into_iter().chain(missing)
     }
 }

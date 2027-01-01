@@ -524,6 +524,7 @@ fn an_owner_backup_is_never_made_without_the_old_history() {
 const AS_IMPORTED: CarriedHistory = CarriedHistory {
     import_lost: false,
     entries_of_unknown: 0,
+    unknown_without_entries: 0,
     entries_missing: 0,
 };
 
@@ -537,9 +538,10 @@ fn told(outcome: &BackupOutcome) -> (CarriedHistory, Vec<MessageId>) {
     (outcome.old_history.unwrap(), shown)
 }
 
-/// Entries that are gone while their import stayed are counted and told, all of them or one, and the unknown import,
-/// which is there, is not blamed. With another import lost as well, both are told. (Breaks: taken for as imported;
-/// one of the two told for both.)
+/// Entries that are gone while their import stayed are counted and told, all of them or one, and the import, which is
+/// there, is not blamed. With another import lost as well, both are told. Entries that are gone with their import
+/// cannot be counted, and are told too, up to the whole old history. (Breaks: taken for as imported; one of the two
+/// told for both; nothing told of the largest loss.)
 #[test]
 fn an_owner_backup_says_that_old_entries_are_missing() {
     let all = "DELETE FROM unverified_log_archive;";
@@ -555,12 +557,30 @@ fn an_owner_backup_says_that_old_entries_are_missing() {
         entries_of_unknown: 2,
         ..missing(1)
     };
-    for (statement, carried, shown) in [
-        (all, missing(4), vec![MISSING]),
-        (one, missing(1), vec![MISSING]),
-        (both, and_lost, vec![UNKNOWN, MISSING]),
+    let first = "DELETE FROM unverified_log_archive WHERE import_id = 1;
+        DELETE FROM unverified_log_import WHERE id = 1;";
+    let everything = "DELETE FROM unverified_log_archive; DELETE FROM unverified_log_import;";
+    let first_and_next =
+        "PRAGMA foreign_keys = OFF; DELETE FROM unverified_log_import WHERE id < 3;
+        DELETE FROM unverified_log_archive WHERE import_id = 1;";
+    let lost_whole = CarriedHistory {
+        import_lost: true,
+        unknown_without_entries: 1,
+        ..AS_IMPORTED
+    };
+    let and_marked = CarriedHistory {
+        entries_of_unknown: 2,
+        ..lost_whole
+    };
+    for (count, statement, carried, shown) in [
+        (4, all, missing(4), vec![MISSING]),
+        (4, one, missing(1), vec![MISSING]),
+        (4, both, and_lost, vec![UNKNOWN, MISSING]),
+        (4, first, lost_whole, vec![MISSING]),
+        (4, everything, lost_whole, vec![MISSING]),
+        (6, first_and_next, and_marked, vec![UNKNOWN, MISSING]),
     ] {
-        let f = restored(&wide(4));
+        let f = restored(&wide(count));
         assert_eq!(told(&made(&f).0.unwrap()), (AS_IMPORTED, Vec::new()));
         edit(&f, statement);
         let expected = (carried, shown);
@@ -568,19 +588,27 @@ fn an_owner_backup_says_that_old_entries_are_missing() {
     }
 }
 
-/// FR-037: the read-me of an owner backup speaks of the old history exactly when the backup holds it. (Breaks: left
-/// out; said of every backup.)
+/// FR-037: the read-me of an owner backup speaks of old history exactly when the backup holds entries of it. (Breaks:
+/// left out; said of every backup; said of a file whose list is empty.)
 #[test]
 fn the_read_me_speaks_of_old_history_when_the_backup_holds_it() {
     let sentence = "\n\nThis backup also holds old history from a damaged store, in \
         unverified-history/change-log.json. Meep could not verify it. It is kept only as a record.\n\n";
     let words = |text: &str| text.replace("\n\n", "\u{b6}").replace('\n', " ");
-    for (f, expected) in [(restored(&wide(4)), 1), (Fixture::new(Case::Healthy), 0)] {
+    let without_entries = OldArchive {
+        imports: vec![empty_import()],
+        entries: Vec::new(),
+    };
+    for (f, holds_file, expected) in [
+        (restored(&wide(4)), true, 1),
+        (restored(&without_entries), true, 0),
+        (Fixture::new(Case::Healthy), false, 0),
+    ] {
         let file = made(&f).1.unwrap();
         let read_me = String::from_utf8(part(&file, "READ-ME-FIRST.txt").unwrap()).unwrap();
         let found = words(&read_me).matches(&words(sentence)).count();
         assert_eq!(found, expected, "{read_me}");
-        assert_eq!(part(&file, HISTORY).is_some(), expected == 1);
+        assert_eq!(part(&file, HISTORY).is_some(), holds_file);
     }
 }
 
@@ -649,15 +677,16 @@ fn an_owner_backup_carries_entries_whose_import_is_gone_and_says_so() {
         assert_eq!(told(&made(&f).0.unwrap()), (AS_IMPORTED, Vec::new()));
         edit(&f, statement);
         let (outcome, file) = made(&f);
-        let unknown = imports.iter().filter(|import| import.is_unknown());
+        // One import is lost here. Without entries no part is marked for it, and whether it had any nobody can tell.
+        let held = imports.iter().find(|import| import.is_unknown());
+        let held = held.unwrap().held;
         let lost = CarriedHistory {
             import_lost: true,
-            entries_of_unknown: unknown.map(|import| import.held).sum(),
+            entries_of_unknown: held,
+            unknown_without_entries: u64::from(held == 0),
             ..AS_IMPORTED
         };
-        // The sentence speaks of a part that is marked: without entries there is none.
-        let marked = lost.entries_of_unknown > 0;
-        let shown = if marked { vec![UNKNOWN] } else { Vec::new() };
+        let shown = vec![if held > 0 { UNKNOWN } else { MISSING }];
         assert_eq!(told(&outcome.unwrap()), (lost, shown), "{statement}");
         let file = file.unwrap();
         let (notes, tasks) = kit::fragments();
