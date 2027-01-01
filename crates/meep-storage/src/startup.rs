@@ -847,6 +847,8 @@ fn start_under(
         }
         (false, false) => create(dir, key_store, clock, restarted),
         (true, true) => {
+            let work_copy =
+                crate::damaged::settle(dir, lock, work_copy).map_err(Refusal::Failed)?;
             match open(dir, key_store, recovery, clock, lock) {
                 Ok(ready) => Ok(ready.with_restore(proceed).with_work_copy(work_copy)),
                 // The data file may be the shorter of the two. To send the owner to an older backup then,

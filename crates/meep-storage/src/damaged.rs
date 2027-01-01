@@ -386,6 +386,8 @@ pub(crate) enum Leftover {
     Settled,
     /// It holds something the live data does not, or cannot be read, so it stays and the owner is told (#273).
     Kept,
+    /// The live data could not be read, so the copy stays for now. `settle` tries once more (DMG-02).
+    Unread,
 }
 
 /// Whether the working copy in `work` holds anything that the live data in `dir` does not (#273; owner,
@@ -448,7 +450,7 @@ pub(crate) fn at_start(dir: &Path, _held: &StoreLock) -> Result<Leftover, Error>
     // A drive that cannot read the originals now must not keep the owner from the records that still read: the
     // copy stays where it is, and the start goes on (DMG-02).
     let Ok(before) = Originals::read(dir) else {
-        return Ok(Leftover::Settled);
+        return Ok(Leftover::Unread);
     };
     if before.db.is_none() {
         return Ok(Leftover::Settled);
@@ -460,6 +462,18 @@ pub(crate) fn at_start(dir: &Path, _held: &StoreLock) -> Result<Leftover, Error>
             cause: Cause::Io(e.kind()),
         })?;
     result.map(|()| Leftover::Settled)
+}
+
+/// Right before the store opens: the sweep once more, by the rule of `at_start`, for a start that could not read
+/// the originals then. If that still cannot read, the start goes on with the copy where it is (DMG-02).
+pub(crate) fn settle(dir: &Path, held: &StoreLock, found: Leftover) -> Result<Leftover, Error> {
+    if found != Leftover::Unread {
+        return Ok(found);
+    }
+    Ok(match at_start(dir, held)? {
+        Leftover::Unread => Leftover::Settled,
+        again => again,
+    })
 }
 
 // Only the exact empty probes made by older meep-durable builds. Both

@@ -143,3 +143,23 @@ fn a_leftover_copy_does_not_block_the_view_of_an_original_that_does_not_read() {
         }
     }
 }
+
+/// DMG-02: a start that could not read the originals leaves the part of a copy where it is, and the store then
+/// turns out sound. The sweep is tried once more before the store opens, so the part is gone and is never told
+/// later as a copy that may hold newer records. (Breaks: the part left beside a store that takes changes.)
+#[test]
+fn a_part_of_a_copy_is_removed_when_the_second_read_of_a_sound_store_works() {
+    let _serial = serial();
+    let f = Fixture::new(Case::Healthy);
+    let before = store_bytes(&f.kit.dir);
+    let whole = before[DB].as_slice();
+    let work = leave_copy(&f, &whole[..whole.len() / 2]);
+    let open = {
+        let _armed = armed("damaged.hash", Action::ErrorAt(ErrorKind::Other, 1));
+        start(&f)
+    };
+    let told: Vec<_> = open.warnings().iter().map(|m| m.id).collect();
+    assert!(!told.contains(&MessageId::WorkCopyKept), "{told:?}");
+    drop(open);
+    assert!(!work.exists());
+}
