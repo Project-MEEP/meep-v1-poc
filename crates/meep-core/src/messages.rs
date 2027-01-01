@@ -43,6 +43,7 @@ messages! {
     StoreMissingWithCopy => "store-missing-with-copy",
     WorkCopyCleanupFailed => "work-copy-cleanup-failed",
     StoreUnreadable => "store-unreadable",
+    StoreFolderUnreadable => "store-folder-unreadable",
     StoreFirstRunUnproven => "store-first-run-unproven",
     StoreVersionTooNew => "store-version-too-new",
     HistoryDoesNotVerify => "history-does-not-verify",

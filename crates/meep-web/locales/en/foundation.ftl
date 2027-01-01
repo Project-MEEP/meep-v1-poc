@@ -32,6 +32,8 @@ store-missing-with-copy = Your data file is missing, but an earlier copy is stil
 # Confirmed (T103, FR-045, 2026-12-29)
 work-copy-cleanup-failed = Meep could not remove a temporary copy left by an earlier start. The copy is here: { $folder }. Close other programs that may be using it, then start Meep again.
 store-unreadable = Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store.
+# Confirmed (LIST-01, owner, 2026-12-31)
+store-folder-unreadable = Meep could not look into the folder where your data is kept, so it did not start. Meep itself changed nothing. Check that the folder is there and that your account may open it, then start Meep again.
 store-first-run-unproven = Meep found an unfinished first start beside your data, so it did not open or delete anything. Your data is unchanged.
 store-version-too-new = This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed.
 history-does-not-verify = Your history does not verify. The first entry that does not match is number { $seq }. The most likely causes are a software fault or the store being edited outside Meep.
@@ -107,7 +109,7 @@ restore-undone-at-start = A restore was interrupted, so Meep undid it when it st
 restore-finished-at-start = A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open, and your earlier data was kept as a safety copy in the folder { $folder }. Keep your old recovery key for as long as you keep that copy.
 restore-finished-at-start-unverified = A restore was interrupted after your backup was put in place, so Meep finished it when it started. Your restored data is open. Meep could not check your earlier data, which may be damaged, so it kept it exactly as it was in the folder { $folder }, and never deletes it. Some of it may not open again. Keep your old recovery key for as long as you keep that folder.
 restore-recovery-failed = A restore was interrupted, and Meep could not finish putting your data in order when it started, so it has not opened it. Your data is still saved in its folder. Close Meep and open it again. If this keeps happening, do not move or delete anything in that folder.
-restore-finished-read-only = Meep restored your backup, but could not finish tidying up because there is not enough free space, so your data is open read-only for now. Free up some space, then close Meep and open it again.
+restore-finished-read-only = Meep restored your backup, but could not finish tidying up, so your data is open read-only for now. Close Meep and open it again. If this comes back, check that your disk has free space.
 restore-safety-folder-exists = A safety copy from this exact moment already exists, which can happen when your computer's clock changes, so Meep did not start this restore. Nothing was changed. Wait a minute, then try again.
 restore-live-unreadable = Some of your current data could not be read, so Meep cannot say how much this restore would change. Before it restores, Meep keeps your current data exactly as it is now.
 recovery-key-confirm = Type your new recovery key to show you have saved it. Meep finishes the restore only when it matches.

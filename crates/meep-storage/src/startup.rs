@@ -943,8 +943,11 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
     // A temporary record would conflict with the marker if setup were interrupted.
     if candidate {
-        for item in std::fs::read_dir(dir).map_err(|e| io_failed(&e))? {
-            let name = item.map_err(|e| io_failed(&e))?.file_name();
+        let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
+            cause: Cause::Io(e.kind()),
+        };
+        for item in std::fs::read_dir(dir).map_err(unlisted)? {
+            let name = item.map_err(unlisted)?.file_name();
             if name
                 .to_string_lossy()
                 .starts_with(restore::record::RECORD_PREFIX)

@@ -219,6 +219,11 @@ pub enum Error {
     StoreOpenFailed {
         cause: Cause,
     },
+    /// A start could not list the folder that holds the store, so it cannot tell what is there, a restore's
+    /// record included (LIST-01). Nothing is opened, changed or deleted.
+    StoreFolderUnreadable {
+        cause: Cause,
+    },
     /// A test-only cargo feature is compiled in outside a test run, so no store is created or
     /// opened (FOUND-07 item 3, D13). A build error, shown with `internal-error`.
     TestBuildRefused,
@@ -474,6 +479,7 @@ impl Error {
             Error::StoreMissing | Error::StoreOpenFailed { .. } => {
                 (MessageId::StoreUnreadable, Vec::new())
             }
+            Error::StoreFolderUnreadable { .. } => (MessageId::StoreFolderUnreadable, Vec::new()),
             Error::StoreTooNew => (MessageId::StoreVersionTooNew, Vec::new()),
             Error::BackupTooNew => (MessageId::RestoreVersionTooNew, Vec::new()),
             Error::BackupDamaged => (MessageId::RestoreBackupDamaged, Vec::new()),
@@ -608,6 +614,7 @@ impl Error {
             Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
+            Error::StoreFolderUnreadable { .. } => "E-STORE-FOLDER-UNREADABLE",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
             Error::StoreTooNew => "E-STORE-TOO-NEW",
             Error::BackupTooNew => "E-BACKUP-TOO-NEW",
@@ -675,6 +682,7 @@ impl Error {
             | Error::StoreOriginalChanged { .. }
             | Error::WorkCopyCleanupFailed { .. }
             | Error::StoreOpenFailed { .. }
+            | Error::StoreFolderUnreadable { .. }
             | Error::TestBuildRefused
             | Error::StoreTooNew
             | Error::BackupTooNew
@@ -727,6 +735,7 @@ impl Error {
             | Error::StoreOriginalChanged { cause }
             | Error::WorkCopyCleanupFailed { cause }
             | Error::StoreOpenFailed { cause }
+            | Error::StoreFolderUnreadable { cause }
             | Error::BackupFailed { cause }
             | Error::BackupUnconfirmed { cause }
             | Error::RestoreLeftoverRemoveFailed { cause, .. }

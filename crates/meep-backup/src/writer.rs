@@ -495,6 +495,7 @@ pub(crate) fn classify(e: &Error) -> Class {
         | Error::WalCopyFailed { .. }
         | Error::StoreFirstRunUnproven
         | Error::StoreOpenFailed { .. }
+        | Error::StoreFolderUnreadable { .. }
         | Error::TestBuildRefused
         | Error::StoreTooNew
         | Error::BackupTooNew
@@ -737,6 +738,7 @@ mod tests {
             Error::WalCopyFailed { cause: Cause::None },
             Error::StoreFirstRunUnproven,
             Error::StoreOpenFailed { cause: Cause::None },
+            Error::StoreFolderUnreadable { cause: Cause::None },
             Error::TestBuildRefused,
             Error::StoreTooNew,
             Error::BackupTooNew,
