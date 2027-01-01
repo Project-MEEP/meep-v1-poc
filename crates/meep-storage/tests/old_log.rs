@@ -890,6 +890,25 @@ fn a_log_without_the_number_of_imports_blames_none() {
     }
 }
 
+/// A store that keeps old history and has lost its own log, or a column of it, is rescued all the same: every record,
+/// what was imported before, and a history that says it is not whole. (Break: the number of imports asked of a table
+/// that is not there, which ends the rescue.)
+#[test]
+fn a_lost_log_does_not_stop_the_rescue_of_a_store_with_old_history() {
+    let lost = "DROP TABLE change_log;";
+    let without_details = "DROP TABLE change_log;
+        CREATE TABLE change_log (seq INTEGER PRIMARY KEY, kind TEXT);";
+    for statement in [lost, without_details] {
+        let f = restored(&wide(4));
+        edit(&f, statement);
+        let found = history(&rescue(&f));
+        let imports = json!([whole_import(2), whole_import(2)]);
+        assert_eq!(found["imports"], imports, "{statement}");
+        assert_eq!(found["entries"], json!([]), "{statement}");
+        assert_eq!(found["read_to_end"], json!(false), "{statement}");
+    }
+}
+
 /// When a later rescue cannot hold the entries, it still tells what was imported before. (Break: the imports lost
 /// with the entries, or one that contradicts itself passed on.)
 #[test]

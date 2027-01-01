@@ -335,11 +335,19 @@ fn another_file_after_the_preview_is_refused() {
     let _serial = serial();
     let (rescue, _) = rescued(Case::History);
     let (other_rescue, _) = rescued(Case::History);
+    // Two rescue backups of one store: the account is the same, so only the file's own hash tells them apart.
+    let store = Fixture::new(Case::History);
+    let (first, _) = rescue_of(&store);
+    let clock = &store.kit.clock;
+    clock.set(clock.now() + time::Duration::seconds(1));
+    let (second, _) = rescue_of(&store);
+    assert_ne!(first, second);
     let plain = kit::backup(&Fixture::new(Case::Healthy).kit.records());
     for (previewed, found) in [
         (&rescue, &plain),
         (&plain, &rescue),
         (&rescue, &other_rescue),
+        (&first, &second),
     ] {
         let (kit, records, live) = with_a_note();
         let before = kit.listing();
