@@ -36,6 +36,8 @@ use tempfile::TempDir;
 /// The steps of the backup, restore and damaged-store features (Story 5, T108).
 #[path = "acceptance/backup_steps.rs"]
 mod backup_steps;
+#[path = "acceptance/damaged_steps.rs"]
+mod damaged_steps;
 
 /// The tag of scenarios that need the shell's first-run page (T161).
 const NEEDS_FIRST_RUN_PAGE: &str = "needs-first-run-page";
@@ -111,7 +113,8 @@ struct Computer {
     log_before: usize,
     refusal: Option<Error>,
     /// What the backup, restore and damaged-store steps keep from step to step.
-    backup: backup_steps::BackupWorld,
+    // Boxed: the world is moved by value through the runner, and Windows gives the main thread 1 MB.
+    backup: Box<backup_steps::BackupWorld>,
 }
 
 impl fmt::Debug for Computer {
@@ -140,7 +143,7 @@ impl Computer {
             warnings: Vec::new(),
             log_before: 0,
             refusal: None,
-            backup: backup_steps::BackupWorld::default(),
+            backup: Box::default(),
         }
     }
 
@@ -1258,13 +1261,26 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// The runner's future holds every step's future; with this many steps it is larger than the 1 MB that
+/// Windows gives the main thread (STATUS_STACK_OVERFLOW before the first scenario), so it runs on a
+/// thread with a stack of its own. Nothing in the product code is large: the biggest buffer is 8 KB.
+const RUNNER_STACK: usize = 64 * 1024 * 1024;
+
 fn main() {
-    let features = concat!(env!("CARGO_MANIFEST_DIR"), "/features");
-    block_on(
-        Computer::cucumber()
-            .fail_on_skipped()
-            .filter_run_and_exit(features, |_, _, scenario| {
-                !scenario.tags.iter().any(|tag| tag == NEEDS_FIRST_RUN_PAGE)
-            }),
-    );
+    let runner = std::thread::Builder::new()
+        .name("acceptance".to_string())
+        .stack_size(RUNNER_STACK)
+        .spawn(|| {
+            let features = concat!(env!("CARGO_MANIFEST_DIR"), "/features");
+            block_on(
+                Computer::cucumber()
+                    .fail_on_skipped()
+                    .filter_run_and_exit(features, |_, _, scenario| {
+                        !scenario.tags.iter().any(|tag| tag == NEEDS_FIRST_RUN_PAGE)
+                    }),
+            );
+        })
+        .expect("the runner thread");
+    // `filter_run_and_exit` ends the process itself; a panic in the thread is the failure.
+    assert!(runner.join().is_ok(), "the acceptance runner panicked");
 }
