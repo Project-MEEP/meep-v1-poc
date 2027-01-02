@@ -36,11 +36,12 @@ const settle = async () => {
 /**
  * A browser with a page that holds two forms, as sent: off, unless `areOn`. `answer(number)` gives the response
  * to the script's question; `missing` names parts that this browser does not have; `whenBack` is the address that
- * the page's form names for a page that comes back.
+ * the page's form names for a page that comes back; `crypto` is what calculates.
  */
 class Browser {
-  constructor({ answer = valid, areOn = false, missing = [], whenBack } = {}) {
+  constructor({ answer = valid, areOn = false, missing = [], whenBack, crypto = webcrypto } = {}) {
     this.answer = answer;
+    this.crypto = crypto;
     this.whenBack = whenBack;
     this.wentTo = [];
     this.asked = [];
@@ -89,7 +90,7 @@ class Browser {
           return stop.signal;
         },
       },
-      crypto: webcrypto,
+      crypto: this.crypto,
       addEventListener: (name, run) => this.listeners.push({ name, run }),
     };
   }
@@ -220,6 +221,37 @@ test("silence ends with the time, and the forms stay off", async () => {
   await settle();
   assert.deepEqual(browser.state(), FAILED);
 });
+
+/** A calculation that waits at `step` until `goOn()`. */
+const slowAt = (step) => {
+  let goOn;
+  const wait = new Promise((resolve) => { goOn = resolve; });
+  const { subtle } = webcrypto;
+  const parts = {
+    importKey: (...values) => subtle.importKey(...values),
+    verify: (...values) => subtle.verify(...values),
+  };
+  const real = parts[step];
+  parts[step] = async (...values) => {
+    await wait;
+    return real(...values);
+  };
+  return { goOn, crypto: { getRandomValues: (bytes) => webcrypto.getRandomValues(bytes), subtle: parts } };
+};
+
+for (const step of ["importKey", "verify"]) {
+  test(`a proof that is checked too late turns nothing on: ${step}`, async () => {
+    const { goOn, crypto } = slowAt(step);
+    const slow = await open({ crypto });
+    assert.deepEqual(slow.state(), WAITING);
+    slow.waits[0].end();
+    await settle();
+    assert.deepEqual(slow.state(), FAILED);
+    goOn();
+    await settle();
+    assert.deepEqual(slow.state(), FAILED);
+  });
+}
 
 test("a browser that cannot calculate the proof keeps the forms off", async () => {
   for (const part of ["crypto", "fetch", "AbortSignal"]) {
