@@ -6,7 +6,9 @@
 //! and HEAD) must also carry the form token, which stands in its body. So the guard reads the body
 //! itself, within `MAX_FORM_BYTES` and `FORM_READ_TIMEOUT`, and hands the page the bytes it has
 //! checked. No page asks for the check and no page can leave it out: a body that reaches a page's
-//! code has passed it. No request value is logged or echoed.
+//! code has passed it. No request value is logged or echoed. With an admitted request the page gets the
+//! session's form token for its own forms (`session::FormToken`) and the key that turns them on
+//! (`page_check::PageCheck`): every such request brought the cookie.
 //!
 //! One address is exempt from some of the checks, the launch address (FOUND-11, SEC-08): it is where
 //! the launch file, a page opened from a file in a browser without a cookie, asks for the proof that
@@ -16,6 +18,7 @@
 use crate::headers;
 use crate::i18n::render;
 use crate::launch::{Exchange, page_that_moves_on};
+use crate::page_check::PageCheck;
 use crate::session::Session;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
@@ -27,6 +30,7 @@ use axum::response::{IntoResponse, Response};
 use meep_core::messages::{MessageId, OwnerMessage};
 use std::net::SocketAddrV4;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -50,7 +54,10 @@ pub struct Launch {
     /// `http://<ip>:<port>`, the only accepted `Origin`.
     origin: String,
     session: Session,
+    page_check: PageCheck,
     exchange: crate::launch::Current,
+    /// Whether the server is about to give up the port (`Guard::refuse_then_free`).
+    closing: AtomicBool,
 }
 
 /// What a request gets that passed every check.
@@ -76,25 +83,32 @@ impl Launch {
     pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         let host = address.to_string();
         let origin = ["http://", &host].concat();
+        let page_check = PageCheck::new(session.page_key(), &host);
         Self {
             host,
             origin,
             session,
+            page_check,
             exchange: crate::launch::Current::first(exchange),
+            closing: AtomicBool::new(false),
         }
     }
 
     /// What the request gets, and `None` for the one refusal. The checks that hold at every address
     /// come first, before it is even known which address was asked for.
+    ///
+    /// Whether Meep closes is asked last, when the whole request is there.
     async fn admitted(&self, request: &Parts, body: Body) -> Option<Admitted> {
         if !self.any_address_admits(request) {
             return None;
         }
         let exchange = self.exchange.get();
-        if exchange.is_at(&request.uri) {
-            return self.launch_form(request, body, &exchange).await;
-        }
-        self.admitted_body(request, body).await.map(Admitted::Page)
+        let admitted = if exchange.is_at(&request.uri) {
+            self.launch_form(request, body, &exchange).await
+        } else {
+            self.admitted_body(request, body).await.map(Admitted::Page)
+        };
+        admitted.filter(|_| !self.closing.load(Ordering::Acquire))
     }
 
     /// The two forms of the launch file, and nothing else: the exchange (FR-052, FOUND-11), a POST
@@ -308,6 +322,17 @@ impl Guard {
     pub(crate) fn current(&self) -> crate::launch::Current {
         self.launch.exchange.clone()
     }
+
+    /// For the server that gives up its `port`: refuses every request from now on, and only then frees the port. A
+    /// program that takes the port gets what the owner's browser sends there: the cookie, the address and a page's
+    /// question. Over a connection that it has held open since before, it could have Meep answer the question, or
+    /// give it a page with the key of the proofs (010:FR-040). So every request that is not admitted by now is
+    /// refused; one that was still gets its answer.
+    pub(crate) fn refuse_then_free<Port>(&self, port: Port) {
+        self.launch.closing.store(true, Ordering::Release);
+        drop(port);
+    }
+
     pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         Self {
             launch: Arc::new(Launch::new(address, session, exchange)),
@@ -323,7 +348,14 @@ pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> 
     let admitted = guard.launch.admitted(&parts, body).await;
     let is_proof = matches!(admitted, Some(Admitted::Proof(_)));
     let mut response = match admitted {
-        Some(Admitted::Page(checked)) => next.run(Request::from_parts(parts, checked)).await,
+        Some(Admitted::Page(checked)) => {
+            let mut request = Request::from_parts(parts, checked);
+            let form_token = guard.launch.session.form_token();
+            request.extensions_mut().insert(form_token);
+            let page_check = guard.launch.page_check.clone();
+            request.extensions_mut().insert(page_check);
+            next.run(request).await
+        }
         Some(Admitted::Session) => page_that_moves_on(&guard.launch.session),
         // A `String` body is sent as `text/plain; charset=utf-8`.
         Some(Admitted::Proof(proof)) => proof.into_response(),
@@ -353,6 +385,31 @@ mod tests {
         assert!(!is_origin_form("*"), "asterisk-form");
         assert!(!is_origin_form("127.0.0.1:80"), "authority-form");
         assert!(!is_origin_form("http://127.0.0.1:80/a"), "absolute-form");
+    }
+
+    /// 010:FR-040, SEC-08 (break: the two steps of `refuse_then_free` swapped). Over a socket the moment between
+    /// them is too short to be met, so here the port itself looks at the guard when it goes.
+    #[test]
+    fn the_guard_refuses_before_the_port_is_free() {
+        struct Port<'a> {
+            guard: &'a Guard,
+            refused_when_freed: &'a AtomicBool,
+        }
+        impl Drop for Port<'_> {
+            fn drop(&mut self) {
+                let refuses = self.guard.launch.closing.load(Ordering::Acquire);
+                self.refused_when_freed.store(refuses, Ordering::Release);
+            }
+        }
+        let (exchange, _pass) = Exchange::begin().unwrap();
+        let address = "127.0.0.1:12345".parse().unwrap();
+        let guard = Guard::new(address, Session::generate().unwrap(), exchange.into());
+        let refused_when_freed = AtomicBool::new(false);
+        guard.refuse_then_free(Port {
+            guard: &guard,
+            refused_when_freed: &refused_when_freed,
+        });
+        assert!(refused_when_freed.load(Ordering::Acquire));
     }
 
     // SEC-08 point 7. Hold the exchange as admitted() does before the body

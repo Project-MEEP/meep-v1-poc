@@ -53,6 +53,7 @@ crates/meep-core/src/ui/        rules, no web types
   confirm.rs                    plain and typed confirmation, word matching
   form_errors.rs                field errors and their summary
   fragment.rs                   the backup part for settings
+crates/meep-core/src/log/       U8: row.rs, area.rs, filter.rs, export.rs (CSV, Markdown)
 crates/meep-web/
   locales/en/ui.ftl             this spec's texts, beside foundation.ftl
   templates/ui/                 layout, header, one file per element
@@ -78,7 +79,7 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | Q-F | No requirement gives the owner a way to close Meep, and several texts tell them to | U1 |
 | Q-G | PLAN-07 (the template library) was still Proposed (Confirmed 2026-12-10, D210), and PLAN-08's note about direction marks contradicts SEC-05 and the code, where they are on | U1 |
 
-## Build order, in seven PRs (estimate)
+## Build order, in eleven PRs (estimate)
 
 | PR | What the owner gets | Size |
 |---|---|---|
@@ -89,8 +90,49 @@ Each needs an answer before the part that depends on it is built. All seven are 
 | U5 | Plain and typed confirmations | about 400 |
 | U6 | Toasts and the notification tray | about 700 |
 | U7 | The History page: small, and for reading only (FOUND-10, spec 002 T158). Added 2026-12-31 (owner, button card) | about 200 |
+| U8a | The technical log as a table with its filter. Added 2027-01-01 (owner; spec.md, Story 6) | 1,100 to 1,750 |
+| U8b | The log as a CSV and a Markdown file, with the sentence that a file is not encrypted | 600 to 800 |
+| U8c | The print view for a PDF | 300 to 400 |
+| U8d | The names behind the aliases on the screen, and the filter by record. Confirmed 2027-01-01 (owner, button card) | 450 to 700 |
 
-Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part. U7 needs U1 and `Records::history_head` (spec 002 T158, in a pull request of its own).
+The sizes of U8a to U8d include the tests, at about 24 lines each, the average of eight test files of this repository (18 to 33).
+
+Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's backup part. U7 needs U1 and `Records::history_head` (spec 002 T158, in a pull request of its own). U8a needs U1 and U2 (the status label); U8b needs U8a; U8c needs U8b; U8d comes last. Each of U8a to U8c is useful without the ones after it.
+
+## The log page (U8), designed 2027-01-01
+
+**Proposed**, apart from the owner's answers in spec.md: Story 6, the alias in the line of a failed change, and the texts. For each part, the closest thing that exists:
+
+| Part | Closest existing thing | What is done |
+|---|---|---|
+| Page frame | The frame of U1 (T007; its contract is in contracts/shared-elements.md) | Used as it is |
+| Table | The list row (contracts/shared-elements.md), which has no columns | A native `<table>` with a caption and column headers, on this page only. It becomes a shared element when a second page needs one |
+| Severity in a row | The status label (U2) and FR-033 | Used |
+| Filter form | The field errors of U4: not needed, because nothing is typed | Three native `<select>` lists and a button, GET. `code` groups its choices by area (`<optgroup>`) |
+| Going on to older entries | The tray: newest first by number, no pages | Links with `before`. No page numbers, which would shift as entries arrive |
+| Rows and files | `DebugView` in `crates/meep-core/src/log/debug_view.rs`: lines of text, and an `export` that takes no resolver | The rows take the place of the lines. `export` had no caller and gave way to `FileKind::add_row` in `log/export.rs`, which takes no resolver either; its `compile_fail` example moved with it |
+| Download | `headers.rs`: the four headers on every answer stay | The route adds its content type and `Content-Disposition: attachment` |
+| Print | No print rules exist | A print view, and the rules for paper in `log_print.css` (the view alone) and `log.css` (the table's own page too: no address at the edge of a sheet). The names that a code stands for come on screen only with T055; the rules must leave them out then |
+| Time as text | `time_text::on_screen` in `meep-backup`, which `meep-web` does not use | The function moves to `meep-core`; `meep-backup` calls it there |
+| Canary test | `crates/meep-storage/tests/log_canaries.rs`, with a control for each surface | The same way: planted values, each file scanned, and a control that finds them |
+
+**No new dependency.** CSV and Markdown are a few lines each over closed sets. The query is read with what `axum` has already. The PDF is the browser's. The `csv` crate would be the alternative; for cells that never need a quote it earns nothing.
+
+**Standards**
+
+| Element | Standard | Disposition |
+|---|---|---|
+| CSV | RFC 4180 | Adopt |
+| Formula safety | OWASP "CSV Injection" | Adapt: closed sets first, the `'` only as a second layer |
+| Markdown | GitHub Flavored Markdown, tables | Adopt |
+| Table on a small screen | WCAG 2.2 SC 1.4.10 Reflow, which excepts data tables | Adopt: the table scrolls inside its own named region that takes the keyboard focus; the page itself does not scroll sideways at 320 pixels |
+| Filter | WCAG 3.2.2 On Input | Adopt: nothing happens before the button |
+| Result of a filter | WCAG 2.4.2 and 1.3.1 | Adopt: a new page; the count stands in the table's caption, and the address ends in `#entries`, so the reader starts at the result |
+| Going on | Keyset pagination | Adopt |
+
+**Not chosen:** a box for an alias or a free search (typed text, such as a name, would stand in the browser's history); the filter as a POST, or by script (an ordinary GET form is the simplest: its address can be opened again, the files and "Older entries" are plain links with the same values, and closed lists keep content out of it); the names hidden in the print view by style alone (they would still be in the page); a date picker (the spans do for a log that holds only its newest entries; a file can be sorted further in a spreadsheet); sorting by column.
+
+**A finding that decides the order:** nothing in the product gives the log a record alias today. Every caller uses `write_failure`, `write_code` or `write_count`, which have none. So the record column, the names on the screen and the filter by record would stay empty. U8d brings them, together with the alias in the line of a failed change (Confirmed by the owner on 2027-01-01, spec.md; it adds to spec 002 contracts/logging.md, "Failed actions", in that pull request).
 
 ## Risks
 
@@ -100,6 +142,8 @@ Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's 
 | Screen readers miss a toast that is already on the page when it loads | The script puts the text into the live area after loading. Checked by hand with a screen reader, not only by axe |
 | Automated checks find only part of the accessibility faults | Each PR lists a short keyboard and screen-reader check by a person |
 | The History log grows with every notice | One entry when dismissed, none when raised: the change's own entry is the notice. Counted in U6's tests; the log is never shortened (DATA-01 is open). The tray page reads the whole log, so its cost grows with it (not measured yet) |
+| A full log makes the log page slow, or holds up an entry that arrives while it is read | T047 measures the read of a full log first. If it is too slow, the store selects by number and count instead of handing out everything |
+| A browser prints the page's address on a PDF, or a browser that was not tried does | Own edge texts in the style sheet, checked in T054; the sentence `log-print-how` for the rest |
 
 ## Complexity Tracking
 

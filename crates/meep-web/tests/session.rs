@@ -10,14 +10,14 @@
 
 mod support;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::routing::any;
+use axum::{Extension, Router};
 use meep_web::guard::{FORM_READ_TIMEOUT, Guard, Launch, MAX_FORM_BYTES};
 use meep_web::launch::Exchange;
 use meep_web::random::SECRET_BYTES;
 use meep_web::session::testing::signed_in;
-use meep_web::session::{COOKIE_NAME, FORM_TOKEN_FIELD, Session};
+use meep_web::session::{COOKIE_NAME, FORM_TOKEN_FIELD, FormToken, Session};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
@@ -411,6 +411,43 @@ async fn a_page_gets_a_checked_form_and_no_other_body() {
     }
 }
 
+/// FOUND-11 (breaks: the guard gives the page no token, or another session's; the cookie is not asked for
+/// first; the token shows in Debug): a page gets this session's form token for its own form, and a request
+/// without the cookie gets neither the page nor the token. What the page gave is taken with the cookie only.
+#[tokio::test]
+async fn a_page_gets_the_form_token_and_only_a_request_with_the_cookie_gets_the_page() {
+    let shown = |Extension(token): Extension<FormToken>| async move {
+        (
+            [("x-debug", format!("{token:?}"))],
+            token.field_value().to_owned(),
+        )
+    };
+    let mut used = HashSet::new();
+    let meep = launch_pages(&mut used, Router::new().route("/", any(shown))).await;
+    let other = launch_pages(&mut used, Router::new().route("/", any(shown))).await;
+    let reply = meep.send(&meep.ask("GET")).await;
+    let given = reply.body_text();
+    assert!(given == meep.browser.form_token, "this session's own");
+    assert!(
+        reply
+            .headers
+            .iter()
+            .all(|(_, value)| !value.contains(&given))
+    );
+    let no_cookie = with_cookies(meep.ask("GET"), Vec::new());
+    assert_refused(&meep, &no_cookie, "no cookie").await;
+    assert!(!the_refusal(&meep, "GET").await.contains(&given));
+
+    let change = with_body(meep.ask("POST"), form(&given));
+    assert_eq!(meep.send(&change).await.status, 200);
+    let no_cookie = with_cookies(change.clone(), Vec::new());
+    assert_refused(&meep, &no_cookie, "the token without the cookie").await;
+    let wrong_cookie = with_cookies(change, vec![cookie(&near_miss(&cookie_value(&meep)))]);
+    assert_refused(&meep, &wrong_cookie, "the token with a wrong cookie").await;
+    let elsewhere = with_body(other.ask("POST"), form(&given));
+    assert_refused(&other, &elsewhere, "the token of another session").await;
+}
+
 // All of them.
 
 /// Every cause gets the same bytes, whether the head, the cookie, the token or the size is wrong,
@@ -499,21 +536,22 @@ async fn several_tabs_work() {
     tokio::join!(tab(meep.clone()), tab(meep.clone()), tab(meep.clone()));
 }
 
-/// F5: three separate secrets of full length, in digits that need no other spelling anywhere.
+/// F5: four separate secrets of full length, in digits that need no other spelling anywhere.
 #[tokio::test]
-async fn the_three_secrets_differ() {
+async fn the_secrets_of_a_session_differ() {
     let meep = server().await;
     let secrets = [
         random_part(&meep),
         cookie_value(&meep),
         meep.browser.form_token.clone(),
+        meep.browser.page_key.clone(),
     ];
     for secret in &secrets {
         assert_eq!(secret.len(), 2 * SECRET_BYTES);
         assert!(secret.bytes().all(|b| b"0123456789abcdef".contains(&b)));
     }
     let different: HashSet<&String> = secrets.iter().collect();
-    assert_eq!(different.len(), 3, "two secrets are the same");
+    assert_eq!(different.len(), 4, "two secrets are the same");
 }
 
 /// SEC-07: what a log or an error could print of the types that hold the secrets. `Guarded` has no
@@ -537,6 +575,7 @@ fn no_secret_shows_in_debug() {
             browser.address_prefix.trim_matches('/'),
             cookie,
             &browser.form_token,
+            &browser.page_key,
         ] {
             assert_eq!(secret.len(), 2 * SECRET_BYTES);
             assert!(!shown.contains(secret), "a secret shows in Debug");

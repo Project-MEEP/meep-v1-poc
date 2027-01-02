@@ -17,4 +17,4 @@
 
 Compile-time checked server-rendered HTML; the anti-forgery rule closes the hole where a web page the owner visits could send requests to a local server.
 
-- **Update 2027-01-01 (owner, button card):** "Yes, pinned". The four packages of `askama` 0.16.1 (`askama`, `askama_derive`, `askama_macros`, `askama_parser`) may be in the product. The exact version and the checksums are pinned, only the web part (`crates/meep-web`) may use them, and a newer version comes only through a reviewed change. `crates/meep-web/tests/template_engine.rs` checks this; until the first page uses the engine, its only user is the trial in `tests/template-trial/` (spec 010 T001).
+- **Update 2027-01-01 (owner, button card):** "Yes, pinned". The four packages of `askama` 0.16.1 (`askama`, `askama_derive`, `askama_macros`, `askama_parser`) may be in the product. The exact version and the checksums are pinned, only the web part (`crates/meep-web`) may use them, and a newer version comes only through a reviewed change. `crates/meep-web/tests/template_engine.rs` checks this. Its first user is the setup page (spec 002 T161); the trial of spec 010 T001 is removed.

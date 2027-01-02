@@ -1,0 +1,71 @@
+/* The technical log alone, until the style sheet of every page exists (spec 010 U1). It sets no colour, so
+   the browser's own light or dark colours apply. */
+:root {
+  color-scheme: light dark;
+}
+
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: end;
+}
+
+/* A narrow window scrolls the table, not the page. */
+.wide {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+caption,
+th,
+td {
+  padding: 0.25rem 0.5rem;
+  text-align: start;
+}
+
+th,
+td {
+  border: 1px solid;
+  vertical-align: top;
+}
+
+/* Paper, and a PDF. A browser prints the page's address, which holds the random part of this launch, at the edge of
+   each sheet, unless the sheet has edge texts of its own (spec 010, data-model.md, "Print view"). */
+@page {
+  @top-center {
+    content: "";
+  }
+
+  @bottom-center {
+    content: counter(page);
+  }
+}
+
+@media print {
+  :root {
+    color-scheme: light;
+  }
+
+  /* A part that scrolls would be cut off at the edge of the sheet. */
+  .wide {
+    overflow: visible;
+  }
+
+  /* Repeated on each sheet. */
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+
+  /* Long details break rather than run off the sheet. */
+  td {
+    overflow-wrap: anywhere;
+  }
+}

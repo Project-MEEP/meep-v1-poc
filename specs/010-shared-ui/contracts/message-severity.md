@@ -6,9 +6,9 @@
 
 | Level | Rule used here | Messages |
 |---|---|---|
-| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 33 |
-| error | What was asked for did not happen. Meep itself goes on. | 37 |
+| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 60 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 41 |
+| error | What was asked for did not happen. Meep itself goes on. | 38 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
 
 ## Answered by the owner
@@ -21,6 +21,13 @@
 | Message | Severity | Status | Why |
 |---|---|---|---|
 | `first-run-confirm` | info | Confirmed | What to do next |
+| `first-run-title` | info | Proposed | The title of a page |
+| `first-run-show-key` | info | Proposed | The label of a button |
+| `first-run-finish` | info | Proposed | The label of a button |
+| `recovery-key-field` | info | Proposed | The label of a field |
+| `meep-open` | info | Proposed | The title of a page |
+| `close-meep` | info | Proposed | The label of a button |
+| `meep-closed` | info | Proposed | The title of a page |
 | `backup-made` | info | Confirmed | It worked |
 | `backup-make-another` | info | Confirmed | The label of a button |
 | `last-successful-backup` | info | Confirmed | A fact |
@@ -32,6 +39,47 @@
 | `store-recovered-new-key` | info | Confirmed | It worked |
 | `recovery-key-id` | info | Confirmed | A fact |
 | `start-waiting` | info | Confirmed | A fact |
+| `log-title` | info | Proposed | A label |
+| `log-intro` | info | Proposed | A fact |
+| `log-alias-note` | info | Proposed | A fact |
+| `log-filter-severity` | info | Proposed | A label |
+| `log-filter-code` | info | Proposed | A label |
+| `log-filter-area` | info | Proposed | A label |
+| `log-filter-time` | info | Proposed | A label |
+| `log-filter-any` | info | Proposed | A label |
+| `log-time-day` | info | Proposed | A label |
+| `log-time-week` | info | Proposed | A label |
+| `log-time-month` | info | Proposed | A label |
+| `log-severity-info` | info | Proposed | A label |
+| `log-severity-warning` | info | Proposed | A label |
+| `log-severity-error` | info | Proposed | A label |
+| `log-severity-blocking` | info | Proposed | A label |
+| `log-filter-apply` | info | Proposed | A label |
+| `log-filter-clear` | info | Proposed | A label |
+| `log-count` | info | Proposed | A fact |
+| `log-column-number` | info | Proposed | A label |
+| `log-column-time` | info | Proposed | A label |
+| `log-column-time-utc` | info | Proposed | A label |
+| `log-column-severity` | info | Proposed | A label |
+| `log-column-code` | info | Proposed | A label |
+| `log-column-area` | info | Proposed | A label |
+| `log-column-record` | info | Proposed | A label |
+| `log-column-details` | info | Proposed | A label |
+| `log-older` | info | Proposed | A label |
+| `log-newest` | info | Proposed | A label |
+| `log-empty` | info | Proposed | A fact |
+| `log-none-match` | info | Proposed | A fact |
+| `log-not-kept` | info | Confirmed | A fact. The owner's list of texts has this level |
+| `log-download-csv` | info | Proposed | The label of a link |
+| `log-download-markdown` | info | Proposed | The label of a link |
+| `log-print` | info | Proposed | The label of a link |
+| `log-print-how` | info | Proposed | What to do next |
+| `log-print-title` | info | Proposed | The title of a page |
+| `log-print-button` | info | Proposed | The label of a button |
+| `log-print-back` | info | Proposed | The label of a link |
+| `log-made-at` | info | Proposed | A fact |
+| `log-made-filter` | info | Proposed | A fact |
+| `form-needs-javascript` | info | Proposed | What to do next |
 
 ## Warning
 
@@ -39,6 +87,8 @@
 |---|---|---|---|
 | `first-run-restarted` | warning | Confirmed | An earlier key opens nothing |
 | `store-created-recovery-key` | warning | Confirmed | Shown only once, and data can be lost without it |
+| `first-run-key-shown-before` | warning | Proposed | Without the saved key the setup has to start again |
+| `recovery-key-print` | warning | Proposed | A copy that others can open gives the key away |
 | `store-damaged-readonly` | warning | Confirmed | The store can only be read: the line at the top (FR-032) |
 | `store-damaged-readonly-interim` | warning | Confirmed | The store can only be read: the line at the top (FR-032) |
 | `work-copy-kept` | warning | Confirmed | The store is open, but newer records may be only in the copy that was kept. Second use: the store was not opened, because the data file does not open or a new check needs the copy's place |
@@ -70,6 +120,12 @@
 | `store-recovered-key-not-stored` | warning | Confirmed | The store is open, but the key is asked for again next time |
 | `record-delete-backups-note` | warning | Confirmed | Before a deletion: what it does not reach |
 | `store-in-sync-folder` | warning | Confirmed | The store is open, but at risk |
+| `log-filter-unknown` | warning | Confirmed | The list is not the one that was asked for |
+| `log-unreadable` | warning | Confirmed | The log cannot be seen now |
+| `log-too-new` | warning | Confirmed | The log cannot be seen, and nothing is added to it |
+| `log-entries-left-out` | warning | Confirmed | Entries are missing from the list |
+| `log-file-not-encrypted` | warning | Confirmed | Before a download: anyone with the file can read it |
+| `log-print-limited` | warning | Confirmed | Entries are missing from the print view |
 
 ## Error
 
@@ -105,6 +161,7 @@
 | `save-failed` | error | Confirmed | A failed save (FR-032) |
 | `store-read-only` | error | Confirmed | A refused write. Second use: a start shows it beside `history-does-not-verify` |
 | `request-refused` | error | Confirmed | The request was refused |
+| `page-check-failed` | error | Proposed | The form was not sent, or cannot be |
 | `record-changed` | error | Confirmed | The save was refused |
 | `record-not-found` | error | Confirmed | The item cannot be shown |
 | `record-unreadable` | error | Confirmed | The item cannot be shown |

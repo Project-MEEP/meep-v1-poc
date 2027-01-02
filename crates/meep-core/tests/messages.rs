@@ -8,22 +8,29 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CATALOG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../meep-web/locales/en/foundation.ftl"
-);
+const CATALOGS: [&str; 2] = [
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../meep-web/locales/en/foundation.ftl"
+    ),
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../meep-web/locales/en/ui.ftl"),
+];
 
-/// Parse `id = text` lines (every foundation message is a single line).
+/// The `id = text` lines of every catalog file (every message is a single line).
 fn catalog() -> BTreeMap<String, String> {
-    fs::read_to_string(CATALOG)
-        .expect("catalog file")
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let (id, text) = l.split_once(" = ").expect("`id = text` line");
-            (id.to_string(), text.to_string())
-        })
-        .collect()
+    let mut catalog = BTreeMap::new();
+    for path in CATALOGS {
+        let file = fs::read_to_string(path).expect("catalog file");
+        for line in file.lines() {
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (id, text) = line.split_once(" = ").expect("`id = text` line");
+            let before = catalog.insert(id.to_string(), text.to_string());
+            assert_eq!(before, None, "{id} stands twice");
+        }
+    }
+    catalog
 }
 
 #[test]
@@ -70,8 +77,12 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
     // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
-    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273).
-    assert_eq!(MessageId::ALL.len(), 117);
+    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273),
+    // 118 with `form-needs-javascript`, 119 with `page-check-failed` (010:FR-040),
+    // 125 with the six texts of the setup page, 128 with the three of the open and the closed Meep (T161).
+    // 162 with the 34 of the log page (spec 010 U8a), 168 with the six of its two files (U8b),
+    // 174 with the six of its print view (U8c).
+    assert_eq!(MessageId::ALL.len(), 174);
 }
 
 #[test]
@@ -107,6 +118,53 @@ fn the_owner_chosen_launch_file_texts_are_exact() {
     assert_eq!(
         c["launch-needs-javascript"],
         "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
+    );
+}
+
+/// FR-040: the sentence beside a form that is off without JavaScript, as the owner chose it (2027-01-01).
+/// Exact; do not reword.
+#[test]
+fn the_owner_chosen_text_for_a_form_without_javascript_is_exact() {
+    assert_eq!(
+        catalog()["form-needs-javascript"],
+        "Turn on JavaScript to use this form."
+    );
+}
+
+/// T161: the words of the setup page, of the open Meep and of its end, as the owner confirmed them (2027-01-01).
+/// Exact; do not reword.
+#[test]
+fn the_owner_confirmed_words_of_the_first_pages_are_exact() {
+    let c = catalog();
+    let exact = [
+        ("first-run-title", "Set up Meep"),
+        ("first-run-show-key", "Show my recovery key"),
+        ("first-run-finish", "Finish setup"),
+        (
+            "first-run-key-shown-before",
+            "Meep has already shown this recovery key. If you saved it, type it below. If not, close Meep and open it again to get a new key.",
+        ),
+        (
+            "recovery-key-print",
+            "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key.",
+        ),
+        ("recovery-key-field", "Recovery key"),
+        ("meep-open", "Meep is open."),
+        ("close-meep", "Close Meep"),
+        ("meep-closed", "Meep is closed. You can close this tab."),
+    ];
+    for (id, text) in exact {
+        assert_eq!(c[id], text, "{id}");
+    }
+}
+
+/// FR-040: what a page says when nothing proved that Meep answers, as the owner confirmed it (2027-01-01).
+/// Exact; do not reword.
+#[test]
+fn the_owner_confirmed_text_for_a_failed_page_check_is_exact() {
+    assert_eq!(
+        catalog()["page-check-failed"],
+        "This page could not reach Meep, so its form is off. Open Meep again."
     );
 }
 
@@ -634,6 +692,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "return Err(Error::StoreFirstRunUnproven);",
     ),
     (
+        "store-first-run-unproven",
+        "../meep-storage/src/startup.rs",
+        "return Err(Error::StoreFirstRunHoldsData);",
+    ),
+    (
         "store-version-too-new",
         "../meep-storage/src/store.rs",
         "return Err(Error::StoreTooNew);",
@@ -889,4 +952,53 @@ fn the_confirmed_kept_working_copy_text_is_exact() {
         catalog()["work-copy-kept"],
         "Meep found a working copy from an earlier check that may hold newer records than your data file. Meep kept it in the folder { $folder }. Nothing was changed."
     );
+}
+
+/// The IDs and texts in one row of the table "Texts of the page". A row can hold several: `` `log-older`,
+/// `log-newest` `` or, shorter, `` `log-severity-info`, `-warning` ``, with their texts between `; `.
+fn texts_in(row: &str) -> Vec<(String, String)> {
+    let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+    let ids: Vec<&str> = cells[1]
+        .split(", ")
+        .map(|id| id.trim_matches('`'))
+        .collect();
+    let (stem, _) = ids[0].rsplit_once('-').expect("an ID of several words");
+    let texts: Vec<&str> = match ids.len() {
+        1 => vec![cells[2]],
+        _ => cells[2].split("; ").collect(),
+    };
+    assert_eq!(ids.len(), texts.len(), "{row}");
+    ids.iter()
+        .zip(texts)
+        .map(|(id, text)| {
+            let whole = match id.strip_prefix('-') {
+                Some(end) => format!("{stem}-{end}"),
+                None => (*id).to_string(),
+            };
+            (whole, text.to_string())
+        })
+        .collect()
+}
+
+/// The texts of the log page are the ones the owner confirmed (2027-01-01), word for word: the catalog is
+/// compared with the list in the spec, where a change needs a new answer. (Break: one word changed here.)
+#[test]
+fn the_owner_confirmed_texts_of_the_log_page_are_exact() {
+    let spec = include_str!("../../../specs/010-shared-ui/spec.md");
+    let confirmed: BTreeMap<String, String> = spec
+        .lines()
+        .skip_while(|line| !line.starts_with("**Texts of the page: Confirmed"))
+        .take_while(|line| !line.starts_with('#'))
+        .filter(|line| line.starts_with("| `log-"))
+        .flat_map(texts_in)
+        .collect();
+    assert!(confirmed.len() > 46, "{}", confirmed.len());
+    let mut compared = 0;
+    for (id, text) in catalog() {
+        if id.starts_with("log-") {
+            assert_eq!(Some(&text), confirmed.get(&id), "{id}");
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 46);
 }

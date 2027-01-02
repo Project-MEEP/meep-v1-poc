@@ -22,6 +22,7 @@ use meep_core::messages::MessageId;
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::boot_log::BOOT_FILE;
 use meep_storage::diagnostic::DIAGNOSTIC_FILE;
+use meep_storage::holder::Stage;
 use meep_storage::startup::{Offered, OpenStore, Started};
 use std::fs;
 use std::io::ErrorKind;
@@ -105,6 +106,19 @@ fn a_damaged_store_the_drive_cannot_read_whole_opens_on_the_original() {
             assert_eq!(start(&f).offered(), Offered::RescueBackup, "{told}");
         }
     }
+}
+
+/// FR-028, T161 (break: the holder calls a store that takes no change simply open).
+#[test]
+fn the_holder_says_that_a_store_can_only_be_viewed() {
+    let _serial = serial();
+    let f = Fixture::new(Case::History);
+    let holder = {
+        let _unread = armed("damaged.hash", Action::Error(ErrorKind::Other));
+        damaged::holder(&f)
+    };
+    assert_eq!(holder.stage(), Stage::ViewOnly);
+    assert_eq!(holder.notices()[0].id, MessageId::HistoryDoesNotVerify);
 }
 
 /// DMG-02 (owner, 2027-01-01: "MEEP writes nothing to it"): a drive that fails is only read. No log is made

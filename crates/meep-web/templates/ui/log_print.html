@@ -1,0 +1,36 @@
+{% extends "ui/layout.html" %}
+{% block title %}{{ content.title }}{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="log.css"><link rel="stylesheet" href="log_print.css"><script src="print_button.js" integrity="{{ integrity("print_button.js")? }}" defer></script>{% endblock %}
+{% block content %}
+<h1 id="title">{{ t("log-title", [])? }}</h1>
+{# What `log_print.css` leaves out in print. Everything else is in the PDF. #}
+<div class="screen-only">
+{% include "ui/form_notes.html" %}
+<p>{{ t("log-print-how", [])? }}</p>
+<p><button type="button" hidden data-opens-print-window>{{ t("log-print-button", [])? }}</button></p>
+<p><a href="{{ content.back }}">{{ t("log-print-back", [])? }}</a></p>
+</div>
+{% for line in content.lines %}
+<p>{{ line }}</p>
+{% endfor %}
+<div class="wide" role="region" aria-labelledby="title" tabindex="0">
+<table aria-labelledby="title">
+<thead>
+<tr>
+{% for column in content.columns %}
+<th scope="col">{{ column }}</th>
+{% endfor %}
+</tr>
+</thead>
+<tbody>
+{% for cells in content.rows %}
+<tr>
+{% for cell in cells %}
+{% if loop.first %}<th scope="row">{{ cell }}</th>{% else %}<td>{{ cell }}</td>{% endif %}
+{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endblock %}

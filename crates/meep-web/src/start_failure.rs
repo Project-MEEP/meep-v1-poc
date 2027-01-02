@@ -32,6 +32,8 @@ mod codes {
     pub const FOLDER_REFUSED: &str = "E-LAUNCH-FOLDER-REFUSED";
     pub const FOLDER_NOT_JUDGED: &str = "E-LAUNCH-FOLDER-NOT-JUDGED";
     pub const NO_LOCK: &str = "E-LAUNCH-NO-LOCK";
+    pub const NO_DATA_FOLDER: &str = "E-LAUNCH-NO-DATA-FOLDER";
+    pub const NO_RUNTIME: &str = "E-WEB-NO-RUNTIME";
 }
 
 /// Whether this program has let go of its store.
@@ -50,6 +52,10 @@ pub enum StoreEnd {
 pub enum StartFailure {
     /// Meep does not launch on macOS yet (D203, Q7).
     NotOnMacs,
+    /// This computer does not say where programs keep their data (`store_dir`).
+    NoDataFolder,
+    /// The operating system did not give the server its threads.
+    NoRuntime,
     /// The store was not opened.
     Refused(Refusal),
     /// No fresh address could be opened (N3).
@@ -75,6 +81,8 @@ impl fmt::Debug for StartFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotOnMacs => "NotOnMacs",
+            Self::NoDataFolder => "NoDataFolder",
+            Self::NoRuntime => "NoRuntime",
             Self::Refused(refusal) => return write!(f, "Refused({refusal:?})"),
             Self::NoAddress => "NoAddress",
             Self::PortNotExclusive => "PortNotExclusive",
@@ -160,6 +168,8 @@ impl StartFailure {
         };
         match self {
             Self::NotOnMacs => plain(MessageId::StartNotOnMacs),
+            Self::NoDataFolder => with_code(MessageId::InternalError, codes::NO_DATA_FOLDER),
+            Self::NoRuntime => with_code(MessageId::InternalError, codes::NO_RUNTIME),
             Self::Refused(refusal) => refusal.message(),
             Self::NoAddress => with_code(MessageId::StartNoAddress, codes::NO_ADDRESS),
             Self::PortNotExclusive => {
@@ -182,11 +192,14 @@ impl StartFailure {
 
     fn screen(&self) -> Screen {
         match self {
-            Self::NotOnMacs | Self::NoBrowser | Self::FolderRefused(_) | Self::FolderNotJudged => {
-                Screen::Nothing
-            }
+            Self::NotOnMacs
+            | Self::NoDataFolder
+            | Self::NoBrowser
+            | Self::FolderRefused(_)
+            | Self::FolderNotJudged => Screen::Nothing,
             Self::NoSignIn => Screen::PageUnlessReopened,
             Self::Refused(_)
+            | Self::NoRuntime
             | Self::NoAddress
             | Self::PortNotExclusive
             | Self::NoRandom

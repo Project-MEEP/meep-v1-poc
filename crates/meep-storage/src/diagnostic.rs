@@ -25,18 +25,36 @@
 //! no moving row with the same time and code, one for one. So no entry is lost or doubled, also when
 //! the boot log grew or was trimmed since. One case is not told apart: after a stop between the
 //! last two steps, a new failure with the very time (to the second) and code of a moving row.
+//!
+//! **The log page** (`page`; spec 010 FR-045) goes through the whole log once, newest first, one row at a time,
+//! and counts as it goes: a row this version cannot read is found only by reading it, so a count by SQL could
+//! not tell those apart. It keeps no more than two pages of 50 rows. It lets go of the log after every 500 rows,
+//! and then whoever waits comes first (`InTurn`), so an entry waits for a part of the pass and never for all of it.
+//! A second connection with a snapshot of its own would let an entry wait for nothing. But while it reads, a long
+//! write-ahead log cannot be folded in, and then entries are lost (`fold_in_if_long`).
+//!
+//! **A file of the log** (`list`; spec 010 FR-047) is made in the same pass, of every entry that the filter keeps.
+//! A pass that fails half-way gives nothing, so no file holds a part of the log and looks whole.
 
+mod in_turn;
+mod scan;
+
+use self::in_turn::InTurn;
+use self::scan::{EveryRow, Keep, PageRows, Scan};
 use crate::boot_log::{BootLine, BootLines, BootLog};
 use crate::damaged;
 use crate::sql;
 use crate::store::{self, DbKey};
-use meep_core::clock::{Clock, to_rfc3339};
+use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
 use meep_core::errors::{Cause, Error};
-use meep_core::log::{self, DiagnosticCode, DiagnosticEvent, Entry, Place, StoredEntry};
+use meep_core::log::{
+    self, DiagnosticCode, DiagnosticEvent, Entry, Filter, LogQuery, LogRow, Place, StoredEntry,
+};
 use rusqlite::{Connection, Row, params};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
 
 /// The log's file name in the store folder.
@@ -79,8 +97,16 @@ const INSERT: &str = "INSERT INTO diagnostic_log (at, boot, level, code, cause, 
     record_alias, rule, grapheme_count, byte_count, script, nfc_changed, count, place)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 
+/// At most `?2` rows from number `?1` down, newest first. `seq` is the table's own order, so SQLite sorts nothing.
 const SELECT: &str = "SELECT at, boot, level, code, cause, detail_key, field, record_alias, rule,
-    grapheme_count, byte_count, script, nfc_changed, count, place FROM diagnostic_log ORDER BY seq";
+    grapheme_count, byte_count, script, nfc_changed, count, place, seq
+    FROM diagnostic_log WHERE seq <= ?1 ORDER BY seq DESC LIMIT ?2";
+/// What `SELECT` takes for every row at once.
+const WHOLE_LOG: [i64; 2] = [i64::MAX, i64::MAX];
+/// How many rows a page of the log reads before it lets others use the log.
+const PART_ROWS: i64 = 500;
+/// Where `SELECT` has the number of the row.
+const NUMBER_COLUMN: usize = 15;
 
 /// A few rows at a time, so an ordinary entry at the cap costs about what it adds.
 const DROP_OLDEST: &str = "DELETE FROM diagnostic_log WHERE seq IN
@@ -147,6 +173,50 @@ pub struct Reading {
     pub left_out: u64,
 }
 
+/// How many entries stand on one page of the log page (spec 010 FR-045).
+pub const PAGE_ENTRIES: usize = 50;
+
+/// One page of the log for a query, and what the query found in the whole log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogPage {
+    /// Newest first, at most `PAGE_ENTRIES`.
+    pub rows: Vec<LogRow>,
+    /// The filter keeps entries that are older than the last of `rows`.
+    pub has_older: bool,
+    /// Entries of the whole log that the filter keeps, on this page or not.
+    pub matching: u64,
+    /// Entries of the whole log.
+    pub total: u64,
+    /// Rows this version cannot read, such as a newer Meep's (LOG-02 item B). `total` does not count them.
+    pub left_out: u64,
+    /// Every code that the log holds, whatever the filter keeps.
+    pub codes: BTreeSet<DiagnosticCode>,
+}
+
+/// Every entry that a filter keeps, and what the filter found in the whole log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WholeList<T> {
+    /// What the caller made of the entries, newest first.
+    pub rows: T,
+    /// How many entries the filter keeps. `rows` is made of all of them, or of fewer if the caller keeps fewer.
+    pub matching: u64,
+    /// Entries of the whole log.
+    pub total: u64,
+    /// Rows this version cannot read, as in `LogPage`.
+    pub left_out: u64,
+}
+
+/// Why there is no page of the log, and no list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPage {
+    /// No log is kept, as for damaged data that is only viewed.
+    NotKept,
+    /// A newer Meep made it. Nothing in it is changed (LOG-02 item B).
+    MadeByNewerMeep,
+    /// It cannot be read now, such as while another program holds it.
+    NotNow,
+}
+
 /// The clock reported a missing local offset, and no log has taken it yet. The sink may be called
 /// from any thread, in the middle of anything, so it writes nothing itself: the next log that is
 /// kept takes the code, before its next entry or as it closes, as `E-LOG-ENTRIES-LOST` is.
@@ -180,7 +250,7 @@ enum WithoutFile {
 /// The Diagnostic log of an open store.
 pub struct DiagnosticLog {
     /// `None` for a store whose diagnostics are not kept.
-    file: Option<Mutex<LogFile>>,
+    file: Option<InTurn<LogFile>>,
     /// Counts only while `file` is `None`.
     without_file: WithoutFile,
     lost: AtomicU64,
@@ -198,13 +268,14 @@ impl DiagnosticLog {
             conn: None,
             gap: false,
             pause: None,
+            renewals: 0,
         };
         if file.exists() {
             // A failure here loses nothing yet; the first entry that fails is counted.
             let _ = file.attempt(LogFile::check);
         }
         DiagnosticLog {
-            file: Some(Mutex::new(file)),
+            file: Some(InTurn::new(file)),
             without_file: WithoutFile::Lost,
             lost: AtomicU64::new(0),
         }
@@ -316,13 +387,58 @@ impl DiagnosticLog {
         self.with_file(|file| file.repaired(LogFile::read))
     }
 
+    /// The entries that `query` asks for, newest first. It writes no entry. A log that turns out to be
+    /// damaged is replaced, as at any other use of it, and the page is of the new one. Entries can be written
+    /// while it reads; they are not on the page.
+    ///
+    /// # Errors
+    /// `NoPage` says why there is none.
+    pub fn page(&self, query: &LogQuery) -> Result<LogPage, NoPage> {
+        let scan = self.pass(query.filter, PageRows::before(query.before))?;
+        Ok(scan.into_page())
+    }
+
+    /// Every entry that `filter` keeps, newest first, in one pass as for a page. `add` writes each down in what
+    /// becomes `WholeList::rows`, which begins empty, and empty again when the log is replaced meanwhile. The log
+    /// is held while `add` runs.
+    ///
+    /// # Errors
+    /// `NoPage` says why there is none. What was read until then is dropped.
+    pub fn list<T: Default>(
+        &self,
+        filter: &Filter,
+        add: impl FnMut(&mut T, &LogRow),
+    ) -> Result<WholeList<T>, NoPage> {
+        let scan = self.pass(*filter, EveryRow::<T, _>::with(add))?;
+        Ok(scan.into_list())
+    }
+
+    /// Goes through the whole log in parts.
+    fn pass<K: Keep>(&self, filter: Filter, kept: K) -> Result<Scan<K>, NoPage> {
+        let mut scan = self.for_pass(|file| Ok(file.begin(filter, kept)))?;
+        while self.for_pass(|file| file.repaired(|file| file.read_on(&mut scan)))? {}
+        Ok(scan)
+    }
+
+    /// One step of `pass`. The log is free again after it.
+    fn for_pass<T>(
+        &self,
+        step: impl FnOnce(&mut LogFile) -> Result<T, Unusable>,
+    ) -> Result<T, NoPage> {
+        let file = self.file.as_ref().ok_or(NoPage::NotKept)?;
+        let mut file = file.lock().ok_or(NoPage::NotNow)?;
+        step(&mut file).map_err(|why| match why {
+            Unusable::Newer => NoPage::MadeByNewerMeep,
+            Unusable::Unreadable | Unusable::Now => NoPage::NotNow,
+        })
+    }
+
     fn count_lost(&self, entries: u64) {
         self.lost.fetch_add(entries, Ordering::Relaxed);
     }
 
     fn with_file<T>(&self, f: impl FnOnce(&mut LogFile) -> Result<T, Unusable>) -> Option<T> {
-        // ERR-01: a poisoned lock is not entered; the entry counts as lost.
-        let mut file = self.file.as_ref()?.lock().ok()?;
+        let mut file = self.file.as_ref()?.lock()?;
         f(&mut file).ok()
     }
 }
@@ -421,7 +537,9 @@ struct NewRow {
 enum Unusable {
     /// It will never read with this key: another store's log, or a damaged one.
     Unreadable,
-    /// Anything that may pass, such as a full disk, or a newer layout.
+    /// A newer Meep made it: it stays as it is (LOG-02 item B).
+    Newer,
+    /// Anything that may pass, such as a full disk.
     Now,
 }
 
@@ -460,6 +578,8 @@ struct LogFile {
     /// Entries are missing since the last one written.
     gap: bool,
     pause: Option<Pause>,
+    /// How often a new log has taken the place of this one. Its numbers begin again at 1.
+    renewals: u64,
 }
 
 impl LogFile {
@@ -485,7 +605,7 @@ impl LogFile {
     /// again, once.
     fn repaired<T>(
         &mut self,
-        f: impl Fn(&mut LogFile) -> Result<T, Unusable>,
+        mut f: impl FnMut(&mut LogFile) -> Result<T, Unusable>,
     ) -> Result<T, Unusable> {
         match f(self) {
             Err(Unusable::Unreadable) => {
@@ -634,10 +754,10 @@ impl LogFile {
         if !self.exists() {
             return Ok(Reading::default());
         }
-        let rows = sql::query_rows(self.connection()?, SELECT, [], stored_row)
+        let rows = sql::query_rows(self.connection()?, SELECT, WHOLE_LOG, stored_row)
             .map_err(|e| unusable(&e))?;
         let mut reading = Reading::default();
-        for (at, boot, stored) in rows {
+        for (at, boot, stored) in rows.into_iter().rev() {
             match Entry::from_stored(&stored) {
                 Some(entry) => reading.entries.push(LoggedEntry {
                     at,
@@ -648,6 +768,42 @@ impl LogFile {
             }
         }
         Ok(reading)
+    }
+
+    fn begin<K: Keep>(&self, filter: Filter, kept: K) -> Scan<K> {
+        Scan::new(filter, kept, self.renewals, self.clock.now())
+    }
+
+    /// Hands `scan` its next part, or the first one again when the log is a new one since. `false` when that was
+    /// the last.
+    fn read_on<K: Keep>(&mut self, scan: &mut Scan<K>) -> Result<bool, Unusable> {
+        if scan.log != self.renewals {
+            scan.begin_again(self.renewals, self.clock.now());
+        }
+        let exists = self.exists();
+        if !exists && scan.next != i64::MAX {
+            // Rows were still to come, and their log is gone: what was read is not the whole.
+            return Err(Unusable::Now);
+        }
+        let has_more = exists && self.read_part(scan)?;
+        // `gap`: entries were lost. `pause`: the last write failed, so lines may still wait in the boot log.
+        let is_behind = self.gap || self.pause.is_some();
+        if !has_more && is_behind && scan.found_nothing() {
+            return Err(Unusable::Now);
+        }
+        Ok(has_more)
+    }
+
+    /// `false` when no row is left after this part.
+    fn read_part<K: Keep>(&mut self, scan: &mut Scan<K>) -> Result<bool, Unusable> {
+        let part = [scan.next, PART_ROWS];
+        let mut rows = 0;
+        sql::for_each_row(self.connection()?, SELECT, part, |row| {
+            rows += 1;
+            scan.take(row)
+        })
+        .map_err(|e| unusable(&e))?;
+        Ok(rows == PART_ROWS)
     }
 
     fn now(&self) -> Result<String, Unusable> {
@@ -689,7 +845,7 @@ impl LogFile {
         // Before any setting: some of them already write to the file.
         match layout(&conn).map_err(|e| unusable(&e))? {
             LAYOUT => {}
-            newer if newer > LAYOUT => return Err(Unusable::Now),
+            newer if newer > LAYOUT => return Err(Unusable::Newer),
             // `put_new` gives the name only to a log with its table, so one of layout 0 lost it. One of
             // layout 1 can't take an entry.
             _ => return Err(Unusable::Unreadable),
@@ -710,6 +866,7 @@ impl LogFile {
     /// or the mark.
     fn renew(&mut self) -> Result<(), Unusable> {
         self.conn = None;
+        self.renewals += 1;
         self.put_new(Some(&self.now()?))?;
         self.gap = false;
         Ok(())
@@ -909,6 +1066,21 @@ fn stored_row(row: &Row<'_>) -> rusqlite::Result<(String, bool, StoredEntry)> {
             count: row.get(13)?,
             place: row.get(14)?,
         },
+    ))
+}
+
+/// An entry with its number, its time and whether it came from the boot log.
+type Numbered = (u64, OffsetDateTime, bool, Entry);
+
+/// The entry in a row of `SELECT`. `None` when a member is not what this version writes.
+fn numbered_entry(row: &Row<'_>) -> Option<Numbered> {
+    let number: i64 = row.get(NUMBER_COLUMN).ok()?;
+    let (at, from_boot_log, stored) = stored_row(row).ok()?;
+    Some((
+        u64::try_from(number).ok()?,
+        parse_rfc3339(&at).ok()?,
+        from_boot_log,
+        Entry::from_stored(&stored)?,
     ))
 }
 
