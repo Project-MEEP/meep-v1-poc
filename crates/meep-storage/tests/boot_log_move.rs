@@ -9,9 +9,9 @@ mod support;
 
 use meep_core::clock::{Clock, FixedClock};
 use meep_core::failpoint::{Action, armed};
-use meep_core::log::DiagnosticCode;
+use meep_core::log::{DiagnosticCode, LogQuery};
 use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE, BootLog};
-use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
+use meep_storage::diagnostic::{DiagnosticLog, NoPage, SizeCap};
 use meep_storage::keys::DataKey;
 use meep_storage::lock::{self, LockOutcome};
 use std::io::ErrorKind;
@@ -175,6 +175,26 @@ fn a_move_that_could_not_be_written_is_no_gap() {
         .collect();
     assert_eq!(codes, ["W-BACKUP-FLUSH-UNCONFIRMED"]);
     assert_eq!(log.lost(), 0);
+}
+
+/// The disk is full as the boot log moves in: its lines still wait, so the page does not call the log empty
+/// (010 Story 6, scenario 7). Once a write works again the page shows what is there.
+#[test]
+fn a_page_of_a_log_whose_lines_still_wait_is_not_empty() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    fail_at(dir.path(), 0, "E-STORE-TOO-NEW");
+    let full = armed("diagnostic.append", Action::Error(ErrorKind::StorageFull));
+    let clock = Arc::new(support::clock());
+    let log = unlock_at(dir.path(), clock.clone());
+    drop(full);
+    assert_eq!(lines(dir.path()).len(), 1, "the line still waits");
+    let any = LogQuery::default();
+    assert_eq!(log.page(&any).unwrap_err(), NoPage::NotNow);
+    clock.set(clock_after(1).now());
+    let code = DiagnosticCode::find("W-BACKUP-FLUSH-UNCONFIRMED").unwrap();
+    meep_core::log::write_code(|entry| log.append(entry), code);
+    assert!(log.page(&any).is_ok());
 }
 
 /// The boot log is replaced whole: a stop before the new file has the name leaves the old one.

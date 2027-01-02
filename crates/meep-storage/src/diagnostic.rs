@@ -752,7 +752,9 @@ impl LogFile {
             *scan = self.begin(scan.query);
         }
         let has_more = self.exists() && self.read_part(scan)?;
-        if !has_more && self.gap && scan.page.holds_nothing() {
+        // `gap`: entries were lost. `pause`: the last write failed, so lines may still wait in the boot log.
+        let is_behind = self.gap || self.pause.is_some();
+        if !has_more && is_behind && scan.page.holds_nothing() {
             return Err(Unusable::Now);
         }
         Ok(has_more)
