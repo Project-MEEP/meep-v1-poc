@@ -463,6 +463,25 @@ fn the_discard_flushes_the_removal_of_the_slots_before_the_database_goes() {
     );
 }
 
+/// FIRST-01 (break: a failed first run removes its database first, or does not flush the slot file's removal): it
+/// keeps the discard's order.
+#[test]
+fn a_failed_first_run_flushes_the_removal_of_the_slots_before_the_database_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    keys.refuse_set.set(true);
+    meep_durable::probe::take();
+    assert!(start(dir.path(), &keys, Recovery::NotGiven).is_err());
+    let flushes = meep_durable::probe::take_for(dir.path());
+    let lists = |flush: &[String], name: &str| flush.iter().any(|n| n == name);
+    assert!(
+        flushes
+            .iter()
+            .any(|f| lists(f, STORE_FILE) && !lists(f, SLOTS_FILE)),
+        "{flushes:?}"
+    );
+}
+
 /// FIRST-01, FR-002 (break: the discard asks only for records and history): the store itself says that its setup was
 /// confirmed, or holds a value that this Meep does not know. Empty or not, it is no unfinished setup.
 #[test]
@@ -1280,18 +1299,21 @@ fn empty_copy_folders_allow_creation_and_an_interrupted_restart() {
 
 #[test]
 fn a_staged_slot_file_alone_never_starts_setup() {
-    let dir = tempfile::tempdir().unwrap();
-    let staged = dir.path().join("store.keys.new");
-    std::fs::write(&staged, b"synthetic").unwrap();
-    let keys = Keys::new();
-    assert_eq!(
-        start(dir.path(), &keys, Recovery::NotGiven).err(),
-        Some(Refusal::Failed(Error::StoreMissing))
-    );
-    assert!(!dir.path().join(CREATING_FILE).exists());
-    assert_eq!(std::fs::read(staged).unwrap(), b"synthetic");
-    assert!(!dir.path().join(STORE_FILE).exists());
-    assert_eq!(keys.sets.get(), 0);
+    for name in ["store.keys.new", "store.keys.making"] {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join(name);
+        std::fs::write(&staged, b"synthetic").unwrap();
+        let keys = Keys::new();
+        assert_eq!(
+            start(dir.path(), &keys, Recovery::NotGiven).err(),
+            Some(Refusal::Failed(Error::StoreMissing)),
+            "{name}"
+        );
+        assert!(!dir.path().join(CREATING_FILE).exists(), "{name}");
+        assert_eq!(std::fs::read(staged).unwrap(), b"synthetic", "{name}");
+        assert!(!dir.path().join(STORE_FILE).exists(), "{name}");
+        assert_eq!(keys.sets.get(), 0, "{name}");
+    }
 }
 
 #[test]

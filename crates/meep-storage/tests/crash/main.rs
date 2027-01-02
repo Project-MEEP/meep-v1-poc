@@ -154,7 +154,9 @@ fn first_setup_never_leaves_staged_slots() {
             &format!("first.{point}=terminate"),
         );
         assert_eq!(code, child_exit::TERMINATED, "{point}");
-        assert!(!dir.path().join("store.keys.new").exists(), "{point}");
+        for name in ["store.keys.new", "store.keys.making"] {
+            assert!(!dir.path().join(name).exists(), "{point} {name}");
+        }
         assert_eq!(
             dir.path().join("store.creating").exists(),
             point != "released",
@@ -165,14 +167,24 @@ fn first_setup_never_leaves_staged_slots() {
 
 /// The refusing test keychain leaves synthetic staged slots just before
 /// undo starts. Every interruption must have a marker or no files left.
+/// FIRST-01 (break: the database goes before the slot file): slots never stay without their database.
 #[test]
 fn first_setup_undo_removes_the_marker_last() {
     for point in [
-        "entry", "file@1", "file@2", "file@3", "file@4", "file@5", "flushed", "released",
+        "undo.entry",
+        "discard.slots",
+        "discard.file@1",
+        "discard.file@2",
+        "discard.file@3",
+        "discard.file@4",
+        "discard.file@5",
+        "discard.file@6",
+        "undo.flushed",
+        "undo.released",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (step, hit) = point.split_once('@').unwrap_or((point, "1"));
-        let spec = format!("first.undo.{step}=terminate@{hit}");
+        let spec = format!("first.{step}=terminate@{hit}");
         assert_eq!(
             run_child("first-undo", dir.path(), 0, &spec),
             child_exit::TERMINATED,
@@ -180,16 +192,27 @@ fn first_setup_undo_removes_the_marker_last() {
         );
         assert_eq!(
             dir.path().join("store.creating").exists(),
-            point != "released",
+            point != "undo.released",
             "{point}"
         );
         assert_eq!(
             dir.path().join("store.keys.new").exists(),
-            point == "entry",
+            matches!(point, "undo.entry" | "discard.slots"),
             "{point}"
         );
-        if matches!(point, "flushed" | "released") {
-            for name in ["store.db", "store.db-wal", "store.db-shm", "store.keys"] {
+        assert_eq!(
+            dir.path().join("store.keys").exists(),
+            point == "undo.entry",
+            "{point}"
+        );
+        if matches!(point, "undo.flushed" | "undo.released") {
+            for name in [
+                "store.db",
+                "store.db-wal",
+                "store.db-shm",
+                "store.keys",
+                "store.keys.making",
+            ] {
                 assert!(!dir.path().join(name).exists(), "{point} {name}");
             }
         }
@@ -213,12 +236,16 @@ impl KeyStore for NoKeys {
 
 /// FIRST-01, FOUND-02: what a stopped setup or its stopped clean-up leaves can be discarded. One stop is refused:
 /// between the owner's match and its checkpoint the log is not folded in, and no log is taken as proof.
+/// (Break: the slot file is written under its own name, so a stop at `slots.begun` leaves a torn one.)
 #[test]
 fn a_stopped_setup_can_be_discarded() {
     for (action, point, expected) in [
         ("first-run", "first.marker=terminate", Ok(())),
         ("first-run", "first.database=terminate", Ok(())),
         ("first-run", "first.checkpoint=terminate", Ok(())),
+        ("first-run", "slots.begun=terminate", Ok(())),
+        ("first-run", "first.slots.written=terminate", Ok(())),
+        ("first-run", "first.slots.linked=terminate", Ok(())),
         ("first-run", "first.slots=terminate", Ok(())),
         ("first-run", "first.keychain=terminate", Ok(())),
         ("first-run", "first.shown=terminate", Ok(())),
@@ -229,9 +256,9 @@ fn a_stopped_setup_can_be_discarded() {
             Err(Error::StoreFirstRunUnproven),
         ),
         ("first-run", "first.confirmed=terminate", Ok(())),
-        ("first-undo", "first.undo.file=terminate@1", Ok(())),
-        ("first-undo", "first.undo.file=terminate@2", Ok(())),
-        ("first-undo", "first.undo.file=terminate@5", Ok(())),
+        ("first-undo", "first.discard.file=terminate@1", Ok(())),
+        ("first-undo", "first.discard.file=terminate@2", Ok(())),
+        ("first-undo", "first.discard.file=terminate@6", Ok(())),
         ("first-undo", "first.undo.flushed=terminate", Ok(())),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -243,6 +270,7 @@ fn a_stopped_setup_can_be_discarded() {
             let stays = dir.path().join(name).exists();
             assert_eq!(stays, expected.is_err(), "{point} {name}");
         }
+        assert!(!dir.path().join("store.keys.making").exists(), "{point}");
     }
 }
 
@@ -256,8 +284,9 @@ const DISCARDED: [&str; 5] = [
 ];
 
 /// Each step of the discard, and how many of `DISCARDED` are gone after it. `file@1` is the staged slot file, which a
-/// setup never makes, and `file@5` the slot file again. The computer's key goes first.
-const DISCARD_STOPS: [(&str, usize); 9] = [
+/// setup never makes, `file@5` the slot file again, and `file@6` the one of a stop before it was whole. The
+/// computer's key goes first.
+const DISCARD_STOPS: [(&str, usize); 10] = [
     ("entry", 0),
     ("slots", 1),
     ("file@1", 1),
@@ -265,6 +294,7 @@ const DISCARD_STOPS: [(&str, usize); 9] = [
     ("file@3", 3),
     ("file@4", 4),
     ("file@5", 4),
+    ("file@6", 4),
     ("flushed", 4),
     ("released", 5),
 ];
@@ -362,7 +392,13 @@ impl StoppedSetup {
 
     /// The keychain holds the other store's key and that of the new setup, and none of the discarded one.
     fn left_no_key(&self, case: &str) {
-        let mut expected = [self.other, slots::read(&self.dir).unwrap().store_id];
+        self.left_only(&[], case);
+    }
+
+    /// As `left_no_key`, with the keys of `stay` too.
+    fn left_only(&self, stay: &[StoreId], case: &str) {
+        let mut expected = vec![self.other, slots::read(&self.dir).unwrap().store_id];
+        expected.extend_from_slice(stay);
         expected.sort();
         assert_eq!(self.keys().store_ids().unwrap(), expected, "{case}");
     }
@@ -416,22 +452,30 @@ fn two_stops_of_the_discard_in_a_row_leave_a_way_on() {
 }
 
 /// FIRST-01 (break: the database goes before the slot file): a power cut can also undo a removal that was not
-/// flushed. The computer's key comes back after each step, or one of the files does before the flush.
+/// flushed. The computer's key comes back after each step, or one of the files does before the flush. Only the slot
+/// file names that key: while it is there the key goes again, and after that the key stays and opens nothing.
 #[test]
 fn a_removal_that_a_power_cut_undoes_leaves_a_way_on() {
     for stopped in ["first.database", "first.keychain"] {
         for (step, _) in DISCARD_STOPS {
             let setup = StoppedSetup::at(stopped);
             let keychain = std::fs::read(&setup.keychain).unwrap();
+            let mut back = setup.keys().store_ids().unwrap();
+            back.retain(|id| *id != setup.other);
             setup.stop_discard(step);
             std::fs::write(&setup.keychain, keychain).unwrap();
-            setup.has_a_way_on(&format!("{stopped}, {step}, the key is back"));
+            if setup.has("store.keys") {
+                back.clear();
+            }
+            let case = format!("{stopped}, {step}, the key is back");
+            setup.has_a_way_on(&case);
+            setup.left_only(&back, &case);
         }
         for name in ["store.db", "store.db-wal", "store.db-shm"] {
             let setup = StoppedSetup::at(stopped);
             let path = setup.dir.join(name);
             let before = std::fs::read(&path).unwrap();
-            setup.stop_discard("file@5");
+            setup.stop_discard("file@6");
             std::fs::write(&path, before).unwrap();
             setup.has_a_way_on(&format!("{stopped}, {name} is back"));
         }

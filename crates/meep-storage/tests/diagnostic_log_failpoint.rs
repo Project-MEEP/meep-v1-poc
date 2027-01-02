@@ -82,6 +82,48 @@ fn a_replacement_that_was_stopped_is_done_and_said_at_the_next_start() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+/// A stop right after the new log took the name, with the write-ahead log of the old one still beside it. Under
+/// another key it makes the new log unreadable, and the loss is said again. Under this key its pages may take the
+/// new log over, mark included, but then the old entry is back: a loss is never unsaid.
+#[test]
+fn a_stop_beside_the_old_write_ahead_log_leaves_no_loss_unsaid() {
+    let _alone = alone();
+    let wal = "diagnostic.db-wal";
+    for (new_key, same_key) in [([0x77; 32], false), ([0x5A; 32], true)] {
+        // The write-ahead log of a killed Meep, whose log itself has gone.
+        let dir = tempfile::tempdir().unwrap();
+        let running = tempfile::tempdir().unwrap();
+        let old = open_with(running.path(), [0x5A; 32]);
+        stale(&old);
+        let old_wal = std::fs::read(running.path().join(wal)).unwrap();
+        assert!(!old_wal.is_empty());
+        std::fs::write(dir.path().join(wal), &old_wal).unwrap();
+        drop(old);
+
+        let stop = armed("diagnostic.renamed", Action::Error(ErrorKind::Other));
+        let stopped = open_with(dir.path(), new_key);
+        // The folder as a kill at this point leaves it.
+        let left = tempfile::tempdir().unwrap();
+        for name in [DIAGNOSTIC_FILE, wal] {
+            std::fs::copy(dir.path().join(name), left.path().join(name)).unwrap();
+        }
+        drop(stopped);
+        drop(stop);
+        assert!(std::fs::read(left.path().join(wal)).unwrap() == old_wal);
+
+        let next = open_with(left.path(), new_key);
+        let found = codes(&next);
+        let entry_is_back = same_key && found == ["E-RECORD-STALE"];
+        assert!(
+            entry_is_back || found == ["E-LOG-ENTRIES-LOST"],
+            "same key: {same_key}, {found:?}"
+        );
+        stale(&next);
+        assert_eq!(codes(&next).len(), 2, "same key: {same_key}");
+        assert_eq!(next.lost(), 0, "same key: {same_key}");
+    }
+}
+
 /// A stop while the very first log is being made: what is left proves no loss, so none is claimed.
 #[test]
 fn a_stop_while_a_new_log_is_made_is_not_called_a_loss() {

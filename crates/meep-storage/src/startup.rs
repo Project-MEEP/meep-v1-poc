@@ -71,13 +71,14 @@ pub const CREATING_FILE: &str = "store.creating";
 const STORE_FILE: &str = "store.db";
 
 /// Remove staging first while the marker still protects the live files.
-/// Ordinary first creation never needs staging. Never adopt an orphan.
-const FIRST_RUN_FILES: [&str; 5] = [
+/// First creation never uses that name; its own is `slots::SETUP_SLOTS`. Never adopt an orphan.
+const FIRST_RUN_FILES: [&str; 6] = [
     slots::STAGED_SLOTS,
     STORE_FILE,
     "store.db-wal",
     "store.db-shm",
     slots::SLOTS_FILE,
+    slots::SETUP_SLOTS,
 ];
 
 /// The recovery key, as far as the owner has given it.
@@ -1239,7 +1240,7 @@ fn make(
     crate::shred::checkpoint(store.conn())?;
     crate::shred::failpoint("first.checkpoint")?;
     let store_id = store.header()?.store_id;
-    slots::create(dir, &store_id, data_key, keychain_key, recovery_key, clock)?;
+    slots::create_for_setup(dir, &store_id, data_key, keychain_key, recovery_key, clock)?;
     crate::shred::failpoint("first.slots")?;
     *entry = Some(store_id);
     key_store.set(&store_id, keychain_key)?;
@@ -1247,18 +1248,15 @@ fn make(
     Ok(store)
 }
 
-/// Remove what a failed first run made. The marker stays when anything could not be removed, so
-/// the next start tries again.
+/// Remove what a failed first run made, in the discard's order. The marker stays when anything could not be
+/// removed, so the next start tries again.
 fn undo(dir: &Path, key_store: &dyn KeyStore, entry: Option<&StoreId>, restarted: bool) {
     let mut removed = true;
     if let Some(store_id) = entry {
         removed &= key_store.delete(store_id).is_ok();
     }
     removed &= crate::shred::failpoint("first.undo.entry").is_ok();
-    for name in FIRST_RUN_FILES {
-        removed &= remove_if_present(&dir.join(name)).is_ok();
-        removed &= crate::shred::failpoint("first.undo.file").is_ok();
-    }
+    removed &= remove_setup_files(dir).is_ok();
     if removed && !restarted && meep_durable::sync_dir(dir).is_ok() {
         let _ = meep_core::failpoint!("first.undo.flushed");
         let _ = remove_durably(dir, &dir.join(CREATING_FILE));
@@ -1289,7 +1287,7 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | Empty wal-copies root | Continue | None |
 /// | Only temporary restore records, no live files | RestoreInconsistent before writing a marker | None |
 /// | No restore or database, nonempty copy folder (even with slots) | Name the folder | None |
-/// | No database or live slots, store.keys.new | StoreMissing | None |
+/// | No database or live slots, store.keys.new or store.keys.making | StoreMissing | None |
 /// | Absent database with leftover slots, WAL or SHM | Refuse incomplete store | None |
 /// | No evidence, including empty copy folders alone | First creation | None |
 /// | Live database | Open with slots or refuse | A work copy whose files are the live ones or a beginning of them (#273), eligible restore keys under M6b |
@@ -1318,8 +1316,12 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
         check_restore_records(dir)?;
     }
     check_copies(dir, marked)?;
-    if !marked && entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
-        return Err(Error::StoreMissing);
+    if !marked {
+        for name in [slots::STAGED_SLOTS, slots::SETUP_SLOTS] {
+            if entry(&dir.join(name))?.is_some() {
+                return Err(Error::StoreMissing);
+            }
+        }
     }
     if candidate {
         for name in FIRST_RUN_FILES {
@@ -1424,7 +1426,7 @@ fn marked_setup(dir: &Path, key_store: &dyn KeyStore) -> Option<MarkedSetup> {
     let conn = store.conn();
     match setup_flag(conn).ok()? {
         SETUP_CONFIRMED => Some(MarkedSetup::Confirmed(slots.store_id, data_key)),
-        // Setup never stages slots, so a staged file came from elsewhere: nothing is replaced beside it.
+        // Setup never makes `STAGED_SLOTS`, so a staged file came from elsewhere: nothing is replaced beside it.
         SETUP_UNCONFIRMED
             if pristine(conn) && matches!(entry(&dir.join(slots::STAGED_SLOTS)), Ok(None)) =>
         {
@@ -1531,7 +1533,7 @@ fn check_discard(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     check_store_unused(dir, key_store)
 }
 
-/// Setup makes plain files only, never stages slots, and has no Diagnostic log: its file is made with the first
+/// Setup makes plain files only, never `STAGED_SLOTS`, and has no Diagnostic log: its file is made with the first
 /// entry, and only a store that was given out for use (`OpenStore::into_records`) writes one.
 fn check_setup_files(dir: &Path) -> Result<(), Error> {
     for name in FIRST_RUN_FILES {
@@ -1664,15 +1666,20 @@ fn check_archives(dir: &Path, marked: bool) -> Result<(), Error> {
 
 /// Remove only the unfinished files and keychain entry. The caller owns the marker. The discard and a start's own
 /// clean-up share these steps, and so their failpoints.
-///
-/// The slot file goes before the database, flushed by itself. A power cut can bring the keychain entry back, and
-/// slots that a key here opens, with no database beside them, are refused by every start and every discard.
 fn remove_first_run_files(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     // The keychain entry is named by the store id, which only the slot file holds in the clear.
     if let Ok(found) = slots::read(dir) {
         key_store.delete(&found.store_id)?;
     }
     crate::shred::failpoint("first.discard.entry")?;
+    remove_setup_files(dir)
+}
+
+/// Remove the files of a setup, for the discard, a start's own clean-up and `undo`. Stops at the first failure.
+///
+/// The slot file goes before the database, flushed by itself. A power cut can bring the keychain entry back, and
+/// slots that a key here opens, with no database beside them, are refused by every start and every discard.
+fn remove_setup_files(dir: &Path) -> Result<(), Error> {
     remove_durably(dir, &dir.join(slots::SLOTS_FILE))?;
     crate::shred::failpoint("first.discard.slots")?;
     for name in FIRST_RUN_FILES {

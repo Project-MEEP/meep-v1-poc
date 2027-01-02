@@ -31,8 +31,11 @@ use zeroize::Zeroizing;
 /// The slot file beside `store.db` (owner decision D25).
 pub const SLOTS_FILE: &str = "store.keys";
 
-/// Only replacement stages slots. First creation writes the final name directly.
+/// Only replacement stages slots under this name.
 pub(crate) const STAGED_SLOTS: &str = "store.keys.new";
+/// The slot file of a first run until it is whole. A name of its own: `STAGED_SLOTS` beside an unfinished setup
+/// shows that the store was in use.
+pub(crate) const SETUP_SLOTS: &str = "store.keys.making";
 /// The slot file's own layout version.
 pub const SLOTS_FORMAT_VERSION: u64 = 1;
 /// The first 16 bytes of every slot's associated data (owner decision D25).
@@ -113,6 +116,49 @@ pub fn create(
     recovery_key: &RecoveryKey,
     clock: &dyn Clock,
 ) -> Result<(), Error> {
+    let bytes = new_slots(store_id, data_key, keychain_key, recovery_key, clock)?;
+    write_new(&dir.join(SLOTS_FILE), &bytes)
+}
+
+/// As `create`, for a first run: `store.keys` gets its name only once it is whole and flushed, so a stop never
+/// leaves a torn one, which every start and every discard would refuse (FIRST-01). After a failure or a stop
+/// either name can be there; the first run's clean-up removes both.
+pub(crate) fn create_for_setup(
+    dir: &Path,
+    store_id: &StoreId,
+    data_key: &DataKey,
+    keychain_key: &KeychainKey,
+    recovery_key: &RecoveryKey,
+    clock: &dyn Clock,
+) -> Result<(), Error> {
+    let bytes = new_slots(store_id, data_key, keychain_key, recovery_key, clock)?;
+    let making = dir.join(SETUP_SLOTS);
+    write_new(&making, &bytes)?;
+    crate::shred::failpoint("first.slots.written")?;
+    let moved = meep_durable::rename_no_replace_with(
+        &making,
+        &dir.join(SLOTS_FILE),
+        meep_durable::NoLinks::CheckThenRename,
+        || {
+            let _ = meep_core::failpoint!("first.slots.linked");
+        },
+    );
+    match moved {
+        Ok(moved) if moved.flushed && !moved.source_kept => Ok(()),
+        Ok(_) => Err(unreadable()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(Error::StoreExists),
+        Err(e) => Err(io_failed(&e)),
+    }
+}
+
+/// The bytes of a new store's slot file.
+fn new_slots(
+    store_id: &StoreId,
+    data_key: &DataKey,
+    keychain_key: &KeychainKey,
+    recovery_key: &RecoveryKey,
+    clock: &dyn Clock,
+) -> Result<Vec<u8>, Error> {
     let created_at = now(clock)?;
     let recovery_wrap = recovery_wrap_key(recovery_key.secret(), store_id)?;
     let slots = Slots {
@@ -137,17 +183,23 @@ pub fn create(
             )?,
         ],
     };
-    let bytes = encode(&slots)?;
-    let path = dir.join(SLOTS_FILE);
-    let mut file = match meep_durable::create_owner_only(&path) {
+    encode(&slots)
+}
+
+/// Write a new file at `path` and flush it. `StoreExists`, writing nothing, where the name is taken; after any
+/// other failure the file is removed.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let mut file = match meep_durable::create_owner_only(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::StoreExists),
         Err(e) => return Err(io_failed(&e)),
     };
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    let written = meep_core::failpoint!("slots.begun")
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all());
     if let Err(e) = written {
         drop(file);
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
         return Err(io_failed(&e));
     }
     Ok(())
@@ -264,12 +316,19 @@ pub(crate) fn open_keychain_slot(
 }
 
 /// Unwrap the data key through the recovery slot. No keychain and no outside service is involved
-/// (FR-054). A key that passes every check digit but is not this store's is `StoreKeyRejected`.
+/// (FR-054). A key that passes every check digit but is not this store's is `StoreKeyRejected`. When the slot
+/// names the key by its ID and still does not open, the slot is damaged: `StoreOpenFailed`. Damage to the ID
+/// itself cannot be told from a wrong key.
 pub fn unwrap_with_recovery(dir: &Path, recovery_key: &RecoveryKey) -> Result<DataKey, Error> {
     let slots = read(dir)?;
     let slot = slots.slot(Method::Recovery).ok_or_else(unreadable)?;
     let wrap = recovery_wrap_key(recovery_key.secret(), &slots.store_id)?;
-    open(&slots.store_id, slot, wrap.expose())
+    open(&slots.store_id, slot, wrap.expose()).map_err(|e| match e {
+        Error::StoreKeyRejected if slot.key_id == Some(recovery_key.key_id().stored()) => {
+            unreadable()
+        }
+        other => other,
+    })
 }
 
 /// Rewrap the data key for `method` under `wrapping_key`, with a fresh nonce, replacing that slot

@@ -6,9 +6,11 @@
 
 mod support;
 
+use meep_core::errors::{Cause, Error};
 use meep_core::messages::MessageId;
 use meep_storage::keychain::{KeyStore, KeychainKey};
 use meep_storage::recovery::RecoveryKey;
+use meep_storage::slots::{SLOTS_FILE, WRAPPED_LEN};
 use meep_storage::startup::{Recovery, Refusal, Started};
 use support::startup_kit::*;
 
@@ -90,4 +92,31 @@ fn no_input_but_the_recovery_key_opens_a_store_whose_normal_key_is_lost() {
         assert_eq!(start(dir.path(), &keys, input).err().unwrap(), expected);
     }
     assert!(keys.get(&store_id).unwrap().is_none(), "nothing was stored");
+}
+
+/// FR-004, FR-056 (break: every key that does not open the slot is called wrong): a damaged recovery slot names the
+/// right key by its ID, so that key is not called wrong. Another key still is.
+#[test]
+fn a_damaged_recovery_slot_does_not_call_the_right_key_wrong() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let store_id = made_store(dir.path(), &keys);
+    keys.delete(&store_id).unwrap();
+    let path = dir.path().join(SLOTS_FILE);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for slot in doc["slots"].as_array_mut().unwrap() {
+        if slot["method"] == "recovery" {
+            slot["wrapped_data_key"] = "00".repeat(WRAPPED_LEN).into();
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+
+    let right = RecoveryKey::from_bytes(RECOVERY_KEY);
+    let wrong = RecoveryKey::from_bytes([0x18; 32]);
+    let damaged = Refusal::Failed(Error::StoreOpenFailed { cause: Cause::None });
+    for (key, expected) in [(&right, damaged), (&wrong, Refusal::WrongKey)] {
+        let refused = start(dir.path(), &keys, Recovery::Key(key)).err();
+        assert_eq!(refused, Some(expected));
+    }
 }
