@@ -263,12 +263,24 @@ fn follow(place: &Place, running: &mut Vec<Child>) -> io::Result<()> {
             Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        running.retain_mut(|meep| matches!(meep.try_wait(), Ok(None)));
+        running.retain_mut(still_runs);
         // After the look at the processes: what an ended one had opened is said too.
         place.say_opened(&mut said)?;
         if running.is_empty() {
             return Ok(());
         }
+    }
+}
+
+/// Says how a Meep ended. One that crashed says nothing itself, and this process then ends without an error.
+fn still_runs(meep: &mut Child) -> bool {
+    match meep.try_wait() {
+        Ok(None) => true,
+        Ok(Some(status)) => {
+            say("ended", &[("status", status.to_string().as_str())]);
+            false
+        }
+        Err(_) => false,
     }
 }
 
