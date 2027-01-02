@@ -444,6 +444,25 @@ fn a_store_that_shows_no_use_is_discarded_with_its_key() {
     assert!(keys.get(&id).unwrap().is_none());
 }
 
+/// FIRST-01 (break: the slot file goes with the rest, or is not flushed): its removal is on the disk while the
+/// database is still there, so a power cut never leaves slots without their database.
+#[test]
+fn the_discard_flushes_the_removal_of_the_slots_before_the_database_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    marked_store(dir.path(), &keys, "");
+    meep_durable::probe::take();
+    meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
+    let flushes = meep_durable::probe::take_for(dir.path());
+    let lists = |flush: &[String], name: &str| flush.iter().any(|n| n == name);
+    assert!(
+        flushes
+            .iter()
+            .any(|f| lists(f, STORE_FILE) && !lists(f, SLOTS_FILE)),
+        "{flushes:?}"
+    );
+}
+
 /// FIRST-01, FR-002 (break: the discard asks only for records and history): the store itself says that its setup was
 /// confirmed, or holds a value that this Meep does not know. Empty or not, it is no unfinished setup.
 #[test]

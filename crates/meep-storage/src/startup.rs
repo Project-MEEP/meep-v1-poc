@@ -1447,8 +1447,8 @@ fn pristine(conn: &rusqlite::Connection) -> bool {
 }
 
 /// The owner's explicit "start over" for a first-run marker that start-up could not prove was an
-/// unfinished first run (XDL8): remove the store, its side files, its slot file and its keychain
-/// entry, then the marker. It takes the store's lock, and it refuses unless the marker is there, so
+/// unfinished first run (XDL8): remove its keychain entry, its slot file, the store and its side files,
+/// then the marker. It takes the store's lock, and it refuses unless the marker is there, so
 /// it never deletes a store that is not marked as a first run. It goes on only when nothing speaks for a
 /// store in use and every question about that got an answer (`check_discard`); otherwise it changes
 /// nothing. Only the shell calls it, after the owner confirms. Like `start`, it runs the test-feature guard
@@ -1496,7 +1496,9 @@ fn discard_locked(dir: &Path, _lock: &StoreLock, key_store: &dyn KeyStore) -> Re
     check_discard(dir, key_store)?;
     remove_first_run_files(dir, key_store)?;
     meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))?;
-    remove_durably(dir, &dir.join(CREATING_FILE))
+    crate::shred::failpoint("first.discard.flushed")?;
+    remove_durably(dir, &dir.join(CREATING_FILE))?;
+    crate::shred::failpoint("first.discard.released")
 }
 
 /// Whether the folder may be discarded as an unfinished first run. Every question must be answered with "no": an
@@ -1660,14 +1662,22 @@ fn check_archives(dir: &Path, marked: bool) -> Result<(), Error> {
     }
 }
 
-/// Remove only the unfinished files and keychain entry. The caller owns the marker.
+/// Remove only the unfinished files and keychain entry. The caller owns the marker. The discard and a start's own
+/// clean-up share these steps, and so their failpoints.
+///
+/// The slot file goes before the database, flushed by itself. A power cut can bring the keychain entry back, and
+/// slots that a key here opens, with no database beside them, are refused by every start and every discard.
 fn remove_first_run_files(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     // The keychain entry is named by the store id, which only the slot file holds in the clear.
     if let Ok(found) = slots::read(dir) {
         key_store.delete(&found.store_id)?;
     }
+    crate::shred::failpoint("first.discard.entry")?;
+    remove_durably(dir, &dir.join(slots::SLOTS_FILE))?;
+    crate::shred::failpoint("first.discard.slots")?;
     for name in FIRST_RUN_FILES {
         remove_if_present(&dir.join(name))?;
+        crate::shred::failpoint("first.discard.file")?;
     }
     Ok(())
 }
