@@ -1,4 +1,4 @@
-//! Meep's web layer (spec 002 foundation). No screens yet; specs 010 and 001 add them.
+//! Meep's web layer: the foundation (spec 002) and the screens (specs 010 and 001).
 #![forbid(unsafe_code)]
 
 pub mod address;
@@ -22,6 +22,7 @@ pub mod start;
 pub mod start_failure;
 pub mod store_dir;
 pub mod sync_folder;
+pub mod ui;
 
 /// The test-only marker the release check looks for (FOUND-07): present only with `testing`, the
 /// same name and marker as meep-core's.

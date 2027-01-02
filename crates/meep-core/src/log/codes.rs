@@ -18,7 +18,7 @@ use crate::messages::{MessageId, Severity};
 /// let DiagnosticEvent::Error(code) = DiagnosticEvent::from(&Error::NotFound);
 /// let _: DiagnosticCode = DiagnosticCode("fake\nentry");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DiagnosticCode(pub(super) &'static str);
 
 impl DiagnosticCode {

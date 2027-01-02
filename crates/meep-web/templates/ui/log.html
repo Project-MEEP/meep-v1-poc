@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ t("log-title")? }}</title>
+<link rel="stylesheet" href="log.css">
+</head>
+<body>
+<main>
+<h1>{{ t("log-title")? }}</h1>
+<p>{{ t("log-intro")? }}</p>
+{% for notice in notices %}
+<p>{{ notice }}</p>
+{% endfor %}
+{% if let Some(found) = list %}
+<form method="get" action="log#entries" autocomplete="off">
+{# forms-off-reason: FR-040 wants the sentence here that says why the form is off. No such text is Confirmed
+   yet. T012 brings it, with the check of the page that switches the form on. #}
+<fieldset disabled>
+<div>
+<label for="filter-severity">{{ t("log-filter-severity")? }}</label>
+<select id="filter-severity" name="severity">
+<option value="">{{ t("log-filter-any")? }}</option>
+{% for choice in found.severities %}
+<option value="{{ choice.value }}"{% if choice.chosen %} selected{% endif %}>{{ choice.text }}</option>
+{% endfor %}
+</select>
+</div>
+<div>
+<label for="filter-code">{{ t("log-filter-code")? }}</label>
+<select id="filter-code" name="code">
+<option value="">{{ t("log-filter-any")? }}</option>
+{% for area in found.areas %}
+<optgroup label="{{ area.area }}">
+{% for choice in area.choices %}
+<option value="{{ choice.value }}"{% if choice.chosen %} selected{% endif %}>{{ choice.text }}</option>
+{% endfor %}
+</optgroup>
+{% endfor %}
+</select>
+</div>
+<div>
+<label for="filter-time">{{ t("log-filter-time")? }}</label>
+<select id="filter-time" name="time">
+<option value="">{{ t("log-filter-any")? }}</option>
+{% for choice in found.times %}
+<option value="{{ choice.value }}"{% if choice.chosen %} selected{% endif %}>{{ choice.text }}</option>
+{% endfor %}
+</select>
+</div>
+<button type="submit">{{ t("log-filter-apply")? }}</button>
+</fieldset>
+</form>
+{% if found.is_filtered %}
+<p><a href="log#entries">{{ t("log-filter-clear")? }}</a></p>
+{% endif %}
+<div id="entries">
+{% if found.rows.is_empty() %}
+<p>{{ found.count }}</p>
+{% if found.none_match %}
+<p>{{ t("log-none-match")? }}</p>
+{% endif %}
+{% else %}
+{% if found.has_alias %}
+<p>{{ t("log-alias-note")? }}</p>
+{% endif %}
+<div class="wide" role="region" aria-labelledby="count" tabindex="0">
+<table>
+<caption id="count">{{ found.count }}</caption>
+<thead>
+<tr>
+<th scope="col">{{ t("log-column-number")? }}</th>
+<th scope="col">{{ t("log-column-time")? }}</th>
+<th scope="col">{{ t("log-column-severity")? }}</th>
+<th scope="col">{{ t("log-column-code")? }}</th>
+<th scope="col">{{ t("log-column-area")? }}</th>
+<th scope="col">{{ t("log-column-record")? }}</th>
+<th scope="col">{{ t("log-column-details")? }}</th>
+</tr>
+</thead>
+<tbody>
+{% for line in found.rows %}
+<tr>
+<th scope="row">{{ line.number }}</th>
+<td>{{ line.time }}</td>
+<td><span aria-hidden="true">{{ line.sign }}</span> {{ line.severity }}</td>
+<td>{{ line.code }}</td>
+<td>{{ line.area }}</td>
+<td>{{ line.record }}</td>
+<td>{{ line.details }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% if let Some(older) = found.older %}
+<p><a href="{{ older }}">{{ t("log-older")? }}</a></p>
+{% endif %}
+{% if let Some(newest) = found.newest %}
+<p><a href="{{ newest }}">{{ t("log-newest")? }}</a></p>
+{% endif %}
+</div>
+{% endif %}
+</main>
+</body>
+</html>

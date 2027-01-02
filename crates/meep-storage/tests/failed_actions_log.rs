@@ -25,6 +25,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::ids::RecordId;
+use meep_core::log::LogQuery;
 use meep_core::messages::Severity;
 use meep_core::ports::{
     BackupLedger, Change, EventKind, FoundationLog, KeyCustody, Provenance, RecordStore,
@@ -225,6 +226,25 @@ fn a_store_that_opens_for_reading_only_says_why() {
         assert_eq!(found.iter().filter(|c| **c == code).count(), 2, "{found:?}");
         assert_eq!(found.last(), Some(&"E-STORE-READ-ONLY"));
     }
+}
+
+/// Spec 010 FR-050: the log page works in a store that can only be read. Asking for it changes no byte of the
+/// store, so no History entry either, and adds no line.
+#[test]
+fn the_log_page_works_in_a_store_that_can_only_be_read_and_changes_nothing() {
+    let _serial = serial();
+    let f = Fixture::new(Case::History);
+    let records = f.kit.records();
+    let store =
+        || ["store.db", "store.db-wal"].map(|name| std::fs::read(f.kit.dir.join(name)).ok());
+    let before = store();
+    assert!(before[0].is_some(), "there is a store to compare");
+    let page = records.diagnostics().page(&LogQuery::default());
+    let page = page.expect("a page");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].code.as_str(), BROKEN);
+    assert!(store() == before, "the store changed");
+    assert_eq!(codes(&records), [BROKEN]);
 }
 
 /// A store with records, and a restore of its own backup prepared with what the owner typed.

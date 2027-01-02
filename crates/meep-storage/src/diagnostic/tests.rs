@@ -134,6 +134,22 @@ fn a_read_that_meets_damage_replaces_the_log_and_says_so() {
     assert_eq!(codes(&reading), ["E-LOG-ENTRIES-LOST"]);
 }
 
+/// The same for the log page: it shows the new log, whose one entry says that entries are missing. What was
+/// counted before the damage was met is gone, and a second look adds nothing (spec 010 FR-050).
+#[test]
+fn a_page_that_meets_damage_is_of_the_new_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = damaged(dir.path());
+    for _ in 0..2 {
+        let page = file
+            .repaired(|file| file.page(&LogQuery::default()))
+            .ok()
+            .unwrap();
+        assert_eq!((page.matching, page.total, page.left_out), (1, 1, 0));
+        assert_eq!(page.rows[0].code, DiagnosticCode::LOG_ENTRIES_LOST);
+    }
+}
+
 #[test]
 fn the_check_meets_damage_that_an_entry_would_not() {
     let dir = tempfile::tempdir().unwrap();

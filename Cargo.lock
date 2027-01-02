@@ -1710,6 +1710,7 @@ dependencies = [
 name = "meep-web"
 version = "0.0.0"
 dependencies = [
+ "askama",
  "axum",
  "cookie",
  "fluent-templates",

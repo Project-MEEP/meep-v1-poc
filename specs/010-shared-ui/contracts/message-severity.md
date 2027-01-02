@@ -6,8 +6,8 @@
 
 | Level | Rule used here | Messages |
 |---|---|---|
-| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 33 |
+| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 42 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 37 |
 | error | What was asked for did not happen. Meep itself goes on. | 37 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
 
@@ -32,6 +32,36 @@
 | `store-recovered-new-key` | info | Confirmed | It worked |
 | `recovery-key-id` | info | Confirmed | A fact |
 | `start-waiting` | info | Confirmed | A fact |
+| `log-title` | info | Proposed | A label |
+| `log-intro` | info | Proposed | A fact |
+| `log-alias-note` | info | Proposed | A fact |
+| `log-filter-severity` | info | Proposed | A label |
+| `log-filter-code` | info | Proposed | A label |
+| `log-filter-area` | info | Proposed | A label |
+| `log-filter-time` | info | Proposed | A label |
+| `log-filter-any` | info | Proposed | A label |
+| `log-time-day` | info | Proposed | A label |
+| `log-time-week` | info | Proposed | A label |
+| `log-time-month` | info | Proposed | A label |
+| `log-severity-info` | info | Proposed | A label |
+| `log-severity-warning` | info | Proposed | A label |
+| `log-severity-error` | info | Proposed | A label |
+| `log-severity-blocking` | info | Proposed | A label |
+| `log-filter-apply` | info | Proposed | A label |
+| `log-filter-clear` | info | Proposed | A label |
+| `log-count` | info | Proposed | A fact |
+| `log-column-number` | info | Proposed | A label |
+| `log-column-time` | info | Proposed | A label |
+| `log-column-severity` | info | Proposed | A label |
+| `log-column-code` | info | Proposed | A label |
+| `log-column-area` | info | Proposed | A label |
+| `log-column-record` | info | Proposed | A label |
+| `log-column-details` | info | Proposed | A label |
+| `log-older` | info | Proposed | A label |
+| `log-newest` | info | Proposed | A label |
+| `log-empty` | info | Proposed | A fact |
+| `log-none-match` | info | Proposed | A fact |
+| `log-not-kept` | info | Confirmed | A fact. The owner's list of texts has this level |
 
 ## Warning
 
@@ -70,6 +100,10 @@
 | `store-recovered-key-not-stored` | warning | Confirmed | The store is open, but the key is asked for again next time |
 | `record-delete-backups-note` | warning | Confirmed | Before a deletion: what it does not reach |
 | `store-in-sync-folder` | warning | Confirmed | The store is open, but at risk |
+| `log-filter-unknown` | warning | Confirmed | The list is not the one that was asked for |
+| `log-unreadable` | warning | Confirmed | The log cannot be seen now |
+| `log-too-new` | warning | Confirmed | The log cannot be seen, and nothing is added to it |
+| `log-entries-left-out` | warning | Confirmed | Entries are missing from the list |
 
 ## Error
 

@@ -15,6 +15,9 @@ workspace = true
 meep-core = { path = "../meep-core", version = "0.0.0" }
 meep-durable = { path = "../meep-durable", version = "0.0.0" }
 meep-storage = { path = "../meep-storage", version = "0.0.0" }
+# The pages (PLAN-07). Without the default features `config` and `urlencode`: they add packages that nothing here
+# needs. Pinned exactly: a newer version only through a reviewed change.
+askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 axum = "0.8.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 # Named for the serve limits (#243). Only the features the resolved tree already has (no `server-auto`:

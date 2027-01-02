@@ -25,15 +25,23 @@
 //! no moving row with the same time and code, one for one. So no entry is lost or doubled, also when
 //! the boot log grew or was trimmed since. One case is not told apart: after a stop between the
 //! last two steps, a new failure with the very time (to the second) and code of a moving row.
+//!
+//! **The log page** (`page`; spec 010 FR-045) goes through the whole log once, newest first, one row at a time,
+//! and counts as it goes: a row this version cannot read is found only by reading it, so a count by SQL could
+//! not tell those apart. It keeps no more than the 50 rows of the page. An entry that arrives meanwhile waits
+//! for it.
 
 use crate::boot_log::{BootLine, BootLines, BootLog};
 use crate::damaged;
 use crate::sql;
 use crate::store::{self, DbKey};
-use meep_core::clock::{Clock, to_rfc3339};
+use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
 use meep_core::errors::{Cause, Error};
-use meep_core::log::{self, DiagnosticCode, DiagnosticEvent, Entry, Place, StoredEntry};
+use meep_core::log::{
+    self, DiagnosticCode, DiagnosticEvent, Entry, LogQuery, LogRow, Place, StoredEntry,
+};
 use rusqlite::{Connection, Row, params};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -79,8 +87,12 @@ const INSERT: &str = "INSERT INTO diagnostic_log (at, boot, level, code, cause, 
     record_alias, rule, grapheme_count, byte_count, script, nfc_changed, count, place)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 
+/// Newest first. `seq` is the table's own order, so SQLite sorts nothing.
 const SELECT: &str = "SELECT at, boot, level, code, cause, detail_key, field, record_alias, rule,
-    grapheme_count, byte_count, script, nfc_changed, count, place FROM diagnostic_log ORDER BY seq";
+    grapheme_count, byte_count, script, nfc_changed, count, place, seq
+    FROM diagnostic_log ORDER BY seq DESC";
+/// Where `SELECT` has the number of the row.
+const NUMBER_COLUMN: usize = 15;
 
 /// A few rows at a time, so an ordinary entry at the cap costs about what it adds.
 const DROP_OLDEST: &str = "DELETE FROM diagnostic_log WHERE seq IN
@@ -145,6 +157,63 @@ pub struct Reading {
     pub entries: Vec<LoggedEntry>,
     /// Rows this version cannot read, such as a newer Meep's (LOG-02 item B).
     pub left_out: u64,
+}
+
+/// How many entries stand on one page of the log page (spec 010 FR-045).
+pub const PAGE_ENTRIES: usize = 50;
+
+/// One page of the log for a query, and what the query found in the whole log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogPage {
+    /// Newest first, at most `PAGE_ENTRIES`.
+    pub rows: Vec<LogRow>,
+    /// The filter keeps entries that are older than the last of `rows`.
+    pub has_older: bool,
+    /// Entries of the whole log that the filter keeps, on this page or not.
+    pub matching: u64,
+    /// Entries of the whole log.
+    pub total: u64,
+    /// Rows this version cannot read, such as a newer Meep's (LOG-02 item B). `total` does not count them.
+    pub left_out: u64,
+    /// Every code that the log holds, whatever the filter keeps.
+    pub codes: BTreeSet<DiagnosticCode>,
+}
+
+impl LogPage {
+    /// Takes the next row, which is older than every row before it.
+    fn take(&mut self, row: &Row<'_>, query: &LogQuery, now: OffsetDateTime) {
+        let Some((number, at, from_boot_log, entry)) = numbered_entry(row) else {
+            self.left_out += 1;
+            return;
+        };
+        self.total += 1;
+        let DiagnosticEvent::Error(code) = entry.event();
+        self.codes.insert(code);
+        if !query.filter.keeps(&entry, at, now) {
+            return;
+        }
+        self.matching += 1;
+        if query.before.is_some_and(|before| number >= before) {
+            return;
+        }
+        if self.rows.len() < PAGE_ENTRIES {
+            self.rows
+                .push(LogRow::of(number, at, from_boot_log, &entry));
+        } else {
+            self.has_older = true;
+        }
+    }
+}
+
+/// Why there is no page of the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPage {
+    /// No log is kept, as for damaged data that is only viewed.
+    NotKept,
+    /// A newer Meep made it. Nothing in it is changed (LOG-02 item B).
+    MadeByNewerMeep,
+    /// It cannot be read now, such as while another program holds it.
+    NotNow,
 }
 
 /// The clock reported a missing local offset, and no log has taken it yet. The sink may be called
@@ -316,6 +385,22 @@ impl DiagnosticLog {
         self.with_file(|file| file.repaired(LogFile::read))
     }
 
+    /// The entries that `query` asks for, newest first. It writes no entry. A log that turns out to be
+    /// damaged is replaced, as at any other use of it, and the page is of the new one.
+    ///
+    /// # Errors
+    /// `NoPage` says why there is none.
+    pub fn page(&self, query: &LogQuery) -> Result<LogPage, NoPage> {
+        let file = self.file.as_ref().ok_or(NoPage::NotKept)?;
+        // ERR-01: a poisoned lock is not entered.
+        let mut file = file.lock().map_err(|_| NoPage::NotNow)?;
+        file.repaired(|file| file.page(query))
+            .map_err(|why| match why {
+                Unusable::Newer => NoPage::MadeByNewerMeep,
+                Unusable::Unreadable | Unusable::Now => NoPage::NotNow,
+            })
+    }
+
     fn count_lost(&self, entries: u64) {
         self.lost.fetch_add(entries, Ordering::Relaxed);
     }
@@ -421,7 +506,9 @@ struct NewRow {
 enum Unusable {
     /// It will never read with this key: another store's log, or a damaged one.
     Unreadable,
-    /// Anything that may pass, such as a full disk, or a newer layout.
+    /// A newer Meep made it: it stays as it is (LOG-02 item B).
+    Newer,
+    /// Anything that may pass, such as a full disk.
     Now,
 }
 
@@ -637,7 +724,7 @@ impl LogFile {
         let rows = sql::query_rows(self.connection()?, SELECT, [], stored_row)
             .map_err(|e| unusable(&e))?;
         let mut reading = Reading::default();
-        for (at, boot, stored) in rows {
+        for (at, boot, stored) in rows.into_iter().rev() {
             match Entry::from_stored(&stored) {
                 Some(entry) => reading.entries.push(LoggedEntry {
                     at,
@@ -648,6 +735,20 @@ impl LogFile {
             }
         }
         Ok(reading)
+    }
+
+    fn page(&mut self, query: &LogQuery) -> Result<LogPage, Unusable> {
+        let mut page = LogPage::default();
+        if !self.exists() {
+            return Ok(page);
+        }
+        let now = self.clock.now();
+        sql::for_each_row(self.connection()?, SELECT, [], |row| {
+            page.take(row, query, now);
+            Ok(())
+        })
+        .map_err(|e| unusable(&e))?;
+        Ok(page)
     }
 
     fn now(&self) -> Result<String, Unusable> {
@@ -689,7 +790,7 @@ impl LogFile {
         // Before any setting: some of them already write to the file.
         match layout(&conn).map_err(|e| unusable(&e))? {
             LAYOUT => {}
-            newer if newer > LAYOUT => return Err(Unusable::Now),
+            newer if newer > LAYOUT => return Err(Unusable::Newer),
             // `put_new` gives the name only to a log with its table, so one of layout 0 lost it. One of
             // layout 1 can't take an entry.
             _ => return Err(Unusable::Unreadable),
@@ -909,6 +1010,19 @@ fn stored_row(row: &Row<'_>) -> rusqlite::Result<(String, bool, StoredEntry)> {
             count: row.get(13)?,
             place: row.get(14)?,
         },
+    ))
+}
+
+/// A row of `SELECT` with its number, its time and whether it came from the boot log. `None` when a member is
+/// not what this version writes.
+fn numbered_entry(row: &Row<'_>) -> Option<(u64, OffsetDateTime, bool, Entry)> {
+    let number: i64 = row.get(NUMBER_COLUMN).ok()?;
+    let (at, from_boot_log, stored) = stored_row(row).ok()?;
+    Some((
+        u64::try_from(number).ok()?,
+        parse_rfc3339(&at).ok()?,
+        from_boot_log,
+        Entry::from_stored(&stored)?,
     ))
 }
 
