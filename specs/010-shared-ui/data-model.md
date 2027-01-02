@@ -54,3 +54,7 @@ After a restore the theme is that of the backup. **Confirmed** (owner, 2027-01-0
 ## In memory only
 
 Toasts waiting for the next page; the session; a confirmation that is open.
+
+## Restore and "empty" (FR-042, D208)
+
+A store that holds only the settings record, and the log entries it makes itself, is empty for a restore. The log names a record by alias, and `record_created` and `record_updated` also carry its address, so they prove whose they are. Anything that cannot be proven is not empty: the words are typed.

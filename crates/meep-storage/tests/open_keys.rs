@@ -59,12 +59,12 @@ fn no_key_and_a_wrong_key_are_refused_and_reveal_nothing() {
         let shown = format!("{refusal:?}");
         assert!(!shown.contains(&store_id.to_string()), "{shown}");
     }
-    let lines = ["E-STORE-NEEDS-RECOVERY-KEY", "E-STORE-KEY-REJECTED"];
+    let lines = ["E-STORE-NEEDS-RECOVERY-KEY"];
     let after = files(dir.path());
     let expected = with_boot_log(before, dir.path(), &lines);
     assert_eq!(
         after, expected,
-        "only the boot log is new, with a line for each"
+        "only the boot log is new, with no line for the key typed wrong"
     );
 }
 

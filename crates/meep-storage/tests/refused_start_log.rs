@@ -10,6 +10,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::messages::Severity;
 use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE};
 use meep_storage::diagnostic::DIAGNOSTIC_FILE;
+use meep_storage::keychain::{KeyStore, KeychainKey};
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::records::Records;
 use meep_storage::recovery::RecoveryKey;
@@ -158,9 +159,8 @@ fn a_start_that_finds_meep_open_writes_nothing() {
     drop(running);
 }
 
-/// The refusals that ask for a key or cannot reach the keychain, each with the code it leaves: a
-/// wrong key has the code of a key that does not open the store, the others have codes of their own.
-fn key_refusals(wrong: &RecoveryKey) -> [(Refusal, &'static str, bool, Recovery<'_>); 4] {
+/// The refusals that ask for a key or cannot reach the keychain, each with the code it leaves.
+fn key_refusals() -> [(Refusal, &'static str, bool, Recovery<'static>); 3] {
     [
         (
             Refusal::NeedsRecoveryKey,
@@ -175,12 +175,6 @@ fn key_refusals(wrong: &RecoveryKey) -> [(Refusal, &'static str, bool, Recovery<
             Recovery::Lost,
         ),
         (
-            Refusal::WrongKey,
-            "E-STORE-KEY-REJECTED",
-            false,
-            Recovery::Key(wrong),
-        ),
-        (
             Refusal::KeychainUnreachable,
             "E-STORE-KEYCHAIN-UNREACHABLE",
             true,
@@ -193,8 +187,7 @@ fn key_refusals(wrong: &RecoveryKey) -> [(Refusal, &'static str, bool, Recovery<
 /// the store changes. The boot log is the only file that is new.
 #[test]
 fn each_refusal_about_a_key_leaves_one_line_of_a_time_and_a_code() {
-    let wrong = RecoveryKey::from_bytes([0x99; 32]);
-    for (expected, code, unreachable, recovery) in key_refusals(&wrong) {
+    for (expected, code, unreachable, recovery) in key_refusals() {
         let root = tempfile::tempdir().unwrap();
         let keys = Keys::new();
         let dir = made(root.path(), &keys);
@@ -207,6 +200,32 @@ fn each_refusal_about_a_key_leaves_one_line_of_a_time_and_a_code() {
         after.sort();
         assert!(files(&dir) == after, "{expected:?}: {:?}", names(&dir));
     }
+}
+
+/// Owner, 2027-01-01: "Don't log typing slips". A recovery key that passes its check digits and is not this
+/// store's leaves no line, whether the keychain has no key or cannot be reached. An opening that fails on this
+/// computer's own key, with none typed, still has its line.
+#[test]
+fn a_mistyped_recovery_key_leaves_no_line_and_a_wrong_key_of_this_computer_does() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(CANARY);
+    std::fs::create_dir(&dir).unwrap();
+    let keys = Keys::new();
+    let store_id = made_store(&dir, &keys);
+    let before = files(&dir);
+    let wrong = RecoveryKey::from_bytes([0x99; 32]);
+    for unreachable in [false, true] {
+        let none = Keys::new();
+        none.refuse_get.set(unreachable);
+        let refused = start(&dir, &none, Recovery::Key(&wrong)).err();
+        assert_eq!(refused, Some(Refusal::WrongKey));
+        assert!(files(&dir) == before, "{unreachable}: {:?}", names(&dir));
+    }
+    let other = KeychainKey::from_bytes([0x3C; 32]);
+    keys.set(&store_id, &other).unwrap();
+    let refused = start(&dir, &keys, Recovery::NotGiven).err();
+    assert_eq!(refused, Some(Refusal::NeedsRecoveryKey));
+    assert_eq!(boot_text(&dir), line("E-STORE-NEEDS-RECOVERY-KEY"));
 }
 
 /// The same refusal again is a second line, and the log stays within its size limit: the oldest
@@ -233,8 +252,7 @@ fn repeated_refusals_keep_the_boot_log_within_its_limit() {
 /// refusal the owner gets, and nothing else in the store folder.
 #[test]
 fn a_boot_log_that_cannot_be_written_changes_no_key_refusal() {
-    let wrong = RecoveryKey::from_bytes([0x99; 32]);
-    for (expected, _, unreachable, recovery) in key_refusals(&wrong) {
+    for (expected, _, unreachable, recovery) in key_refusals() {
         let root = tempfile::tempdir().unwrap();
         let keys = Keys::new();
         let dir = made(root.path(), &keys);

@@ -11,6 +11,7 @@ mod support;
 
 use meep_core::address::Address;
 use meep_core::errors::Error;
+use meep_core::fragment::Snapshot;
 use meep_core::messages::MessageId;
 use meep_core::ports::{EventKind, Provenance, RecordStore};
 use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
@@ -51,6 +52,16 @@ fn add(dir: &Path, kind: &str, details: &str) -> i64 {
     .unwrap();
     conn.query_row("SELECT MAX(seq) FROM change_log", [], |r| r.get(0))
         .unwrap()
+}
+
+/// Let the log's head name the last entry, as its writer would have: a snapshot refuses one that does not.
+fn name_the_last(dir: &Path) {
+    support::keyed(dir, &DATA_KEY)
+        .execute_batch(
+            "UPDATE change_log_head SET (seq, hash) =
+             (SELECT seq, hash FROM change_log ORDER BY seq DESC LIMIT 1);",
+        )
+        .unwrap();
 }
 
 fn row(dir: &Path, seq: i64) -> Row {
@@ -245,4 +256,22 @@ fn a_view_only_store_keeps_and_reports_a_newer_entry() {
         1
     );
     assert_eq!(row(root.path(), seq), before);
+}
+
+/// Spec 010 FR-042 (break: such a row is skipped): a snapshot gives the whole history or none of it, so a restore
+/// never takes a store for empty by what it could not read.
+#[test]
+fn a_snapshot_gives_no_part_of_a_history_with_a_row_it_cannot_show() {
+    for details in [
+        r#"{"a_future_key":"a-future-value"}"#,
+        r#"{"date":"not-a-date"}"#,
+    ] {
+        let (root, _keys, records) = store();
+        let whole = records.snapshot().unwrap().log_entries_after_first();
+        assert!(whole.is_some(), "every row reads");
+        add(root.path(), "record_created", details);
+        name_the_last(root.path());
+        let snapshot = records.snapshot().unwrap();
+        assert!(snapshot.log_entries_after_first().is_none(), "{details}");
+    }
 }

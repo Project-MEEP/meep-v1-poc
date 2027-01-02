@@ -8,12 +8,14 @@ use crate::{
     keys::Subkey,
     lock::StoreLock,
     records,
-    startup::{LockedFolder, Refusal},
+    startup::{LockedFolder, Refusal, note_code, refusal_code},
     store::{DbKey, Store},
 };
 use meep_core::{
+    clock::Clock,
     errors::Error,
     ids::{AccountId, RecordId},
+    log::{self, DiagnosticCode},
     messages::OwnerMessage,
     ports::{ApplyError, Change, Envelope, Event, Provenance, Record},
     rescue::Missing,
@@ -50,7 +52,24 @@ pub fn view_fixture(
     open(folder, super::fixture_folder, unlock, validate)
 }
 
+/// `open_checked`; a refusal's code goes to standard error, because no log is open and no clock is at hand
+/// (contracts/logging.md, "Failed actions").
 fn open(
+    folder: LockedFolder,
+    check: CheckFolder,
+    unlock: Unlock<'_>,
+    validate: impl Fn(&Record) -> Vec<&'static str>,
+) -> Result<View, Refusal> {
+    open_checked(folder, check, unlock, validate).inspect_err(say)
+}
+
+fn say(refusal: &Refusal) {
+    if let Some(code) = refusal_code(refusal) {
+        log::last_resort(code);
+    }
+}
+
+fn open_checked(
     folder: LockedFolder,
     check: CheckFolder,
     unlock: Unlock<'_>,
@@ -74,7 +93,7 @@ fn open(
         State::ReadOnly => Ok(View::Damaged(Box::new(Session {
             copy,
             inner: Mutex::new(Contents { report, reader }),
-            _lock: lock,
+            lock,
         }))),
         State::Healthy => {
             copy.finish().map_err(Failure::refusal)?;
@@ -127,7 +146,7 @@ pub struct Session {
     copy: WorkingCopy,
     inner: Mutex<Contents>,
     /// Last, so that the copy is gone before the store is released (fields drop in order).
-    _lock: StoreLock,
+    lock: StoreLock,
 }
 
 impl Session {
@@ -144,7 +163,7 @@ impl Session {
         let session = Session {
             copy,
             inner: Mutex::new(Contents { report, reader }),
-            _lock: lock,
+            lock,
         };
         for id in ids {
             match session.read(id) {
@@ -198,7 +217,15 @@ impl Session {
 
     /// Explicit close reports any cleanup or original-file verification failure.
     pub fn close(mut self) -> Result<(), Refusal> {
-        self.copy.finish().map_err(Failure::refusal)
+        self.copy
+            .finish()
+            .map_err(Failure::refusal)
+            .inspect_err(say)
+    }
+
+    /// One line in the boot log: this view has no Diagnostic log, and it holds the store's lock.
+    pub(super) fn note(&self, code: DiagnosticCode, clock: &dyn Clock) {
+        note_code(&self.copy.dir, &self.lock, code, clock);
     }
 
     // Use a separate connection on retry. A failed SQLite page read may

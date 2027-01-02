@@ -206,6 +206,56 @@ fn the_safety_copy_opens_with_the_old_keys_and_matches_the_old_hashes() {
     assert_eq!(records_in(&kit, &folder), live_before);
 }
 
+/// FR-042, T021, D208 (break: the settings are not kept when the words are not typed): a restore over a store that
+/// holds only settings, with no typed words, still sets the whole earlier store aside, so the settings are in the
+/// safety copy, and the new store holds the backup's records.
+#[test]
+fn a_restore_over_only_settings_keeps_them_in_the_safety_copy() {
+    use meep_core::address::Address;
+    use meep_core::ui::settings::{self, Choice, Theme};
+    let _serial = serial();
+    let kit = Kit::new();
+    let records = kit.records();
+    records
+        .register_address(Address::parse(settings::ADDRESS).unwrap())
+        .unwrap();
+    settings::change(&records, Choice::Theme(Theme::Dark)).unwrap();
+    let settings_before = kit::all(&records);
+    assert_eq!(settings_before.len(), 1);
+    let other = Kit::new();
+    let other_records = other.records();
+    kit::seed(&other_records, &other.clock);
+    let in_backup = kit::all(&other_records);
+    let bytes = kit::backup(&other_records);
+    drop(other_records);
+    drop(records);
+    let records = kit.records();
+    let pin = kit::pin(&records, &bytes);
+    let (notes, tasks) = kit::fragments();
+    let fragments: [&dyn BackupFragment; 2] = [&notes, &tasks];
+    let mut source = Cursor::new(bytes.clone());
+    let mut import = StreamingImport::new(&mut source, &fragments);
+    let prepared = restore_prepare(
+        records,
+        &kit.keys,
+        &mut import,
+        &pin,
+        meep_core::restore::ReplaceConfirmation::NotNeeded,
+        kit.clock.clone(),
+        &Plenty,
+    )
+    .expect("prepared with no typed words");
+    let folder = kit.dir.join(prepared.safety_folder());
+    let restored = commit(prepared).expect("restored");
+    let records = kit.records_of(restored.open.expect("the new store opens"));
+    assert_eq!(kit::all(&records).len(), in_backup.len());
+    assert_eq!(
+        records_in(&kit, &folder),
+        settings_before,
+        "the settings are in the safety copy"
+    );
+}
+
 /// M14 (break SC3: the sweep passes over safety copies, so an earlier copy's keychain entry goes): a
 /// later restore keeps every earlier safety copy, byte for byte, and the keychain entry that opens it.
 #[test]

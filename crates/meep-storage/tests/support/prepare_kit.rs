@@ -237,13 +237,15 @@ impl Kit {
 
     /// Every file in the store folder, with its SHA-256: what "nothing changed" compares. The lock and the
     /// database's own side files are left out: SQLite makes and removes them as the store opens and
-    /// closes, and they are never evidence (WDP-7c V6).
+    /// closes, and they are never evidence (WDP-7c V6). So is the Diagnostic log, a file beside the store that
+    /// takes the one line of a refused restore (contracts/logging.md, "Failed actions").
     pub fn listing(&self) -> BTreeMap<String, [u8; 32]> {
         let mut out = BTreeMap::new();
         walk(&self.dir, "", &mut out);
         for name in ["store.lock", "store.db-wal", "store.db-shm"] {
             out.remove(name);
         }
+        out.retain(|name, _| !name.starts_with("diagnostic.db"));
         out
     }
 

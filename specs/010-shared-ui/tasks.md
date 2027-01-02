@@ -50,12 +50,14 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
   - Note 2027-01-01 (later): `fragment.rs` is written (`InterfaceFragment`, version 1.0, settings record only) with `register_addresses`, and the page `docs/format/fragments/interface.txt`, whose text the owner confirmed word for word on 2027-01-01 (button card, "Use it"). Still open: nothing calls `register_addresses`, because no start-up code opens the store and registers addresses yet; the call goes where that start-up is made. Not ticked for that reason.
   - Note 2027-01-01: `settings.rs` is written. Until the registration is called the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
-- [ ] T021 [US1] "Empty" ignores settings and the dismissals of the tray (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
+- [x] T021 [US1] "Empty" ignores settings (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
+  - Note 2027-01-01: built as `store_is_empty` over `Snapshot::log_entries_after_first` and `entries_are_settings_own` in `crates/meep-core/src/restore.rs`; tests in `crates/meep-core/tests/restore_empty.rs`, `restore_prepare.rs`, `restore_commit.rs` and `restore_check.rs`. One rule also decides the second typing for another account's backup and the history comparison
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
   - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T023 (data-model.md, Settings)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
   - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T022 (data-model.md, Settings)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
+  - Note 2027-01-01: done: the fallback to English (`i18n::render_in`, `tests/i18n_fallback.rs`, a made-up catalogue in `tests/locales`, test only); the language's fixed code (`the_language_is_named_only_by_its_fixed_code`). Already held, no new code: every English ID exists and none is unused (`the_catalog_has_exactly_the_ids_in_the_code`; `the_table_has_exactly_the_messages_in_the_code`; `severity_of` has no default case). Still open, so the box stays open: FR-035 needs code that enters, splits, stores or shows a name under a language, and none exists; the first task that adds such code (a name field on a page) must prove it with two languages. FR-038 needs the first log call that names the language (T023): it must log `as_str()` and add its test.
 - [ ] T025 [US1] Browser test: 100 loads in each theme setting, first frame right each time (SC-001)
 - [ ] T026 [US1] A setting that can't be saved: used until Meep closes, and the owner is told once
 
@@ -102,6 +104,12 @@ What it shows, by FOUND-10: the head of the history, which is the number of the 
 - [ ] T044 The page, its link in the navigation and its texts in `ui.ftl`. The texts are Proposed until the owner has confirmed them
 - [ ] T045 The browser checks of U1 on this page, in both themes; then tick spec 002 T158
 
+## PR U8: the page of the Diagnostic log
+
+Added 2027-01-01 (**Proposed**): LOG-01 item 8 is Confirmed and had no task here. Not built yet. Its data is there (spec 002 T135).
+
+- [ ] T046 The page that shows the Diagnostic log to the owner, with aliases resolved only on the page, and its export as text with aliases only. Its texts are Proposed until the owner has confirmed them
+
 ## Every requirement has a place
 
 | Requirement | Tasks |
@@ -124,6 +132,7 @@ What it shows, by FOUND-10: the head of the history, which is the number of the 
 | FR-042 | T021 |
 | FR-043, FR-044 | T036, T038 |
 | FOUND-10 (spec 002 T158) | T043 to T045 |
+| LOG-01 item 8 (spec 002 T135) | T046 |
 
 ## Not here
 

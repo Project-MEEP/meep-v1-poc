@@ -82,7 +82,8 @@ fn damage_last_page(dir: &Path) {
 
 /// The store folder as D77-A compares it: every file but SQLite's shared-memory index
 /// (`store.db-shm`) by name, length and SHA-256, so a changed file is named; and that index's
-/// length alone, because it holds no data and SQLite rewrites it in place.
+/// length alone, because it holds no data and SQLite rewrites it in place. The Diagnostic log is a file of its
+/// own beside the store, and takes the line that says why the store can only be read (LOG-01).
 type Unchanged = (Vec<(String, usize, String)>, Option<usize>);
 
 fn unchanged(dir: &Path) -> Unchanged {
@@ -92,7 +93,7 @@ fn unchanged(dir: &Path) -> Unchanged {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if name == "store.db-shm" {
             shm = Some(bytes.len());
-        } else {
+        } else if name != meep_storage::diagnostic::DIAGNOSTIC_FILE {
             let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes));
             data.push((name, bytes.len(), digest));
         }

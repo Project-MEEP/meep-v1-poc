@@ -20,6 +20,8 @@ use meep_core::errors::Error;
 use meep_core::failpoint::{self, Action, armed};
 use meep_core::messages::MessageId;
 use meep_core::ports::{Provenance, RecordStore};
+use meep_storage::boot_log::BOOT_FILE;
+use meep_storage::diagnostic::DIAGNOSTIC_FILE;
 use meep_storage::startup::{Offered, OpenStore, Started};
 use std::fs;
 use std::io::ErrorKind;
@@ -103,6 +105,37 @@ fn a_damaged_store_the_drive_cannot_read_whole_opens_on_the_original() {
             assert_eq!(start(&f).offered(), Offered::RescueBackup, "{told}");
         }
     }
+}
+
+/// DMG-02 (owner, 2027-01-01: "MEEP writes nothing to it"): a drive that fails is only read. No log is made
+/// beside the store, and a boot log stays as it is, while the store is viewed and once it has closed. When the
+/// drive reads again, the log is kept there as for any damaged store. (Breaks: the Diagnostic log opened in the
+/// store's folder; the boot log moved into it.)
+#[test]
+fn nothing_is_written_beside_an_original_the_drive_cannot_read_whole() {
+    let _serial = serial();
+    let f = Fixture::new(Case::History);
+    let (boot, log) = (f.kit.dir.join(BOOT_FILE), f.kit.dir.join(DIAGNOSTIC_FILE));
+    fs::write(&boot, b"2026-12-09T10:11:12Z E-STORE-OPEN-FAILED\n").unwrap();
+    assert!(!log.exists());
+    let before = f.kit.listing();
+    let open = {
+        let _armed = armed("damaged.hash", Action::Error(ErrorKind::Other));
+        start(&f)
+    };
+    assert_eq!(open.offered(), Offered::ViewOnly);
+    let records = f.kit.records_of(open);
+    let refused = records.delete(f.ids[0], Vec::new());
+    assert_eq!(refused, Err(Error::StoreReadOnly));
+    assert!(!log.exists(), "while open");
+    assert!(f.kit.listing() == before, "while open");
+    drop(records);
+    assert!(!log.exists(), "once closed");
+    assert!(f.kit.listing() == before, "once closed");
+
+    drop(f.kit.records());
+    assert!(log.exists());
+    assert!(!boot.exists(), "its line has moved into the log");
 }
 
 /// DMG-02, #273: the drive cannot read the originals, and a copy an earlier check left is still there: a part of

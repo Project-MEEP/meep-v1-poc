@@ -20,7 +20,6 @@
 //! than stop them.
 
 use crate::archive::{Built, RescueParts, build_rescue_within};
-use crate::codes;
 use crate::fragment::has_unnamed_record;
 use crate::fragment::json_bytes;
 use crate::history_check;
@@ -37,7 +36,7 @@ use crate::size::SizeLimits;
 use crate::time_text;
 use crate::verify::{check_finished_rescue, verify_file};
 use crate::writer::{
-    Class, classify, io_failed, made_messages, not_finished, note_kept, note_publish,
+    Class, classify, io_failed, made_messages, not_finished, note_kept, note_publish, noted,
     write_verify_publish,
 };
 use meep_core::change_log::ChainHash;
@@ -45,6 +44,7 @@ use meep_core::clock::{Clock, parse_rfc3339};
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, LogHead, Snapshot};
 use meep_core::ids::{AccountId, RecordId};
+use meep_core::log::{DiagnosticCode, Entry};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Envelope, Record};
 use meep_core::rescue::{
@@ -93,8 +93,8 @@ pub struct Rescued {
     /// `unreadable`; then, from 80 percent of a size limit on, `backup-nearly-too-large`. Otherwise
     /// `rescue-backup-already-there` with `file` and `unreadable`.
     pub messages: Vec<OwnerMessage>,
-    /// Codes from `crate::codes`, as `BackupOutcome::diagnostics`.
-    pub diagnostics: Vec<&'static str>,
+    /// As `BackupOutcome::diagnostics`.
+    pub diagnostics: Vec<DiagnosticCode>,
 }
 
 /// How much of the old history is in the backup.
@@ -138,6 +138,19 @@ fn write_within(
     target_dir: &Path,
     limits: &SizeLimits,
 ) -> Result<RescueOutcome, Error> {
+    let done = write_steps(source, fragments, clock, target_dir, limits);
+    noted(source, done, |outcome| match outcome {
+        RescueOutcome::Made(rescued) | RescueOutcome::AlreadyThere(rescued) => &rescued.diagnostics,
+    })
+}
+
+fn write_steps(
+    source: &dyn RescueSource,
+    fragments: &[&dyn BackupFragment],
+    clock: &dyn Clock,
+    target_dir: &Path,
+    limits: &SizeLimits,
+) -> Result<RescueOutcome, Error> {
     if !source.opened_read_only_for_damage() {
         return Err(Error::BackupBuildRefused);
     }
@@ -153,7 +166,7 @@ fn write_within(
     let folder = entries_of(target_dir)?;
     let mut diagnostics = Vec::new();
     if rescue.unnamed {
-        diagnostics.push(codes::BACKUP_ADDRESS_UNNAMED);
+        diagnostics.push(DiagnosticCode::BACKUP_ADDRESS_UNNAMED);
     }
     if folder.iter().any(is_leftover) {
         note_kept(&mut diagnostics);
@@ -231,7 +244,7 @@ impl Rescue {
         file_name: String,
         as_of: OffsetDateTime,
         messages: Vec<OwnerMessage>,
-        diagnostics: Vec<&'static str>,
+        diagnostics: Vec<DiagnosticCode>,
     ) -> Rescued {
         Rescued {
             file_name,
@@ -591,6 +604,10 @@ impl Snapshot for Readable<'_> {
 
     fn old_archive(&self, limit: u64) -> Result<Option<KeptArchive>, Error> {
         self.source.old_archive(limit)
+    }
+
+    fn note(&self, entry: Entry) {
+        self.source.note(entry);
     }
 }
 

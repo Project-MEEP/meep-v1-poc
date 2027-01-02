@@ -199,6 +199,20 @@ fn a_program_that_crashes() {
             assert_eq!(boot_lines(&f.kit.dir), [boom_line()]);
             drop(session);
         }
+        #[cfg(feature = "failpoints")]
+        "with a store viewed on a drive that fails" => {
+            use meep_core::failpoint::{Action, armed};
+            let f = damaged::Fixture::new(damaged::Case::History);
+            let fails = armed("damaged.hash", Action::Error(std::io::ErrorKind::Other));
+            let clock = f.kit.clock.as_ref();
+            let started = startup::start(&f.kit.dir, &f.kit.keys, Recovery::NotGiven, clock);
+            drop(fails);
+            let open = open_store(started.unwrap());
+            assert_eq!(open.offered(), startup::Offered::ViewOnly);
+            crash();
+            assert_eq!(boot_lines(&f.kit.dir), [""; 0]);
+            drop(open);
+        }
         "while the log is in use" => {
             let _lock = lock_of(dir);
             let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
@@ -483,6 +497,15 @@ fn a_second_stores_lock_takes_the_first_ones_panic_line_and_then_leaves_it_to_st
     let said = crashed(&dir, "with two stores' locks, the second one released");
     assert_eq!(said, format!("{}\n", boom_line()));
     assert_eq!(names(&dir), [lock::LOCK_FILE]);
+}
+
+/// DMG-02 (owner, 2027-01-01): nothing is written beside a store that is viewed on a drive that fails.
+#[cfg(feature = "failpoints")]
+#[test]
+fn a_panic_with_a_store_viewed_on_a_drive_that_fails_goes_to_standard_error() {
+    let root = tempfile::tempdir().unwrap();
+    let how = "with a store viewed on a drive that fails";
+    assert_eq!(crashed(&folder(&root), how), format!("{}\n", boom_line()));
 }
 
 /// A damaged store that is only viewed (`damaged::Session`) holds the lock but does not count as open, so

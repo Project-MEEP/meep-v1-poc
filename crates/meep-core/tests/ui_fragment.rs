@@ -241,6 +241,9 @@ impl Snapshot for Destroyed {
     fn old_archive(&self, limit: u64) -> Result<Option<KeptArchive>, Error> {
         self.inner.old_archive(limit)
     }
+    fn note(&self, entry: meep_core::log::Entry) {
+        self.inner.note(entry);
+    }
 }
 
 /// D147: a record whose key alone was destroyed is skipped, and the others are exported.

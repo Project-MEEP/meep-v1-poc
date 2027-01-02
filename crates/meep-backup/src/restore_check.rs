@@ -22,6 +22,7 @@ use meep_core::change_log::Registry;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, Problem, RestoreSink, RestoredRecord, Snapshot};
 use meep_core::ids::AccountId;
+use meep_core::log;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::restore::{LiveHead, PreviewPin, RestoredFrom, live_account};
 /// The one rule for an "empty" store, and the live store as it can be read, both shared with prepare
@@ -469,7 +470,7 @@ pub fn restore_preview<'a>(
     source: &mut dyn ArchiveSource,
     fragments: &[&dyn BackupFragment],
 ) -> Result<Preview, Error> {
-    preview_within(live.into(), source, fragments, &SizeLimits::REAL)
+    noted_preview(live.into(), source, fragments, &SizeLimits::REAL)
 }
 
 /// `restore_preview` with other limits for later backups: the test seam for that check, so no test needs gigabytes
@@ -481,7 +482,7 @@ pub fn restore_preview_within<'a>(
     fragments: &[&dyn BackupFragment],
     later: SizeLimits,
 ) -> Result<Preview, Error> {
-    preview_within(live.into(), source, fragments, &later)
+    noted_preview(live.into(), source, fragments, &later)
 }
 
 /// The path and size of each entry that the preview of `source` expects in a later owner backup, so that a test can
@@ -493,6 +494,20 @@ pub fn later_backup_entries(
 ) -> Result<Vec<(String, u64)>, Error> {
     let found = check_once(source, fragments)?;
     later_backup::entry_sizes(&found.manifest, found.later_history, fragments)
+}
+
+/// `preview_within`; a failure leaves its line in the live store's log, or on standard error when no snapshot
+/// of that store could be taken (contracts/logging.md, "Failed actions").
+fn noted_preview(
+    live: LiveStore<'_>,
+    source: &mut dyn ArchiveSource,
+    fragments: &[&dyn BackupFragment],
+    later: &SizeLimits,
+) -> Result<Preview, Error> {
+    preview_within(live, source, fragments, later).inspect_err(|error| match live {
+        LiveStore::Read(snapshot) => log::write_failure(|entry| snapshot.note(entry), error),
+        LiveStore::Unreadable { .. } => log::last_resort(error.into()),
+    })
 }
 
 fn preview_within(
