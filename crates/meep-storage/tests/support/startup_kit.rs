@@ -6,13 +6,14 @@ use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use meep_storage::keychain::{ComputerId, InMemoryKeyStore, KeyStore, KeychainKey};
 use meep_storage::keys::DataKey;
-use meep_storage::lock::LOCK_FILE;
+use meep_storage::lock::{self, LOCK_FILE, LockOutcome};
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::slots;
 use meep_storage::startup::{self, OpenStore, Recovery, Refusal, Started};
 use meep_storage::store::Store;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The synthetic keys of a store made by `made_store`.
 pub const DATA_KEY: [u8; 32] = [0x5A; 32];
@@ -107,6 +108,34 @@ pub fn made_store(dir: &Path, keys: &Keys) -> StoreId {
     // A first run leaves the empty lock file behind too.
     drop(std::fs::File::create(dir.join(LOCK_FILE)).unwrap());
     store_id
+}
+
+pub fn is_held(dir: &Path) -> bool {
+    matches!(lock::acquire(dir), LockOutcome::Held)
+}
+
+/// The lock is free. On Linux a child that another test of this binary launches at that moment has a copy
+/// of every open file, this lock's included, until its exec closes them, so the release can lag. The wait
+/// is `lock.rs`'s for the same effect; a lock that is never released fails at its end.
+pub fn assert_released(dir: &Path) {
+    const RELEASE_DEADLINE: Duration = Duration::from_secs(10);
+    let start = Instant::now();
+    loop {
+        match lock::acquire(dir) {
+            LockOutcome::Acquired(_) => return,
+            other => assert!(
+                start.elapsed() < RELEASE_DEADLINE,
+                "the lock was not released within {RELEASE_DEADLINE:?}: {other:?}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The log beside the database is folded in and removed when the last connection closes, so its
+/// absence shows that the store is closed.
+pub fn is_closed(dir: &Path) -> bool {
+    !dir.join("store.db-wal").exists()
 }
 
 /// The bytes of every file in `dir`, by name, sorted.

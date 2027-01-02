@@ -1,0 +1,11 @@
+{% extends "ui/layout.html" %}
+{% block title %}{{ t("first-run-title", [])? }}{% endblock %}
+{% block scripts %}<script src="shown_once.js" integrity="{{ integrity("shown_once.js")? }}" defer></script>{% endblock %}
+{% block content %}
+<h1>{{ t("first-run-title", [])? }}</h1>
+{% if let Some(mistake) = mistake %}
+<p role="alert" tabindex="-1" autofocus><a href="#typed-key">{{ mistake }}</a></p>
+{% endif %}
+<p data-until-left>{{ t("first-run-key-shown-before", [])? }}</p>
+{% include "first_run/type_back_form.html" %}
+{% endblock %}

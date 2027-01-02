@@ -139,6 +139,7 @@ codes! {
     "E-LAUNCH-FOLDER-NOT-JUDGED" => message InternalError;
     "E-LAUNCH-FOLDER-REFUSED" => message StartFolderRefused;
     "E-LAUNCH-NO-BROWSER" => message StartNoBrowser;
+    "E-LAUNCH-NO-DATA-FOLDER" => message InternalError;
     "E-LAUNCH-NO-LOCK" => message InternalError;
     "E-LOG-ENTRIES-LOST" => own Error;
     "E-PANIC" => own Error;
@@ -171,6 +172,7 @@ codes! {
     "E-RESTORE-STORE-CHANGED" => message RestoreStoreChanged;
     "E-RESTORE-TOO-NEW" => message RestorePlanTooNew;
     "E-STORE-EXISTS" => message InternalError;
+    "E-STORE-FIRST-RUN-HOLDS-DATA" => message StoreFirstRunUnproven;
     "E-STORE-FIRST-RUN-UNPROVEN" => message StoreFirstRunUnproven;
     "E-STORE-FOLDER-UNREADABLE" => message StoreFolderUnreadable;
     "E-STORE-KEY-REJECTED" => message StoreWrongKey;
@@ -187,6 +189,7 @@ codes! {
     "E-WAL-COPY-FAILED" => message WalCopyFailed;
     "E-WEB-NO-ADDRESS" => message StartNoAddress;
     "E-WEB-NO-RANDOM" => message InternalError;
+    "E-WEB-NO-RUNTIME" => message InternalError;
     "E-WEB-PORT-NOT-EXCLUSIVE" => message StartNoAddress;
     "E-WORK-COPY-CLEANUP-FAILED" => message WorkCopyCleanupFailed;
     "E-WORK-COPY-FAILED" => message WorkCopyFailed;

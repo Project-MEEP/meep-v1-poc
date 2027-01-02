@@ -55,7 +55,16 @@ messages! {
     StoreAlreadyOpen => "store-already-open", Blocking;
     FirstRunRestarted => "first-run-restarted", Warning;
     FirstRunConfirm => "first-run-confirm", Info;
+    FirstRunTitle => "first-run-title", Info;
+    FirstRunShowKey => "first-run-show-key", Info;
+    FirstRunFinish => "first-run-finish", Info;
+    FirstRunKeyShownBefore => "first-run-key-shown-before", Warning;
     StoreCreatedRecoveryKey => "store-created-recovery-key", Warning;
+    RecoveryKeyPrint => "recovery-key-print", Warning;
+    RecoveryKeyField => "recovery-key-field", Info;
+    MeepOpen => "meep-open", Info;
+    CloseMeep => "close-meep", Info;
+    MeepClosed => "meep-closed", Info;
     StoreNeedsRecoveryKey => "store-needs-recovery-key", Blocking;
     StoreKeychainUnreachable => "store-keychain-unreachable", Blocking;
     StoreLostBothKeys => "store-lost-both-keys", Blocking;
@@ -162,6 +171,8 @@ messages! {
     RecoveryKeyNotValid => "recovery-key-not-valid", Error;
     LaunchCheckFailed => "launch-check-failed", Blocking;
     LaunchNeedsJavascript => "launch-needs-javascript", Blocking;
+    FormNeedsJavascript => "form-needs-javascript", Info;
+    PageCheckFailed => "page-check-failed", Error;
     StartNoAddress => "start-no-address", Blocking;
     StartNoBrowser => "start-no-browser", Blocking;
     StartFolderRefused => "start-folder-refused", Blocking;

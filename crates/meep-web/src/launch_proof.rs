@@ -5,6 +5,8 @@
 //! fixed label, this launch's address and port, and that number, under a key that only this Meep and
 //! its launch file have. The key is never sent and does nothing else. How long it lives is decided in
 //! `launch.rs`, together with the launch token.
+//!
+//! The check of an open page (`page_check.rs`) uses the same proof, with a key and a label of its own.
 
 use crate::random::{RandomError, Secret};
 use crate::session::{SecretText, hex, value_of};
@@ -17,35 +19,41 @@ const NUMBER_FIELD: &str = "number";
 /// The number's length: 128 bits as lowercase hex digits (SEC-08).
 const NUMBER_DIGITS: usize = 32;
 
-/// What the proof is for, as the first part of what is signed. A later proof for another purpose
-/// gets another label, so that neither can pass for the other.
-const PROOF_LABEL: &str = "meep-launch-proof-v1";
+/// What a proof is for, as the first part of what is signed. Each purpose has its own label, so that
+/// neither proof can pass for the other.
+pub(crate) const LAUNCH_LABEL: &str = "meep-launch-proof-v1";
+pub(crate) const PAGE_LABEL: &str = "meep-page-proof-v1";
 
-/// The key of one launch's proof: 256 bits from the operating system's random source. No `Clone`
-/// and no `Debug`.
-pub(crate) struct ProofKey(Secret);
+/// The key of the proofs for one purpose: 256 bits from the operating system's random source. No
+/// `Clone`, and its `Debug` shows nothing of it (SEC-07).
+#[derive(Debug)]
+pub(crate) struct ProofKey {
+    secret: Secret,
+    label: &'static str,
+}
 
 impl ProofKey {
-    pub(crate) fn generate() -> Result<Self, RandomError> {
-        Secret::generate().map(Self)
+    pub(crate) fn generate(label: &'static str) -> Result<Self, RandomError> {
+        Secret::generate().map(|secret| Self { secret, label })
     }
 
-    /// The key as the launch file carries it.
+    /// The key as the launch file or a page carries it.
     pub(crate) fn as_text(&self) -> SecretText {
-        SecretText::of(&self.0)
+        SecretText::of(&self.secret)
     }
 
     /// The proof for `number`, as 64 lowercase hex digits. `host` is this launch's `<ip>:<port>`.
     /// `None` cannot come up, because HMAC takes a key of any length; it would be a refusal.
     pub(crate) fn proof(&self, host: &str, number: &str) -> Option<String> {
-        hmac_sha256(self.0.as_bytes(), message(host, number).as_bytes()).map(|proof| hex(&proof))
+        let message = message(self.label, host, number);
+        hmac_sha256(self.secret.as_bytes(), message.as_bytes()).map(|proof| hex(&proof))
     }
 }
 
 /// What is signed: the label, the address with its port, and the number, with one space between them.
 /// None of the three can hold a space, so no two launches or numbers give the same text.
-fn message(host: &str, number: &str) -> String {
-    [PROOF_LABEL, host, number].join(" ")
+fn message(label: &str, host: &str, number: &str) -> String {
+    [label, host, number].join(" ")
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> Option<[u8; 32]> {
@@ -103,17 +111,28 @@ mod tests {
     /// The text that is signed, written out from the contract (`local-access.md`, "Start-up check").
     #[test]
     fn the_label_the_address_the_port_and_the_number_are_signed() {
-        assert_eq!(
-            message("127.1.2.3:4567", NUMBER),
-            "meep-launch-proof-v1 127.1.2.3:4567 000102030405060708090a0b0c0d0e0f"
-        );
+        for (label, expected) in [
+            (
+                LAUNCH_LABEL,
+                "meep-launch-proof-v1 127.1.2.3:4567 000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                PAGE_LABEL,
+                "meep-page-proof-v1 127.1.2.3:4567 000102030405060708090a0b0c0d0e0f",
+            ),
+        ] {
+            assert_eq!(message(label, "127.1.2.3:4567", NUMBER), expected);
+        }
     }
 
     /// The whole proof for a made-up key of 32 bytes 0xab. The expected value was calculated outside
     /// Meep, with Python's `hmac` module, over the text the test above writes out.
     #[test]
     fn a_proof_is_the_keyed_hash_in_lowercase_hex() {
-        let key = ProofKey(Secret::generate_from(&mut Constant(0xab)).unwrap());
+        let key = ProofKey {
+            secret: Secret::generate_from(&mut Constant(0xab)).unwrap(),
+            label: LAUNCH_LABEL,
+        };
         assert_eq!(
             key.proof("127.1.2.3:4567", NUMBER).unwrap(),
             "dd89e03ff690fba869de916ff91177f87f19cc7907cfd0ff986ac8399bcc5ebb"

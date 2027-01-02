@@ -17,11 +17,12 @@ use damaged::{Case, Fixture};
 use meep_core::errors::{Error, RestoreFolder};
 use meep_core::failpoint::{Action, armed};
 use meep_core::ports::{Record, RecordStore};
+use meep_storage::boot_log::BOOT_FILE;
 use meep_storage::damaged::{Unlock, view_fixture};
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::restore::leftover::remove_empty_leftover;
 use meep_storage::startup::{
-    FolderOutcome, Offered, Refusal, Started, discard_unfinished_first_run, try_lock,
+    FolderOutcome, Offered, OpenStore, Refusal, Started, discard_unfinished_first_run, try_lock,
 };
 use std::io::ErrorKind;
 use std::path::Path;
@@ -50,6 +51,7 @@ fn a_failed_action_with_no_log_says_its_code_on_standard_error() {
             "E-WORK-COPY-FAILED",
             "W-HISTORY-UNVERIFIED",
             "E-STORE-READ-ONLY",
+            "E-STORE-WRITE-FAILED",
             "E-RESTORE-LEFTOVER-NOT-EMPTY",
             "E-RECORD-NOT-FOUND"
         ]
@@ -111,9 +113,23 @@ fn no_rescue_view_over_a_lost_copy() {
 }
 
 /// DMG-02: nothing is written on a drive that fails, so the lines of a store viewed on the original come out
-/// here: why it can only be read, and a refused change.
+/// here: why it can only be read, a refused change, and an opening that gives no records after all.
 fn a_store_viewed_on_a_drive_that_fails() {
     let f = Fixture::new(Case::History);
+    let records = f.kit.records_of(open_on_a_drive_that_fails(&f));
+    let refused = records.delete(f.ids[0], Vec::new());
+    assert_eq!(refused, Err(Error::StoreReadOnly));
+    drop(records);
+
+    let open = open_on_a_drive_that_fails(&f);
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch("DROP TABLE store_header")
+        .unwrap();
+    assert!(open.into_records(f.kit.clock.clone()).is_err());
+    assert!(!f.kit.dir.join(BOOT_FILE).exists());
+}
+
+fn open_on_a_drive_that_fails(f: &Fixture) -> OpenStore {
     let started = {
         let _armed = armed("damaged.hash", Action::Error(ErrorKind::Other));
         support::start(&f.kit.dir, &f.kit.keys, f.kit.clock.as_ref())
@@ -122,7 +138,5 @@ fn a_store_viewed_on_a_drive_that_fails() {
         panic!("a damaged store opens");
     };
     assert_eq!(open.offered(), Offered::ViewOnly);
-    let records = f.kit.records_of(open);
-    let refused = records.delete(f.ids[0], Vec::new());
-    assert_eq!(refused, Err(Error::StoreReadOnly));
+    open
 }

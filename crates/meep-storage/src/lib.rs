@@ -5,6 +5,7 @@ pub mod boot_log;
 pub mod crash_line;
 pub mod damaged;
 pub mod diagnostic;
+pub mod holder;
 pub mod keychain;
 pub mod keys;
 pub mod lock;

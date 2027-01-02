@@ -19,6 +19,10 @@ mod restore;
 mod save;
 mod unexpected_stop;
 
+use meep_core::errors::Error;
+use meep_core::ids::StoreId;
+use meep_storage::keychain::{KeyStore, KeychainKey};
+use meep_storage::startup::discard_unfinished_first_run;
 use meep_storage::store::Store;
 use support::{HeldStore, child_exit, key, run_child, temp_store};
 
@@ -185,6 +189,56 @@ fn first_setup_undo_removes_the_marker_last() {
             for name in ["store.db", "store.db-wal", "store.db-shm", "store.keys"] {
                 assert!(!dir.path().join(name).exists(), "{point} {name}");
             }
+        }
+    }
+}
+
+/// The keychain of a computer that never got the key of the stopped child.
+struct NoKeys;
+
+impl KeyStore for NoKeys {
+    fn get(&self, _: &StoreId) -> Result<Option<KeychainKey>, Error> {
+        Ok(None)
+    }
+    fn set(&self, _: &StoreId, _: &KeychainKey) -> Result<(), Error> {
+        Ok(())
+    }
+    fn delete(&self, _: &StoreId) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// FIRST-01, FOUND-02: what a stopped setup or its stopped clean-up leaves can be discarded. One stop is refused:
+/// between the owner's match and its checkpoint the log is not folded in, and no log is taken as proof.
+#[test]
+fn a_stopped_setup_can_be_discarded() {
+    for (action, point, expected) in [
+        ("first-run", "first.marker=terminate", Ok(())),
+        ("first-run", "first.database=terminate", Ok(())),
+        ("first-run", "first.checkpoint=terminate", Ok(())),
+        ("first-run", "first.slots=terminate", Ok(())),
+        ("first-run", "first.keychain=terminate", Ok(())),
+        ("first-run", "first.shown=terminate", Ok(())),
+        ("first-run", "first.matched=terminate", Ok(())),
+        (
+            "first-run",
+            "first.version=terminate",
+            Err(Error::StoreFirstRunUnproven),
+        ),
+        ("first-run", "first.confirmed=terminate", Ok(())),
+        ("first-undo", "first.undo.file=terminate@1", Ok(())),
+        ("first-undo", "first.undo.file=terminate@2", Ok(())),
+        ("first-undo", "first.undo.file=terminate@5", Ok(())),
+        ("first-undo", "first.undo.flushed=terminate", Ok(())),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let code = run_child(action, dir.path(), 0, point);
+        assert_eq!(code, child_exit::TERMINATED, "{point}");
+        let discarded = discard_unfinished_first_run(dir.path(), &NoKeys);
+        assert_eq!(discarded, expected, "{point}");
+        for name in ["store.creating", "store.db", "store.keys"] {
+            let stays = dir.path().join(name).exists();
+            assert_eq!(stays, expected.is_err(), "{point} {name}");
         }
     }
 }

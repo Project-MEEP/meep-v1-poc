@@ -1,7 +1,7 @@
 //! What keeps markup and text safe (spec 002 T137; SEC-05 items 2 and 5, FR-051).
 //!
-//! Meep has no template engine: its two pages are `.html` files with `[[place]]` marks that
-//! `launch_page::escaped` fills in. The test of what comes out escaped is beside that code, in the
+//! The pages that Meep serves are templates (`ui_templates.rs`, `first_run.rs`). The two that a browser opens from
+//! disk are `.html` files with `[[place]]` marks that `launch_page::escaped` fills in. The test of what comes out escaped is beside that code, in the
 //! unit tests of `message_page.rs` and `launch_page.rs`, because the functions are crate-private.
 //! Here: the build check that refuses `|safe`, and Fluent's direction isolation.
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.

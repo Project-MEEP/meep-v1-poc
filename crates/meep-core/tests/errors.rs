@@ -92,6 +92,8 @@ fn ordinal(e: &Error) -> usize {
         Error::StoreFolderUnreadable { .. } => 61,
         // #273: appended.
         Error::WorkCopyKept { .. } => 62,
+        // FIRST-01: appended.
+        Error::StoreFirstRunHoldsData => 63,
     }
 }
 
@@ -151,6 +153,7 @@ fn expected_code(e: &Error) -> &'static str {
         Error::StoreExists => "E-STORE-EXISTS",
         Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
         Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
+        Error::StoreFirstRunHoldsData => "E-STORE-FIRST-RUN-HOLDS-DATA",
         Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
         Error::StoreFolderUnreadable { .. } => "E-STORE-FOLDER-UNREADABLE",
         Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
@@ -236,6 +239,7 @@ fn every_error() -> Vec<Error> {
         Error::StoreExists,
         Error::WalCopyFailed { cause: Cause::None },
         Error::StoreFirstRunUnproven,
+        Error::StoreFirstRunHoldsData,
         Error::StoreOpenFailed { cause: Cause::None },
         Error::StoreFolderUnreadable { cause: Cause::None },
         Error::TestBuildRefused,
@@ -366,6 +370,11 @@ fn store_open_failures_map_to_their_messages() {
             step: OpenStep::HeaderRow,
             code: 1
         }
+    );
+    // FIRST-01: a discard refused because of records tells the owner what the refused start told.
+    assert_eq!(
+        id_of(&Error::StoreFirstRunHoldsData),
+        Some(MessageId::StoreFirstRunUnproven)
     );
     // T051, owner decision D24: a store made by a newer Meep has its own message.
     assert_eq!(
