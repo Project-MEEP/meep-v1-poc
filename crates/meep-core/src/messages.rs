@@ -1,5 +1,6 @@
-//! Fluent message IDs for every owner-facing foundation message (R10, PLAN-26).
-//! The wording lives only in `crates/meep-web/locales/en/foundation.ftl`, never in code.
+//! Fluent message IDs for every owner-facing message and label (R10, PLAN-26).
+//! The wording lives only in `crates/meep-web/locales/en/`, never in code: `foundation.ftl` for the foundation,
+//! `ui.ftl` for the screens of spec 010.
 
 use crate::detail::{StoredValueError, closed_set, code_grammar};
 use std::fmt;
@@ -30,7 +31,7 @@ macro_rules! messages {
         }
 
         impl MessageId {
-            /// Every message, in the order of contracts/owner-messages.md.
+            /// Every message: the foundation's in the order of contracts/owner-messages.md, then the screens'.
             pub const ALL: &'static [MessageId] = &[$(MessageId::$variant),+];
 
             /// The Fluent message ID used in the catalog.
@@ -55,7 +56,16 @@ messages! {
     StoreAlreadyOpen => "store-already-open", Blocking;
     FirstRunRestarted => "first-run-restarted", Warning;
     FirstRunConfirm => "first-run-confirm", Info;
+    FirstRunTitle => "first-run-title", Info;
+    FirstRunShowKey => "first-run-show-key", Info;
+    FirstRunFinish => "first-run-finish", Info;
+    FirstRunKeyShownBefore => "first-run-key-shown-before", Warning;
     StoreCreatedRecoveryKey => "store-created-recovery-key", Warning;
+    RecoveryKeyPrint => "recovery-key-print", Warning;
+    RecoveryKeyField => "recovery-key-field", Info;
+    MeepOpen => "meep-open", Info;
+    CloseMeep => "close-meep", Info;
+    MeepClosed => "meep-closed", Info;
     StoreNeedsRecoveryKey => "store-needs-recovery-key", Blocking;
     StoreKeychainUnreachable => "store-keychain-unreachable", Blocking;
     StoreLostBothKeys => "store-lost-both-keys", Blocking;
@@ -162,6 +172,8 @@ messages! {
     RecoveryKeyNotValid => "recovery-key-not-valid", Error;
     LaunchCheckFailed => "launch-check-failed", Blocking;
     LaunchNeedsJavascript => "launch-needs-javascript", Blocking;
+    FormNeedsJavascript => "form-needs-javascript", Info;
+    PageCheckFailed => "page-check-failed", Error;
     StartNoAddress => "start-no-address", Blocking;
     StartNoBrowser => "start-no-browser", Blocking;
     StartFolderRefused => "start-folder-refused", Blocking;
@@ -169,6 +181,46 @@ messages! {
     StartNotOnMacs => "start-not-on-macs", Blocking;
     StartWaiting => "start-waiting", Info;
     StoreInSyncFolder => "store-in-sync-folder", Warning;
+    LogTitle => "log-title", Info;
+    LogIntro => "log-intro", Info;
+    LogAliasNote => "log-alias-note", Info;
+    LogFilterSeverity => "log-filter-severity", Info;
+    LogFilterCode => "log-filter-code", Info;
+    LogFilterArea => "log-filter-area", Info;
+    LogFilterTime => "log-filter-time", Info;
+    LogFilterAny => "log-filter-any", Info;
+    LogTimeDay => "log-time-day", Info;
+    LogTimeWeek => "log-time-week", Info;
+    LogTimeMonth => "log-time-month", Info;
+    LogSeverityInfo => "log-severity-info", Info;
+    LogSeverityWarning => "log-severity-warning", Info;
+    LogSeverityError => "log-severity-error", Info;
+    LogSeverityBlocking => "log-severity-blocking", Info;
+    LogFilterApply => "log-filter-apply", Info;
+    LogFilterClear => "log-filter-clear", Info;
+    LogCount => "log-count", Info;
+    LogColumnNumber => "log-column-number", Info;
+    LogColumnTime => "log-column-time", Info;
+    LogColumnTimeUtc => "log-column-time-utc", Info;
+    LogColumnSeverity => "log-column-severity", Info;
+    LogColumnCode => "log-column-code", Info;
+    LogColumnArea => "log-column-area", Info;
+    LogColumnRecord => "log-column-record", Info;
+    LogColumnDetails => "log-column-details", Info;
+    LogOlder => "log-older", Info;
+    LogNewest => "log-newest", Info;
+    LogEmpty => "log-empty", Info;
+    LogNoneMatch => "log-none-match", Info;
+    LogNotKept => "log-not-kept", Info;
+    LogDownloadCsv => "log-download-csv", Info;
+    LogDownloadMarkdown => "log-download-markdown", Info;
+    LogMadeAt => "log-made-at", Info;
+    LogMadeFilter => "log-made-filter", Info;
+    LogFilterUnknown => "log-filter-unknown", Warning;
+    LogUnreadable => "log-unreadable", Warning;
+    LogTooNew => "log-too-new", Warning;
+    LogEntriesLeftOut => "log-entries-left-out", Warning;
+    LogFileNotEncrypted => "log-file-not-encrypted", Warning;
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

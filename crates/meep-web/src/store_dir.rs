@@ -3,7 +3,7 @@
 //! moves it.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The platforms whose data folders differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,4 +49,9 @@ pub fn store_dir_for(
         },
     };
     Some(data.join("Meep").join("store"))
+}
+
+/// The folder of the launch files for the store in the folder `store`: `Meep/launch`, beside it (T139).
+pub fn launch_folder_beside(store: &Path) -> PathBuf {
+    store.with_file_name("launch")
 }

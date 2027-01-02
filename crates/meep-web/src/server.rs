@@ -24,20 +24,22 @@
 
 use crate::guard::{Guard, guard};
 use crate::launch::Exchange;
+use crate::page_check;
 use crate::session::Session;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
-use std::convert::Infallible;
 use std::future::pending;
 use std::net::SocketAddrV4;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
 
 /// The most connections served at the same time. The owner's browser holds a handful per tab (a
 /// browser opens up to six per host) and FR-024 allows several tabs, so 64 is about ten tabs with
@@ -56,11 +58,16 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest a connection lives, from accept to its end, whatever it does: a request every few
 /// seconds, or answers that are never read (a client that does not read keeps the write pending,
 /// and hyper does not time a pending write). 30 seconds is a chosen default, not measured. Every
-/// route today is a small page. A later route that needs longer (a stream, a big download) has to
-/// change this knowingly, not work around it. The limit also assumes that handlers give the thread
+/// route today is a small page, or a file of the technical log: up to about 10 MB (estimate), sent to
+/// this same computer. A later route that needs longer (a stream, a big download) has to change this
+/// knowingly, not work around it. The limit also assumes that handlers give the thread
 /// back: a handler that blocks its thread stops the timer from firing, and work a handler spawns
 /// lives on after the connection and its slot are gone.
 pub const CONNECTION_TIME_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a server that closes waits for the answers it has begun. An answer that takes longer is cut off:
+/// a browser that does not read must not keep Meep open. A chosen default, not measured.
+pub const LAST_ANSWERS_TIME: Duration = Duration::from_secs(5);
 
 /// The pause after `accept` fails for a reason other than one connection going away (for example
 /// no file handles left), so the loop does not spin. The pause `axum::serve` uses.
@@ -122,13 +129,20 @@ impl Default for Limits {
 ///     let _ = serve(listener, pages).await;
 /// }
 /// ```
-pub struct Guarded(Router);
+pub struct Guarded {
+    router: Router,
+    /// The guard in front of `router`, for the server that closes.
+    guard: Guard,
+}
 
 /// `pages` under this launch's random part (`/` becomes `/<random>/`), with the request checks and
 /// the security headers in front of every route and the fallback. No CORS layer is added, ever
 /// (SEC-05). `exchange` gives this launch's session to the browser that brings its launch token;
 /// the guard answers that one address itself, so no page can take it over. It is shared with the
 /// caller, who asks it how the token ended.
+///
+/// The page check's two addresses (`page_check.rs`) are added here, so every Meep answers them; `pages` must
+/// not have them too.
 ///
 /// What this does not catch: a page that changes data on a GET or HEAD. The guard asks for the form
 /// token by the method, so a page must change data only on the other methods.
@@ -153,14 +167,16 @@ pub(crate) fn renewable(
     session: Session,
     exchange: Arc<Exchange>,
 ) -> (Guarded, crate::launch::Current) {
+    let pages = pages.merge(page_check::routes());
     let inner = Router::new().nest(&session.address_prefix(), pages);
     let router = Router::new().fallback_service(inner);
     let state = Guard::new(address, session, exchange);
     let current = state.current();
-    (
-        Guarded(router.layer(from_fn_with_state(state, guard))),
-        current,
-    )
+    let guarded = Guarded {
+        router: router.layer(from_fn_with_state(state.clone(), guard)),
+        guard: state,
+    };
+    (guarded, current)
 }
 
 /// Serves the guarded `router` on `listener` under `Limits::STANDARD`. It does not return: an
@@ -175,9 +191,19 @@ async fn serve_with(listener: TcpListener, router: Guarded, limits: Limits) -> s
     Ok(())
 }
 
+/// How a server ends. Either way it takes no new connection.
+#[derive(Clone, Copy)]
+pub(crate) enum End {
+    /// Requests on their way are cut off.
+    AtOnce,
+    /// Every request that the guard has admitted gets its page, within `LAST_ANSWERS_TIME`: the last page of a
+    /// Meep that closes is such an answer. One that is complete only later gets the refusal.
+    AfterLastAnswers,
+}
+
 /// A server in a task of its own that can be ended.
 pub(crate) struct Server {
-    stop: oneshot::Sender<Infallible>,
+    stop: oneshot::Sender<End>,
     task: JoinHandle<()>,
 }
 
@@ -185,36 +211,48 @@ impl Server {
     /// Serves as `serve` does.
     pub(crate) fn start(listener: TcpListener, router: Guarded) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let stopped = async {
-            let _ = stopped.await;
-        };
+        // A server that is dropped has nobody left to wait for an answer.
+        let stopped = async { stopped.await.unwrap_or(End::AtOnce) };
         let task = tokio::spawn(serve_until(listener, router, Limits::STANDARD, stopped));
         Self { stop, task }
     }
 
-    /// Ends the server at once, requests on their way included. When this returns, the port is free,
-    /// no connection is left, and nothing here holds the router or what its pages hold.
-    pub(crate) async fn end(self) {
-        drop(self.stop);
+    /// Ends the server as `how` says. When this returns, the port is free, no connection is left, and
+    /// nothing here holds the router or what its pages hold.
+    pub(crate) async fn end(self, how: End) {
+        let _ = self.stop.send(how);
         let _ = self.task.await;
     }
 }
 
-/// Serves the guarded `router` on `listener` under `limits` until `stop` is ready; then it closes the
-/// listener and every connection, and returns when the last one is gone.
+/// Serves the guarded `router` on `listener` under `limits` until `stop` is ready. Then it admits no further
+/// request, and only after that closes the listener and, as `stop` says, every connection. It returns when the last
+/// one is gone.
 async fn serve_until(
     listener: TcpListener,
     router: Guarded,
     limits: Limits,
-    stop: impl Future<Output = ()>,
+    stop: impl Future<Output = End>,
 ) {
     let mut connections = JoinSet::new();
-    tokio::select! {
-        () = accept_all(&listener, router, limits, &mut connections) => {}
-        () = stop => {}
+    let (finishing, _) = watch::channel(false);
+    let end = tokio::select! {
+        () = accept_all(&listener, &router, limits, &mut connections, &finishing) => End::AtOnce,
+        end = stop => end,
+    };
+    // First: from the moment the port is free, another program can have it.
+    router.guard.refuse_then_free(listener);
+    if let End::AfterLastAnswers = end {
+        finishing.send_replace(true);
+        let last_answers = async { while connections.join_next().await.is_some() {} };
+        let _ = timeout(LAST_ANSWERS_TIME, last_answers).await;
     }
-    drop(listener);
     connections.shutdown().await;
+}
+
+/// Waits until the server `finishing` belongs to takes no new requests.
+async fn told_to_finish(mut finishing: watch::Receiver<bool>) {
+    let _ = finishing.wait_for(|told| *told).await;
 }
 
 /// Accepts connections and serves each in a task of `connections`. It does not return (unless the
@@ -228,15 +266,18 @@ async fn serve_until(
 ///
 /// A slot is taken before the next connection is accepted, so a full server leaves the rest in
 /// the operating system's queue. The slot is given back when the connection ends, whichever way.
+///
+/// Once `finishing` is true, a connection that has sent nothing ends, and any other ends after its answer.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one place that serves, and only a guarded router"
 )]
 async fn accept_all(
     listener: &TcpListener,
-    Guarded(router): Guarded,
+    guarded: &Guarded,
     limits: Limits,
     connections: &mut JoinSet<()>,
+    finishing: &watch::Sender<bool>,
 ) {
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
@@ -256,7 +297,8 @@ async fn accept_all(
         };
         // The deadline is taken here, at accept, not when the task starts running.
         let deadline = tokio::time::Instant::now() + limits.connection_time_limit;
-        let service = TowerToHyperService::new(router.clone());
+        let service = TowerToHyperService::new(guarded.router.clone());
+        let finish = told_to_finish(finishing.subscribe());
         connections.spawn(async move {
             let mut builder = Builder::new(TokioExecutor::new()).http1_only();
             builder
@@ -264,11 +306,18 @@ async fn accept_all(
                 .timer(TokioTimer::new())
                 .header_read_timeout(limits.header_read_timeout)
                 .keep_alive(false);
-            let connection = builder.serve_connection(TokioIo::new(stream), service);
+            let served = async {
+                let mut connection = pin!(builder.serve_connection(TokioIo::new(stream), service));
+                tokio::select! {
+                    _ = &mut connection => return,
+                    () = finish => connection.as_mut().graceful_shutdown(),
+                }
+                let _ = connection.await;
+            };
             // A connection that times out or fails is dropped, which closes it. A head that times
             // out gets no reply; hyper itself answers a malformed head with 400 or 431, before
             // the guard sees it, and the guard's one refusal covers the rest (FR-033).
-            let _ = tokio::time::timeout_at(deadline, connection).await;
+            let _ = tokio::time::timeout_at(deadline, served).await;
             drop(slot);
         });
     }

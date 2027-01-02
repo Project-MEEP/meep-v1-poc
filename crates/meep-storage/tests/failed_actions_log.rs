@@ -25,6 +25,7 @@ use meep_core::errors::{Cause, Error};
 use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::ids::RecordId;
+use meep_core::log::LogQuery;
 use meep_core::messages::Severity;
 use meep_core::ports::{
     BackupLedger, Change, EventKind, FoundationLog, KeyCustody, Provenance, RecordStore,
@@ -32,10 +33,12 @@ use meep_core::ports::{
 use meep_core::restore::ReplaceConfirmation;
 use meep_storage::boot_log::BOOT_FILE;
 use meep_storage::diagnostic::{DiagnosticLog, LoggedEntry, SizeCap};
+use meep_storage::holder::Stage;
 use meep_storage::keychain::KeyStore;
 use meep_storage::keys::DataKey;
 use meep_storage::records::Records;
 use meep_storage::restore::{RestoreRefusal, Restored, restore_commit, restore_prepare};
+use meep_storage::startup::Started;
 use std::io::{Cursor, ErrorKind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -225,6 +228,66 @@ fn a_store_that_opens_for_reading_only_says_why() {
         assert_eq!(found.iter().filter(|c| **c == code).count(), 2, "{found:?}");
         assert_eq!(found.last(), Some(&"E-STORE-READ-ONLY"));
     }
+}
+
+/// Spec 010 FR-050: the log page works in a store that can only be read. Asking for it changes no byte of the
+/// store, so no History entry either, and adds no line.
+#[test]
+fn the_log_page_works_in_a_store_that_can_only_be_read_and_changes_nothing() {
+    let _serial = serial();
+    let f = Fixture::new(Case::History);
+    let records = f.kit.records();
+    let store =
+        || ["store.db", "store.db-wal"].map(|name| std::fs::read(f.kit.dir.join(name)).ok());
+    let before = store();
+    assert!(before[0].is_some(), "there is a store to compare");
+    let page = records.diagnostics().page(&LogQuery::default());
+    let page = page.expect("a page");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].code.as_str(), BROKEN);
+    assert!(store() == before, "the store changed");
+    assert_eq!(codes(&records), [BROKEN]);
+}
+
+/// FR-028: a damaged store that its one owner keeps for the rescue has no Diagnostic log, so the boot log says why.
+/// (Break: the codes of the opening are dropped.)
+#[test]
+fn a_damaged_store_kept_for_its_rescue_leaves_one_line_in_the_boot_log() {
+    let _serial = serial();
+    for (case, code) in [
+        (Case::History, BROKEN),
+        (Case::MissingRow, "W-RECORDS-MISSING"),
+        (Case::RecordIndex, "W-STORE-DAMAGED"),
+    ] {
+        let f = Fixture::new(case);
+        let holder = damaged::holder(&f);
+        assert_eq!(holder.stage(), Stage::Damaged, "{code}");
+        drop(holder.close());
+        assert_one_boot_line(&f.kit, code);
+    }
+}
+
+/// A store that opened and cannot be used after all: one line, as for a refused start. On a drive that fails it goes
+/// to standard error (`failed_actions_stderr.rs`).
+#[test]
+fn an_opened_store_that_gives_no_records_leaves_one_line_in_the_boot_log() {
+    let _serial = serial();
+    let f = Fixture::new(Case::Healthy);
+    let started = support::start(&f.kit.dir, &f.kit.keys, f.kit.clock.as_ref());
+    let Ok(Started::Opened(open)) = started else {
+        panic!("a sound store opens");
+    };
+    support::keyed(&f.kit.dir, &f.data_key)
+        .execute_batch("DROP TABLE store_header")
+        .unwrap();
+    let failed = open.into_records(f.kit.clock.clone()).err();
+    assert_one_boot_line(&f.kit, failed.expect("no records").diagnostic_code());
+}
+
+fn assert_one_boot_line(kit: &Kit, code: &str) {
+    let boot = std::fs::read_to_string(kit.dir.join(BOOT_FILE)).unwrap();
+    assert_eq!(boot.lines().count(), 1, "{boot}");
+    assert!(boot.trim_end().ends_with(code), "{boot}");
 }
 
 /// A store with records, and a restore of its own backup prepared with what the owner typed.

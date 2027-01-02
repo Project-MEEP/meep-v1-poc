@@ -1,0 +1,34 @@
+/* The technical log alone, until the style sheet of every page exists (spec 010 U1). It sets no colour, so
+   the browser's own light or dark colours apply. */
+:root {
+  color-scheme: light dark;
+}
+
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: end;
+}
+
+/* A narrow window scrolls the table, not the page. */
+.wide {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+caption,
+th,
+td {
+  padding: 0.25rem 0.5rem;
+  text-align: start;
+}
+
+th,
+td {
+  border: 1px solid;
+  vertical-align: top;
+}

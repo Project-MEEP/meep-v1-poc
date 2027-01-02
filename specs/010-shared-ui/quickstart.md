@@ -22,3 +22,13 @@ Synthetic data only. Steps marked **person** are not proven by an automatic test
 | 16 | Back up, restore into an empty store | The theme is as in the backup; the tray starts empty | Q3, FR-016 |
 | 17 | Enlarge to 200 and 400 percent, and to 320 pixels wide | Nothing lost or overlapping | Edge cases |
 | 18 | With Meep open, turn JavaScript off | Pages can be read; forms say why they are off | FR-040 |
+| 19 | Fill the technical log with 120 made-up entries and open its page | The newest 50, numbered; "Older entries" twice reaches the last one; none twice, none missing | FR-045 |
+| 20 | Filter by severity, by an area, by a code and by time, one at a time and together | Only what matches, with the count; the address holds no alias and nothing typed | FR-046 |
+| 21 | Plant a made-up name in a record that the log names, then make the CSV file, the Markdown file and the print view | The name is on the screen and in none of the three | FR-047, FR-048, SC-009 |
+| 22 | **person** Open the CSV file in two spreadsheet programs | One row for each entry, 17 columns, no formula and no warning | FR-049 |
+| 23 | **person** Follow the sentence in the print view and save a PDF in each browser that is supported | Aliases only, the header row on each sheet, no web address at the edge, the title with the time as the name | FR-048 |
+| 24 | Do 19 to 21 in a store that can only be read and whose log can be read, and compare the store and both logs before and after | All of it works; nothing has changed. Then damage the log file and open the page: a new log that begins with `E-LOG-ENTRIES-LOST`, and the store unchanged | FR-050, SC-010 |
+| 25 | **person** Use the log page with the keyboard only, at 320 pixels, and with a screen reader | Every column can be reached; the count is read with the table; the page itself does not scroll sideways | FR-002, FR-045 |
+| 26 | Open the log page while Meep shows damaged data for viewing only | One sentence: no log is kept. No table, no filter, no file | FR-050 |
+| 27 | Fill the log with 2,001 entries that match, then make all three files | 2,001 rows in the CSV and the Markdown file; the newest 2,000 in the PDF, and "Left out: 1" in it | FR-047, FR-048 |
+| 28 | Filter by a record, fill the log until that entry is gone, then reload and ask for a file | The page says the entry is no longer there and keeps the other values; no file from the old address | FR-046 |

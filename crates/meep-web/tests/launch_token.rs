@@ -563,7 +563,7 @@ async fn nothing_secret_is_in_a_log_or_an_error() {
     let written = String::from_utf8_lossy(&written);
     assert!(written.contains("synthetic panic: Exchange(..)"));
     let secrets: Vec<&str> = secrets.lines().collect();
-    assert_eq!(secrets.len(), 13, "six of each launch, and the proof");
+    assert_eq!(secrets.len(), 15, "seven of each launch, and the proof");
     for secret in secrets {
         assert_eq!(secret.len(), 2 * SECRET_BYTES);
         assert!(!written.contains(secret), "a secret was written");
@@ -571,7 +571,7 @@ async fn nothing_secret_is_in_a_log_or_an_error() {
     assert!(!written.contains(NUMBER), "the number was written");
 }
 
-/// The six secrets of one launch, each without what frames it.
+/// The seven secrets of one launch, each without what frames it.
 fn secrets_of(file: &Carried, browser: &SignedIn) -> Vec<String> {
     [
         random_part(&file.path),
@@ -580,6 +580,7 @@ fn secrets_of(file: &Carried, browser: &SignedIn) -> Vec<String> {
         random_part(&browser.address_prefix),
         between(&browser.set_cookie, "meep_session=", ";"),
         &browser.form_token,
+        &browser.page_key,
     ]
     .map(str::to_string)
     .to_vec()

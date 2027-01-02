@@ -2,8 +2,8 @@
 //! screen is spec 010's, and the store that knows the records supplies the [`AliasResolver`].
 //!
 //! The entries hold aliases only. An alias is resolved to a value only by [`DebugView::display`],
-//! which takes the resolver. [`DebugView::export`] takes none, so the text it gives has no way to
-//! reach a value. A record that is deleted resolves to nothing, so its line shows the alias alone.
+//! which takes the resolver. A file to take along is made by [`super::FileKind`], which takes none. A
+//! record that is deleted resolves to nothing, so its line shows the alias alone.
 
 use super::{Entry, StoredEntry};
 use crate::alias::Alias;
@@ -15,9 +15,9 @@ pub trait AliasResolver {
     fn resolve(&self, alias: &Alias) -> Option<String>;
 }
 
-/// One line of the view as displayed: the same text the export has, and the value of the line's
-/// alias when there is one to show. Its `Debug` text shows the line and only whether a value is
-/// there, as `redacted` (LOG-01: no value reaches a log or a panic message).
+/// One line of the view as displayed: its text, and the value of the line's alias when there is one
+/// to show. Its `Debug` text shows the line and only whether a value is there, as `redacted`
+/// (LOG-01: no value reaches a log or a panic message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct DisplayedLine {
     pub text: String,
@@ -68,28 +68,6 @@ impl DebugView {
                     .and_then(|alias| resolver.resolve(alias)),
             })
             .collect()
-    }
-
-    /// The debug text for export: aliases and typed members only, one line for each entry. It takes
-    /// no resolver, so it cannot hold a value.
-    ///
-    /// ```compile_fail
-    /// use meep_core::alias::Alias;
-    /// use meep_core::log::{AliasResolver, DebugView};
-    /// struct Nothing;
-    /// impl AliasResolver for Nothing {
-    ///     fn resolve(&self, _: &Alias) -> Option<String> {
-    ///         None
-    ///     }
-    /// }
-    /// DebugView::new(Vec::new()).export(&Nothing);
-    /// ```
-    pub fn export(&self) -> String {
-        self.entries
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 }
 
@@ -179,7 +157,7 @@ mod tests {
     }
 
     /// A panic's place, a count and a cause are what an owner needs to look into an event, and none
-    /// of them holds a value, so the export has them too.
+    /// of them holds a value.
     #[test]
     fn a_line_holds_every_member_of_its_entry() {
         let mut whole = entry_for(Some(Alias::new()));
@@ -192,7 +170,12 @@ mod tests {
             nfc_changed: true,
         });
         let stored = whole.to_stored();
-        let text = DebugView::new(vec![whole]).export();
+        let nobody = Records {
+            live: HashMap::new(),
+            asked: Cell::new(0),
+        };
+        let lines = DebugView::new(vec![whole]).display(&nobody);
+        let text = &lines[0].text;
         for member in [
             format!("cause={}", stored.cause),
             "graphemes=3".to_string(),
@@ -236,20 +219,6 @@ mod tests {
         assert_eq!(lines[0].value.as_deref(), Some(VALUE));
         assert!(lines[0].text.contains(alias.as_str()));
         assert_eq!(lines[1].value, None);
-        assert_eq!(records.asked.get(), 1);
-    }
-
-    #[test]
-    fn export_holds_the_alias_and_never_the_value() {
-        let alias = Alias::new();
-        let records = Records::with(&alias);
-        let view = DebugView::new(vec![entry_for(Some(alias.clone()))]);
-        let shown = view.display(&records);
-        let exported = view.export();
-        assert_eq!(shown[0].value.as_deref(), Some(VALUE));
-        assert!(exported.contains(alias.as_str()));
-        assert!(!exported.contains(VALUE));
-        assert_eq!(exported, shown[0].text);
         assert_eq!(records.asked.get(), 1);
     }
 
