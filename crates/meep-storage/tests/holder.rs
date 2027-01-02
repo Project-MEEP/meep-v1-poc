@@ -1,0 +1,351 @@
+//! The one owner of the store in a running Meep (spec 002 T161; FR-002, FR-024, SEC-08): each step is done once
+//! however many ask for it, and the folder stays locked until the holder is closed.
+#![cfg(feature = "in-memory-key-store")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use meep_core::errors::{Cause, Error};
+use meep_core::ids::StoreId;
+use meep_core::messages::MessageId;
+use meep_storage::holder::{DiscardError, Stage, StoreHolder};
+use meep_storage::keychain::{InMemoryKeyStore, KeyStore, KeychainKey};
+use meep_storage::startup::{
+    self, CREATING_FILE, ConfirmationError, FolderOutcome, Recovery, Refusal,
+};
+use std::mem;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
+use std::time::Duration;
+use support::startup_kit::{assert_released, is_closed, is_held};
+
+/// What the next read of the keychain does. Every later one answers as usual.
+#[derive(Default)]
+enum NextRead {
+    #[default]
+    Answers,
+    Fails,
+    Panics,
+    /// Says that it has begun, then waits for the word to go on.
+    Waits(Sender<()>, Receiver<()>),
+}
+
+/// A keychain that several threads can share.
+#[derive(Default)]
+struct SharedKeys {
+    inner: Mutex<InMemoryKeyStore>,
+    next_read: Mutex<NextRead>,
+}
+
+impl SharedKeys {
+    fn next_read(&self, next: NextRead) {
+        *self.next_read.lock().unwrap() = next;
+    }
+
+    fn forget_all(&self) {
+        *self.inner.lock().unwrap() = InMemoryKeyStore::new();
+    }
+}
+
+impl KeyStore for SharedKeys {
+    fn get(&self, id: &StoreId) -> Result<Option<KeychainKey>, Error> {
+        let next = mem::take(&mut *self.next_read.lock().unwrap());
+        match next {
+            NextRead::Answers => {}
+            NextRead::Fails => return Err(Error::StoreOpenFailed { cause: Cause::None }),
+            NextRead::Panics => panic!("a made-up fault in the middle of a step"),
+            NextRead::Waits(begun, go_on) => {
+                begun.send(()).unwrap();
+                go_on.recv().unwrap();
+            }
+        }
+        self.inner.lock().unwrap().get(id)
+    }
+
+    fn set(&self, id: &StoreId, key: &KeychainKey) -> Result<(), Error> {
+        self.inner.lock().unwrap().set(id, key)
+    }
+
+    fn delete(&self, id: &StoreId) -> Result<(), Error> {
+        self.inner.lock().unwrap().delete(id)
+    }
+}
+
+/// A store folder and the keychain beside it.
+struct Place {
+    dir: tempfile::TempDir,
+    keys: Arc<SharedKeys>,
+}
+
+impl Place {
+    fn new() -> Place {
+        Place {
+            dir: tempfile::tempdir().unwrap(),
+            keys: Arc::default(),
+        }
+    }
+
+    fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn holder(&self) -> Arc<StoreHolder> {
+        let FolderOutcome::Locked(folder) = startup::try_lock(self.dir()).unwrap() else {
+            panic!("the lock is free");
+        };
+        let keys: Arc<SharedKeys> = Arc::clone(&self.keys);
+        Arc::new(StoreHolder::start(folder, keys, Arc::new(support::clock())))
+    }
+
+    /// A finished setup, closed and released.
+    fn with_store() -> Place {
+        let place = Place::new();
+        let holder = place.holder();
+        holder.confirm(&shown(&holder)).unwrap();
+        close(&place, &holder);
+        place
+    }
+}
+
+/// The new key as the first page shows it.
+fn shown(holder: &StoreHolder) -> String {
+    let printed = holder.show_key(|key| key.printed().to_string());
+    printed.expect("the first display")
+}
+
+fn close(place: &Place, holder: &StoreHolder) {
+    let lock = holder.close().expect("the lock");
+    assert!(is_closed(place.dir()));
+    assert!(is_held(place.dir()), "until the lock is dropped");
+    drop(lock);
+    assert_released(place.dir());
+}
+
+fn is_not_pending(confirmed: &Result<(), ConfirmationError>) -> bool {
+    matches!(confirmed, Err(ConfirmationError::NotPending))
+}
+
+/// FR-002, FR-024 (breaks: a mismatch loses the setup; the state after the match is not put back; the store
+/// closes after its lock; the lock is given away twice).
+#[test]
+fn a_setup_becomes_the_open_store_and_closes_once() {
+    let place = Place::new();
+    let holder = place.holder();
+    assert_eq!(holder.stage(), Stage::Setup);
+    assert!(is_not_pending(&holder.confirm("")), "no key was shown yet");
+    let key = shown(&holder);
+    let mismatch = holder.confirm(&"0".repeat(key.len()));
+    assert!(matches!(mismatch, Err(ConfirmationError::Mismatch(_))));
+    assert_eq!(holder.stage(), Stage::Setup);
+
+    holder.confirm(&key).unwrap();
+    assert_eq!(holder.stage(), Stage::Open);
+    assert!(is_held(place.dir()));
+    assert_eq!(holder.with_lock(|_| ()), Some(()));
+
+    close(&place, &holder);
+    assert_eq!(holder.stage(), Stage::Closed);
+    assert!(holder.close().is_none());
+    assert_eq!(holder.with_lock(|_| ()), None);
+}
+
+/// What `ask` gives each of several threads that ask at the same time.
+fn all_at_once<T: Send + 'static>(
+    holder: &Arc<StoreHolder>,
+    ask: impl Fn(&StoreHolder) -> T + Clone + Send + 'static,
+) -> Vec<T> {
+    const THREADS: usize = 8;
+    let together = Arc::new(Barrier::new(THREADS));
+    let asking: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let (holder, together, ask) = (Arc::clone(holder), Arc::clone(&together), ask.clone());
+            thread::spawn(move || {
+                together.wait();
+                ask(&holder)
+            })
+        })
+        .collect();
+    asking.into_iter().map(|one| one.join().unwrap()).collect()
+}
+
+/// FR-002 (break: a second tab, a reload or a second click is served as the first was).
+#[test]
+fn of_several_requests_at_once_one_gets_the_key_and_one_finishes() {
+    let place = Place::new();
+    let holder = place.holder();
+    let keys = all_at_once(&holder, |holder| {
+        holder.show_key(|key| key.printed().to_string())
+    });
+    let keys: Vec<String> = keys.into_iter().flatten().collect();
+    assert_eq!(keys.len(), 1, "the key is shown once");
+
+    let typed = keys[0].clone();
+    let confirmed = all_at_once(&holder, move |holder| holder.confirm(&typed));
+    let refused = confirmed.iter().filter(|one| is_not_pending(one)).count();
+    assert_eq!(refused, confirmed.len() - 1);
+    assert_eq!(confirmed.iter().filter(|one| one.is_ok()).count(), 1);
+    assert_eq!(holder.stage(), Stage::Open);
+    close(&place, &holder);
+}
+
+/// FR-002, FR-024 (break: the lock goes with the setup that failed): the next try goes on in the same folder.
+#[test]
+fn after_a_commit_that_failed_the_folder_stays_locked_and_a_retry_opens_it() {
+    let place = Place::new();
+    let holder = place.holder();
+    let key = shown(&holder);
+    meep_durable::probe::fail_next_sync(place.dir());
+    let Err(ConfirmationError::Failed(error)) = holder.confirm(&key) else {
+        panic!("the flush fails");
+    };
+    assert_eq!(holder.stage(), Stage::Refused(Refusal::Failed(error)));
+    assert!(is_closed(place.dir()));
+    assert!(is_held(place.dir()));
+    assert_eq!(holder.retry(Recovery::NotGiven), Stage::Open);
+    close(&place, &holder);
+}
+
+/// FR-004 (breaks: a refused retry releases the folder; a retry of a second tab starts an open store again).
+#[test]
+fn a_retry_goes_on_only_from_a_refused_start() {
+    let place = Place::with_store();
+    place.keys.next_read(NextRead::Fails);
+    let holder = place.holder();
+    let refused = Stage::Refused(Refusal::KeychainUnreachable);
+    assert_eq!(holder.stage(), refused);
+    place.keys.next_read(NextRead::Fails);
+    assert_eq!(holder.retry(Recovery::NotGiven), refused);
+    assert!(is_held(place.dir()));
+    assert_eq!(holder.retry(Recovery::NotGiven), Stage::Open);
+    place.keys.next_read(NextRead::Panics);
+    assert_eq!(
+        holder.retry(Recovery::NotGiven),
+        Stage::Open,
+        "nothing is read"
+    );
+    close(&place, &holder);
+}
+
+/// FR-024, ERR-01 (breaks: the start that panics takes the only lock with it; a later request goes on with what
+/// it left).
+#[test]
+fn after_a_panic_in_a_step_the_folder_stays_locked_and_nothing_goes_on() {
+    let place = Place::with_store();
+    place.keys.next_read(NextRead::Fails);
+    let holder = place.holder();
+    place.keys.next_read(NextRead::Panics);
+    let retried = catch_unwind(AssertUnwindSafe(|| holder.retry(Recovery::NotGiven)));
+    assert!(retried.is_err());
+
+    let broken = Error::StoreFailed { cause: Cause::None };
+    let broken = Stage::Refused(Refusal::Failed(broken));
+    assert!(is_held(place.dir()));
+    assert_eq!(holder.stage(), broken);
+    assert_eq!(holder.retry(Recovery::NotGiven), broken);
+    assert_eq!(holder.discard(), Err(DiscardError::NotRefused));
+    assert!(is_not_pending(&holder.confirm("")));
+    assert!(holder.close().is_none(), "it is not called closed");
+    assert!(is_held(place.dir()));
+    drop(holder);
+    assert_released(place.dir());
+}
+
+/// The same while the key is shown: the page's own fault neither releases the setup nor shows the key again.
+#[test]
+fn a_panic_while_the_key_is_shown_releases_nothing() {
+    let place = Place::new();
+    let holder = place.holder();
+    let show = || holder.show_key::<()>(|_| panic!("a made-up fault in a page"));
+    assert!(catch_unwind(AssertUnwindSafe(show)).is_err());
+    assert!(is_held(place.dir()));
+    assert!(holder.show_key(|_| ()).is_none());
+    drop(holder);
+    assert_released(place.dir());
+}
+
+/// FIRST-01 (breaks: the discard releases the folder; it touches a setup that no start refused).
+#[test]
+fn a_refused_setup_is_discarded_under_the_same_lock() {
+    let place = Place::new();
+    let holder = place.holder();
+    assert_eq!(holder.discard(), Err(DiscardError::NotRefused));
+    assert!(place.dir().join(CREATING_FILE).exists());
+    close(&place, &holder);
+    place.keys.forget_all();
+
+    let holder = place.holder();
+    let unproven = Refusal::Failed(Error::StoreFirstRunUnproven);
+    assert_eq!(holder.stage(), Stage::Refused(unproven));
+    assert_eq!(holder.discard(), Ok(()));
+    assert!(is_held(place.dir()));
+    assert_eq!(
+        holder.discard(),
+        Err(DiscardError::Failed(Error::NotFound)),
+        "a second click deletes nothing"
+    );
+    assert_eq!(holder.retry(Recovery::NotGiven), Stage::Setup);
+    close(&place, &holder);
+}
+
+/// #175 (break: what the start has to tell is lost on the way to the page).
+#[test]
+fn a_setup_that_replaces_an_unfinished_one_says_so() {
+    let place = Place::new();
+    let first = place.holder();
+    assert!(first.notices().is_empty());
+    close(&place, &first);
+    let notices: Vec<_> = place.holder().notices().iter().map(|one| one.id).collect();
+    assert_eq!(notices, [MessageId::FirstRunRestarted]);
+}
+
+/// SEC-08 (break: a request that comes after the end was asked for still begins a step).
+#[test]
+fn once_the_end_is_asked_for_nothing_begins() {
+    let place = Place::new();
+    let holder = place.holder();
+    let key = shown(&holder);
+    assert!(!holder.close_asked());
+    holder.ask_to_close();
+    assert!(holder.close_asked());
+    assert_eq!(holder.stage(), Stage::Closed);
+    assert!(is_not_pending(&holder.confirm(&key)));
+    assert_eq!(holder.retry(Recovery::NotGiven), Stage::Closed);
+    assert_eq!(holder.discard(), Err(DiscardError::NotRefused));
+    assert!(is_held(place.dir()), "the launch has its last steps to do");
+    close(&place, &holder);
+    assert!(place.dir().join(CREATING_FILE).exists(), "still unfinished");
+}
+
+/// SEC-08 (breaks: closing does not wait for a step under way, or asking for the end does).
+#[test]
+fn closing_waits_for_the_step_that_is_under_way() {
+    let place = Place::with_store();
+    place.keys.next_read(NextRead::Fails);
+    let holder = place.holder();
+    let (begun, has_begun) = channel();
+    let (go_on, may_go_on) = channel();
+    place.keys.next_read(NextRead::Waits(begun, may_go_on));
+    let retrying = thread::spawn({
+        let holder = Arc::clone(&holder);
+        move || holder.retry(Recovery::NotGiven)
+    });
+    has_begun.recv().unwrap();
+
+    holder.ask_to_close();
+    let closing = thread::spawn({
+        let holder = Arc::clone(&holder);
+        move || holder.close()
+    });
+    thread::sleep(Duration::from_millis(200));
+    assert!(!closing.is_finished());
+    go_on.send(()).unwrap();
+    assert_eq!(retrying.join().unwrap(), Stage::Open, "the step ends first");
+    let lock = closing.join().unwrap().expect("the lock");
+    assert!(is_closed(place.dir()));
+    assert!(is_held(place.dir()));
+    drop(lock);
+    assert_released(place.dir());
+}

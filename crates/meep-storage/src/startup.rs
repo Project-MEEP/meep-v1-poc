@@ -702,12 +702,32 @@ impl LockedFolder {
     /// store lock travels through startup, the session and shutdown.
     #[cfg(windows)]
     pub fn holding_folders(mut self, guards: [meep_durable::JudgedFolder; 3]) -> Self {
-        self.lock._guards = Some(guards);
+        self.lock._guards = Some(Arc::new(guards));
         self
     }
 
     pub(crate) fn into_parts(self) -> (PathBuf, StoreLock) {
         (self.dir, self.lock)
+    }
+
+    /// The same folder under the same lock, for one start of its owner (`holder.rs`).
+    pub(crate) fn share(&self) -> LockedFolder {
+        LockedFolder {
+            dir: self.dir.clone(),
+            lock: self.lock.share(),
+        }
+    }
+
+    /// A store that had opened in this folder could not be used after all and is closed: one line, as for a
+    /// refused start.
+    pub(crate) fn opening_failed(&self, error: &Error, clock: &dyn Clock) {
+        self.lock.store_closed();
+        note_refusal(
+            &self.dir,
+            &self.lock,
+            &Refusal::Failed(error.clone()),
+            clock,
+        );
     }
 
     /// The lock, lent to a step that must happen under it, such as writing the launch file.

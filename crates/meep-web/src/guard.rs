@@ -6,7 +6,8 @@
 //! and HEAD) must also carry the form token, which stands in its body. So the guard reads the body
 //! itself, within `MAX_FORM_BYTES` and `FORM_READ_TIMEOUT`, and hands the page the bytes it has
 //! checked. No page asks for the check and no page can leave it out: a body that reaches a page's
-//! code has passed it. No request value is logged or echoed.
+//! code has passed it. No request value is logged or echoed. With an admitted request the page gets the
+//! session's form token for its own forms (`session::FormToken`): every such request brought the cookie.
 //!
 //! One address is exempt from some of the checks, the launch address (FOUND-11, SEC-08): it is where
 //! the launch file, a page opened from a file in a browser without a cookie, asks for the proof that
@@ -323,7 +324,12 @@ pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> 
     let admitted = guard.launch.admitted(&parts, body).await;
     let is_proof = matches!(admitted, Some(Admitted::Proof(_)));
     let mut response = match admitted {
-        Some(Admitted::Page(checked)) => next.run(Request::from_parts(parts, checked)).await,
+        Some(Admitted::Page(checked)) => {
+            let mut request = Request::from_parts(parts, checked);
+            let form_token = guard.launch.session.form_token();
+            request.extensions_mut().insert(form_token);
+            next.run(request).await
+        }
         Some(Admitted::Session) => page_that_moves_on(&guard.launch.session),
         // A `String` body is sent as `text/plain; charset=utf-8`.
         Some(Admitted::Proof(proof)) => proof.into_response(),
