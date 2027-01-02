@@ -1,6 +1,6 @@
 # Run sheet: Meep's launch in real browsers
 
-Status: Reference. It says how the browser and proxy lines of `specs/002-foundation/contracts/local-access.md`, "Tests", are run and where each result is written (spec 002 T139, SEC-08, SHELL S2 slice 11). It decides nothing. Nothing in the program may call the launch before these lines have passed. **Run 1 (2027-01-02) passed in Chrome and Firefox on Linux only.** Edge on Linux and every browser on Windows did not get as far as a result.
+Status: Reference. It says how the browser and proxy lines of `specs/002-foundation/contracts/local-access.md`, "Tests", are run and where each result is written (spec 002 T139, SEC-08, SHELL S2 slice 11). It decides nothing. Nothing in the program may call the launch before these lines have passed. **Runs 1 and 2 (2027-01-02) passed in Chrome and Firefox on Linux only.** Edge on Linux and every browser on Windows did not get as far as a result.
 
 ## What is run
 
@@ -182,3 +182,66 @@ One row for each line and browser. Paste the rows that the script wrote, and add
 | 22 lines | chrome | not in the log | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | not run | Each broke off at once: the trial program ended before it showed a launch file |
 | 24 lines | firefox | not in the log | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | not run | Each broke off at once: the trial program ended before it showed a launch file |
 | history-copied-tabs, proxy-after-launch | edge, chrome | not in the log | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | by hand | no script can do this here |
+
+**Run 2:** GitHub run 53272878321, at commit `19f94763d3aeb3fc55bfc38706ce195f2d3e9046`. Lines that were not run for the same reason share a row.
+
+- **Windows:** the trial gives its Meep a Windows folder of its own, and OpenSSL's random numbers come from a library that Windows looks for there. The trial now copies that library too; no run has shown yet that this is enough.
+- **Edge on Linux:** a fault of that machine, not of Meep. Edge says that its helper `msedge-sandbox` has to belong to root with mode 4755, and ends itself. The kit never turns a browser's sandbox off, so these lines stay not run until the machine is right.
+
+| Line | Browser | Version | System | Date | Result | Detail |
+|---|---|---|---|---|---|---|
+| works | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-refuses | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-own-page | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-false-proof | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-redirect | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-silent | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | waited 10.0 seconds |
+| proxy-endless | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | waited 10.1 seconds |
+| usual-proxy-by-hand | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| usual-proxy-by-script | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| javascript-off | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| history | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | 2 entries in the history |
+| history-click | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | 2 entries in the history |
+| history-file-kept | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | 2 entries in the history |
+| history-copied-tabs | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | by hand | no script can do this here |
+| replace-declined | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | launch file in the history: yes (yes is accepted) |
+| replace-fails | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| replace-slow | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| replace-held-up | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| second-page-blocked | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | the launch file signed in itself |
+| address-taken | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | the other program got the token: yes; Back leads to the warning: no (no is accepted) |
+| old-launch-file | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| relay | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | recorded | tokens the relay got: 1; signed in: yes |
+| proxy-after-launch | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | by hand | no script can do this here |
+| old-tab | chrome | Chrome/159.0.8154.112 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | recorded | reloaded: 1 requests, 1 with the session's cookie |
+| works | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-refuses | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-own-page | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-false-proof | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-redirect | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| proxy-silent | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | waited 10.0 seconds |
+| proxy-endless | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | waited 10.0 seconds |
+| usual-proxy-by-hand | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| usual-proxy-by-script | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| javascript-off | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| history | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | 2 entries in the history |
+| history-click | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | 2 entries in the history |
+| history-file-kept | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | 2 entries in the history |
+| history-copied-tabs | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| replace-declined | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | launch file in the history: yes (yes is accepted) |
+| replace-fails | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| replace-slow | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| replace-held-up | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| second-page-blocked | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | nobody was signed in |
+| address-taken | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass | the other program got the token: yes; Back leads to the warning: no (no is accepted) |
+| old-launch-file | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | pass |  |
+| relay | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | recorded | tokens the relay got: 1; signed in: yes |
+| proxy-after-launch | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | recorded | 1 requests, 1 with the session's cookie |
+| old-tab | firefox | Firefox/162.0.1 | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | recorded | reloaded: 1 requests, 1 with the session's cookie; restored: 1 requests, 1 with the session's cookie |
+| 22 lines | edge | not in the log | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | not run | Edge did not start: its sandbox helper is not set up on that image |
+| history-copied-tabs, proxy-after-launch | edge | not in the log | Linux, image ubuntu-26.04 20261220.41.1 | 2027-01-02 | by hand | no script can do this here |
+| 22 lines | edge | Edg/159.0.4402.55 | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | not run | The trial program did not start: OpenSSL got no random numbers, so the store did not open |
+| history-copied-tabs, proxy-after-launch | edge | Edg/159.0.4402.55 | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | by hand | no script can do this here |
+| 22 lines | chrome | Chrome/159.0.8154.59 | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | not run | The trial program did not start: OpenSSL got no random numbers, so the store did not open |
+| history-copied-tabs, proxy-after-launch | chrome | Chrome/159.0.8154.59 | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | by hand | no script can do this here |
+| 24 lines | firefox | Firefox/162.0 | Windows, image windows-2025-vs2026 20261213.340.1 | 2027-01-02 | not run | The trial program did not start: OpenSSL got no random numbers, so the store did not open |

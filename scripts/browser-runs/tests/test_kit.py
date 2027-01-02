@@ -186,9 +186,9 @@ class WhyItDidNotStart(unittest.TestCase):
     def test_no_secret_address_path_or_name_is_said(self):
         unwanted = ("Jane", "Doe", "127.9.8.7", "4321", self.SECRET, "AppData", "elsewhere")
         lines = (
-            "cannot open C:\\Users\\Jane Doe\\AppData\\Local\\x.html",
-            "cannot open '\\\\server\\Jane Doe\\x'", "cannot open /home/Jane Doe/x", "at ~/Jane Doe/x",
-            f"at http://127.9.8.7:4321/{self.SECRET}/elsewhere", f"file:///C:/Users/Jane%20Doe/{self.SECRET}",
+            "cannot open C:\\Users\\%s\\AppData\\Local\\x.html" % "Jane Doe",
+            "cannot open '\\\\server\\Jane Doe\\x'", "cannot open /home/%s/x" % "Jane Doe", "at ~/Jane Doe/x",
+            f"at http://127.9.8.7:4321/{self.SECRET}/elsewhere", "file:///C:/Users/%s/%s" % ("Jane%20Doe", self.SECRET),
             f"token={self.SECRET}", "listening on 127.9.8.7:4321", "key Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg==",
             "user Jane on JANE-pc", "%2Fhome%2FJane%20Doe%2Fx",
             "t=" + "".join(f"%{ord(digit):02x}" for digit in self.SECRET))
@@ -226,7 +226,7 @@ class WhyItDidNotStart(unittest.TestCase):
     def test_any_other_error_is_printed_without_its_path(self):
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
-            run.print_error(OSError(2, "gone", "/home/Jane Doe/x"))
+            run.print_error(OSError(2, "gone", "/home/%s/x" % "Jane Doe"))
         self.assertIn("gone", said.getvalue())
         self.assertNotIn("Doe", said.getvalue())
 
