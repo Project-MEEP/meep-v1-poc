@@ -4,5 +4,4 @@ pub mod confirm;
 pub mod form_errors;
 pub mod fragment;
 pub mod settings;
-pub mod severity;
 pub mod tray;

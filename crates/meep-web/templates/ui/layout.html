@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %}</title>
+<script src="page_check.js" integrity="{{ integrity("page_check.js")? }}" defer data-page-key="{{ page_key }}"></script>
+{% block scripts %}{% endblock %}
+</head>
+<body>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -36,7 +36,8 @@ Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are work
 - **Why**: focus, keyboard and names come from the browser and don't need to be rebuilt (principle 22).
 
 ### UIP-5. A severity for every message, checked by the compiler
-- A function from message ID to severity with no default case. A new message without one does not compile (FR-033).
+- Each message states its severity in the one list of messages (`crates/meep-core/src/messages.rs`). A new message without one does not compile (FR-033).
+- The Diagnostic log uses the same severity as its level (owner, 2027-01-01, button card).
 - Every message in the foundation catalog (81 once #215 is merged) gets its severity in U1, reviewed as a table. **Confirmed** (owner, 2027-01-01, button card): every row of [contracts/message-severity.md](contracts/message-severity.md).
 - **Instead of**: an attribute in the Fluent files, which only a test could check.
 
@@ -67,7 +68,7 @@ Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are work
 
 **Confirmed (owner, 2027-01-01, button card): "Yes, pinned".** The four packages of `askama` 0.16.1 may be in the product: the exact version and the checksums are pinned, only the web part (`crates/meep-web`) may use them, and a newer version comes only through a reviewed change. `crates/meep-web/tests/template_engine.rs` checks this.
 
-The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
+The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299). Removed 2027-01-01, when the setup page became the first user of the engine; its checks live on in `crates/meep-web/tests/ui_templates.rs` and `first_run.rs`.
 
 - `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006). The names of a message's values are not checked at build time either.
 - For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.
@@ -88,7 +89,7 @@ The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered on
 |---|---|---|
 | Q-A | Forms stay off with JavaScript off, with a sentence that says why. Pages can still be read (D207). Note 2026-12-27 (owner, SEC-08): only in a Meep that is already open; without JavaScript Meep does not start, which the question of 2026-12-10 did not say | FR-040, T012. Spec 001's screens contract follows when that spec is next revised |
 | Q-D | A notice that can't be saved shows until Meep closes, and says so (D209). **Replaced 2027-01-01 (owner, button card):** no notice is held unsaved; the tray holds only changes that worked, a failure stays on screen until closed | FR-012, FR-041 (withdrawn), FR-043, FR-044, T036 |
-| Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves. Since 2027-01-01 a notice is no record; the entries of its dismissals still do not count | FR-042, T021 |
+| Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves. Since 2027-01-01 a notice is no record, and the entry a dismissal is about is history that counts, so the rule is about settings alone | FR-042, T021 |
 | Q-F | A "Close Meep" button on every page (D206) | FR-039, T012 |
 | Q-G | PLAN-07 (`askama`) is confirmed (D210) | #239 (merged): PLAN-07 Confirmed, with the two outdated notes corrected |
 
@@ -129,5 +130,5 @@ The same record (D134) has the server show the first-run and recovery pages itse
 | An entry that only restates a fact | Event sourcing: a read model derived from the log of events | Adopt: the tray is that read model. It stores nothing and can be made again at any time (materialized view) |
 | Failure that stays until closed | WCAG 2.2 SC 2.2.1 Timing Adjustable; ARIA `alert` role | Adopt: an error or warning is not removed by a timer |
 | Entry this version cannot read | Postel's robustness principle; "must ignore" of IETF protocols (RFC 9413 "maintaining robust protocols") | Adopt: a History entry of a newer Meep is not listed, is kept unchanged, hides no other, and shows after an update |
-| Fixed diagnostic code | Spec 002 ERR-01 item 2 and `diagnostic-codes.md` | Adopt: the History's own codes, `E-HISTORY-NEWER` and, for a row that cannot be read, `E-RECORD-UNREADABLE` with a count; the tray adds none |
+| Fixed diagnostic code | Spec 002 ERR-01 item 2 and `diagnostic-codes.md` | Adopt: the History's own codes, `W-HISTORY-NEWER` and, for a row that cannot be read, `E-RECORD-UNREADABLE` with a count; the tray adds none |
 | Held-in-memory notice (D209) | none found | Withdrawn: the invariant makes it unnecessary |

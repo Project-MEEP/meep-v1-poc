@@ -137,21 +137,24 @@ fn on_a_mac_meep_refuses_to_launch() {
 
 #[cfg(not(target_os = "macos"))]
 mod launched {
-    use super::support::{Ask, Meep, exchange_raw, launch as dummy_meep, parse};
+    use super::support::{Ask, Meep, exchange_raw, launch as dummy_meep, origin, parse};
     use super::*;
-    use axum::Router;
     use axum::routing::get;
+    use axum::{Extension, Router};
     use meep_core::clock::SystemClock;
     use meep_core::ids::StoreId;
+    use meep_storage::holder::{Stage, StoreHolder};
     use meep_storage::keychain::{KeyStore, KeychainKey};
     use meep_storage::lock::{self, LockOutcome, StoreLock};
     use meep_storage::records::Records;
-    use meep_storage::startup::{self, Recovery, Started};
+    use meep_storage::startup::{self, FolderOutcome, Recovery, Started};
     use meep_web::address::{BindError, bind_fresh};
     use meep_web::launch::testing::{Carried, begin_with_clock, carried};
     use meep_web::launch::{Exchange, LaunchPass, TokenEnd};
     use meep_web::launch_page::testing::page_for;
     use meep_web::opener::OpenerError;
+    use meep_web::server::LAST_ANSWERS_TIME;
+    use meep_web::session::{FORM_TOKEN_FIELD, FormToken};
     use meep_web::start::testing::launch_on;
     use meep_web::start::{Computer, HeldStore, Launched, NotWritten, OpenMeep, WrittenFile};
     use meep_web::start_failure::StoreEnd;
@@ -256,8 +259,12 @@ mod launched {
     }
 
     impl HeldStore for SpyStore {
-        fn lock(&self) -> Option<&StoreLock> {
-            Some(&self.lock)
+        fn with_lock<T>(&self, step: impl FnOnce(&StoreLock) -> T) -> Option<T> {
+            Some(step(&self.lock))
+        }
+
+        fn close_asked(&self) -> bool {
+            false
         }
 
         fn close(self) -> Option<StoreLock> {
@@ -525,7 +532,7 @@ mod launched {
         let mut meep = opened(launched.await);
         assert!(setup.place.launch_file().exists());
         tokio::select! {
-            never = meep.run() => match never {},
+            () = meep.run() => panic!("nobody asked for the end"),
             () = in_time(async {
                 while setup.place.launch_file().exists() {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -696,8 +703,12 @@ mod launched {
     }
 
     impl HeldStore for ClosingStore {
-        fn lock(&self) -> Option<&StoreLock> {
-            self.inner.lock()
+        fn with_lock<T>(&self, step: impl FnOnce(&StoreLock) -> T) -> Option<T> {
+            self.inner.with_lock(step)
+        }
+
+        fn close_asked(&self) -> bool {
+            self.inner.close_asked()
         }
 
         fn close(self) -> Option<StoreLock> {
@@ -785,7 +796,8 @@ mod launched {
         let refusal =
             startup::start_holding(locked.unwrap(), &NoKeys, Recovery::NotGiven, &SystemClock)
                 .err()
-                .expect("an unknown entry stops cleanup");
+                .expect("an unknown entry stops cleanup")
+                .refusal;
         let Refusal::Failed(error) = &refusal else {
             panic!("expected a cleanup failure");
         };
@@ -820,7 +832,8 @@ mod launched {
             let refusal =
                 startup::start_holding(locked.unwrap(), &NoKeys, Recovery::NotGiven, &SystemClock)
                     .err()
-                    .expect("no first start over a copy");
+                    .expect("no first start over a copy")
+                    .refusal;
             let Refusal::Failed(error) = &refusal else {
                 panic!("missing store")
             };
@@ -891,6 +904,205 @@ mod launched {
         let printed = setup.show_once().unwrap().printed();
         let open = setup.confirm_first_run(&printed).unwrap();
         Arc::new(open.into_records(clock).unwrap())
+    }
+
+    /// The holder of a start in the store folder of `setup`, whatever is in it.
+    fn holder_in(setup: &Setup) -> Arc<StoreHolder> {
+        let Ok(FolderOutcome::Locked(folder)) = startup::try_lock(&setup.place.store_folder())
+        else {
+            panic!("the lock is free");
+        };
+        let holder = StoreHolder::start(folder, Arc::new(NoKeys), Arc::new(SystemClock));
+        Arc::new(holder)
+    }
+
+    /// A launch on `held` that nobody signs in to: the store is held while the browser opens and until the
+    /// launch file is gone, and free after that.
+    async fn ends_released<S: HeldStore>(setup: &Setup, held: S) {
+        let clock = setup.place.clock.clone();
+        let store_folder = setup.place.store_folder();
+        let computer = setup.computer(move |_| {
+            assert!(matches!(lock::acquire(&store_folder), LockOutcome::Held));
+            clock.set_seconds(60);
+            Ok(())
+        });
+        let bound = bind_fresh(&mut HashSet::new()).await;
+        let launched = in_time(launch_on(bound, held, pages(), computer)).await;
+        assert_eq!(stopped(launched), StartFailure::NoSignIn);
+        assert_eq!(setup.place.events.all(), ["file removed, lock held: true"]);
+        assert!(!setup.place.is_locked());
+    }
+
+    /// FR-002, FR-024 (break: the holder lends no lock, so the launch ends with `NoLock`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_runs_under_the_lock_of_an_unfinished_setup() {
+        let setup = setup();
+        let holder = holder_in(&setup);
+        assert_eq!(holder.stage(), Stage::Setup { key_shown: false });
+        ends_released(&setup, holder).await;
+    }
+
+    /// FR-024 (break: a refused start releases the store before its page is served).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_runs_under_the_lock_of_a_refused_start() {
+        let setup = setup();
+        let marker = setup.place.store_folder().join("store.creating");
+        fs::write(marker, b"unexpected").unwrap();
+        let holder = holder_in(&setup);
+        let refusal = Refusal::Failed(Error::StoreFirstRunUnproven);
+        assert_eq!(holder.stage(), Stage::Refused(refusal));
+        ends_released(&setup, holder).await;
+    }
+
+    /// A launch on `holder` with `pages`, signed in to. It gives the open Meep, its address and the request for
+    /// the start page.
+    async fn signed_in_to(
+        setup: &Setup,
+        holder: &Arc<StoreHolder>,
+        pages: Router,
+    ) -> (OpenMeep<Arc<StoreHolder>>, SocketAddrV4, Ask) {
+        let (at, seen) = oneshot::channel();
+        let computer = setup.computer(move |opened| {
+            let page = block_on(sign_in(&opened)).expect("signed in");
+            assert!(at.send((opened.address, page)).is_ok());
+            Ok(())
+        });
+        let bound = bind_fresh(&mut HashSet::new()).await;
+        let launched = launch_on(bound, Arc::clone(holder), pages, computer);
+        let meep = opened(in_time(launched).await);
+        let (address, page) = seen.await.unwrap();
+        (meep, address, page)
+    }
+
+    /// A start page that gives its form token, and a form that asks for the end and answers long after Meep has
+    /// heard it. The answer says whether the store was still this Meep's until then.
+    fn closing_pages(setup: &Setup, holder: &Arc<StoreHolder>) -> Router {
+        let (holder, folder) = (Arc::clone(holder), setup.place.store_folder());
+        let start =
+            |Extension(token): Extension<FormToken>| async move { token.field_value().to_owned() };
+        let close = move || async move {
+            holder.ask_to_close();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            match lock::acquire(&folder) {
+                LockOutcome::Held => PAGE,
+                _ => "the store was free before the answer",
+            }
+        };
+        Router::new().route("/", get(start).post(close))
+    }
+
+    /// T161, SEC-08, "The order at the end" (breaks: `run` does not hear the page; the server cuts its answers
+    /// off; the store closes first; a silent connection holds the end up): the answer of the page that closes
+    /// Meep reaches the browser, and then the store is closed and its lock released, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_last_answer_arrives_before_the_store_is_free() {
+        let setup = setup();
+        let holder = holder_in(&setup);
+        let pages = closing_pages(&setup, &holder);
+        let (mut meep, address, page) = signed_in_to(&setup, &holder, pages).await;
+        let start = exchange_raw(SocketAddr::V4(address), page.raw()).await;
+        let token = parse(&start.unwrap()).body_text();
+        let form = Ask {
+            method: "POST".into(),
+            lines: vec![format!("Origin: {}", origin(address))],
+            body: format!("{FORM_TOKEN_FIELD}={token}"),
+            ..page
+        };
+        let silent = TcpStream::connect(address).unwrap();
+        let closing = tokio::spawn(async move { is_open(address, &form).await });
+        in_time(meep.run()).await;
+        let began = Instant::now();
+        assert_eq!(in_time(meep.close()).await, StoreEnd::Released);
+        assert!(began.elapsed() < LAST_ANSWERS_TIME);
+        assert!(closing.await.unwrap(), "the last answer arrived, in time");
+        assert!(!setup.place.is_locked());
+        assert!(!setup.place.store_folder().join("store.db-wal").exists());
+        assert_eq!(holder.stage(), Stage::Closed);
+        assert!(holder.close().is_none(), "the lock is given away once");
+        drop(silent);
+    }
+
+    /// 010:FR-040, SEC-08 (breaks: the port is free before the last proof is given; only the proof is withheld, and
+    /// a page with the key of the proofs is not): once the port is free another program can take it and pass a
+    /// page's question on, over a connection on which it began a request before. Meep refuses what ends by then.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_that_ends_after_the_port_is_free_is_refused() {
+        let setup = setup();
+        let holder = holder_in(&setup);
+        let (meep, address, page) = signed_in_to(&setup, &holder, pages()).await;
+        let query = format!("page-check?number={}", "0".repeat(32));
+        let question = Ask {
+            target: page.target.clone() + &query,
+            ..page.clone()
+        };
+        let mut held = Vec::new();
+        for ask in [&question, &page] {
+            let whole = ask.raw();
+            let answer = exchange_raw(SocketAddr::V4(address), whole.clone()).await;
+            assert_eq!(parse(&answer.unwrap()).status, 200, "while Meep is open");
+            let mut stream = TcpStream::connect(address).unwrap();
+            // With an empty line first, which a server skips (RFC 9112 section 2.2): on Windows, a filter between
+            // programs can keep the beginning of a request back until its head is whole (seen 2027-01-01).
+            stream.write_all(b"\r\n").unwrap();
+            stream.write_all(&whole[..whole.len() - 2]).unwrap();
+            held.push(stream);
+        }
+        let mut silent = TcpStream::connect(address).unwrap();
+        silent
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        // A whole request on a later connection is answered, so the others were accepted.
+        assert!(is_open(address, &page).await);
+
+        let closing = tokio::spawn(meep.close());
+        // Meep lets a connection go that has sent nothing, and only after it has given up the port.
+        assert_eq!(silent.read(&mut [0]).unwrap(), 0);
+        for mut stream in held {
+            stream.write_all(b"\r\n").unwrap();
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).unwrap();
+            assert_eq!(parse(&answer).status, 403);
+        }
+        assert_eq!(in_time(closing).await.unwrap(), StoreEnd::Released);
+    }
+
+    /// What Meep sends to a client that waits longer than `in_time` does. A client that gave up first would end
+    /// the request itself, and so hide a Meep that waits for ever.
+    fn sent_to_a_patient_client(address: SocketAddrV4, raw: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let patience = Duration::from_secs(30);
+        stream.set_read_timeout(Some(patience)).unwrap();
+        stream.write_all(raw).unwrap();
+        let mut received = Vec::new();
+        // The connection is closed or reset, as the system does it.
+        if let Err(error) = stream.read_to_end(&mut received) {
+            let gave_up = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+            assert!(!gave_up.contains(&error.kind()), "Meep did not end it");
+        }
+        received
+    }
+
+    /// SEC-08 (breaks: no limit on the last answers, or no time for them): a page that never answers does not keep
+    /// Meep open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_that_never_comes_does_not_keep_the_store() {
+        let setup = setup();
+        let holder = holder_in(&setup);
+        let (asked, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let never = move || async move {
+            assert!(asked.send(()).is_ok());
+            std::future::pending::<&'static str>().await
+        };
+        let pages = Router::new().route("/", get(never));
+        let (meep, address, page) = signed_in_to(&setup, &holder, pages).await;
+        let waiting =
+            tokio::task::spawn_blocking(move || sent_to_a_patient_client(address, &page.raw()));
+        in_time(heard.recv()).await.expect("the page is asked");
+        let began = Instant::now();
+        assert_eq!(in_time(meep.close()).await, StoreEnd::Released);
+        assert!(began.elapsed() >= LAST_ANSWERS_TIME);
+        assert!(!setup.place.is_locked());
+        assert!(waiting.await.unwrap().is_empty(), "no byte of an answer");
     }
 
     /// Pages that hold the store, as real pages will.

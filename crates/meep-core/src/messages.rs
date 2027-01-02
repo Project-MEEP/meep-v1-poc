@@ -1,8 +1,29 @@
 //! Fluent message IDs for every owner-facing foundation message (R10, PLAN-26).
 //! The wording lives only in `crates/meep-web/locales/en/foundation.ftl`, never in code.
 
+use crate::detail::{StoredValueError, closed_set, code_grammar};
+use std::fmt;
+
+closed_set! {
+    /// How serious a message is, from the least to the most (spec 010 FR-033, ERR-01 item 7). It decides where a
+    /// message shows, how it is announced and how it is styled, and it is the level of a Diagnostic log entry
+    /// (spec 002 FR-046). There is no other set of levels.
+    ///
+    /// - `Info`: it worked, or it is a fact, a label or the next step.
+    /// - `Warning`: Meep goes on, or asks first, but something is missing, lost or at risk. A store that can only be
+    ///   read too.
+    /// - `Error`: what was asked for did not happen. Meep itself goes on.
+    /// - `Blocking`: Meep did not start, or the store cannot be opened, or not yet.
+    Severity ['-'] {
+        Info => "info",
+        Warning => "warning",
+        Error => "error",
+        Blocking => "blocking",
+    }
+}
+
 macro_rules! messages {
-    ($($variant:ident => $id:literal),+ $(,)?) => {
+    ($($variant:ident => $id:literal, $severity:ident;)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum MessageId {
             $($variant),+
@@ -18,128 +39,144 @@ macro_rules! messages {
                     $(MessageId::$variant => $id),+
                 }
             }
+
+            /// How serious it is. The reviewed table is spec 010, contracts/message-severity.md; a test holds
+            /// this list to it.
+            pub const fn severity(self) -> Severity {
+                match self {
+                    $(MessageId::$variant => Severity::$severity),+
+                }
+            }
         }
     };
 }
 
 messages! {
-    StoreAlreadyOpen => "store-already-open",
-    FirstRunRestarted => "first-run-restarted",
-    FirstRunConfirm => "first-run-confirm",
-    StoreCreatedRecoveryKey => "store-created-recovery-key",
-    StoreNeedsRecoveryKey => "store-needs-recovery-key",
-    StoreKeychainUnreachable => "store-keychain-unreachable",
-    StoreLostBothKeys => "store-lost-both-keys",
-    StoreWrongKey => "store-wrong-key",
-    StoreDamagedReadonly => "store-damaged-readonly",
-    StoreDamagedReadonlyInterim => "store-damaged-readonly-interim",
-    WorkCopyFolderRefused => "work-copy-folder-refused",
-    WorkCopyNoSpace => "work-copy-no-space",
-    WorkCopyFailed => "work-copy-failed",
-    WorkCopyRemoveFailed => "work-copy-remove-failed",
-    WorkCopyKept => "work-copy-kept",
-    StoreOriginalChanged => "store-original-changed",
-    WalCopyFailed => "wal-copy-failed",
-    WalCopyKept => "wal-copy-kept",
-    StoreMissingWithCopy => "store-missing-with-copy",
-    WorkCopyCleanupFailed => "work-copy-cleanup-failed",
-    StoreUnreadable => "store-unreadable",
-    StoreFolderUnreadable => "store-folder-unreadable",
-    StoreFirstRunUnproven => "store-first-run-unproven",
-    StoreVersionTooNew => "store-version-too-new",
-    HistoryDoesNotVerify => "history-does-not-verify",
-    HistoryFromNewerVersion => "history-from-newer-version",
-    RecordsMissingReadonly => "records-missing-readonly",
-    BackupNotEncryptedWarning => "backup-not-encrypted-warning",
-    BackupMade => "backup-made",
-    RescueBackupMade => "rescue-backup-made",
-    RescueBackupAlreadyThere => "rescue-backup-already-there",
-    BackupUnconfirmed => "backup-unconfirmed",
-    BackupChangesAfter => "backup-changes-after",
-    BackupMakeAnother => "backup-make-another",
-    BackupFailed => "backup-failed",
-    BackupTooLarge => "backup-too-large",
-    BackupTooLargeOldHistory => "backup-too-large-old-history",
-    BackupNearlyTooLarge => "backup-nearly-too-large",
-    BackupOldHistoryUnknown => "backup-old-history-unknown",
-    BackupOldHistoryMissing => "backup-old-history-missing",
-    BackupRecordsUnreadable => "backup-records-unreadable",
-    BackupRecordsUnreadableInterim => "backup-records-unreadable-interim",
-    LastSuccessfulBackup => "last-successful-backup",
-    LastSuccessfulBackupNone => "last-successful-backup-none",
-    RestoreNeedsReplaceEverything => "restore-needs-replace-everything",
-    RestoreGoesBack => "restore-goes-back",
-    RestoreSameHistory => "restore-same-history",
-    RestoreCannotCompare => "restore-cannot-compare",
-    RestoreOtherAccount => "restore-other-account",
-    RestoreRefused => "restore-refused",
-    RestoreVersionTooNew => "restore-version-too-new",
-    RestoreBackupDamaged => "restore-backup-damaged",
-    RestoreBackupUnreadable => "restore-backup-unreadable",
-    RestoreRescueWarning => "restore-rescue-warning",
-    RestoreUnknownParts => "restore-unknown-parts",
-    RestoreLaterBackupsTooLarge => "restore-later-backups-too-large",
-    RestoreNewRecoveryKey => "restore-new-recovery-key",
-    RestoreRecordUnreadable => "restore-record-unreadable",
-    RestoreInconsistent => "restore-inconsistent",
-    RestoreOldStranded => "restore-old-stranded",
-    RestoreOtherComputer => "restore-other-computer",
-    RestorePlanTooNew => "restore-plan-too-new",
-    RestoreLeftoverFolder => "restore-leftover-folder",
-    RestoreLeftoverNotEmpty => "restore-leftover-not-empty",
-    RestoreLeftoverStoreOpen => "restore-leftover-store-open",
-    RestoreLeftoverRemoveFailed => "restore-leftover-remove-failed",
-    RestoreLeftovers => "restore-leftovers",
-    RestorePathTooLong => "restore-path-too-long",
-    RestoreNoComputerId => "restore-no-computer-id",
-    RestoreStoreBusy => "restore-store-busy",
-    RestoreStoreChanged => "restore-store-changed",
-    RestoreNotUndone => "restore-not-undone",
-    RestoreNoHardLinks => "restore-no-hard-links",
-    RestoreBackupChanged => "restore-backup-changed",
-    RestoreMismatch => "restore-mismatch",
-    RestoreNoSpace => "restore-no-space",
-    RestoreKeyNotUsed => "restore-key-not-used",
-    RestoreReplaced => "restore-replaced",
-    RestoreReplacedUnverified => "restore-replaced-unverified",
-    RestoreNoSafetyCopy => "restore-no-safety-copy",
-    RestoreCannotTell => "restore-cannot-tell",
-    RestoreAskOldKey => "restore-ask-old-key",
-    RestoreAskNewKey => "restore-ask-new-key",
-    RestoreUndoneAtStart => "restore-undone-at-start",
-    RestoreFinishedAtStart => "restore-finished-at-start",
-    RestoreFinishedAtStartUnverified => "restore-finished-at-start-unverified",
-    RestoreRecoveryFailed => "restore-recovery-failed",
-    RestoreFinishedReadOnly => "restore-finished-read-only",
-    RestoreSafetyFolderExists => "restore-safety-folder-exists",
-    RestoreLiveUnreadable => "restore-live-unreadable",
-    RecoveryKeyConfirm => "recovery-key-confirm",
-    RecoveryKeyMismatchGroup => "recovery-key-mismatch-group",
-    AddressInvalidSegments => "address-invalid-segments",
-    AddressInvalidSegment => "address-invalid-segment",
-    SaveFailed => "save-failed",
-    StoreReadOnly => "store-read-only",
-    RequestRefused => "request-refused",
-    RecordChanged => "record-changed",
-    RecordNotFound => "record-not-found",
-    RecordUnreadable => "record-unreadable",
-    RecordDeleted => "record-deleted",
-    InternalError => "internal-error",
-    StoreRecoveredNewKey => "store-recovered-new-key",
-    StoreRecoveredKeyNotStored => "store-recovered-key-not-stored",
-    RecoveryKeyGroupMistyped => "recovery-key-group-mistyped",
-    RecoveryKeyId => "recovery-key-id",
-    RecordDeleteBackupsNote => "record-delete-backups-note",
-    RecoveryKeyNotValid => "recovery-key-not-valid",
-    LaunchCheckFailed => "launch-check-failed",
-    LaunchNeedsJavascript => "launch-needs-javascript",
-    StartNoAddress => "start-no-address",
-    StartNoBrowser => "start-no-browser",
-    StartFolderRefused => "start-folder-refused",
-    StartNoSignIn => "start-no-sign-in",
-    StartNotOnMacs => "start-not-on-macs",
-    StartWaiting => "start-waiting",
-    StoreInSyncFolder => "store-in-sync-folder",
+    StoreAlreadyOpen => "store-already-open", Blocking;
+    FirstRunRestarted => "first-run-restarted", Warning;
+    FirstRunConfirm => "first-run-confirm", Info;
+    FirstRunTitle => "first-run-title", Info;
+    FirstRunShowKey => "first-run-show-key", Info;
+    FirstRunFinish => "first-run-finish", Info;
+    FirstRunKeyShownBefore => "first-run-key-shown-before", Warning;
+    StoreCreatedRecoveryKey => "store-created-recovery-key", Warning;
+    RecoveryKeyPrint => "recovery-key-print", Warning;
+    RecoveryKeyField => "recovery-key-field", Info;
+    StoreNeedsRecoveryKey => "store-needs-recovery-key", Blocking;
+    StoreKeychainUnreachable => "store-keychain-unreachable", Blocking;
+    StoreLostBothKeys => "store-lost-both-keys", Blocking;
+    StoreWrongKey => "store-wrong-key", Blocking;
+    StoreDamagedReadonly => "store-damaged-readonly", Warning;
+    StoreDamagedReadonlyInterim => "store-damaged-readonly-interim", Warning;
+    WorkCopyFolderRefused => "work-copy-folder-refused", Blocking;
+    WorkCopyNoSpace => "work-copy-no-space", Blocking;
+    WorkCopyFailed => "work-copy-failed", Blocking;
+    WorkCopyRemoveFailed => "work-copy-remove-failed", Blocking;
+    WorkCopyKept => "work-copy-kept", Warning;
+    StoreOriginalChanged => "store-original-changed", Blocking;
+    WalCopyFailed => "wal-copy-failed", Blocking;
+    WalCopyKept => "wal-copy-kept", Warning;
+    StoreMissingWithCopy => "store-missing-with-copy", Blocking;
+    WorkCopyCleanupFailed => "work-copy-cleanup-failed", Blocking;
+    StoreUnreadable => "store-unreadable", Blocking;
+    StoreFolderUnreadable => "store-folder-unreadable", Blocking;
+    StoreFirstRunUnproven => "store-first-run-unproven", Blocking;
+    StoreVersionTooNew => "store-version-too-new", Blocking;
+    HistoryDoesNotVerify => "history-does-not-verify", Warning;
+    HistoryFromNewerVersion => "history-from-newer-version", Warning;
+    RecordsMissingReadonly => "records-missing-readonly", Warning;
+    BackupNotEncryptedWarning => "backup-not-encrypted-warning", Warning;
+    BackupMade => "backup-made", Info;
+    RescueBackupMade => "rescue-backup-made", Warning;
+    RescueBackupAlreadyThere => "rescue-backup-already-there", Warning;
+    BackupUnconfirmed => "backup-unconfirmed", Error;
+    BackupChangesAfter => "backup-changes-after", Warning;
+    BackupMakeAnother => "backup-make-another", Info;
+    BackupFailed => "backup-failed", Error;
+    BackupTooLarge => "backup-too-large", Error;
+    BackupTooLargeOldHistory => "backup-too-large-old-history", Error;
+    BackupNearlyTooLarge => "backup-nearly-too-large", Warning;
+    BackupOldHistoryUnknown => "backup-old-history-unknown", Warning;
+    BackupOldHistoryMissing => "backup-old-history-missing", Warning;
+    BackupRecordsUnreadable => "backup-records-unreadable", Error;
+    BackupRecordsUnreadableInterim => "backup-records-unreadable-interim", Error;
+    LastSuccessfulBackup => "last-successful-backup", Info;
+    LastSuccessfulBackupNone => "last-successful-backup-none", Warning;
+    RestoreNeedsReplaceEverything => "restore-needs-replace-everything", Warning;
+    RestoreGoesBack => "restore-goes-back", Warning;
+    RestoreSameHistory => "restore-same-history", Info;
+    RestoreCannotCompare => "restore-cannot-compare", Warning;
+    RestoreOtherAccount => "restore-other-account", Warning;
+    RestoreRefused => "restore-refused", Error;
+    RestoreVersionTooNew => "restore-version-too-new", Error;
+    RestoreBackupDamaged => "restore-backup-damaged", Error;
+    RestoreBackupUnreadable => "restore-backup-unreadable", Error;
+    RestoreRescueWarning => "restore-rescue-warning", Warning;
+    RestoreUnknownParts => "restore-unknown-parts", Warning;
+    RestoreLaterBackupsTooLarge => "restore-later-backups-too-large", Warning;
+    RestoreNewRecoveryKey => "restore-new-recovery-key", Warning;
+    RestoreRecordUnreadable => "restore-record-unreadable", Blocking;
+    RestoreInconsistent => "restore-inconsistent", Blocking;
+    RestoreOldStranded => "restore-old-stranded", Blocking;
+    RestoreOtherComputer => "restore-other-computer", Blocking;
+    RestorePlanTooNew => "restore-plan-too-new", Blocking;
+    RestoreLeftoverFolder => "restore-leftover-folder", Blocking;
+    RestoreLeftoverNotEmpty => "restore-leftover-not-empty", Error;
+    RestoreLeftoverStoreOpen => "restore-leftover-store-open", Error;
+    RestoreLeftoverRemoveFailed => "restore-leftover-remove-failed", Error;
+    RestoreLeftovers => "restore-leftovers", Error;
+    RestorePathTooLong => "restore-path-too-long", Error;
+    RestoreNoComputerId => "restore-no-computer-id", Error;
+    RestoreStoreBusy => "restore-store-busy", Error;
+    RestoreStoreChanged => "restore-store-changed", Error;
+    RestoreNotUndone => "restore-not-undone", Blocking;
+    RestoreNoHardLinks => "restore-no-hard-links", Error;
+    RestoreBackupChanged => "restore-backup-changed", Error;
+    RestoreMismatch => "restore-mismatch", Error;
+    RestoreNoSpace => "restore-no-space", Error;
+    RestoreKeyNotUsed => "restore-key-not-used", Info;
+    RestoreReplaced => "restore-replaced", Info;
+    RestoreReplacedUnverified => "restore-replaced-unverified", Warning;
+    RestoreNoSafetyCopy => "restore-no-safety-copy", Error;
+    RestoreCannotTell => "restore-cannot-tell", Blocking;
+    RestoreAskOldKey => "restore-ask-old-key", Blocking;
+    RestoreAskNewKey => "restore-ask-new-key", Blocking;
+    RestoreUndoneAtStart => "restore-undone-at-start", Warning;
+    RestoreFinishedAtStart => "restore-finished-at-start", Info;
+    RestoreFinishedAtStartUnverified => "restore-finished-at-start-unverified", Warning;
+    RestoreRecoveryFailed => "restore-recovery-failed", Blocking;
+    RestoreFinishedReadOnly => "restore-finished-read-only", Warning;
+    RestoreSafetyFolderExists => "restore-safety-folder-exists", Error;
+    RestoreLiveUnreadable => "restore-live-unreadable", Warning;
+    RecoveryKeyConfirm => "recovery-key-confirm", Info;
+    RecoveryKeyMismatchGroup => "recovery-key-mismatch-group", Error;
+    AddressInvalidSegments => "address-invalid-segments", Error;
+    AddressInvalidSegment => "address-invalid-segment", Error;
+    SaveFailed => "save-failed", Error;
+    StoreReadOnly => "store-read-only", Error;
+    RequestRefused => "request-refused", Error;
+    RecordChanged => "record-changed", Error;
+    RecordNotFound => "record-not-found", Error;
+    RecordUnreadable => "record-unreadable", Error;
+    RecordDeleted => "record-deleted", Error;
+    InternalError => "internal-error", Error;
+    StoreRecoveredNewKey => "store-recovered-new-key", Info;
+    StoreRecoveredKeyNotStored => "store-recovered-key-not-stored", Warning;
+    RecoveryKeyGroupMistyped => "recovery-key-group-mistyped", Error;
+    RecoveryKeyId => "recovery-key-id", Info;
+    RecordDeleteBackupsNote => "record-delete-backups-note", Warning;
+    RecoveryKeyNotValid => "recovery-key-not-valid", Error;
+    LaunchCheckFailed => "launch-check-failed", Blocking;
+    LaunchNeedsJavascript => "launch-needs-javascript", Blocking;
+    FormNeedsJavascript => "form-needs-javascript", Info;
+    PageCheckFailed => "page-check-failed", Error;
+    StartNoAddress => "start-no-address", Blocking;
+    StartNoBrowser => "start-no-browser", Blocking;
+    StartFolderRefused => "start-folder-refused", Blocking;
+    StartNoSignIn => "start-no-sign-in", Blocking;
+    StartNotOnMacs => "start-not-on-macs", Blocking;
+    StartWaiting => "start-waiting", Info;
+    StoreInSyncFolder => "store-in-sync-folder", Warning;
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

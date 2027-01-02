@@ -7,12 +7,12 @@
 
 mod support;
 
-use meep_backup::codes;
 use meep_backup::verify::verify_file;
 use meep_backup::{BackupOutcome, write_backup};
 use meep_core::clock::{Clock, FixedClock, parse_rfc3339};
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::Snapshot;
+use meep_core::log::DiagnosticCode;
 use meep_core::messages::MessageId;
 use meep_core::ports::{BackupLedger, ChangeLog, KeyCustody, Provenance, RecordStore};
 use meep_core::testing::FakeStore;
@@ -121,7 +121,7 @@ fn the_final_name_is_flushed_into_its_folder() {
 }
 
 /// Review of #140, N3 (break: the flush result ignored): when the folder cannot be flushed after the final
-/// name is made, the backup still counts as made and says so: `E-BACKUP-FLUSH-UNCONFIRMED`, and the partial
+/// name is made, the backup still counts as made and says so: `W-BACKUP-FLUSH-UNCONFIRMED`, and the partial
 /// name is kept rather than removed before the final name is durable.
 #[test]
 fn an_unconfirmed_flush_is_reported_and_the_backup_still_counts() {
@@ -132,7 +132,7 @@ fn an_unconfirmed_flush_is_reported_and_the_backup_still_counts() {
     assert!(
         outcome
             .diagnostics
-            .contains(&codes::BACKUP_FLUSH_UNCONFIRMED),
+            .contains(&DiagnosticCode::BACKUP_FLUSH_UNCONFIRMED),
         "{:?}",
         outcome.diagnostics
     );
@@ -275,7 +275,7 @@ fn a_failed_record_still_counts_as_made() {
     )
     .unwrap();
     assert_eq!(names(dir.path()), std::slice::from_ref(&outcome.file_name));
-    assert_eq!(outcome.diagnostics, [codes::BACKUP_RECORD_FAILED]);
+    assert_eq!(outcome.diagnostics, [DiagnosticCode::BACKUP_RECORD_FAILED]);
     assert_eq!(
         ids(&outcome)[..2],
         [MessageId::BackupNotEncryptedWarning, MessageId::BackupMade]
@@ -301,7 +301,10 @@ fn an_unknown_later_change_shows_the_pair() {
     )
     .unwrap();
     assert!(ids(&outcome).contains(&MessageId::BackupChangesAfter));
-    assert_eq!(outcome.diagnostics, [codes::BACKUP_CHANGES_UNKNOWN]);
+    assert_eq!(
+        outcome.diagnostics,
+        [DiagnosticCode::BACKUP_CHANGES_UNKNOWN]
+    );
 }
 
 /// D145-C (break: the `left_out` check removed): a snapshot that left rows out is refused with
@@ -414,7 +417,10 @@ fn a_partial_file_that_a_finished_name_leads_to_is_kept() {
         let kept = std::fs::read(&named).unwrap();
         assert_eq!(kept, b"synthetic, the only copy", "{finished} {leads_to}");
         assert!(!dir.path().join(stale).exists(), "{finished} {leads_to}");
-        assert_eq!(outcome.diagnostics, [codes::BACKUP_STALE_PARTIAL_KEPT]);
+        assert_eq!(
+            outcome.diagnostics,
+            [DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT]
+        );
     }
 }
 
@@ -433,7 +439,7 @@ fn a_finished_name_keeps_partial_files_only_where_it_may_lead_to_one() {
 
         let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
         assert_eq!(partial.exists(), kept, "{leads_to}");
-        let reported = outcome.diagnostics == [codes::BACKUP_STALE_PARTIAL_KEPT];
+        let reported = outcome.diagnostics == [DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT];
         assert_eq!(reported, kept, "{leads_to}");
     }
 }
@@ -467,24 +473,10 @@ fn a_stale_partial_that_cannot_be_removed_is_kept_and_reported() {
         .unwrap();
     let outcome = backup(&store, clock.as_ref(), dir.path()).unwrap();
     assert!(stale.exists());
-    assert_eq!(outcome.diagnostics, [codes::BACKUP_STALE_PARTIAL_KEPT]);
-}
-
-/// Review item 6: every code the writer reports is in the registry.
-#[test]
-fn every_backup_code_is_registered() {
-    let registry = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../specs/002-foundation/contracts/diagnostic-codes.md"
-    ))
-    .unwrap();
-    let refusals = [
-        Error::BackupFailed { cause: Cause::None }.diagnostic_code(),
-        Error::BackupRecordsLeftOut { count: 1 }.diagnostic_code(),
-    ];
-    for code in codes::ALL.iter().chain(refusals.iter()) {
-        assert!(registry.contains(&format!("`{code}`")), "{code}");
-    }
+    assert_eq!(
+        outcome.diagnostics,
+        [DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT]
+    );
 }
 
 /// Review S2: a directory that carries a stale partial's name is not removed (regular files only).

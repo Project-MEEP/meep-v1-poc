@@ -5,7 +5,7 @@
 
 use crate::detail::DetailKey;
 use crate::ids::RecordId;
-use crate::messages::{MessageId, OwnerMessage};
+use crate::messages::{MessageId, OwnerMessage, Severity};
 use std::fmt;
 
 /// The reserved folders where a copy can survive the main store.
@@ -220,6 +220,10 @@ pub enum Error {
     /// entry. Nothing is opened or deleted (no-data-loss review XDL8; owner direction with D155 and
     /// D156). The owner may discard it explicitly (`startup::discard_unfinished_first_run`).
     StoreFirstRunUnproven,
+    /// The owner asked Meep to discard an unfinished first run, and the store beside its marker shows that it
+    /// has been used: records, history, a Diagnostic log, a renewed key slot, or a size above a new store's when
+    /// Meep cannot look into it. Nothing is deleted or changed (FIRST-01, XDL8).
+    StoreFirstRunHoldsData,
     /// Creating or opening the store failed for another reason; the cause is content-free.
     StoreOpenFailed {
         cause: Cause,
@@ -508,7 +512,9 @@ impl Error {
                 },
                 vec![("code", self.diagnostic_code().to_string())],
             ),
-            Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
+            Error::StoreFirstRunUnproven | Error::StoreFirstRunHoldsData => {
+                (MessageId::StoreFirstRunUnproven, Vec::new())
+            }
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
             Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
             Error::BackupUnconfirmed { .. } => (MessageId::BackupUnconfirmed, Vec::new()),
@@ -583,7 +589,14 @@ impl Error {
         Some(OwnerMessage { id, args })
     }
 
-    /// A short, stable code for developers and support, `E-<AREA>-<CONDITION>` (NAMING.md §2).
+    /// How serious it is: the severity of its owner message, which the Diagnostic log takes as its level (FR-046).
+    pub fn severity(&self) -> Severity {
+        self.message()
+            .map_or(Severity::Error, |message| message.id.severity())
+    }
+
+    /// A short, stable code for developers and support, `<E or W>-<AREA>-<CONDITION>` (NAMING.md §2); W for a
+    /// warning and for nothing else.
     /// Codes are permanent once shipped. It never holds record content or a key.
     pub fn diagnostic_code(&self) -> &'static str {
         match self {
@@ -607,8 +620,8 @@ impl Error {
             Error::KindExists => "E-KIND-EXISTS",
             Error::UnknownKind => "E-KIND-UNKNOWN",
             Error::DetailRefused { .. } => "E-DETAIL-REFUSED",
-            Error::ChainBroken { .. } => "E-HISTORY-UNVERIFIED",
-            Error::RecordsMissing { .. } => "E-RECORDS-MISSING",
+            Error::ChainBroken { .. } => "W-HISTORY-UNVERIFIED",
+            Error::RecordsMissing { .. } => "W-RECORDS-MISSING",
             Error::RecordKeyDestroyed => "E-RECORD-DELETED",
             Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
             Error::WorkCopyCleanupFailed { .. } => "E-WORK-COPY-CLEANUP-FAILED",
@@ -616,13 +629,14 @@ impl Error {
             Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
             Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
             Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
-            Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
+            Error::WorkCopyKept { .. } => "W-WORK-COPY-KEPT",
             Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
             Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
             Error::StoreMissing => "E-STORE-MISSING",
             Error::StoreExists => "E-STORE-EXISTS",
             Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
+            Error::StoreFirstRunHoldsData => "E-STORE-FIRST-RUN-HOLDS-DATA",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
             Error::StoreFolderUnreadable { .. } => "E-STORE-FOLDER-UNREADABLE",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
@@ -655,8 +669,8 @@ impl Error {
             Error::RestoreMismatch { .. } => "E-RESTORE-MISMATCH",
             Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
             Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
-            Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
-            Error::RestoreOtherAccount => "E-RESTORE-OTHER-ACCOUNT",
+            Error::RestoreNeedsReplaceEverything => "W-RESTORE-NEEDS-REPLACE-EVERYTHING",
+            Error::RestoreOtherAccount => "W-RESTORE-OTHER-ACCOUNT",
             Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
             Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
             Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",
@@ -684,6 +698,7 @@ impl Error {
             | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
+            | Error::StoreFirstRunHoldsData
             | Error::WalCopyFailed { .. }
             | Error::WorkCopyFolderRefused { .. }
             | Error::WorkCopyNoSpace { .. }
@@ -768,6 +783,7 @@ impl Error {
             | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
+            | Error::StoreFirstRunHoldsData
             | Error::TestBuildRefused
             | Error::StoreTooNew
             | Error::BackupTooNew

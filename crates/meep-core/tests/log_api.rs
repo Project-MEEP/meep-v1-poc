@@ -2,7 +2,8 @@
 use meep_core::alias::Alias;
 use meep_core::detail::{DetailKey, PartRole};
 use meep_core::errors::{Cause, Error, OpenStep};
-use meep_core::log::{self, FieldRef, Level, RuleId, ScriptClass, Shape};
+use meep_core::log::{self, FieldRef, RuleId, ScriptClass, Shape};
+use meep_core::messages::Severity;
 use std::io::ErrorKind;
 
 #[test]
@@ -10,7 +11,6 @@ fn registered_fields_and_normalized_value_facts_reach_the_sink() {
     let alias = Alias::new();
     let entry = log::write(
         |entry| entry,
-        Level::Warn,
         &Error::NotFound,
         Some(FieldRef::NamePart {
             index: 2,
@@ -25,7 +25,7 @@ fn registered_fields_and_normalized_value_facts_reach_the_sink() {
             nfc_changed: true,
         }),
     );
-    assert_eq!(entry.level(), Level::Warn);
+    assert_eq!(entry.level(), Severity::Error);
     assert_eq!(entry.event().code(), "E-RECORD-NOT-FOUND");
     assert_eq!(
         entry.field(),
@@ -52,7 +52,7 @@ fn registered_fields_and_normalized_value_facts_reach_the_sink() {
 }
 
 #[test]
-fn storage_diagnostics_preserve_level_code_and_content_free_cause() {
+fn storage_diagnostics_have_their_messages_severity_their_code_and_a_content_free_cause() {
     let io = Cause::Io(ErrorKind::PermissionDenied);
     let sqlite = Cause::Sqlite(5);
     let opening = Cause::SqliteAt {
@@ -61,25 +61,31 @@ fn storage_diagnostics_preserve_level_code_and_content_free_cause() {
     };
     for (level, error, code, cause) in [
         (
-            Level::Error,
+            Severity::Error,
             Error::StoreFailed { cause: io },
             "E-STORE-WRITE-FAILED",
             io,
         ),
         (
-            Level::Debug,
+            Severity::Error,
             Error::BackupFailed { cause: sqlite },
             "E-BACKUP-FAILED",
             sqlite,
         ),
         (
-            Level::Info,
+            Severity::Blocking,
             Error::StoreOpenFailed { cause: opening },
             "E-STORE-OPEN-FAILED",
             opening,
         ),
+        (
+            Severity::Warning,
+            Error::WorkCopyKept { cause: sqlite },
+            "W-WORK-COPY-KEPT",
+            sqlite,
+        ),
     ] {
-        let entry = log::write(|entry| entry, level, &error, None, None, None, None);
+        let entry = log::write(|entry| entry, &error, None, None, None, None);
         assert_eq!(entry.level(), level);
         assert_eq!(entry.event().code(), code);
         assert_eq!(entry.cause(), cause);
@@ -92,7 +98,6 @@ fn refused_details_identify_the_key_without_a_value() {
     for &key in DetailKey::ALL {
         let entry = log::write(
             |entry| entry,
-            Level::Warn,
             &Error::DetailRefused { key },
             None,
             None,
@@ -111,7 +116,6 @@ fn forged_lines_cannot_enter_as_aliases_or_add_an_entry() {
     for stored in ["K7XB-9PMD\nerror E-STORE-MISSING", "K7XB-9P\r\n"] {
         log::write(
             |entry| entries.push(entry),
-            Level::Error,
             &Error::StoreMissing,
             None,
             Alias::from_stored(stored),

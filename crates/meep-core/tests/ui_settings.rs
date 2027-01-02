@@ -154,6 +154,27 @@ fn only_fixed_codes_can_be_logged() {
     assert!(!store.log_text().contains("canary"));
 }
 
+/// FR-038 (spec 010 T024): the language is named only by its fixed code. Its `Display`, which a log line
+/// uses, is the code; a stored value that is no known code shows as the default and reaches nothing. What
+/// is not testable yet: that a log call takes `as_str()` (T023 writes the first such call, and must add its test).
+#[test]
+fn the_language_is_named_only_by_its_fixed_code() {
+    for language in Language::ALL {
+        let code = language.as_str();
+        assert_eq!(language.to_string(), code);
+        assert!(
+            (2..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_lowercase()),
+            "{code}"
+        );
+        assert_eq!(Language::from_code(code), Ok(*language));
+    }
+    let store = store();
+    save(&store, r#"{"language":"canary-language"}"#);
+    let settings = settings::load(&store).unwrap();
+    assert_eq!(settings.language(), Language::DEFAULT);
+    assert!(!format!("{settings:?}").contains("canary"));
+}
+
 #[test]
 fn a_setting_that_cannot_be_saved_gives_the_reason_and_changes_nothing() {
     let store = store();

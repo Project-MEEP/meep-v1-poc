@@ -8,7 +8,8 @@
 mod support;
 
 use meep_core::errors::{Cause, CopyFolder, Error};
-use meep_core::log::{self, DiagnosticCode, Level};
+use meep_core::log::{self, DiagnosticCode};
+use meep_core::messages::Severity;
 use meep_core::ports::{Provenance, RecordStore};
 use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE, BootLog};
 use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
@@ -99,7 +100,7 @@ fn after_unlock_the_lines_are_in_the_encrypted_log_and_the_boot_log_is_empty() {
     assert_eq!(logged(&records), moved);
     let first = &records.diagnostics().read().unwrap().entries[0];
     assert_eq!(first.at, support::CREATED_AT);
-    assert_eq!(first.entry.level(), Level::Error);
+    assert_eq!(first.entry.level(), Severity::Blocking);
     assert_eq!(first.entry.cause(), Cause::None);
     assert!(!dir.join(BOOT_FILE).exists());
 
@@ -265,10 +266,18 @@ fn a_view_only_store_keeps_a_log_and_its_own_files_do_not_change() {
         Some(Error::StoreReadOnly)
     );
     write_stale(&records);
-    let kept = [("E-STORE-OPEN-FAILED", true), ("E-RECORD-STALE", false)];
+    // Each opening says why the store can only be read, and the refused save has its line (LOG-01).
+    let broken = ("W-HISTORY-UNVERIFIED", false);
+    let mut kept = vec![
+        ("E-STORE-OPEN-FAILED", true),
+        broken,
+        ("E-STORE-READ-ONLY", false),
+        ("E-RECORD-STALE", false),
+    ];
     assert_eq!(logged(&records), kept);
     drop(records);
     assert!(!dir.join(BOOT_FILE).exists());
+    kept.push(broken);
     assert_eq!(logged(&opened(&dir, &keys)), kept);
     assert!(store_files() == before);
 }
@@ -276,7 +285,6 @@ fn a_view_only_store_keeps_a_log_and_its_own_files_do_not_change() {
 fn write_stale(records: &Records) {
     log::write(
         |entry| records.diagnostics().append(entry),
-        Level::Error,
         &Error::Stale,
         None,
         None,

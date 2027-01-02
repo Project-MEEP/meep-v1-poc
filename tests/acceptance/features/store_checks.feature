@@ -14,7 +14,7 @@ Feature: Meep checks the store each time it starts
     Then the start warns that changes cannot be made
     And saving a record is refused because the store is read-only
     When Meep stops
-    Then the store's files are unchanged apart from SQLite's index
+    Then the store's files are unchanged apart from SQLite's index and the Diagnostic log
 
     Examples:
       | damage                        |

@@ -9,29 +9,44 @@ use meep_core::errors::Cause;
 use meep_core::messages::MessageId;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The lock file inside a store directory (data-model.md file names).
 pub const LOCK_FILE: &str = "store.lock";
 
 /// The held lock. Keep it for the life of the process; dropping it, or the process ending,
-/// releases the store.
+/// releases the store. When it is shared, the last share releases it.
 pub struct StoreLock {
+    hold: Arc<Hold>,
+    #[cfg(windows)]
+    pub(crate) _guards: Option<Arc<[meep_durable::JudgedFolder; 3]>>,
+}
+
+struct Hold {
     /// Before the file, so that it ends before the lock does: fields drop in this order.
     crash_folder: CrashFolder,
     _file: File,
-    #[cfg(windows)]
-    pub(crate) _guards: Option<[meep_durable::JudgedFolder; 3]>,
 }
 
 impl StoreLock {
+    /// The same lock once more, for the one owner of the store (`holder.rs`): it stays held when a start or a
+    /// store that took the other share fails.
+    pub(crate) fn share(&self) -> StoreLock {
+        StoreLock {
+            hold: Arc::clone(&self.hold),
+            #[cfg(windows)]
+            _guards: self._guards.clone(),
+        }
+    }
+
     /// The store is open under this lock, and no restore of it has a step left.
     pub(crate) fn store_opened(&self) {
-        self.crash_folder.set_store_open(true);
+        self.hold.crash_folder.set_store_open(true);
     }
 
     /// The store is closed, or a restore takes it over, and this lock is still held.
     pub(crate) fn store_closed(&self) {
-        self.crash_folder.set_store_open(false);
+        self.hold.crash_folder.set_store_open(false);
     }
 }
 
@@ -79,8 +94,10 @@ pub fn acquire(dir: &Path) -> LockOutcome {
     };
     match file.try_lock() {
         Ok(()) => LockOutcome::Acquired(StoreLock {
-            crash_folder: CrashFolder::of(dir),
-            _file: file,
+            hold: Arc::new(Hold {
+                crash_folder: CrashFolder::of(dir),
+                _file: file,
+            }),
             #[cfg(windows)]
             _guards: None,
         }),

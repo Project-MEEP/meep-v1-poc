@@ -1,6 +1,6 @@
 //! T155: history entries that a newer Meep wrote (a kind this Meep has not registered, or a
 //! detail key or value code it does not know, each well formed) are kept unchanged, are not
-//! counted as unreadable, and are reported once for each opened store: code `E-HISTORY-NEWER`,
+//! counted as unreadable, and are reported once for each opened store: code `W-HISTORY-NEWER`,
 //! message `history-from-newer-version`. A damaged row, and a kind that is not a well-formed
 //! name, stay damage. Synthetic values only.
 #![cfg(feature = "in-memory-key-store")]
@@ -11,6 +11,7 @@ mod support;
 
 use meep_core::address::Address;
 use meep_core::errors::Error;
+use meep_core::fragment::Snapshot;
 use meep_core::messages::MessageId;
 use meep_core::ports::{EventKind, Provenance, RecordStore};
 use meep_storage::diagnostic::{DiagnosticLog, SizeCap};
@@ -51,6 +52,16 @@ fn add(dir: &Path, kind: &str, details: &str) -> i64 {
     .unwrap();
     conn.query_row("SELECT MAX(seq) FROM change_log", [], |r| r.get(0))
         .unwrap()
+}
+
+/// Let the log's head name the last entry, as its writer would have: a snapshot refuses one that does not.
+fn name_the_last(dir: &Path) {
+    support::keyed(dir, &DATA_KEY)
+        .execute_batch(
+            "UPDATE change_log_head SET (seq, hash) =
+             (SELECT seq, hash FROM change_log ORDER BY seq DESC LIMIT 1);",
+        )
+        .unwrap();
 }
 
 fn row(dir: &Path, seq: i64) -> Row {
@@ -102,7 +113,7 @@ fn entries_of_a_newer_meep_are_kept_unchanged_and_reported_once() {
         .map(|seq| row(dir, *seq))
         .collect();
     assert_eq!(rows, after);
-    assert_eq!(told_at_close(dir, records), ["E-HISTORY-NEWER"]);
+    assert_eq!(told_at_close(dir, records), ["W-HISTORY-NEWER"]);
 }
 
 #[test]
@@ -195,7 +206,7 @@ fn a_kind_no_feature_registers_is_newer_when_asked_and_at_the_close() {
         .register_kind(EventKind::new("name_added"), &[])
         .unwrap();
     assert!(records.history_from_newer().is_some());
-    assert_eq!(told_at_close(root.path(), records), ["E-HISTORY-NEWER"]);
+    assert_eq!(told_at_close(root.path(), records), ["W-HISTORY-NEWER"]);
 }
 
 #[test]
@@ -240,9 +251,27 @@ fn a_view_only_store_keeps_and_reports_a_newer_entry() {
     let told = told_at_close(root.path(), records);
     assert_eq!(
         told.iter()
-            .filter(|code| **code == "E-HISTORY-NEWER")
+            .filter(|code| **code == "W-HISTORY-NEWER")
             .count(),
         1
     );
     assert_eq!(row(root.path(), seq), before);
+}
+
+/// Spec 010 FR-042 (break: such a row is skipped): a snapshot gives the whole history or none of it, so a restore
+/// never takes a store for empty by what it could not read.
+#[test]
+fn a_snapshot_gives_no_part_of_a_history_with_a_row_it_cannot_show() {
+    for details in [
+        r#"{"a_future_key":"a-future-value"}"#,
+        r#"{"date":"not-a-date"}"#,
+    ] {
+        let (root, _keys, records) = store();
+        let whole = records.snapshot().unwrap().log_entries_after_first();
+        assert!(whole.is_some(), "every row reads");
+        add(root.path(), "record_created", details);
+        name_the_last(root.path());
+        let snapshot = records.snapshot().unwrap();
+        assert!(snapshot.log_entries_after_first().is_none(), "{details}");
+    }
 }

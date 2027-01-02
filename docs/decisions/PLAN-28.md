@@ -13,8 +13,13 @@ History log = the change log with fields `record_alias`, `actor`, `outcome`. Dia
 
 The boot log (owner): a crash line also names the file and line of Meep's own code (LOG-01 item 3).
 
+## Update 2027-01-01
+
+**One set of levels (owner, button card):** "one seriousness level per message that the log uses too". An entry's level is the severity of the message its code goes with (ERR-01 item 7); the log has no levels of its own any more.
+
 ## Alternatives considered
 
 - A plain-text rotating file: rejected, it would not be at the store's protection level (LOG-01 item 3).
 - Putting diagnostics in the main database: rejected, a size-capped churning table would add free-page and file-size noise to the store the destruction proof scans (FR-010); a separate file keeps that proof simple.
+- The `tracing` or `log` library instead of our own module (written down 2027-01-01; **Proposed** as the reason for a choice that stands): not used, because both record any value that has a text form, and LOG-01 item 6 forbids free text. Our module refuses it when compiling. A library would also not replace the encrypted file.
 - Alias derived from the record id by hashing: rejected, LOG-01 item 5 forbids deriving it from anything; it is random and stored.

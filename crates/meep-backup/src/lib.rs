@@ -8,7 +8,6 @@
 #![forbid(unsafe_code)]
 
 mod archive;
-pub mod codes;
 mod entry;
 pub mod format_docs;
 mod fragment;

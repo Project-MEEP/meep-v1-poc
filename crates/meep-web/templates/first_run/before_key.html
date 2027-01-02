@@ -1,0 +1,15 @@
+{% extends "ui/layout.html" %}
+{% block title %}{{ t("first-run-title", [])? }}{% endblock %}
+{% block content %}
+<h1>{{ t("first-run-title", [])? }}</h1>
+{% for notice in notices %}
+<p>{{ notice }}</p>
+{% endfor %}
+{% include "ui/form_notes.html" %}
+<form method="post" action="setup-key" autocomplete="off">
+<fieldset disabled data-off-until-checked>
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<button type="submit">{{ t("first-run-show-key", [])? }}</button>
+</fieldset>
+</form>
+{% endblock %}

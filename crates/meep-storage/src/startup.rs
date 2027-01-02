@@ -49,7 +49,7 @@ use crate::store::{self, DbKey, Store};
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
-use meep_core::log::{self, DiagnosticCode, DiagnosticEvent};
+use meep_core::log::{self, DiagnosticCode, DiagnosticEvent, Entry};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::Record;
 use std::fmt;
@@ -118,6 +118,44 @@ struct ReadyStore {
     work_copy: Leftover,
     /// An earlier kept copy could not be checked; for the Diagnostic log.
     wal_reminder_skipped: bool,
+    /// Why the restore before this opening did not go ahead, or has a step left; for the Diagnostic log.
+    restore_failed: Option<Error>,
+}
+
+impl ReadyStore {
+    /// What this opening has to say in the Diagnostic log (contracts/logging.md, "Failed actions"): that the
+    /// reminder about kept log copies was skipped, why the store can only be read, that a working copy was
+    /// kept, and how the restore before it failed.
+    fn opening_entries(&self) -> Vec<Entry> {
+        let code = |code| log::write_code(|entry| entry, code);
+        let mut entries = Vec::new();
+        if self.wal_reminder_skipped {
+            entries.push(code(DiagnosticCode::WAL_REMINDER_SKIPPED));
+        }
+        match self.health {
+            Health::Sound => {}
+            Health::HistoryBroken { first_seq } => {
+                let broken = Error::ChainBroken { first_seq };
+                entries.push(log::write_failure(|entry| entry, &broken));
+            }
+            Health::Unreadable => entries.push(code(DiagnosticCode::STORE_DAMAGED)),
+            Health::RecordsMissing { count } => {
+                let missing = DiagnosticCode::from(&Error::RecordsMissing { count });
+                entries.push(log::write_count(|entry| entry, missing, count));
+            }
+        }
+        if self.restore == Some(RestoreOutcome::FinishPending) {
+            entries.push(code(DiagnosticCode::RESTORE_FINISH_PENDING));
+        }
+        if self.work_copy == Leftover::Kept {
+            let kept = Error::WorkCopyKept { cause: Cause::None };
+            entries.push(log::write_failure(|entry| entry, &kept));
+        }
+        if let Some(reason) = &self.restore_failed {
+            entries.push(log::write_failure(|entry| entry, reason));
+        }
+        entries
+    }
 }
 
 /// What the restore's part of a start did that the owner is told about (7c2b3; texts Confirmed, D199).
@@ -193,6 +231,7 @@ impl ReadyStore {
             wal_copies: Vec::new(),
             work_copy: Leftover::Settled,
             wal_reminder_skipped: false,
+            restore_failed: None,
         })
     }
 
@@ -218,6 +257,14 @@ impl ReadyStore {
 }
 
 impl OpenStore {
+    /// Closes the store and keeps its lock. The caller releases the store by dropping the lock.
+    pub(crate) fn close(self) -> StoreLock {
+        let OpenStore { ready, lock } = self;
+        drop(ready);
+        lock.store_closed();
+        lock
+    }
+
     /// The same store, with another size cap for its Diagnostic log (PLAN-28: a setting).
     pub fn with_diagnostic_cap(mut self, cap: SizeCap) -> OpenStore {
         self.ready.diagnostic_cap = cap;
@@ -246,7 +293,8 @@ impl OpenStore {
 
     /// A damaged store as the session a rescue backup is made from (`Session::rescue_source`), over the copy
     /// this start made and under the same lock. `validate` gives the features' current warnings (FR-053).
-    /// `None` for a store with nothing to rescue, which is closed: ask `offered` first.
+    /// `None` for a store with nothing to rescue, which is closed: ask `offered` first. The code of a failure goes
+    /// to standard error, as for `damaged::view`: no log is open.
     pub fn into_damaged_session(
         self,
         validate: impl Fn(&Record) -> Vec<&'static str>,
@@ -256,7 +304,9 @@ impl OpenStore {
         };
         drop(self.ready.store);
         let (db_key, wrap) = (self.ready.db_key, self.ready.record_wrap);
-        let session = damage.into_session(db_key, wrap, self.lock, validate)?;
+        let session = damage
+            .into_session(db_key, wrap, self.lock, validate)
+            .inspect_err(|error| log::last_resort(DiagnosticCode::from(error)))?;
         Ok(Some(Box::new(session)))
     }
 
@@ -353,6 +403,7 @@ impl OpenStore {
             }
         };
         let damaged = self.ready.health != Health::Sound;
+        let opening_entries = self.ready.opening_entries();
         let records = Records::with_lock(
             self.ready.store,
             self.ready.record_wrap,
@@ -369,11 +420,11 @@ impl OpenStore {
             clock,
         );
         diagnostics.take_boot_log(&BootLog::in_folder(&self.ready.dir));
-        let skipped = DiagnosticCode::WAL_REMINDER_SKIPPED;
-        if self.ready.wal_reminder_skipped
-            && !log::write_code(|entry| diagnostics.keep(entry), skipped)
-        {
-            log::last_resort(skipped);
+        for entry in opening_entries {
+            let DiagnosticEvent::Error(code) = entry.event();
+            if !diagnostics.keep(entry) {
+                log::last_resort(code);
+            }
         }
         Ok(records
             .with_diagnostics(diagnostics)
@@ -384,13 +435,16 @@ impl OpenStore {
 /// The only way from a new store to a writable handle (FR-002, D165, #175).
 /// Dropping setup releases the lock but leaves the durable marker for the next start.
 /// Neither the key nor the typed text is included in a diagnostic.
+///
+/// Setup holds the store's lock until the confirmed store takes it over. After a commit that failed it holds
+/// none: the holder's own share keeps the folder (`holder`; FR-024, SEC-08).
 pub struct FirstRun {
     pending: Option<(OpenStore, RecoveryKey)>,
     shown: bool,
     restarted: bool,
 }
 
-/// A mismatch can be retried on this setup. A failed commit needs another start.
+/// A mismatch can be retried on this setup. A failed commit closes its store and needs another start.
 #[derive(Debug)]
 pub enum ConfirmationError {
     NotPending,
@@ -408,6 +462,13 @@ impl FirstRun {
         MessageId::FirstRunConfirm
     }
 
+    /// Give up this setup: close its store and keep the lock, so that a last step can still happen under it
+    /// (SEC-08, "The order at the end"). The marker stays for the next start. `None` once the confirmed
+    /// store has taken the lock over, and after a commit that failed.
+    pub fn close(self) -> Option<StoreLock> {
+        self.pending.map(|(open, _)| open.close())
+    }
+
     /// Only the first render may borrow the key (including its separate key ID).
     pub fn show_once(&mut self) -> Option<&RecoveryKey> {
         let (_, key) = self.pending.as_ref()?;
@@ -418,9 +479,29 @@ impl FirstRun {
         Some(key)
     }
 
+    /// Whether `show_once` has lent the key.
+    pub fn key_was_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Which store this setup has made, as long as the setup holds it and its header reads.
+    pub(crate) fn store_id(&self) -> Option<StoreId> {
+        let (open, _) = self.pending.as_ref()?;
+        open.ready.store.header().ok().map(|header| header.store_id)
+    }
+
     /// Compare against this setup's own key, with the same paste and group rules as restore.
     /// A mismatch changes nothing. Only a durable removal releases the store to the caller.
     pub fn confirm_first_run(&mut self, typed: &str) -> Result<OpenStore, ConfirmationError> {
+        self.confirm(typed).inspect_err(|error| {
+            // No line in a file: the first run is unfinished until this is done.
+            if let ConfirmationError::Failed(error) = error {
+                log::last_resort(error.into());
+            }
+        })
+    }
+
+    fn confirm(&mut self, typed: &str) -> Result<OpenStore, ConfirmationError> {
         let (_, key) = self
             .pending
             .as_ref()
@@ -428,19 +509,35 @@ impl FirstRun {
             .ok_or(ConfirmationError::NotPending)?;
         restore::confirm::compare(key, typed).map_err(ConfirmationError::Mismatch)?;
         let (open, _) = self.pending.take().ok_or(ConfirmationError::NotPending)?;
-        // The marker can survive the removal. Commit the owner's match in
-        // the encrypted database first, independently of its format version.
-        let conn = open.ready.store.conn();
-        crate::shred::failpoint("first.matched").map_err(ConfirmationError::Failed)?;
-        sql::execute_batch(conn, "PRAGMA user_version = 1")
-            .map_err(|e| ConfirmationError::Failed(log_store::store_failed(&e)))?;
-        crate::shred::failpoint("first.version").map_err(ConfirmationError::Failed)?;
-        crate::shred::checkpoint(conn).map_err(ConfirmationError::Failed)?;
-        crate::shred::failpoint("first.confirmed").map_err(ConfirmationError::Failed)?;
-        remove_durably(&open.ready.dir, &open.ready.dir.join(CREATING_FILE))
-            .map_err(ConfirmationError::Failed)?;
-        Ok(open)
+        match commit_confirmation(&open.ready) {
+            Ok(()) => Ok(open),
+            Err(error) => {
+                drop(open.close());
+                Err(ConfirmationError::Failed(error))
+            }
+        }
     }
+}
+
+/// What the store itself says of its setup, in `user_version`. Any other value is not this Meep's.
+const SETUP_UNCONFIRMED: i64 = 0;
+/// `commit_confirmation` writes it.
+const SETUP_CONFIRMED: i64 = 1;
+
+fn setup_flag(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    sql::query_row(conn, "PRAGMA user_version", [], |row| row.get(0))
+}
+
+/// The marker can survive the removal. Commit the owner's match in
+/// the encrypted database first, independently of its format version.
+fn commit_confirmation(ready: &ReadyStore) -> Result<(), Error> {
+    let conn = ready.store.conn();
+    crate::shred::failpoint("first.matched")?;
+    sql::execute_batch(conn, "PRAGMA user_version = 1").map_err(|e| log_store::store_failed(&e))?;
+    crate::shred::failpoint("first.version")?;
+    crate::shred::checkpoint(conn)?;
+    crate::shred::failpoint("first.confirmed")?;
+    remove_durably(&ready.dir, &ready.dir.join(CREATING_FILE))
 }
 
 /// How the store was opened.
@@ -614,12 +711,52 @@ impl LockedFolder {
     /// store lock travels through startup, the session and shutdown.
     #[cfg(windows)]
     pub fn holding_folders(mut self, guards: [meep_durable::JudgedFolder; 3]) -> Self {
-        self.lock._guards = Some(guards);
+        self.lock._guards = Some(Arc::new(guards));
         self
     }
 
     pub(crate) fn into_parts(self) -> (PathBuf, StoreLock) {
         (self.dir, self.lock)
+    }
+
+    /// The same folder under the same lock, for one start of its owner (`holder.rs`).
+    pub(crate) fn share(&self) -> LockedFolder {
+        LockedFolder {
+            dir: self.dir.clone(),
+            lock: self.lock.share(),
+        }
+    }
+
+    /// Whether the folder holds the store `id`, as its slot file names it. One that is there and does not read may
+    /// be that store's. Without one nobody can open the store there, whichever it is.
+    pub(crate) fn may_hold(&self, id: &StoreId) -> bool {
+        match slots::read(&self.dir) {
+            Ok(slots) => slots.store_id == *id,
+            Err(Error::StoreMissing) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// A store that had opened in this folder could not be used after all and is closed: one line, as for a
+    /// refused start.
+    pub(crate) fn opening_failed(&self, error: &Error, clock: &dyn Clock) {
+        self.lock.store_closed();
+        note_refusal(
+            &self.dir,
+            &self.lock,
+            &Refusal::Failed(error.clone()),
+            clock,
+        );
+    }
+
+    /// The lock, lent to a step that must happen under it, such as writing the launch file.
+    pub fn store_lock(&self) -> &StoreLock {
+        &self.lock
+    }
+
+    /// The lock alone, for a last step under it. The caller releases the store by dropping it.
+    pub fn into_lock(self) -> StoreLock {
+        self.lock
     }
 }
 
@@ -628,6 +765,15 @@ impl fmt::Debug for LockedFolder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LockedFolder(..)")
     }
+}
+
+/// A start that was refused, with the folder it was refused in, still locked: a page can tell the owner why
+/// while nobody else can open the store, and the next try goes on in the same folder (`start_holding`).
+/// Dropping it releases the store.
+#[derive(Debug)]
+pub struct RefusedStart {
+    pub refusal: Refusal,
+    pub folder: LockedFolder,
 }
 
 /// What one try for a store folder found. As `LockOutcome`, with the folder.
@@ -642,7 +788,7 @@ pub enum FolderOutcome {
 
 /// Take the store in `dir`: create it on first run, open it on every later run. It tries the lock
 /// once; a start that waits for another Meep to stop (SEC-08) calls `try_lock` itself, as often as it
-/// needs, and goes on with `start_holding`.
+/// needs, and goes on with `start_holding`. A refusal releases the store.
 pub fn start(
     dir: &Path,
     key_store: &dyn KeyStore,
@@ -650,7 +796,9 @@ pub fn start(
     clock: &dyn Clock,
 ) -> Result<Started, Refusal> {
     match try_lock(dir)? {
-        FolderOutcome::Locked(folder) => start_holding(folder, key_store, recovery, clock),
+        FolderOutcome::Locked(folder) => {
+            start_holding(folder, key_store, recovery, clock).map_err(|refused| refused.refusal)
+        }
         FolderOutcome::Held | FolderOutcome::CannotTell(_) => Err(Refusal::AlreadyOpen),
     }
 }
@@ -674,7 +822,7 @@ pub fn try_lock(dir: &Path) -> Result<FolderOutcome, Refusal> {
     })
 }
 
-/// The rest of a start, in the folder that `try_lock` locked.
+/// The rest of a start, in the folder that `try_lock` locked. A refusal gives the folder back, still locked.
 ///
 /// ```no_run
 /// use meep_core::clock::Clock;
@@ -698,25 +846,28 @@ pub fn start_holding(
     key_store: &dyn KeyStore,
     recovery: Recovery<'_>,
     clock: &dyn Clock,
-) -> Result<Started, Refusal> {
-    let LockedFolder { dir, lock } = folder;
-    match start_under(&dir, &lock, key_store, recovery, clock) {
-        Ok(ready) => Ok(ready.holding(lock)),
+) -> Result<Started, Box<RefusedStart>> {
+    match start_under(&folder.dir, &folder.lock, key_store, recovery, clock) {
+        Ok(ready) => Ok(ready.holding(folder.lock)),
         Err(refusal) => {
-            note_refusal(&dir, &lock, &refusal, clock);
-            Err(refusal)
+            note_refusal(&folder.dir, &folder.lock, &refusal, clock);
+            Err(Box::new(RefusedStart { refusal, folder }))
         }
     }
 }
 
 /// Write a refused start to the boot log, the only log there is while the store is closed (LOG-01
-/// item 3; owner, 2026-12-30: every refused start but one that finds Meep open). One line, a time
-/// and a code. Where no line can be written the code goes to standard error. The refusal goes to
+/// item 3; owner, 2026-12-30: every refused start but one that finds Meep open). The refusal goes to
 /// the owner either way.
 fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clock) {
-    let Some(code) = refusal_code(refusal) else {
-        return;
-    };
+    if let Some(code) = refusal_code(refusal) {
+        note_code(dir, lock, code, clock);
+    }
+}
+
+/// One line in the boot log, a time and a code. Where no line can be written, beside unfinished work among
+/// others, the code goes to standard error.
+pub(crate) fn note_code(dir: &Path, lock: &StoreLock, code: DiagnosticCode, clock: &dyn Clock) {
     let noted = !is_unfinished(dir)
         && BootLog::in_folder(dir)
             .append(lock, clock.now(), code)
@@ -729,20 +880,15 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
 /// The code a refusal leaves in the boot log. A wrong recovery key has the code of a key that does
 /// not open the store; the three refusals that were never errors have codes of their own. Only
 /// `AlreadyOpen` has none: it is another program's store, and the start writes nothing there.
-fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
+pub(crate) fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
     match refusal {
         Refusal::AlreadyOpen => None,
         Refusal::NeedsRecoveryKey => Some(DiagnosticCode::STORE_NEEDS_RECOVERY_KEY),
         Refusal::KeychainUnreachable => Some(DiagnosticCode::STORE_KEYCHAIN_UNREACHABLE),
         Refusal::LostBothKeys => Some(DiagnosticCode::STORE_LOST_BOTH_KEYS),
-        Refusal::WrongKey => Some(error_code(&Error::StoreKeyRejected)),
-        Refusal::Failed(error) => Some(error_code(error)),
+        Refusal::WrongKey => Some(DiagnosticCode::from(&Error::StoreKeyRejected)),
+        Refusal::Failed(error) => Some(DiagnosticCode::from(error)),
     }
-}
-
-pub(crate) fn error_code(error: &Error) -> DiagnosticCode {
-    let DiagnosticEvent::Error(code) = DiagnosticEvent::from(error);
-    code
 }
 
 /// Whether a first run or a restore is unfinished in `dir`, or that cannot be told. Such a folder is
@@ -873,17 +1019,45 @@ fn start_under(
 /// W4, N10, N14): the restore's part of the start first, as every start does, so a Done record a
 /// rollback left has its keychain work retried, then the normal open with the key kept on this
 /// computer. A store whose files are gone is never created here.
+///
+/// `failed` is why the restore did not go ahead, or what it left to do. It is a line in the log of the store
+/// that opens, unless that opening did what was left. When none opens, it and the refusal are two lines in the
+/// boot log, as of a refused start.
 pub(crate) fn reopen(
     dir: &Path,
     key_store: &dyn KeyStore,
     clock: &dyn Clock,
     lock: StoreLock,
+    failed: Option<&Error>,
 ) -> Result<OpenStore, Refusal> {
+    match reopen_under(dir, key_store, clock, &lock) {
+        Ok(mut store) => {
+            if !matches!(store.restore, Some(RestoreOutcome::RolledForward(_))) {
+                store.restore_failed = failed.cloned();
+            }
+            Ok(store.holding(lock))
+        }
+        Err(refusal) => {
+            if let Some(reason) = failed {
+                note_code(dir, &lock, reason.into(), clock);
+            }
+            note_refusal(dir, &lock, &refusal, clock);
+            Err(refusal)
+        }
+    }
+}
+
+fn reopen_under(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    clock: &dyn Clock,
+    lock: &StoreLock,
+) -> Result<ReadyStore, Refusal> {
     #[cfg(unix)]
     check_link_before_routing(dir)?;
     let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
-    match open(dir, key_store, Recovery::NotGiven, clock, &lock)? {
-        Ready::Opened(store) => Ok(store.with_restore(proceed).holding(lock)),
+    match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
+        Ready::Opened(store) => Ok(store.with_restore(proceed)),
         Ready::Created { .. } | Ready::Recovered { .. } => {
             Err(Refusal::Failed(Error::RestoreInconsistent))
         }
@@ -1009,23 +1183,14 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | No evidence, including empty copy folders alone | First creation | None |
 /// | Live database | Open with slots or refuse | A work copy whose files are the live ones or a beginning of them (#273), eligible restore keys under M6b |
 fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
-    use meep_core::errors::{CopyFolder, RestoreFolder};
-    let marker = entry(&dir.join(CREATING_FILE))?;
-    let marked = marker.is_some();
-    if marker.is_some_and(|m| !m.is_file() || m.len() != 0) {
-        return Err(Error::StoreFirstRunUnproven);
-    }
+    let marked = has_marker(dir)?;
     if !marked && exists(&dir.join(STORE_FILE))? {
         return Ok(false);
     }
-    for folder in [RestoreFolder::Old, RestoreFolder::Staging] {
-        if entry(&dir.join(folder.name()))?.is_some() {
-            return if marked {
-                Err(Error::RestoreLeftoverFolder { folder })
-            } else {
-                Ok(false)
-            };
-        }
+    match restore_folder(dir)? {
+        Some(folder) if marked => return Err(Error::RestoreLeftoverFolder { folder }),
+        Some(_) => return Ok(false),
+        None => {}
     }
     if !marked
         && !matches!(
@@ -1039,38 +1204,9 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
     // A temporary record would conflict with the marker if setup were interrupted.
     if candidate {
-        let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
-            cause: Cause::Io(e.kind()),
-        };
-        for item in std::fs::read_dir(dir).map_err(unlisted)? {
-            let name = item.map_err(unlisted)?.file_name();
-            if name
-                .to_string_lossy()
-                .starts_with(restore::record::RECORD_PREFIX)
-            {
-                return Err(Error::RestoreInconsistent);
-            }
-        }
+        check_restore_records(dir)?;
     }
-    for folder in [CopyFolder::Safety, CopyFolder::Work] {
-        let path = dir.join(folder.name());
-        let Some(info) = entry(&path)? else { continue };
-        if info.is_dir()
-            && std::fs::read_dir(path)
-                .and_then(|mut entries| entries.next().transpose())
-                .map_err(|e| io_failed(&e))?
-                .is_none()
-        {
-            continue;
-        }
-        if marked {
-            return Err(Error::StoreFirstRunUnproven);
-        }
-        if info.is_dir() {
-            return Err(Error::StoreMissingWithCopy { folder });
-        }
-        return Err(Error::StoreMissing);
-    }
+    check_copies(dir, marked)?;
     if !marked && entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
         return Err(Error::StoreMissing);
     }
@@ -1094,6 +1230,68 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     Ok(marked)
 }
 
+/// Whether the first-run marker is there. Setup makes an empty file, so anything else in its place proves nothing.
+fn has_marker(dir: &Path) -> Result<bool, Error> {
+    match entry(&dir.join(CREATING_FILE))? {
+        None => Ok(false),
+        Some(marker) if marker.is_file() && marker.len() == 0 => Ok(true),
+        Some(_) => Err(Error::StoreFirstRunUnproven),
+    }
+}
+
+/// The first of the restore's working folders that is there.
+fn restore_folder(dir: &Path) -> Result<Option<meep_core::errors::RestoreFolder>, Error> {
+    use meep_core::errors::RestoreFolder;
+    for folder in [RestoreFolder::Old, RestoreFolder::Staging] {
+        if entry(&dir.join(folder.name()))?.is_some() {
+            return Ok(Some(folder));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuse beside any file in the namespace of the restore's record, temporary ones included.
+fn check_restore_records(dir: &Path) -> Result<(), Error> {
+    let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
+        cause: Cause::Io(e.kind()),
+    };
+    for item in std::fs::read_dir(dir).map_err(unlisted)? {
+        let name = item.map_err(unlisted)?.file_name();
+        if name
+            .to_string_lossy()
+            .starts_with(restore::record::RECORD_PREFIX)
+        {
+            return Err(Error::RestoreInconsistent);
+        }
+    }
+    Ok(())
+}
+
+/// Refuse beside a safety or work copy. An empty folder is none.
+fn check_copies(dir: &Path, marked: bool) -> Result<(), Error> {
+    use meep_core::errors::CopyFolder;
+    for folder in [CopyFolder::Safety, CopyFolder::Work] {
+        let path = dir.join(folder.name());
+        let Some(info) = entry(&path)? else { continue };
+        if info.is_dir()
+            && std::fs::read_dir(path)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|e| io_failed(&e))?
+                .is_none()
+        {
+            continue;
+        }
+        if marked {
+            return Err(Error::StoreFirstRunUnproven);
+        }
+        if info.is_dir() {
+            return Err(Error::StoreMissingWithCopy { folder });
+        }
+        return Err(Error::StoreMissing);
+    }
+    Ok(())
+}
+
 enum MarkedSetup {
     Unfinished,
     Confirmed(StoreId, DataKey),
@@ -1114,10 +1312,12 @@ fn marked_setup(dir: &Path, key_store: &dyn KeyStore) -> Option<MarkedSetup> {
     let data_key = slots::open_keychain_slot(&slots, &key).ok()?;
     let store = open_checked(dir, &data_key, &slots.store_id, Store::open_read_only).ok()?;
     let conn = store.conn();
-    match sql::query_row(conn, "PRAGMA user_version", [], |row| row.get::<_, i64>(0)).ok()? {
-        1 => Some(MarkedSetup::Confirmed(slots.store_id, data_key)),
+    match setup_flag(conn).ok()? {
+        SETUP_CONFIRMED => Some(MarkedSetup::Confirmed(slots.store_id, data_key)),
         // Setup never stages slots, so a staged file came from elsewhere: nothing is replaced beside it.
-        0 if pristine(conn) && matches!(entry(&dir.join(slots::STAGED_SLOTS)), Ok(None)) => {
+        SETUP_UNCONFIRMED
+            if pristine(conn) && matches!(entry(&dir.join(slots::STAGED_SLOTS)), Ok(None)) =>
+        {
             Some(MarkedSetup::Unfinished)
         }
         _ => None,
@@ -1139,15 +1339,29 @@ fn pristine(conn: &rusqlite::Connection) -> bool {
 /// The owner's explicit "start over" for a first-run marker that start-up could not prove was an
 /// unfinished first run (XDL8): remove the store, its side files, its slot file and its keychain
 /// entry, then the marker. It takes the store's lock, and it refuses unless the marker is there, so
-/// it never deletes a store that is not marked as a first run. Only the shell calls it, after the
-/// owner confirms. Like `start`, it runs the test-feature guard first (FOUND-07 item 3, D13a): a
-/// build with a test-only feature changes nothing outside tests (Codex P1 on #141).
+/// it never deletes a store that is not marked as a first run. It goes on only when nothing speaks for a
+/// store in use and every question about that got an answer (`check_discard`); otherwise it changes
+/// nothing. Only the shell calls it, after the owner confirms. Like `start`, it runs the test-feature guard
+/// first (FOUND-07 item 3, D13a): a build with a test-only feature changes nothing outside tests (Codex P1 on
+/// #141).
 pub fn discard_unfinished_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     discard_unfinished_first_run_under(
         dir,
         key_store,
         &crate::test_features::BuildProfile::current(),
     )
+    .inspect_err(|error| log::last_resort(error.into()))
+}
+
+/// `discard_unfinished_first_run` under the lock that the caller already holds, as after a refused start
+/// (`RefusedStart`). The folder stays locked, and the next start goes on in it. `try_lock` has run the
+/// test-feature guard.
+pub fn discard_unfinished_first_run_holding(
+    folder: &LockedFolder,
+    key_store: &dyn KeyStore,
+) -> Result<(), Error> {
+    discard_locked(&folder.dir, &folder.lock, key_store)
+        .inspect_err(|error| log::last_resort(error.into()))
 }
 
 /// `discard_unfinished_first_run` under `profile`: tests inject the build profile, as they do for
@@ -1158,17 +1372,169 @@ pub fn discard_unfinished_first_run_under(
     profile: &crate::test_features::BuildProfile,
 ) -> Result<(), Error> {
     crate::test_features::check(profile)?;
-    let _lock = match lock::acquire(dir) {
-        LockOutcome::Acquired(lock) => lock,
-        LockOutcome::Held | LockOutcome::CannotTell(_) => return Err(Error::StoreReadOnly),
-    };
-    if !exists(&dir.join(CREATING_FILE))? {
-        return Err(Error::NotFound);
+    // Absolute, as in `try_lock`: a store in a relative folder does not open, so the discard would refuse.
+    let dir = std::path::absolute(dir).map_err(|e| io_failed(&e))?;
+    match lock::acquire(&dir) {
+        LockOutcome::Acquired(lock) => discard_locked(&dir, &lock, key_store),
+        LockOutcome::Held | LockOutcome::CannotTell(_) => Err(Error::StoreReadOnly),
     }
-    check_archives(dir, true)?;
+}
+
+/// The discard itself, under the store's lock. Everything that can refuse it comes before the first deletion, and
+/// so before the keychain entry goes.
+fn discard_locked(dir: &Path, _lock: &StoreLock, key_store: &dyn KeyStore) -> Result<(), Error> {
+    check_discard(dir, key_store)?;
     remove_first_run_files(dir, key_store)?;
     meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))?;
     remove_durably(dir, &dir.join(CREATING_FILE))
+}
+
+/// Whether the folder may be discarded as an unfinished first run. Every question must be answered with "no": an
+/// answer that cannot be had refuses as a "yes" does.
+///
+/// | Found | Refused with |
+/// | --- | --- |
+/// | No marker | NotFound |
+/// | Something else in the marker's place | StoreFirstRunUnproven |
+/// | A restore's folder or record | As a start refuses it |
+/// | A log, safety or work copy | StoreFirstRunUnproven |
+/// | A staged slot file, or no plain file in the place of one | StoreFirstRunUnproven |
+/// | A Diagnostic log, or slots of different times | StoreFirstRunHoldsData |
+/// | A record, or history past the creation | StoreFirstRunHoldsData |
+/// | No slot file or no key, and more than a setup writes | StoreFirstRunHoldsData |
+/// | A store whose setup was confirmed, or with a value there that Meep does not know | StoreFirstRunUnproven |
+/// | A newer store or slot file | StoreTooNew |
+/// | Anything that does not read, or a keychain that gives no answer | StoreFirstRunUnproven |
+fn check_discard(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    if !has_marker(dir)? {
+        return Err(Error::NotFound);
+    }
+    if let Some(folder) = restore_folder(dir)? {
+        return Err(Error::RestoreLeftoverFolder { folder });
+    }
+    check_restore_records(dir)?;
+    check_archives(dir, true)?;
+    check_copies(dir, true)?;
+    check_setup_files(dir)?;
+    check_store_unused(dir, key_store)
+}
+
+/// Setup makes plain files only, never stages slots, and has no Diagnostic log: its file is made with the first
+/// entry, and only a store that was given out for use (`OpenStore::into_records`) writes one.
+fn check_setup_files(dir: &Path) -> Result<(), Error> {
+    for name in FIRST_RUN_FILES {
+        let found = entry(&dir.join(name))?;
+        if found.is_some_and(|file| name == slots::STAGED_SLOTS || !file.is_file()) {
+            return Err(Error::StoreFirstRunUnproven);
+        }
+    }
+    let of_diagnostic_log = |name: &str| {
+        name.to_ascii_lowercase()
+            .starts_with(crate::diagnostic::DIAGNOSTIC_FILE)
+    };
+    if lists_any(dir, of_diagnostic_log) {
+        return Err(Error::StoreFirstRunHoldsData);
+    }
+    Ok(())
+}
+
+/// Refuse unless the store shows, as far as an unfinished setup lets it be read, that it was never used.
+///
+/// Two gaps do not refuse by themselves, because a setup that is stopped leaves them: there is no slot file yet,
+/// or this computer has no key yet for the one there (also after a discard that was stopped, which removes the key
+/// first). Without these two, a stopped setup could never be discarded (FIRST-01). But a sync or a restore can also
+/// bring the slots back later, and the recovery key needs no key here, so the store must be no larger than a setup
+/// makes it (`check_size`). A key that is there but does not fit, or a keychain that gives no answer, is no such
+/// gap.
+fn check_store_unused(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    let unproven = |_: Error| Error::StoreFirstRunUnproven;
+    let slots = match slots::read(dir) {
+        Ok(slots) => slots,
+        Err(Error::StoreMissing) => return check_size(dir),
+        Err(Error::StoreTooNew) => return Err(Error::StoreTooNew),
+        Err(_) => return Err(Error::StoreFirstRunUnproven),
+    };
+    // Setup makes both slots at one time. Only a store in use gets a new one, after a recovery.
+    let mut times = slots.slots.iter().map(|slot| &slot.created_at);
+    let first = times.next();
+    if times.any(|time| Some(time) != first) {
+        return Err(Error::StoreFirstRunHoldsData);
+    }
+    // Setup folds the log in before it writes the slots, and SQLite silently ignores a damaged one. So a setup
+    // stopped right after the owner's match, before its log is folded in, is refused too (FIRST-01).
+    if has_pending_log(dir)? {
+        return Err(Error::StoreFirstRunUnproven);
+    }
+    let Some(key) = key_store.get(&slots.store_id).map_err(unproven)? else {
+        return check_size(dir);
+    };
+    let data_key = slots::open_keychain_slot(&slots, &key).map_err(unproven)?;
+    match open_checked(dir, &data_key, &slots.store_id, Store::open_read_only) {
+        Ok(store) => check_never_used(store.conn()),
+        Err(Refusal::Failed(Error::StoreTooNew)) => Err(Error::StoreTooNew),
+        Err(_) => Err(Error::StoreFirstRunUnproven),
+    }
+}
+
+/// Whether the database's log holds anything.
+fn has_pending_log(dir: &Path) -> Result<bool, Error> {
+    Ok(file_size(&dir.join(store::STORE_WAL_FILE))? != 0)
+}
+
+/// Refuse a store that Meep cannot look into when its database or its log is larger than a setup makes it. Each has
+/// its own limit: a stop while the log is folded in leaves both at theirs. A store in use that is still as small
+/// passes (known-issues, FIRST-01).
+fn check_size(dir: &Path) -> Result<(), Error> {
+    let database = file_size(&dir.join(STORE_FILE))?;
+    let log = file_size(&dir.join(store::STORE_WAL_FILE))?;
+    if database > store::NEW_STORE_BYTES || log > store::NEW_STORE_WAL_BYTES {
+        return Err(Error::StoreFirstRunHoldsData);
+    }
+    Ok(())
+}
+
+/// The size of a file, 0 when there is none.
+fn file_size(path: &Path) -> Result<u64, Error> {
+    Ok(entry(path)?.map_or(0, |file| file.len()))
+}
+
+/// What a store shows only once it has been used. Each question stops at the first row it finds.
+const HAS_RECORD: &str = "SELECT EXISTS (SELECT 1 FROM records NOT INDEXED)";
+/// An entry after the creation, or a first entry that is another one.
+const HAS_OTHER_ENTRY: &str =
+    "SELECT EXISTS (SELECT 1 FROM change_log WHERE seq > 0 OR kind <> 'store_created')";
+const HISTORY_ENDS_LATER: &str = "SELECT EXISTS (SELECT 1 FROM change_log_head WHERE seq > 0)";
+
+/// One of the questions above, asked of an open store.
+type Question = fn(&rusqlite::Connection) -> rusqlite::Result<bool>;
+
+fn has_record(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    sql::query_row(conn, HAS_RECORD, [], |row| row.get(0))
+}
+
+fn has_other_entry(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    sql::query_row(conn, HAS_OTHER_ENTRY, [], |row| row.get(0))
+}
+
+fn history_ends_later(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    sql::query_row(conn, HISTORY_ENDS_LATER, [], |row| row.get(0))
+}
+
+/// Every question answered with "no", in a store that reads as an unconfirmed setup leaves it: its flag, its pages
+/// and its one entry. A confirmed setup can be just as empty, and its marker can still be there.
+fn check_never_used(conn: &rusqlite::Connection) -> Result<(), Error> {
+    let questions: [Question; 3] = [has_record, has_other_entry, history_ends_later];
+    for ask in questions {
+        match ask(conn) {
+            Ok(false) => {}
+            Ok(true) => return Err(Error::StoreFirstRunHoldsData),
+            Err(_) => return Err(Error::StoreFirstRunUnproven),
+        }
+    }
+    if !matches!(setup_flag(conn), Ok(SETUP_UNCONFIRMED)) || !pristine(conn) {
+        return Err(Error::StoreFirstRunUnproven);
+    }
+    Ok(())
 }
 
 fn check_archives(dir: &Path, marked: bool) -> Result<(), Error> {

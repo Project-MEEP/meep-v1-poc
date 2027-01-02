@@ -70,8 +70,10 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
     // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
-    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273).
-    assert_eq!(MessageId::ALL.len(), 117);
+    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273),
+    // 118 with `form-needs-javascript`, 119 with `page-check-failed` (010:FR-040),
+    // 125 with the six texts of the setup page (T161).
+    assert_eq!(MessageId::ALL.len(), 125);
 }
 
 #[test]
@@ -107,6 +109,49 @@ fn the_owner_chosen_launch_file_texts_are_exact() {
     assert_eq!(
         c["launch-needs-javascript"],
         "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
+    );
+}
+
+/// FR-040: the sentence beside a form that is off without JavaScript, as the owner chose it (2027-01-01).
+/// Exact; do not reword.
+#[test]
+fn the_owner_chosen_text_for_a_form_without_javascript_is_exact() {
+    assert_eq!(
+        catalog()["form-needs-javascript"],
+        "Turn on JavaScript to use this form."
+    );
+}
+
+/// T161: the words of the setup page, as the owner confirmed them (2027-01-01). Exact; do not reword.
+#[test]
+fn the_owner_confirmed_words_of_the_setup_page_are_exact() {
+    let c = catalog();
+    let exact = [
+        ("first-run-title", "Set up Meep"),
+        ("first-run-show-key", "Show my recovery key"),
+        ("first-run-finish", "Finish setup"),
+        (
+            "first-run-key-shown-before",
+            "Meep has already shown this recovery key. If you saved it, type it below. If not, close Meep and open it again to get a new key.",
+        ),
+        (
+            "recovery-key-print",
+            "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key.",
+        ),
+        ("recovery-key-field", "Recovery key"),
+    ];
+    for (id, text) in exact {
+        assert_eq!(c[id], text, "{id}");
+    }
+}
+
+/// FR-040: what a page says when nothing proved that Meep answers, as the owner confirmed it (2027-01-01).
+/// Exact; do not reword.
+#[test]
+fn the_owner_confirmed_text_for_a_failed_page_check_is_exact() {
+    assert_eq!(
+        catalog()["page-check-failed"],
+        "This page could not reach Meep, so its form is off. Open Meep again."
     );
 }
 
@@ -632,6 +677,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "store-first-run-unproven",
         "../meep-storage/src/startup.rs",
         "return Err(Error::StoreFirstRunUnproven);",
+    ),
+    (
+        "store-first-run-unproven",
+        "../meep-storage/src/startup.rs",
+        "return Err(Error::StoreFirstRunHoldsData);",
     ),
     (
         "store-version-too-new",

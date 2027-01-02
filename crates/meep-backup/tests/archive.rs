@@ -264,6 +264,9 @@ impl Snapshot for NoHead<'_> {
     fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
         self.0.old_archive(limit)
     }
+    fn note(&self, entry: meep_core::log::Entry) {
+        self.0.note(entry);
+    }
 }
 
 /// A real store always has its first log entry; a snapshot with no head cannot be backed up.

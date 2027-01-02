@@ -8,7 +8,7 @@ The change log of contracts/change-log-entry.md. Fixed fields: `ts`, `kind`, `re
 
 ## Diagnostic log
 
-Levelled (`error`, `warn`, `info`, `debug`), size-capped with rotation (oldest entries dropped first), kept on this computer only, never sent anywhere (FR-027). It is stored at the same protection level as the record store: encrypted under a subkey of the store key (PLAN-28). Before the store is unlocked, diagnostics go to the **boot log**: a plaintext file that holds only a fixed error code and a timestamp per line, and for a panic its place in Meep's own code (no paths of the computer, no user names, no free text; the code type is a closed enum), size-capped (oldest lines dropped first). After unlock its entries are moved into the encrypted Diagnostic log and the boot log is cleared. If the store never unlocks, the boot log stays, and it is the only place a start-up failure is recorded (LOG-01 item 3).
+Levelled, size-capped with rotation (oldest entries dropped first), kept on this computer only, never sent anywhere (FR-027). It is stored at the same protection level as the record store: encrypted under a subkey of the store key (PLAN-28). Before the store is unlocked, diagnostics go to the **boot log**: a plaintext file that holds only a fixed error code and a timestamp per line, and for a panic its place in Meep's own code (no paths of the computer, no user names, no free text; the code type is a closed enum), size-capped (oldest lines dropped first). After unlock its entries are moved into the encrypted Diagnostic log and the boot log is cleared. If the store never unlocks, the boot log stays, and it is the only place a start-up failure is recorded (LOG-01 item 3).
 
 ### As built (T133)
 
@@ -35,11 +35,31 @@ The documents left these points open. The owner answered them on 2026-12-30; how
 - **A panic beside what a restore left** (owner, 2026-12-31, **Confirmed**: beside a finished restore, an undone one, and a folder with no restore record): while the store is open, it leaves its line in the boot log although `restore.old`, `restore.staging` or a name that begins with `store.restore.` stands beside the store. No restore has a step left then, what one left can stay for good, and nothing in progress is touched. What counts is that this Meep has the store open, not what the folder shows.
 - **A panic beside unfinished work** is treated as a refused start is: no line in the boot log, and the code and the place go to standard error (**Confirmed**, owner, 2026-12-31). That is a panic before the store has opened, or after it has closed, beside anything that counts as unfinished; one during a first run whose key is not typed back yet, or during a restore; and one in a store that opened for reading only because its restore has a step left, which only the next start finishes. A damaged store that is only viewed (`damaged::Session`) does not count as open here.
 
+## Failed actions
+
+Every failed action leaves one line, content-free, with its code (owner, 2027-01-01, button card, **Confirmed**: "a log line for every failure; today failures leave none"). How that is read, below, is **Proposed**.
+
+The code that carries the action out writes the line, not the page that shows the result: no page can forget it, and a failure told on two pages still has one line.
+
+| Action | Where its line goes |
+|---|---|
+| A record saved, changed, deleted, or a batch; an entry added to the History; a record's key destroyed; a snapshot taken | The Diagnostic log, at once, with the error's cause. Also when the refusal is right, such as a change to a record that changed meanwhile or to a store that can only be read |
+| Something read: a record, the History for the tray, its head, the time of the last backup, the History checked | What does not read is counted into the one entry that a closing store writes for what lists left out (`E-RECORD-UNREADABLE` with a count), because a page may ask again and again. Any other failure is a line at once. A record that is not there is an answer, not a failure |
+| A backup or rescue backup that fails; a preview that cannot read its backup | One line, in the log of the store it was taken from |
+| A backup that was made, with something left undone | One line for each of its codes (diagnostic-codes.md). They are no longer dropped |
+| A store that opens so that it can only be read | One line for each opening, with the cause: `W-HISTORY-UNVERIFIED`, `W-RECORDS-MISSING`, `W-STORE-DAMAGED` or `W-RESTORE-FINISH-PENDING`. A kept working copy is `W-WORK-COPY-KEPT`, whatever the store's state |
+| A restore that is refused or undone, or that has a step left after its commit which the opening that follows does not do either | One line with the reason, in the log of the store that is open afterwards. When that store does not open, the reason and the refusal are two lines in the boot log, by the rule of a refused start |
+| A damaged store whose private copy stays as it closes, or whose original changed meanwhile | The Diagnostic log of the store that closes. When a restore closes it, the restore is refused and the line is the restore's |
+| A damaged store that is only viewed: a rescue that fails | The boot log, because the view has no Diagnostic log. The store's lock is held |
+| A first run that cannot be confirmed or discarded, a leftover folder that cannot be removed, a damaged store that cannot be viewed | Standard error, the code alone: unfinished work takes no line, or no clock is at hand |
+
+Not covered: why a store is damaged when a start hands it on for the rescue alone (`OpenStore::into_damaged_session`), where no Diagnostic log is open (no page does that yet, T161), a recovery key typed wrong (the owner is told at once, and nothing was tried), a preview that lists problems (that list is its answer, FR-017), a preview over a store of which no snapshot can be taken (its code goes to standard error), a restore that the owner cancels and whose undo does not finish (the next start finishes it, or leaves a line), and the reminder about kept log copies that cannot be marked as read (it has no code; the reminder comes again).
+
 ## What an entry may contain
 
 | Member | Type |
 |---|---|
-| `level` | enum |
+| `level` | The severity of the code's owner message: `info`, `warning`, `error` or `blocking` (contracts/diagnostic-codes.md). The caller does not choose it. Until 2027-01-01 the log had levels of its own (`error`, `warn`, `info`, `debug`) |
 | `event` | enum of registered diagnostic events |
 | `cause` | Content-free `Cause` from the error, including `Cause::None` when absent (ERR-01 item 3) |
 | `detail_key` | `DetailKey` from a refused detail, absent for all other errors (ERR-01 item 4) |

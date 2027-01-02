@@ -4,7 +4,9 @@
 //!
 //! The order of a start:
 //! 1. `take_store_lock` returns the locked store or completes a second start without opening the store.
-//! 2. The caller opens the store in that locked folder (`startup::start_holding`) and makes the pages.
+//! 2. The caller starts in that locked folder (`StoreHolder::start`) and makes the pages. Whatever comes of
+//!    it, an open store, an unfinished setup or a refusal, the holder keeps the lock, and the launch and the
+//!    pages share it (`HeldStore`).
 //! 3. `launch`: an address, the token, the server, the launch file, the browser, and the wait for the
 //!    sign-in. It ends with an open Meep, or with the reason and whether the store is closed.
 //! 4. `start_failure::tell` for a reason, which also gives the exit code.
@@ -17,6 +19,9 @@
 //!    store is closed; and it goes under the lock, so that it can never be the next start's file.
 //! 5. The lock is released. A file that cannot be removed does not keep it: its token is dead, and the
 //!    next start removes it as an old one.
+//!
+//! An open Meep that closes (`OpenMeep::close`) ends in the same order. Only step 2 differs: the answers that
+//! have begun still reach the browser, the one of the page that asked for the end among them.
 //!
 //! If something still uses the store at step 3, it cannot close. Then steps 4 and 5 do not happen, the
 //! launch says so (`StoreEnd::StillHeld`), and the store closes and comes free when its last holder lets it
@@ -32,17 +37,16 @@ use crate::launch_page::write_launch_page;
 use crate::opener::{OpenerError, System, open_file};
 use crate::random::RandomError;
 use crate::second_start::start_or_show;
-use crate::server::{Server, renewable};
+use crate::server::{End, Server, renewable};
 use crate::session::Session;
 use crate::show_request::Running;
 use crate::start_failure::{StartFailure, StoreEnd};
 use axum::Router;
+use meep_storage::holder::StoreHolder;
 use meep_storage::lock::StoreLock;
 use meep_storage::records::Records;
 use meep_storage::startup::LockedFolder;
 use std::collections::HashSet;
-use std::convert::Infallible;
-
 use std::io;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
@@ -97,10 +101,13 @@ pub fn take_store_lock(
     Ok(Some(locked))
 }
 
-/// An open store that holds its lock.
+/// What holds the store's lock while a launch serves its pages.
 pub trait HeldStore {
-    /// The lock, lent to a step that must happen under it.
-    fn lock(&self) -> Option<&StoreLock>;
+    /// Runs `step`, which must happen under the lock. `None` when there is no lock to lend.
+    fn with_lock<T>(&self, step: impl FnOnce(&StoreLock) -> T) -> Option<T>;
+
+    /// Whether a page has asked for the end of Meep.
+    fn close_asked(&self) -> bool;
 
     /// Closes the store and gives the lock back. `None` when something still uses the store: then it is
     /// not closed yet. It closes and its lock comes free when the last holder lets it go, at the latest
@@ -108,10 +115,29 @@ pub trait HeldStore {
     fn close(self) -> Option<StoreLock>;
 }
 
-/// The record store as the caller and its pages share it.
+/// The one owner of the store, as the program's launch and its pages share it.
+impl HeldStore for Arc<StoreHolder> {
+    fn with_lock<T>(&self, step: impl FnOnce(&StoreLock) -> T) -> Option<T> {
+        StoreHolder::with_lock(self, step)
+    }
+
+    fn close_asked(&self) -> bool {
+        StoreHolder::close_asked(self)
+    }
+
+    fn close(self) -> Option<StoreLock> {
+        StoreHolder::close(&self)
+    }
+}
+
+/// The record store alone, as the browser trial's pages share it. None of them asks for the end.
 impl HeldStore for Arc<Records> {
-    fn lock(&self) -> Option<&StoreLock> {
-        self.store_lock()
+    fn with_lock<T>(&self, step: impl FnOnce(&StoreLock) -> T) -> Option<T> {
+        self.store_lock().map(step)
+    }
+
+    fn close_asked(&self) -> bool {
+        false
     }
 
     fn close(self) -> Option<StoreLock> {
@@ -221,9 +247,13 @@ pub struct OpenMeep<S: HeldStore> {
 impl<S: HeldStore> OpenMeep<S> {
     /// Keep the same pages and session. A later timeout ends just that
     /// launch. No await splits publication from saving the removal handle.
-    pub async fn run(&mut self) -> Infallible {
+    /// It returns when a page has asked for the end, within one check: then call `close`.
+    pub async fn run(&mut self) {
         loop {
             sleep(CHECK_REQUESTS).await;
+            if self.store.close_asked() {
+                return;
+            }
             self.retry_cleanup();
             if self.begun.file.is_some() {
                 if !self.begun.running.as_mut().is_some_and(Running::finished) {
@@ -231,36 +261,35 @@ impl<S: HeldStore> OpenMeep<S> {
                 }
                 self.remove_used_file();
             }
-            if let (Some(running), Some(lock)) = (&mut self.begun.running, self.store.lock()) {
-                self.begun.file = running
-                    .answer(lock)
+            if let Some(running) = &mut self.begun.running {
+                let answered = self.store.with_lock(|lock| running.answer(lock));
+                self.begun.file = answered
+                    .flatten()
                     .map(|file| Box::new(file) as Box<dyn WrittenFile>);
             }
         }
     }
 
-    /// Ends the server, closes the store and releases it, unless something still uses the store.
+    /// Ends the server after its last answers, closes the store and releases it, unless something still uses
+    /// the store.
     pub async fn close(self) -> StoreEnd {
-        wind_down(self.store, self.begun).await
+        wind_down(self.store, self.begun, End::AfterLastAnswers).await
     }
 
     // A dead token's file may be busy. Keep its cleanup independent
     // of the one current exchange, including while another tab signs in.
     fn remove_used_file(&mut self) {
         if let Some(file) = self.begun.file.take()
-            && !self
-                .store
-                .lock()
-                .is_some_and(|lock| file.remove(lock).is_ok())
+            && self.store.with_lock(|lock| file.remove(lock).is_ok()) != Some(true)
         {
             self.begun.used.push(file);
         }
     }
 
     fn retry_cleanup(&mut self) {
-        if let Some(lock) = self.store.lock() {
-            self.begun.used.retain(|file| file.remove(lock).is_err());
-        }
+        let used = &mut self.begun.used;
+        self.store
+            .with_lock(|lock| used.retain(|file| file.remove(lock).is_err()));
     }
 }
 
@@ -289,7 +318,7 @@ async fn launch_on<S: HeldStore>(
             Launched::Open(open)
         }
         Err(failure) => {
-            let store = wind_down(store, begun).await;
+            let store = wind_down(store, begun, End::AtOnce).await;
             Launched::Stopped { failure, store }
         }
     }
@@ -306,12 +335,13 @@ async fn sign_in<S: HeldStore>(
     let (listener, address) = bound?;
     let session = Session::generate()?;
     // Directly before the file is written: a second start reads the file's date as the token's.
-    let (exchange, pass) = (computer.begin)()?;
+    let Computer { begin, write, open } = computer;
+    let (exchange, pass) = begin()?;
     let (router, current) = renewable(pages, address, session, Arc::clone(&exchange));
     begun.server = Some(Server::start(listener, router));
 
-    let lock = store.lock().ok_or(StartFailure::NoLock)?;
-    let path = match (computer.write)(lock, pass, address) {
+    let written = store.with_lock(|lock| write(lock, pass, address));
+    let path = match written.ok_or(StartFailure::NoLock)? {
         Ok(file) => begun.file.insert(file).path().to_path_buf(),
         Err(not_written) => {
             // No browser was given the file, so a sign-in could only be somebody else's: Meep stops
@@ -323,7 +353,7 @@ async fn sign_in<S: HeldStore>(
     };
     let folder = path.parent().ok_or(StartFailure::NoLock)?.to_owned();
     let opening = spawn_blocking(move || {
-        (computer.open)(&path).map_err(|error| {
+        open(&path).map_err(|error| {
             let folder = path.parent().unwrap_or(&path);
             StartFailure::of_opener(error, folder)
         })
@@ -372,12 +402,12 @@ fn surface_panic<T>(joined: Result<T, JoinError>) -> Result<T, JoinError> {
 }
 
 /// The end of a Meep, in the order the module text explains.
-async fn wind_down<S: HeldStore>(store: S, begun: Begun) -> StoreEnd {
+async fn wind_down<S: HeldStore>(store: S, begun: Begun, end: End) -> StoreEnd {
     if let Some(running) = begun.running {
         running.retire();
     }
     if let Some(server) = begun.server {
-        server.end().await;
+        server.end(end).await;
     }
     // Without the lock the file stays: it goes with the next start, once the store is free.
     let Some(lock) = store.close() else {
@@ -415,8 +445,11 @@ async fn run_removes_the_later_file_on_expiry() {
     use std::time::Instant;
     struct Store(StoreLock);
     impl HeldStore for Store {
-        fn lock(&self) -> Option<&StoreLock> {
-            Some(&self.0)
+        fn with_lock<T>(&self, step: impl FnOnce(&StoreLock) -> T) -> Option<T> {
+            Some(step(&self.0))
+        }
+        fn close_asked(&self) -> bool {
+            false
         }
         fn close(self) -> Option<StoreLock> {
             Some(self.0)
