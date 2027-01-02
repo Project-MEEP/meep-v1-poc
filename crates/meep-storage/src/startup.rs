@@ -724,6 +724,23 @@ impl Refusal {
         )
     }
 
+    /// Whether a file of the store could not be read for a reason that can pass, such as a drive that fails for a moment
+    /// or another program that holds the file. It says nothing about a recovery key that was typed.
+    pub fn may_pass(&self) -> bool {
+        use rusqlite::ffi::{SQLITE_BUSY, SQLITE_CANTOPEN, SQLITE_IOERR};
+        let Refusal::Failed(Error::StoreOpenFailed { cause }) = self else {
+            return false;
+        };
+        match cause {
+            Cause::None => false,
+            Cause::Io(kind) => *kind != std::io::ErrorKind::NotFound,
+            // The low byte of an extended code is its primary code.
+            Cause::Sqlite(code) | Cause::SqliteAt { code, .. } => {
+                matches!(code & 0xFF, SQLITE_BUSY | SQLITE_CANTOPEN | SQLITE_IOERR)
+            }
+        }
+    }
+
     /// The owner message for this refusal (PLAN-26).
     pub fn message(&self) -> OwnerMessage {
         let id = match self {
@@ -1080,8 +1097,8 @@ fn start_under(
         (false, false) if has_side_file(dir).map_err(Refusal::Failed)? => {
             Err(Refusal::Failed(Error::StoreExists))
         }
-        // A recovery key, given or lost, answers for a store that was here. One that has gone since is never
-        // replaced by a new, empty one (T162).
+        // A recovery key, given or lost, answers for a store that was here. One that has gone since is not
+        // replaced by a new, empty one (T162). The next run of Meep knows nothing of it (known-issues, GONE-01).
         (false, false) if !restarted && !matches!(recovery, Recovery::NotGiven) => {
             Err(Refusal::Failed(Error::StoreMissing))
         }

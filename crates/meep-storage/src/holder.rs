@@ -250,14 +250,25 @@ impl StoreHolder {
     }
 
     /// Starts again after a refused start, and says where that led. In any other stage it does nothing.
+    ///
+    /// Where the recovery key is asked for and the store could not be read for a reason that can pass
+    /// (`Refusal::may_pass`), it says so and the stage stays as it was, so the owner can try the key again. Not for an
+    /// interrupted restore: this start may have moved it on, and then its question is out of date.
     pub fn retry(&self, recovery: Recovery<'_>) -> Stage {
         let Some(mut state) = self.enter() else {
             return self.stage();
         };
-        if let State::Refused { confirmed, .. } = *state {
-            *state = self.started(recovery).remembering(confirmed);
+        let State::Refused { refusal, confirmed } = &*state else {
+            return state.stage();
+        };
+        let asks = refusal.asks_for_recovery_key() && !matches!(refusal, Refusal::Failed(_));
+        let next = self.started(recovery).remembering(*confirmed);
+        let led_to = next.stage();
+        let may_pass = matches!(&led_to, Stage::Refused(refusal) if refusal.may_pass());
+        if !(asks && may_pass) {
+            *state = next;
         }
-        state.stage()
+        led_to
     }
 
     /// Discards an unfinished setup that a start refused as unproven, after the owner has confirmed it

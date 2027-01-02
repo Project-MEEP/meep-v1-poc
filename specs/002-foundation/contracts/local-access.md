@@ -170,7 +170,7 @@ Written 2027-01-02, not yet run (`crates/meep-web/src/start_page.rs`, `templates
 
 ## Recovery page (T162, FR-004, FR-056)
 
-Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templates/recovery/`). The start page shows it when the key on this computer is missing or out of reach, and after an answer that did not open the data. The words are Confirmed (owner, 2027-01-02; `owner-messages.md`), but for its title, which is open.
+Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templates/recovery/`). The start page shows it when the key on this computer is missing or out of reach, and after an answer that did not open the data. The words are Confirmed (owner, 2027-01-01; `owner-messages.md`), but for its title, which is open.
 
 | Address | GET | POST, with the form token |
 |---|---|---|
@@ -184,10 +184,12 @@ Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templa
 | A whole key that is not this store's | `store-wrong-key`; what was typed stays |
 | The right key | The start page of the open store, without a restart, with `store-recovered-new-key` or `store-recovered-key-not-stored` |
 | "I don't have my recovery key" | `store-lost-both-keys`; the field stays. Where the keychain is only out of reach, `store-keychain-unreachable` stays, since the key may not be lost |
-| The store is damaged, has gone, or its drive fails | The start page with that message. No new store is made in place of one whose key was asked for |
+| The store could not be read for a reason that can pass: the drive fails for a moment, or another program holds a file | The store's message (`store-unreadable`) in place of the reason; the field and what was typed stay. Not where a restore was interrupted, nor for a failure with a text of its own: then the start page (`docs/known-issues.md`, READ-01) |
+| The store is damaged or has gone | The start page with that message. In this run, no new store is made in place of one whose key was asked for. A store whose files have gone is replaced once Meep is closed and opened again (`docs/known-issues.md`, GONE-01) |
 
 - **The key ID** of the store's recovery key is on the page every time (FR-056). For an interrupted restore it is the ID of the key that the restore asks for, and none when Meep cannot tell which that is.
-- **Nothing is ever deleted** from this page.
+- **None of the person's data is deleted** from this page. One exception to "nothing is deleted": where a restore was interrupted, either button can roll it back, which removes the files that the restore had staged and the one keychain entry of the store it was making.
+- **Reloading an answer** that shows this page again sends the same key again, after the browser has asked, as on the setup page. That does no harm.
 - **No line in any log, nor on standard error,** for a key typed wrong (Confirmed: owner, 2027-01-01). "I don't have my recovery key" leaves its line in the boot log, as any refused start (`logging.md`).
 - **Tries are not limited or slowed down:** the key is a random number of 256 bits, and no requirement asks for a limit.
 - **The field, the forms and the way back** are those of the setup page. The second button has a form of its own, so it never sends what stands in the field.

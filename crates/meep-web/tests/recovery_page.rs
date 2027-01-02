@@ -1,5 +1,5 @@
 //! The recovery page (spec 002 T162; FR-004, FR-056, D39-A, LOG-01): what it asks, what each answer leads to, and that
-//! nothing is deleted from it. Raw HTTP over a real socket to a real store in a temporary folder, whose key the
+//! none of the data is deleted from it. Raw HTTP over a real socket to a real store in a temporary folder, whose key the
 //! in-memory keychain has lost or does not give.
 //!
 //! Not here: the prompt of an interrupted restore, which no page can start yet (`restore_rewritten_slots.rs` in the
@@ -324,6 +324,37 @@ async fn a_store_that_does_not_open_says_why_and_asks_no_more() {
     assert!(fs::read(&store).unwrap() == damaged, "the file changed");
 }
 
+/// T162, FR-004 (breaks: a read error that passes takes the field away, so the right key needs a restart of Meep; the
+/// key is called wrong; what was typed is lost; the second button says nothing of the error). A folder in the place of
+/// `store.keys` cannot be read as the file is.
+#[tokio::test]
+async fn a_read_error_that_passes_keeps_the_field() {
+    let (started, key) = Started::without_its_key(&Arc::default()).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (file, aside) = (
+        started.folder.path().join("store.keys"),
+        elsewhere.path().join("store.keys"),
+    );
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    for (reply, typed) in [
+        (started.try_key(&key).await, key.as_str()),
+        (started.say_lost().await, ""),
+    ] {
+        assert_eq!(reply.status, 200);
+        let page = reply.body_text();
+        assert!(says(&page, MessageId::StoreUnreadable));
+        assert!(!says(&page, MessageId::StoreWrongKey));
+        assert!(!page.contains("aria-invalid"));
+        assert!(typed_in(&page) == typed, "the field as typed");
+        assert_eq!(started.holder.stage(), ASKED);
+    }
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    assert_goes_to_the_start_page(&started.try_key(&key).await, "the right key");
+    assert_eq!(started.holder.stage(), Stage::Open);
+}
+
 /// T162 (breaks: a stale tab starts something in a store that asks for no key; a reload tries the key again).
 #[tokio::test]
 async fn nothing_happens_where_no_key_is_asked_for() {
@@ -335,6 +366,8 @@ async fn nothing_happens_where_no_key_is_asked_for() {
     let unproven = tempfile::tempdir().unwrap();
     fs::write(unproven.path().join(CREATING_FILE), b"unexpected").unwrap();
     let unproven = Started::of(start_in(unproven.path(), &Arc::default()), unproven).await;
+    // What stopped that start has gone since, so a button that started again would change the stage.
+    fs::remove_file(unproven.folder.path().join(CREATING_FILE)).unwrap();
     let (closing, _) = Started::without_its_key(&Arc::default()).await;
     closing.holder.ask_to_close();
     let (asked, key) = Started::without_its_key(&Arc::default()).await;

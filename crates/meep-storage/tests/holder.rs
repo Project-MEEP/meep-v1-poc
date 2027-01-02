@@ -15,6 +15,7 @@ use meep_storage::slots::SLOTS_FILE;
 use meep_storage::startup::{
     self, CREATING_FILE, ConfirmationError, FolderOutcome, Recovery, Refusal,
 };
+use std::io::ErrorKind;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -392,6 +393,32 @@ fn the_recovery_key_is_asked_for_only_where_it_can_help() {
     ] {
         assert!(!refusal.asks_for_recovery_key(), "{refusal:?}");
     }
+}
+
+/// T162 (breaks: a passing read error ends the question for the key; a damaged store, or one that has gone, keeps it).
+#[test]
+fn only_a_read_error_may_pass() {
+    let failed = |cause| Refusal::Failed(Error::StoreOpenFailed { cause });
+    for cause in [
+        Cause::Io(ErrorKind::PermissionDenied),
+        // SQLITE_BUSY, SQLITE_IOERR_READ and SQLITE_CANTOPEN.
+        Cause::Sqlite(5),
+        Cause::Sqlite(266),
+        Cause::Sqlite(14),
+    ] {
+        assert!(failed(cause).may_pass(), "{cause:?}");
+    }
+    // SQLITE_CORRUPT and SQLITE_NOTADB.
+    for cause in [
+        Cause::None,
+        Cause::Io(ErrorKind::NotFound),
+        Cause::Sqlite(11),
+        Cause::Sqlite(26),
+    ] {
+        assert!(!failed(cause).may_pass(), "{cause:?}");
+    }
+    assert!(!Refusal::Failed(Error::StoreMissing).may_pass());
+    assert!(!Refusal::WrongKey.may_pass());
 }
 
 /// FR-024, ERR-01 (breaks: the start that panics takes the only lock with it; a later request goes on with what

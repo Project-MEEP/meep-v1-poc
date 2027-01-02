@@ -3,7 +3,9 @@
 //! launch file, the server and the pages are real. Only the keychain is in memory, and the browser is the test.
 //!
 //! A start that fails and shows a page for it is not here: the opener of a test build panics (`start.rs` tests the
-//! texts). Nor is a second start beside an open Meep (`start.rs`, `second_start.rs`).
+//! texts). Nor are the codes that the storage crate writes to the real standard error when no log takes them
+//! (`log::last_resort`): `End::err` holds only what the program itself says. Seeing them takes a child process in a
+//! test file of its own, as `failed_actions_stderr.rs` in the storage crate has. Nor is a second start beside an open Meep (`start.rs`, `second_start.rs`).
 //!
 //! Every key here is made by the test and opens nothing else. No failing test prints one.
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.

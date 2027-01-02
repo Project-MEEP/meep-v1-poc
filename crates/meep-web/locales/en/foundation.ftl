@@ -13,7 +13,7 @@ first-run-finish = Finish setup
 first-run-key-shown-before = Meep has already shown this recovery key. If you saved it, type it below. If not, close Meep and open it again to get a new key.
 recovery-key-print = Print it on paper. Anyone who can open a PDF or screenshot of it can read your key.
 recovery-key-field = Recovery key
-# The recovery page: Confirmed (owner, 2027-01-02)
+# The recovery page: Confirmed (owner, 2027-01-01)
 recovery-open-data = Open my data
 recovery-key-lost = I don't have my recovery key
 # The start page and the end of Meep: Confirmed (owner, 2027-01-01)
