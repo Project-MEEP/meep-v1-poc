@@ -213,8 +213,8 @@ fn read_small_file(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// The real path of a folder on a local drive. A network path (`\\server\share`), and a link that
-/// leads to one, is skipped before it is touched, so a dead server cannot hold up the start. A mapped
-/// letter to a server still could, and a Unix network mount counts as local (DL25).
+/// leads to one, is skipped before it is touched, so a dead server cannot hold up the check. A mapped
+/// letter to a server still could, and a Unix network mount counts as local: then the warning is missing (DL25).
 fn resolve_local(path: &Path) -> Option<PathBuf> {
     resolve_local_with(path, &|p| std::fs::read_link(p).ok(), |p| {
         std::fs::canonicalize(p)
