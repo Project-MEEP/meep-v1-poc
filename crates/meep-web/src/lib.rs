@@ -12,6 +12,7 @@ pub mod launch_page;
 mod launch_proof;
 pub mod message_page;
 pub mod opener;
+pub mod page_check;
 pub mod random;
 pub mod refusal;
 mod second_start;

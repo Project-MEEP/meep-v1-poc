@@ -162,6 +162,7 @@ messages! {
     RecoveryKeyNotValid => "recovery-key-not-valid", Error;
     LaunchCheckFailed => "launch-check-failed", Blocking;
     LaunchNeedsJavascript => "launch-needs-javascript", Blocking;
+    FormNeedsJavascript => "form-needs-javascript", Info;
     StartNoAddress => "start-no-address", Blocking;
     StartNoBrowser => "start-no-browser", Blocking;
     StartFolderRefused => "start-folder-refused", Blocking;

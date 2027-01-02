@@ -70,8 +70,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // `rescue-backup-made` and `rescue-backup-already-there` (T105), 109 with `backup-unconfirmed` (T142),
     // 112 with `backup-too-large-old-history`, `backup-old-history-unknown` and `backup-old-history-missing`, 114
     // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
-    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273).
-    assert_eq!(MessageId::ALL.len(), 117);
+    // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273),
+    // 118 with `form-needs-javascript` (010:FR-040).
+    assert_eq!(MessageId::ALL.len(), 118);
 }
 
 #[test]
@@ -107,6 +108,16 @@ fn the_owner_chosen_launch_file_texts_are_exact() {
     assert_eq!(
         c["launch-needs-javascript"],
         "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
+    );
+}
+
+/// FR-040: the sentence beside a form that is off without JavaScript, as the owner chose it (2027-01-01).
+/// Exact; do not reword.
+#[test]
+fn the_owner_chosen_text_for_a_form_without_javascript_is_exact() {
+    assert_eq!(
+        catalog()["form-needs-javascript"],
+        "Turn on JavaScript to use this form."
     );
 }
 

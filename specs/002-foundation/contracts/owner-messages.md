@@ -79,6 +79,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `recovery-key-not-valid` | Typed text is not a recovery key: other characters, the wrong number of digits, or a number too large (FR-056, PLAN-29) | "That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again." |
 | `launch-check-failed` | The launch file: the start-up check fails, so no token was sent (SEC-08). Confirmed (owner, 2026-12-27) | "This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer." |
 | `launch-needs-javascript` | The launch file opens with JavaScript off (SEC-08). Confirmed (owner, 2026-12-27) | "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again." |
+| `form-needs-javascript` | A form of an open Meep with JavaScript off (010:FR-040). Confirmed (owner, 2027-01-01) | "Turn on JavaScript to use this form." |
 | `start-no-address` | A start got no address to listen on: none of up to five fresh ones opened (N3), or Windows did not keep the port for Meep alone (PLAN-25). Confirmed (owner, 2026-12-27) | "Meep could not start because this computer did not give it a connection to your browser. Restart your computer, then open Meep again. If this keeps happening, report this code: {code}" |
 | `start-no-browser` | A start could not open the browser. Confirmed (owner, 2026-12-27) | "Meep could not open your browser. Check that a web browser is installed and opens, then open Meep again. If this keeps happening, report this code: {code}" |
 | `start-folder-refused` | A start could not use the private folder of the launch file, or could not write the file. Confirmed (owner, 2026-12-27) | "Meep could not use its own folder on this computer, so it did not start. Ask someone who looks after this computer to check the folder {folder}, and report this code: {code}" |
@@ -147,6 +148,13 @@ history-from-newer-version = Some history was written by a newer version of Meep
 **The launch file opens with JavaScript off** (SEC-08; shown by the launch file; built with SHELL S2 slice 8, as `launch-needs-javascript`). The text the owner chose on 2026-12-27 ("Yes, as written (Recommended)"), fixed:
 
 "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
+
+**The pages of the first start** (T161; Confirmed: owner, 2027-01-01, button cards; fixed, not built yet, without IDs until their pages are):
+
+- **Setup:** title "Set up Meep"; buttons "Show my recovery key" and "Finish setup"; field "Recovery key". The key appears only after the first button.
+- **The setup page opened again:** "Meep has already shown this recovery key. If you saved it, type it below. If not, close Meep and open it again to get a new key." The key is never shown twice.
+- **Beside the key:** "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key." There is no print button.
+- **Open and closed:** "Meep is open." and, after the button "Close Meep", "Meep is closed. You can close this tab." Closing the tab leaves Meep running.
 
 ## Rules
 

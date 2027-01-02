@@ -18,7 +18,7 @@
 //! that state: whatever ends the token ends the key with the same assignment. `Exchange::retire` ends
 //! a waiting exchange early, under that same lock. `start.rs` stops Meep; the program does not call it yet.
 
-use crate::launch_proof::{ProofKey, number_in};
+use crate::launch_proof::{LAUNCH_LABEL, ProofKey, number_in};
 use crate::random::RandomError;
 use crate::session::{SecretText, Session};
 use axum::http::{Uri, header};
@@ -103,7 +103,7 @@ impl Exchange {
         let dies_at = clock() + TOKEN_LIFETIME;
         let place = SecretText::generate()?;
         let token = SecretText::generate()?;
-        let proof_key = ProofKey::generate()?;
+        let proof_key = ProofKey::generate(LAUNCH_LABEL)?;
         let hash = TokenHash::of(token.as_str().as_bytes());
         let pass = LaunchPass {
             path: place.as_path(),

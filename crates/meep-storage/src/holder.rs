@@ -53,6 +53,8 @@ pub enum DiscardError {
     /// No start was refused because of a setup that it could not prove unfinished (`StoreFirstRunUnproven`).
     /// After any other refusal the folder may hold a confirmed store, which `retry` can still open.
     NotRefused,
+    /// The owner has typed this setup's key back, so the setup is theirs to keep, whatever a later start says of it.
+    Confirmed,
     /// The discard refused or failed, as `startup::discard_unfinished_first_run_holding` says.
     Failed(Error),
 }
@@ -109,6 +111,8 @@ pub struct StoreHolder {
     /// `None` once `close` has given the lock away. Never locked while other code runs.
     folder: Mutex<Option<LockedFolder>>,
     closing: AtomicBool,
+    /// Whether a typed key has matched. Changed and read only while `state` is locked.
+    key_matched: AtomicBool,
     keys: Arc<dyn KeyStore + Send + Sync>,
     clock: Arc<dyn Clock>,
 }
@@ -124,6 +128,7 @@ impl StoreHolder {
             state: Mutex::new(State::Closed),
             folder: Mutex::new(Some(folder)),
             closing: AtomicBool::new(false),
+            key_matched: AtomicBool::new(false),
             keys,
             clock,
         };
@@ -171,10 +176,12 @@ impl StoreHolder {
             return Err(ConfirmationError::NotPending);
         };
         let opened = match setup.confirm_first_run(typed) {
-            Ok(open) => self.opened(open, Vec::new()),
+            Ok(open) => Ok(open),
             Err(ConfirmationError::Failed(error)) => Err(error),
             Err(try_again) => return Err(try_again),
         };
+        self.key_matched.store(true, Ordering::Release);
+        let opened = opened.and_then(|open| self.opened(open, Vec::new()));
         match opened {
             Ok(open) => {
                 *state = open;
@@ -201,6 +208,9 @@ impl StoreHolder {
     /// Discards an unfinished setup that a start refused as unproven, after the owner has confirmed it
     /// (FIRST-01). It starts nothing: `retry` does.
     ///
+    /// Never after the owner's key has matched. The commit of the match can fail and leave the setup's marker, and
+    /// a retry without an answer from the keychain then calls the setup unproven. `retry` can still open it.
+    ///
     /// # Errors
     /// As `DiscardError` says. Nothing is deleted when the discard refuses.
     pub fn discard(&self) -> Result<(), DiscardError> {
@@ -208,6 +218,9 @@ impl StoreHolder {
         let unproven = Refusal::Failed(Error::StoreFirstRunUnproven);
         if state.stage() != Stage::Refused(unproven) {
             return Err(DiscardError::NotRefused);
+        }
+        if self.key_matched.load(Ordering::Acquire) {
+            return Err(DiscardError::Confirmed);
         }
         let folder = self.share().ok_or(DiscardError::NotRefused)?;
         startup::discard_unfinished_first_run_holding(&folder, &*self.keys)

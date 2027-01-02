@@ -536,21 +536,22 @@ async fn several_tabs_work() {
     tokio::join!(tab(meep.clone()), tab(meep.clone()), tab(meep.clone()));
 }
 
-/// F5: three separate secrets of full length, in digits that need no other spelling anywhere.
+/// F5: four separate secrets of full length, in digits that need no other spelling anywhere.
 #[tokio::test]
-async fn the_three_secrets_differ() {
+async fn the_secrets_of_a_session_differ() {
     let meep = server().await;
     let secrets = [
         random_part(&meep),
         cookie_value(&meep),
         meep.browser.form_token.clone(),
+        meep.browser.page_key.clone(),
     ];
     for secret in &secrets {
         assert_eq!(secret.len(), 2 * SECRET_BYTES);
         assert!(secret.bytes().all(|b| b"0123456789abcdef".contains(&b)));
     }
     let different: HashSet<&String> = secrets.iter().collect();
-    assert_eq!(different.len(), 3, "two secrets are the same");
+    assert_eq!(different.len(), 4, "two secrets are the same");
 }
 
 /// SEC-07: what a log or an error could print of the types that hold the secrets. `Guarded` has no
@@ -574,6 +575,7 @@ fn no_secret_shows_in_debug() {
             browser.address_prefix.trim_matches('/'),
             cookie,
             &browser.form_token,
+            &browser.page_key,
         ] {
             assert_eq!(secret.len(), 2 * SECRET_BYTES);
             assert!(!shown.contains(secret), "a secret shows in Debug");

@@ -1022,7 +1022,24 @@ mod launched {
         drop(silent);
     }
 
-    /// SEC-08 (break: no limit on the last answers): a page that never answers does not keep Meep open.
+    /// What Meep sends to a client that waits longer than `in_time` does. A client that gave up first would end
+    /// the request itself, and so hide a Meep that waits for ever.
+    fn sent_to_a_patient_client(address: SocketAddrV4, raw: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let patience = Duration::from_secs(30);
+        stream.set_read_timeout(Some(patience)).unwrap();
+        stream.write_all(raw).unwrap();
+        let mut received = Vec::new();
+        // The connection is closed or reset, as the system does it.
+        if let Err(error) = stream.read_to_end(&mut received) {
+            let gave_up = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+            assert!(!gave_up.contains(&error.kind()), "Meep did not end it");
+        }
+        received
+    }
+
+    /// SEC-08 (breaks: no limit on the last answers, or no time for them): a page that never answers does not keep
+    /// Meep open.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_answer_that_never_comes_does_not_keep_the_store() {
         let setup = setup();
@@ -1035,13 +1052,13 @@ mod launched {
         let pages = Router::new().route("/", get(never));
         let (meep, address, page) = signed_in_to(&setup, &holder, pages).await;
         let waiting =
-            tokio::spawn(async move { exchange_raw(SocketAddr::V4(address), page.raw()).await });
+            tokio::task::spawn_blocking(move || sent_to_a_patient_client(address, &page.raw()));
         in_time(heard.recv()).await.expect("the page is asked");
+        let began = Instant::now();
         assert_eq!(in_time(meep.close()).await, StoreEnd::Released);
+        assert!(began.elapsed() >= LAST_ANSWERS_TIME);
         assert!(!setup.place.is_locked());
-        // The connection is closed or reset, as the system does it: either way without a byte of an answer.
-        let received = waiting.await.unwrap();
-        assert!(received.unwrap_or_default().is_empty());
+        assert!(waiting.await.unwrap().is_empty(), "no byte of an answer");
     }
 
     /// Pages that hold the store, as real pages will.

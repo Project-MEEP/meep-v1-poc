@@ -6,7 +6,7 @@
 
 | Level | Rule used here | Messages |
 |---|---|---|
-| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
+| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 13 |
 | warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 33 |
 | error | What was asked for did not happen. Meep itself goes on. | 37 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
@@ -32,6 +32,7 @@
 | `store-recovered-new-key` | info | Confirmed | It worked |
 | `recovery-key-id` | info | Confirmed | A fact |
 | `start-waiting` | info | Confirmed | A fact |
+| `form-needs-javascript` | info | Proposed | What to do next |
 
 ## Warning
 

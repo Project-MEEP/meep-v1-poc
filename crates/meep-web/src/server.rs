@@ -24,6 +24,7 @@
 
 use crate::guard::{Guard, guard};
 use crate::launch::Exchange;
+use crate::page_check;
 use crate::session::Session;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
@@ -135,6 +136,9 @@ pub struct Guarded(Router);
 /// the guard answers that one address itself, so no page can take it over. It is shared with the
 /// caller, who asks it how the token ended.
 ///
+/// The page check's two addresses (`page_check.rs`) are added here, so every Meep answers them; `pages` must
+/// not have them too.
+///
 /// What this does not catch: a page that changes data on a GET or HEAD. The guard asks for the form
 /// token by the method, so a page must change data only on the other methods.
 ///
@@ -158,6 +162,7 @@ pub(crate) fn renewable(
     session: Session,
     exchange: Arc<Exchange>,
 ) -> (Guarded, crate::launch::Current) {
+    let pages = pages.merge(page_check::routes());
     let inner = Router::new().nest(&session.address_prefix(), pages);
     let router = Router::new().fallback_service(inner);
     let state = Guard::new(address, session, exchange);

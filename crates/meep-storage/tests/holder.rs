@@ -210,6 +210,30 @@ fn after_a_commit_that_failed_the_folder_stays_locked_and_a_retry_opens_it() {
     close(&place, &holder);
 }
 
+/// FIRST-01, FR-002 (break: a stale tab discards the confirmed setup, still empty, once the keychain answers again):
+/// the commit of the match fails and the marker stays, and a retry that cannot ask the keychain calls it unproven.
+#[test]
+fn a_setup_whose_key_has_matched_is_never_discarded() {
+    let place = Place::new();
+    let holder = place.holder();
+    let key = shown(&holder);
+    meep_durable::probe::fail_next_sync(place.dir());
+    let confirmed = holder.confirm(&key);
+    assert!(matches!(confirmed, Err(ConfirmationError::Failed(_))));
+    // The probe fails the flush after the removal. Here the removal itself has failed.
+    std::fs::write(place.dir().join(CREATING_FILE), "").unwrap();
+    place.keys.next_read(NextRead::Fails);
+    let unproven = Refusal::Failed(Error::StoreFirstRunUnproven);
+    assert_eq!(
+        holder.retry(Recovery::NotGiven),
+        Stage::Refused(unproven),
+        "the keychain gives no answer"
+    );
+    assert_eq!(holder.discard(), Err(DiscardError::Confirmed));
+    assert_eq!(holder.retry(Recovery::NotGiven), Stage::Open);
+    close(&place, &holder);
+}
+
 /// FR-004, FIRST-01 (breaks: a refused retry releases the folder; a store that was only refused for now can be
 /// discarded; a retry of a second tab starts an open store again).
 #[test]

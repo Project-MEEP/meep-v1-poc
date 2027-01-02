@@ -7,7 +7,8 @@
 //! itself, within `MAX_FORM_BYTES` and `FORM_READ_TIMEOUT`, and hands the page the bytes it has
 //! checked. No page asks for the check and no page can leave it out: a body that reaches a page's
 //! code has passed it. No request value is logged or echoed. With an admitted request the page gets the
-//! session's form token for its own forms (`session::FormToken`): every such request brought the cookie.
+//! session's form token for its own forms (`session::FormToken`) and the key that turns them on
+//! (`page_check::PageCheck`): every such request brought the cookie.
 //!
 //! One address is exempt from some of the checks, the launch address (FOUND-11, SEC-08): it is where
 //! the launch file, a page opened from a file in a browser without a cookie, asks for the proof that
@@ -17,6 +18,7 @@
 use crate::headers;
 use crate::i18n::render;
 use crate::launch::{Exchange, page_that_moves_on};
+use crate::page_check::PageCheck;
 use crate::session::Session;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
@@ -51,6 +53,7 @@ pub struct Launch {
     /// `http://<ip>:<port>`, the only accepted `Origin`.
     origin: String,
     session: Session,
+    page_check: PageCheck,
     exchange: crate::launch::Current,
 }
 
@@ -77,10 +80,12 @@ impl Launch {
     pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
         let host = address.to_string();
         let origin = ["http://", &host].concat();
+        let page_check = PageCheck::new(session.page_key(), &host);
         Self {
             host,
             origin,
             session,
+            page_check,
             exchange: crate::launch::Current::first(exchange),
         }
     }
@@ -328,6 +333,8 @@ pub async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> 
             let mut request = Request::from_parts(parts, checked);
             let form_token = guard.launch.session.form_token();
             request.extensions_mut().insert(form_token);
+            let page_check = guard.launch.page_check.clone();
+            request.extensions_mut().insert(page_check);
             next.run(request).await
         }
         Some(Admitted::Session) => page_that_moves_on(&guard.launch.session),

@@ -1,6 +1,6 @@
-//! The three secrets of one launch and the checks against them (spec 002 T111 and T114 parts;
+//! The secrets of one launch and the checks against them (spec 002 T111 and T114 parts;
 //! FR-021, FR-024, FR-052, D135-A, D203; SHELL work order F4, F5, F6, F14): the random part every
-//! page address starts with, the cookie, and the form token of every change.
+//! page address starts with, the cookie, the form token of every change, and the key of the page check.
 //!
 //! Each is its own 256-bit value from the operating system's random source, and a request's value
 //! is compared with Meep's own, never with another value of the same request: a made-up cookie
@@ -12,10 +12,11 @@
 //! (FR-052). The form token goes only into the forms of pages that require that cookie (FOUND-11), never into
 //! an address, a link or a GET form (an addition of the security review, still Proposed in FOUND-11). So the
 //! guard gives it (`FormToken`) to the page of a request that brought the cookie, and to nothing else. No page
-//! has a form yet.
+//! has a form yet. The key of the page check (`page_check.rs`) goes the same way; no request brings it back.
 //! The exception is the module `testing`, which exists only under the test-only feature of that
 //! name (FOUND-07).
 
+use crate::launch_proof::{PAGE_LABEL, ProofKey};
 use crate::random::{RandomError, Secret};
 use axum::http::{HeaderMap, header};
 use cookie::{Cookie, SameSite};
@@ -87,15 +88,17 @@ pub struct Session {
     path: SecretText,
     cookie: SecretText,
     form_token: FormToken,
+    page_key: Arc<ProofKey>,
 }
 
 impl Session {
-    /// Three new secrets from the operating system. A failing source is a start error (L2, I6).
+    /// New secrets from the operating system. A failing source is a start error (L2, I6).
     pub fn generate() -> Result<Self, RandomError> {
         Ok(Self {
             path: SecretText::generate()?,
             cookie: SecretText::generate()?,
             form_token: FormToken(Arc::new(SecretText::generate()?)),
+            page_key: Arc::new(ProofKey::generate(PAGE_LABEL)?),
         })
     }
 
@@ -127,6 +130,11 @@ impl Session {
     /// For the guard, which gives it only to the page of a request with this session's cookie.
     pub(crate) fn form_token(&self) -> FormToken {
         self.form_token.clone()
+    }
+
+    /// For the guard, which gives it only to the page of a request with this session's cookie.
+    pub(crate) fn page_key(&self) -> Arc<ProofKey> {
+        Arc::clone(&self.page_key)
     }
 
     /// Whether `form`, the body of a form as it was sent, carries this launch's form token in
@@ -183,6 +191,7 @@ pub mod testing {
         /// The whole `Set-Cookie` value.
         pub set_cookie: String,
         pub form_token: String,
+        pub page_key: String,
     }
 
     pub fn signed_in(session: &Session) -> SignedIn {
@@ -190,6 +199,7 @@ pub mod testing {
             address_prefix: session.address_prefix(),
             set_cookie: session.set_cookie(),
             form_token: session.form_token.field_value().to_owned(),
+            page_key: session.page_key.as_text().as_str().to_owned(),
         }
     }
 }

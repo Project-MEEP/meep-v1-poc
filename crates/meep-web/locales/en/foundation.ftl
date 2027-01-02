@@ -135,6 +135,8 @@ recovery-key-not-valid = That doesn't look like a recovery key. A recovery key i
 # The launch file: Confirmed (SEC-08)
 launch-check-failed = This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer.
 launch-needs-javascript = Meep needs JavaScript to open. Turn it on in your browser, then open Meep again.
+# A form with JavaScript off (spec 010 FR-040): Confirmed (owner, 2027-01-01)
+form-needs-javascript = Turn on JavaScript to use this form.
 # A start that fails or ends without a sign-in: Confirmed (owner, 2026-12-27)
 start-no-address = Meep could not start because this computer did not give it a connection to your browser. Restart your computer, then open Meep again. If this keeps happening, report this code: { $code }
 start-no-browser = Meep could not open your browser. Check that a web browser is installed and opens, then open Meep again. If this keeps happening, report this code: { $code }
