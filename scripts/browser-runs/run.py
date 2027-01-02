@@ -22,6 +22,7 @@ import loopback
 from browser import Setup, first_installed
 from chromium import Chromium
 from firefox import Firefox
+from last_words import public
 from loopback import LoopbackServer
 from scenarios import SCENARIOS, Findings, Kit, what_came
 from trial import Trial
@@ -71,22 +72,71 @@ class Result:
         return "| " + " | ".join(cells) + " |"
 
 
+def is_by_hand(scenario, browser_class):
+    return bool(scenario.needs) and not getattr(browser_class, scenario.needs)
+
+
 def outcome_of(scenario, findings):
     if findings.failures:
         return FAILED
     return RECORDED if scenario.is_record else PASSED
 
 
+def print_error(error):
+    """The log of a run on GitHub is public, and the text of any error can hold a path or an address."""
+    for line in str(error).splitlines():
+        print(f"  {public(line)}", file=sys.stderr, flush=True)
+
+
+# Meep has to start the first time. A browser's very first start on a computer can take longer than any other.
+TRIES_OF_MEEP = 1
+TRIES_OF_A_BROWSER = 2
+
+
+def why_not(start):
+    """What kept `start` from working. None when it works."""
+    try:
+        start()
+        return None
+    except Exception as error:  # Whatever it is, it would end every line in the same way.
+        return error
+
+
+def start_trial(program):
+    with Trial([str(program)]) as trial:
+        trial.launch_file()
+
+
+def start_browser(browser_class, program, is_shown):
+    """Without Meep, so that what goes wrong here is the browser's own matter."""
+    with LoopbackServer(loopback.refuse) as proxy:
+        with browser_class(program, Setup(proxy_port=proxy.port, is_shown=is_shown)) as browser:
+            browser.start()
+            print(f"{browser.version} starts", flush=True)
+
+
+def is_ready(what, start, tries):
+    """Whether it starts at all. Each try that failed is said here, once for all the lines."""
+    for number in range(1, tries + 1):
+        reason = why_not(start)
+        if reason is None:
+            return True
+        print(f"{what} did not start, try {number} of {tries} ({type(reason).__name__}):", flush=True)
+        print_error(reason)
+    print(f"The lines of {what} are not run.", flush=True)
+    return False
+
+
 def run_one(scenario, name, kit):
     """One line in one browser. A run that breaks off with no rule broken is no result about Meep."""
-    if scenario.needs and not getattr(kit.browser_class, scenario.needs):
+    if is_by_hand(scenario, kit.browser_class):
         return Result(scenario.name, name, "", BY_HAND, "no script can do this here")
     findings = Findings()
     try:
         scenario.run(kit, findings)
     except Exception as error:  # Whatever it is, the other lines still run and the table is written.
-        # Its text can hold a path, so the results get only its kind.
-        print(f"  {error}", file=sys.stderr)
+        # The results get only its kind: its text can be long.
+        print_error(error)
         detail = "; ".join([*findings.failures, f"broke off ({type(error).__name__})"])
         # What was not so before the end stays a result about Meep.
         outcome = FAILED if findings.failures else NOT_RUN
@@ -97,6 +147,7 @@ def run_one(scenario, name, kit):
 
 def run_all(options):
     results = []
+    trial_is_ready = is_ready("the trial program", lambda: start_trial(options.program), TRIES_OF_MEEP)
     for name in options.browser or BROWSERS:
         program = BROWSERS[name].program()
         if program is None:
@@ -104,14 +155,28 @@ def run_all(options):
             results.append(Result("all", name, "", NOT_RUN, "not installed"))
             continue
         kit = Kit(BROWSERS[name].browser_class, program, [str(options.program)], options.show)
+        missing = what_is_missing(name, kit, trial_is_ready)
         for scenario in SCENARIOS:
             if options.only and scenario.name not in options.only:
+                continue
+            if missing and not is_by_hand(scenario, kit.browser_class):
+                results.append(Result(scenario.name, name, "", NOT_RUN, missing))
                 continue
             result = run_one(scenario, name, kit)
             results.append(result)
             print(f"{name:8} {result.line:22} {result.outcome:9} {result.detail}", flush=True)
     write_results(results, options.results)
     return any(result.outcome in (FAILED, NOT_RUN) for result in results)
+
+
+def what_is_missing(name, kit, trial_is_ready):
+    """Why no line can run in this browser, or nothing. A browser is tried also without a trial program, so
+    that one run tells about both."""
+    browser_is_ready = is_ready(name, lambda: start_browser(
+        kit.browser_class, kit.browser_program, kit.is_shown), TRIES_OF_A_BROWSER)
+    both = (("the trial program", trial_is_ready), ("the browser", browser_is_ready))
+    missing = [what for what, ready in both if not ready]
+    return f"{' and '.join(missing)} did not start" if missing else ""
 
 
 def write_results(results, folder):
@@ -124,7 +189,12 @@ def write_results(results, folder):
     file.write_text("\n".join([*head, *rows, ""]), encoding="utf-8")
     counts = ", ".join(f"{outcome}: {sum(result.outcome == outcome for result in results)}"
                        for outcome in (PASSED, FAILED, RECORDED, NOT_RUN, BY_HAND))
-    print(f"{counts}. Table for the run sheet: {file}")
+    print(f"{counts}. Table for the run sheet: {shown_place(file)}")
+
+
+def shown_place(file):
+    """A file's place in the repository, or only its name: the folders above can name a person."""
+    return file.relative_to(ROOT).as_posix() if file.is_relative_to(ROOT) else file.name
 
 
 # By eye

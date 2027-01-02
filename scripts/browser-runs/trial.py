@@ -6,6 +6,8 @@ import threading
 import time
 from pathlib import Path
 
+from last_words import StandardError, places_of, public
+
 
 class TrialError(Exception):
     """The trial program did not do what every run needs. Not a result about a browser."""
@@ -42,15 +44,23 @@ class Trial:
     def __enter__(self):
         self._events = []
         self._news = threading.Condition()
-        self._process = subprocess.Popen(
-            self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        self._standard_error = StandardError()
+        try:
+            self._process = subprocess.Popen(
+                self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=self._standard_error.file, text=True, encoding="utf-8")
+        except BaseException:
+            self._standard_error.close()
+            raise
         self._reader = threading.Thread(target=self._read_events, daemon=True)
         self._reader.start()
         return self
 
     def __exit__(self, *_):
-        self.stop()
+        try:
+            self.stop()
+        finally:
+            self._standard_error.close()
 
     def _read_events(self):
         for line in self._process.stdout:
@@ -86,12 +96,24 @@ class Trial:
                      if Path(event["file"]).name.startswith("meep-launch-")]
             if len(files) >= number:
                 return LaunchFile(files[number - 1])
-            for event in self.events("refused") + self.events("failed"):
-                raise TrialError(f"the trial program stopped: {event.get('reason')}")
+            if self.events("refused") + self.events("failed"):
+                raise TrialError(self._why("the trial program stopped"))
             if self._process.poll() is not None:
-                raise TrialError("the trial program ended before it showed a launch file")
+                self._reader.join(5)  # Its last events can still be on their way.
+                raise TrialError(self._why("the trial program ended before it showed a launch file"))
             time.sleep(0.05)
-        raise TrialError("no launch file within a minute")
+        raise TrialError(self._why("no launch file within a minute"))
+
+    def _why(self, what):
+        """What happened, with everything that the program has said about it. A Meep that stops says so in an
+        event of its own, and the program around it then ends without an error."""
+        for event in self._said_about_the_end():
+            details = ", ".join(f"{name}: {value}" for name, value in event.items() if name != "event")
+            what += f"; it said {event['event']} ({details})"
+        return self._standard_error.report(public(what), self._process.poll(), places_of(self._command[0]))
+
+    def _said_about_the_end(self):
+        return [event for name in ("refused", "failed", "stopped", "ended") for event in self.events(name)]
 
     def open_again(self):
         self._order("again")

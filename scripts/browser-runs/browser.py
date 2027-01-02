@@ -8,7 +8,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from last_words import StandardError, places_of
 from websocket import ControlError
+
+
+PORT_SECONDS = 30
+# A program can hand over to another process and end, and that one opens the port.
+PORT_SECONDS_AFTER_THE_END = 5
 
 
 @dataclass(frozen=True)
@@ -72,9 +78,11 @@ class Browser:
         self.profile = Path(tempfile.mkdtemp(prefix="meep-browser-profile-"))
         self._processes = []
         self._is_controlled = False
+        self._standard_error = StandardError()
         try:
             self.write_profile()
         except BaseException:
+            self._standard_error.close()
             self._remove_profile()
             raise
         return self
@@ -83,6 +91,7 @@ class Browser:
         try:
             self._end_processes()
         finally:
+            self._standard_error.close()
             self._remove_profile()
 
     def start(self, first_file=None):
@@ -105,12 +114,16 @@ class Browser:
         not would leave a window behind, so every process is remembered."""
         self._processes.append(subprocess.Popen(
             command, env=self.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=os.name != "nt"))
+            stderr=self._standard_error.file, start_new_session=os.name != "nt"))
 
     def read_port_file(self, name):
         """The control port, which the browser writes into its profile."""
-        give_up = time.monotonic() + 30
+        give_up = time.monotonic() + PORT_SECONDS
+        has_ended = False
         while time.monotonic() < give_up:
+            if not has_ended and self._processes[0].poll() is not None:
+                has_ended = True
+                give_up = min(give_up, time.monotonic() + PORT_SECONDS_AFTER_THE_END)
             try:
                 lines = (self.profile / name).read_text().split()
                 if lines:
@@ -118,7 +131,9 @@ class Browser:
             except OSError:
                 pass
             time.sleep(0.1)
-        raise ControlError("the browser did not open its control port")
+        raise ControlError(self._standard_error.report(
+            "the browser did not open its control port", self._processes[0].poll(),
+            {**places_of(self.program), self.profile: "profile"}))
 
     def _end_processes(self):
         if self._is_controlled:

@@ -19,6 +19,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
+import last_words  # noqa: E402
 import loopback  # noqa: E402
 import run  # noqa: E402
 from browser import Browser, Setup  # noqa: E402
@@ -27,7 +28,7 @@ from firefox import Firefox, Marionette  # noqa: E402
 from loopback import LoopbackServer, Request  # noqa: E402
 from scenarios import SCENARIOS, START_TEXT, Findings, Kit, Scenario, wait_until  # noqa: E402
 from stand_in_browser import BrokenControl, StandInBrowser  # noqa: E402
-from trial import Trial  # noqa: E402
+from trial import Trial, TrialError  # noqa: E402
 from websocket import ControlError, JsonChannel  # noqa: E402
 
 SHEET = HERE.parents[2] / "docs/testing/browser-launch-runs.md"
@@ -136,6 +137,157 @@ class ByEye(unittest.TestCase):
 
 def run_trial():
     return Trial(STAND_IN_TRIAL)
+
+
+class WhyItDidNotStart(unittest.TestCase):
+    SECRET = "ab12" * 16
+
+    def reason_of_trial(self, code):
+        with self.assertRaises(TrialError) as caught, Trial([sys.executable, "-c", code]) as trial:
+            trial.launch_file()
+        return str(caught.exception)
+
+    def reason_of_browser(self, code):
+        class Ending(Chromium):
+            def command(self, is_controlled):
+                return [sys.executable, "-c", code]
+        with (mock.patch("browser.PORT_SECONDS", 20), mock.patch("browser.PORT_SECONDS_AFTER_THE_END", 0.5),
+              self.assertRaises(ControlError) as caught, Ending("made-up", Setup(proxy_port=1)) as browser):
+            browser.start()
+        return str(caught.exception)
+
+    def test_an_exit_code_and_the_last_lines_are_said(self):
+        code = ("import sys; [print('line', n, file=sys.stderr) for n in range(50)]; "
+                "print('No usable sandbox!', file=sys.stderr); sys.exit(7)")
+        for reason in (self.reason_of_trial(code), self.reason_of_browser(code)):
+            self.assertIn("exit code 7", reason)
+            self.assertIn("No usable sandbox!", reason)
+            self.assertNotIn("line 10\n", reason)
+
+    def test_a_program_that_says_nothing_is_told_from_one_that_was_not_asked(self):
+        self.assertIn("standard error is empty", self.reason_of_trial(""))
+
+    def test_a_browser_that_still_runs_without_a_port_is_told_from_one_that_ended(self):
+        class Silent(Chromium):
+            def command(self, is_controlled):
+                return [sys.executable, "-c", "import time; time.sleep(60)"]
+        with (mock.patch("browser.PORT_SECONDS", 0.5), self.assertRaises(ControlError) as caught,
+              Silent("made-up", Setup(proxy_port=1)) as browser):
+            browser.start()
+        self.assertIn("still running", str(caught.exception))
+
+    def test_what_a_meep_said_before_it_stopped_is_passed_on(self):
+        said = ('{"event": "stopped", "reason": "FolderRefused(..)", "store": "released"}',
+                '{"event": "ended", "status": "exit code: 3"}')
+        reason = self.reason_of_trial(f"print({said[0]!r}); print({said[1]!r})")
+        self.assertIn("FolderRefused(..)", reason)
+        self.assertIn("exit code: 3", reason)
+
+    def test_no_secret_address_path_or_name_is_said(self):
+        unwanted = ("Jane", "Doe", "127.9.8.7", "4321", self.SECRET, "AppData", "elsewhere")
+        lines = (
+            "cannot open C:\\Users\\%s\\AppData\\Local\\x.html" % "Jane Doe",
+            "cannot open '\\\\server\\Jane Doe\\x'", "cannot open /home/%s/x" % "Jane Doe", "at ~/Jane Doe/x",
+            f"at http://127.9.8.7:4321/{self.SECRET}/elsewhere", "file:///C:/Users/%s/%s" % ("Jane%20Doe", self.SECRET),
+            f"token={self.SECRET}", "listening on 127.9.8.7:4321", "key Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg==",
+            "user Jane on JANE-pc", "%2Fhome%2FJane%20Doe%2Fx",
+            "t=" + "".join(f"%{ord(digit):02x}" for digit in self.SECRET))
+        with mock.patch("last_words.personal_names", lambda: ["Jane"]):
+            for line in lines:
+                shown = last_words.public(line)
+                with self.subTest(line):
+                    for word in (*unwanted, "Zm9v"):
+                        self.assertNotIn(word.lower(), shown.lower())
+            code = f"import sys; [print(line, file=sys.stderr) for line in {lines!r}]"
+            for reason in (self.reason_of_trial(code), self.reason_of_browser(code)):
+                for word in unwanted:
+                    self.assertNotIn(word.lower(), reason.lower())
+
+    def test_the_end_of_a_long_error_does_not_begin_inside_a_path(self):
+        error = last_words.StandardError()
+        self.addCleanup(error.close)
+        error.file.write(b"/home/" + b"Jane Doe " * 9000 + b"\nlast line\n")
+        error.file.flush()
+        self.assertEqual(error.last_lines(), ["last line"])
+
+    def test_what_helps_stays(self):
+        places = {Path("/opt/made-up/browser"): "program", Path("/opt/made-up"): "program folder"}
+        line = "/opt/made-up/other: error while loading shared libraries: libx.so.1"
+        self.assertEqual(last_words.public(line, places), "<program folder>/other: error while loading shared "
+                                                          "libraries: libx.so.1")
+        for line in ("E-LAUNCH-FOLDER-NOT-JUDGED", "thread 'main' has overflowed its stack"):
+            self.assertEqual(last_words.public(line), line)
+
+    def test_exit_codes_in_words(self):
+        for code, text in ((None, "still running"), (1, "exit code 1"), (-6, "ended by signal 6"),
+                           (0xC00000FD, "exit code 0xC00000FD, stack overflow")):
+            self.assertEqual(last_words.exit_text(code), text)
+
+    def test_any_other_error_is_printed_without_its_path(self):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            run.print_error(OSError(2, "gone", "/home/%s/x" % "Jane Doe"))
+        self.assertIn("gone", said.getvalue())
+        self.assertNotIn("Doe", said.getvalue())
+
+
+class Preflight(unittest.TestCase):
+    def run_all(self, browser_class, trial_command):
+        """Both lines of one made-up browser: the results, and everything that was printed."""
+        results, said = [], io.StringIO()
+        known = types.SimpleNamespace(browser_class=browser_class, program=lambda: "made-up")
+        options = types.SimpleNamespace(browser=["edge"], only=["works", "proxy-refuses", "old-tab"],
+                                        program="made-up", results=None, show=False)
+        with (mock.patch.dict(run.BROWSERS, edge=known), mock.patch.object(run, "write_results",
+                                                                           lambda got, _: results.extend(got)),
+              mock.patch.object(run, "Trial", lambda _: Trial(trial_command)),
+              mock.patch.object(run, "Kit", lambda *given: Kit(given[0], given[1], trial_command)),
+              contextlib.redirect_stdout(said), contextlib.redirect_stderr(said)):
+            has_failed = run.run_all(options)
+        return has_failed, results, said.getvalue()
+
+    def expect_not_run(self, browser_class, trial_command, cause, detail, tries):
+        has_failed, results, said = self.run_all(browser_class, trial_command)
+        self.assertTrue(has_failed)
+        self.assertEqual([(result.outcome, result.detail) for result in results], [(run.NOT_RUN, detail)] * 3)
+        self.assertEqual(said.count(cause), tries, said)
+
+    def test_a_trial_program_that_does_not_start_is_said_once(self):
+        self.expect_not_run(StandInBrowser, [sys.executable, "-c", "import sys; sys.exit('made-up cause')"],
+                            "made-up cause", "the trial program did not start", tries=1)
+
+    def test_a_browser_that_does_not_start_is_said_once_for_each_try(self):
+        class NoPort(StandInBrowser):
+            def start(self, first_file=None):
+                raise ControlError("made-up cause")
+        self.expect_not_run(NoPort, STAND_IN_TRIAL, "made-up cause", "the browser did not start",
+                            tries=2)
+
+    def test_a_trial_program_that_starts_only_the_second_time_has_failed(self):
+        """Meep that starts on the second try is a finding, never a pass."""
+        starts = []
+
+        def start_trial(_):
+            starts.append(1)
+            if len(starts) == 1:
+                raise TrialError("made-up cause")
+        with mock.patch.object(run, "start_trial", start_trial):
+            self.expect_not_run(StandInBrowser, STAND_IN_TRIAL, "made-up cause",
+                                "the trial program did not start", tries=1)
+
+    def test_a_browser_that_starts_only_the_second_time_is_used(self):
+        starts = []
+
+        class Slow(StandInBrowser):
+            def start(self, first_file=None):
+                starts.append(self)
+                if len(starts) == 1:
+                    raise ControlError("slow")
+                super().start(first_file)
+        has_failed, results, said = self.run_all(Slow, STAND_IN_TRIAL)
+        self.assertFalse(has_failed, results)
+        self.assertIn("StandIn/1 starts", said)
+        self.assertIn("slow", said)
 
 
 class NothingStaysBehind(unittest.TestCase):

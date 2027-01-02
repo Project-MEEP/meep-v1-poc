@@ -48,6 +48,11 @@ const FOLDER_PREFIX: &str = "meep-browser-trial-";
 /// The argument that makes this program the second process.
 const INSIDE: &str = "--inside";
 
+/// What Windows itself loads into a program by the path `%SystemRoot%\system32`: the library behind every
+/// socket (without it error 10106), and the one behind `CryptAcquireContextW`, from which the linked OpenSSL
+/// takes its random numbers (without it no store opens).
+const SYSTEM_LIBRARIES: [&str; 2] = ["mswsock.dll", "rsaenh.dll"];
+
 /// The arguments could not be read, or the second process was not started as it has to be.
 const EXIT_REFUSED: u8 = 2;
 
@@ -148,21 +153,21 @@ impl Place {
         fs::create_dir(self.opened_folder())?;
         fs::copy(std::env::current_exe()?, self.stand_in())?;
         if cfg!(windows) {
-            self.copy_socket_library()?;
+            self.copy_system_libraries()?;
         }
         Ok(())
     }
 
-    /// Windows loads the library behind every socket from `%SystemRoot%\system32`. Without it the second
-    /// process, whose `SystemRoot` is the system folder here, gets no socket (error 10106).
-    fn copy_socket_library(&self) -> io::Result<()> {
+    /// The second process, whose `SystemRoot` is the system folder here, finds this computer's own
+    /// `SYSTEM_LIBRARIES` in it.
+    fn copy_system_libraries(&self) -> io::Result<()> {
         let windows = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
-        let library = Path::new("system32").join("mswsock.dll");
-        fs::create_dir(self.system_folder().join("system32"))?;
-        fs::copy(
-            Path::new(&windows).join(&library),
-            self.system_folder().join(&library),
-        )?;
+        let from = Path::new(&windows).join("system32");
+        let to = self.system_folder().join("system32");
+        fs::create_dir(&to)?;
+        for library in SYSTEM_LIBRARIES {
+            fs::copy(from.join(library), to.join(library))?;
+        }
         Ok(())
     }
 
@@ -263,12 +268,24 @@ fn follow(place: &Place, running: &mut Vec<Child>) -> io::Result<()> {
             Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        running.retain_mut(|meep| matches!(meep.try_wait(), Ok(None)));
+        running.retain_mut(still_runs);
         // After the look at the processes: what an ended one had opened is said too.
         place.say_opened(&mut said)?;
         if running.is_empty() {
             return Ok(());
         }
+    }
+}
+
+/// Says how a Meep ended. One that crashed says nothing itself, and this process then ends without an error.
+fn still_runs(meep: &mut Child) -> bool {
+    match meep.try_wait() {
+        Ok(None) => true,
+        Ok(Some(status)) => {
+            say("ended", &[("status", status.to_string().as_str())]);
+            false
+        }
+        Err(_) => false,
     }
 }
 
