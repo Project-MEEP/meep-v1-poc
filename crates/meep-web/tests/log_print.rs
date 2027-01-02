@@ -68,6 +68,7 @@ async fn the_print_view_has_the_four_headers_and_its_script_is_served_as_one() {
     for (address, media_type) in [
         ("log-print", "text/html; charset=utf-8"),
         ("print_button.js", "text/javascript; charset=utf-8"),
+        ("log_print.css", "text/css; charset=utf-8"),
     ] {
         let reply = served.get(address).await;
         assert_eq!(reply.status, 200, "{address}");
@@ -76,6 +77,11 @@ async fn the_print_view_has_the_four_headers_and_its_script_is_served_as_one() {
         for (header, value) in SECURITY_HEADERS {
             assert_eq!(reply.header(header.as_str()), Some(value), "{header}");
         }
+    }
+    let page = served.page("log-print").await;
+    for sheet in ["log.css", "log_print.css"] {
+        let link = format!("<link rel=\"stylesheet\" href=\"{sheet}\">");
+        assert!(page.contains(&link), "{sheet}");
     }
     let script = served.page("print_button.js").await;
     assert!(script == include_str!("../src/print_button.js"));
@@ -147,11 +153,11 @@ fn the_style_sheet_has_the_rules_for_paper() {
         assert!(print.contains(rule), "{rule}");
     }
     let view = squeezed(include_str!("../static/log_print.css"));
-    for rule in [
-        "@page{size:landscape;}",
-        "header,nav,.screen-only{display:none;}",
+    for (rule, part) in [
+        ("@page{size:landscape;}", "size:"),
+        ("header,nav,.screen-only{display:none;}", "display:none"),
     ] {
         assert!(view.contains(rule), "{rule}");
-        assert!(!both.contains(rule), "the page with the table: {rule}");
+        assert!(!both.contains(part), "the page with the table: {part}");
     }
 }
