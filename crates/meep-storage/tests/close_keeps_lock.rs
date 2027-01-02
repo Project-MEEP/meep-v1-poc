@@ -111,13 +111,14 @@ fn first_run(dir: &Path, keys: &Keys) -> FirstRun {
     setup
 }
 
-/// FR-002, FR-024 (breaks: setup lends no lock; closing it releases the store at once; its store stays open).
+/// FR-002, FR-024 (breaks: setup does not hold the lock; closing it releases the store at once; its store stays
+/// open).
 #[test]
-fn an_unfinished_setup_lends_its_lock_and_gives_it_back_when_closed() {
+fn an_unfinished_setup_holds_its_lock_and_gives_it_back_when_closed() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
     let setup = first_run(dir.path(), &keys);
-    assert!(setup.store_lock().is_some());
+    assert!(is_held(dir.path()));
     drop(setup);
     assert_released(dir.path());
 
@@ -129,24 +130,23 @@ fn an_unfinished_setup_lends_its_lock_and_gives_it_back_when_closed() {
     assert!(dir.path().join(CREATING_FILE).exists(), "still unfinished");
 }
 
-/// The confirmed store takes the lock over, so setup has none left to lend or to release.
+/// The confirmed store takes the lock over, so setup has none left to release.
 #[test]
 fn a_finished_setup_has_no_lock_left() {
     let dir = tempfile::tempdir().unwrap();
     let mut setup = first_run(dir.path(), &Keys::new());
     let printed = setup.show_once().unwrap().printed();
     let open = setup.confirm_first_run(&printed).unwrap();
-    assert!(setup.store_lock().is_none());
     assert!(setup.close().is_none());
     assert!(is_held(dir.path()), "the open store's");
     drop(open);
     assert_released(dir.path());
 }
 
-/// FR-002 (break: the lock goes with the store that a failed commit closes): the page that tells the failure
-/// is still served, so nobody else may open the folder meanwhile.
+/// FR-002 (break: the store stays open in a setup that can no longer finish). Who still needs the folder keeps
+/// a share of its lock, as the holder does (`holder.rs`).
 #[test]
-fn a_setup_whose_commit_failed_keeps_the_lock_until_it_is_dropped() {
+fn a_setup_whose_commit_failed_has_closed_its_store() {
     let dir = tempfile::tempdir().unwrap();
     let mut setup = first_run(dir.path(), &Keys::new());
     let printed = setup.show_once().unwrap().printed();
@@ -156,10 +156,8 @@ fn a_setup_whose_commit_failed_keeps_the_lock_until_it_is_dropped() {
         Err(ConfirmationError::Failed(_))
     ));
     assert!(is_closed(dir.path()));
-    assert!(setup.store_lock().is_some());
-    assert!(is_held(dir.path()));
-    drop(setup);
     assert_released(dir.path());
+    assert!(setup.close().is_none());
 }
 
 /// The first try makes the folder, as a start does: without it the lock could not be told.

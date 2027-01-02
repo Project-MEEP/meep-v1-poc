@@ -191,7 +191,8 @@ fn of_several_requests_at_once_one_gets_the_key_and_one_finishes() {
     close(&place, &holder);
 }
 
-/// FR-002, FR-024 (break: the lock goes with the setup that failed): the next try goes on in the same folder.
+/// FR-002, FR-024, FIRST-01 (breaks: the lock goes with the setup that failed; a stale tab discards the setup
+/// that the owner has confirmed): the next try goes on in the same folder.
 #[test]
 fn after_a_commit_that_failed_the_folder_stays_locked_and_a_retry_opens_it() {
     let place = Place::new();
@@ -204,11 +205,13 @@ fn after_a_commit_that_failed_the_folder_stays_locked_and_a_retry_opens_it() {
     assert_eq!(holder.stage(), Stage::Refused(Refusal::Failed(error)));
     assert!(is_closed(place.dir()));
     assert!(is_held(place.dir()));
+    assert_eq!(holder.discard(), Err(DiscardError::NotRefused));
     assert_eq!(holder.retry(Recovery::NotGiven), Stage::Open);
     close(&place, &holder);
 }
 
-/// FR-004 (breaks: a refused retry releases the folder; a retry of a second tab starts an open store again).
+/// FR-004, FIRST-01 (breaks: a refused retry releases the folder; a store that was only refused for now can be
+/// discarded; a retry of a second tab starts an open store again).
 #[test]
 fn a_retry_goes_on_only_from_a_refused_start() {
     let place = Place::with_store();
@@ -219,6 +222,7 @@ fn a_retry_goes_on_only_from_a_refused_start() {
     place.keys.next_read(NextRead::Fails);
     assert_eq!(holder.retry(Recovery::NotGiven), refused);
     assert!(is_held(place.dir()));
+    assert_eq!(holder.discard(), Err(DiscardError::NotRefused));
     assert_eq!(holder.retry(Recovery::NotGiven), Stage::Open);
     place.keys.next_read(NextRead::Panics);
     assert_eq!(

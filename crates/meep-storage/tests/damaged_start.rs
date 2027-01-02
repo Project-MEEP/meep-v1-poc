@@ -19,8 +19,9 @@ use meep_core::errors::Error;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::{Change, Provenance, RecordStore};
 use meep_core::rescue::RescueSource;
+use meep_storage::holder::Stage;
 use meep_storage::lock::{self, LockOutcome};
-use meep_storage::startup::{Offered, OpenStore, Refusal, Started};
+use meep_storage::startup::{Offered, OpenStore, Recovery, Refusal, Started};
 use std::fs;
 use std::path::PathBuf;
 
@@ -146,6 +147,27 @@ fn only_a_damaged_store_offers_the_rescue_backup() {
         let f = Fixture::new(case);
         assert_eq!(start(&f).unwrap().offered(), offered, "{case:?}");
     }
+}
+
+/// FR-028, T161 (breaks: the holder makes plain records of a damaged store, which loses the rescue backup; its
+/// warnings are lost; a second tab's retry starts it again; its end leaves the copy or the lock behind).
+#[test]
+fn the_holder_keeps_a_damaged_store_for_its_rescue() {
+    let f = Fixture::new(Case::Both);
+    let before = store_bytes(&f.kit.dir);
+    let warned = ids(&start(&f).unwrap().warnings());
+    let holder = damaged::holder(&f);
+    assert_eq!(holder.stage(), Stage::Damaged);
+    assert_eq!(ids(&holder.notices()), warned);
+    assert_eq!(holder.retry(Recovery::NotGiven), Stage::Damaged);
+    assert!(work(&f).exists());
+
+    let lock = holder.close().expect("the lock");
+    assert!(!work(&f).exists());
+    assert!(matches!(lock::acquire(&f.kit.dir), LockOutcome::Held));
+    drop(lock);
+    assert!(store_bytes(&f.kit.dir) == before);
+    assert_eq!(start(&f).unwrap().offered(), Offered::RescueBackup);
 }
 
 /// FR-030, FR-045, FR-053: the rescue backup is made from the copy the start made, under the same lock, with

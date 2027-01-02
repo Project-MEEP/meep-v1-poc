@@ -2,6 +2,10 @@
 //! page share one `StoreHolder` and only ask it: show the key, confirm it, try again, discard, close. One
 //! request acts at a time; the others wait for it and then meet the state it left.
 //!
+//! **Every call can wait for the disk**, its own or that of the step before it; only `ask_to_close` and
+//! `close_asked` never do. So a page calls the others in `tokio::task::spawn_blocking`: on a thread of the
+//! server, a slow disk would hold up the other pages and the server's time limits.
+//!
 //! **The folder stays locked** from `start` to `close`, whatever happens in between. The holder keeps a share of
 //! the lock for itself and gives each start another one, so a start, a setup or a store that fails takes only
 //! its own share with it. The next try goes on in the same folder.
@@ -17,7 +21,7 @@ use crate::lock::StoreLock;
 use crate::records::Records;
 use crate::recovery::RecoveryKey;
 use crate::startup::{
-    self, ConfirmationError, FirstRun, LockedFolder, OpenStore, Recovery, Refusal, Started,
+    self, ConfirmationError, FirstRun, LockedFolder, Offered, OpenStore, Recovery, Refusal, Started,
 };
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
@@ -33,7 +37,12 @@ pub enum Stage {
     Refused(Refusal),
     /// The recovery key is still to be typed back.
     Setup,
+    /// The records are open and take changes.
     Open,
+    /// The records are open to look at only, and `notices` says why (`Offered::ViewOnly`).
+    ViewOnly,
+    /// The store is damaged, and the rescue backup is the only action (FR-028, `Offered::RescueBackup`).
+    Damaged,
     /// Closed, or about to close: nothing is begun any more.
     Closed,
 }
@@ -41,7 +50,8 @@ pub enum Stage {
 /// Why an unfinished setup was not discarded.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DiscardError {
-    /// There is no refused start to discard anything after.
+    /// No start was refused because of a setup that it could not prove unfinished (`StoreFirstRunUnproven`).
+    /// After any other refusal the folder may hold a confirmed store, which `retry` can still open.
     NotRefused,
     /// The discard refused or failed, as `startup::discard_unfinished_first_run_holding` says.
     Failed(Error),
@@ -52,6 +62,13 @@ enum State {
     Setup(Box<FirstRun>),
     Open {
         records: Box<Records>,
+        view_only: bool,
+        notices: Vec<OwnerMessage>,
+    },
+    /// Not yet records: only the opened store itself can still become the session that a rescue backup is made
+    /// from (`OpenStore::into_damaged_session`).
+    Damaged {
+        open: Box<OpenStore>,
         notices: Vec<OwnerMessage>,
     },
     Closed,
@@ -62,7 +79,11 @@ impl State {
         match self {
             State::Refused(refusal) => Stage::Refused(refusal.clone()),
             State::Setup(_) => Stage::Setup,
+            State::Open {
+                view_only: true, ..
+            } => Stage::ViewOnly,
             State::Open { .. } => Stage::Open,
+            State::Damaged { .. } => Stage::Damaged,
             State::Closed => Stage::Closed,
         }
     }
@@ -74,7 +95,7 @@ impl State {
                 let warning = setup.warning().map(|id| OwnerMessage { id, args });
                 warning.into_iter().collect()
             }
-            State::Open { notices, .. } => notices.clone(),
+            State::Open { notices, .. } | State::Damaged { notices, .. } => notices.clone(),
             State::Refused(_) | State::Closed => Vec::new(),
         }
     }
@@ -128,6 +149,9 @@ impl StoreHolder {
 
     /// Lends the new recovery key to `show`, the first time only (FR-002). `None` in a second tab, after a
     /// reload, and when there is no setup.
+    ///
+    /// `show` runs while the holder is locked, so it must not call the holder: that would wait for itself for
+    /// ever. It only takes what the page needs from the key.
     pub fn show_key<T>(&self, show: impl FnOnce(&RecoveryKey) -> T) -> Option<T> {
         let mut state = self.enter()?;
         let State::Setup(setup) = &mut *state else {
@@ -174,14 +198,15 @@ impl StoreHolder {
         state.stage()
     }
 
-    /// Discards an unfinished setup that a start refused, after the owner has confirmed it (FIRST-01). It starts
-    /// nothing: `retry` does.
+    /// Discards an unfinished setup that a start refused as unproven, after the owner has confirmed it
+    /// (FIRST-01). It starts nothing: `retry` does.
     ///
     /// # Errors
     /// As `DiscardError` says. Nothing is deleted when the discard refuses.
     pub fn discard(&self) -> Result<(), DiscardError> {
         let state = self.enter().ok_or(DiscardError::NotRefused)?;
-        if !matches!(*state, State::Refused(_)) {
+        let unproven = Refusal::Failed(Error::StoreFirstRunUnproven);
+        if state.stage() != Stage::Refused(unproven) {
             return Err(DiscardError::NotRefused);
         }
         let folder = self.share().ok_or(DiscardError::NotRefused)?;
@@ -214,6 +239,7 @@ impl StoreHolder {
         match mem::replace(&mut *state, State::Closed) {
             State::Setup(setup) => drop(setup.close()),
             State::Open { records, .. } => drop(records.close()),
+            State::Damaged { open, .. } => drop(open.close()),
             State::Refused(_) | State::Closed => {}
         }
         let folder = self.folder.lock().ok()?.take();
@@ -250,9 +276,18 @@ impl StoreHolder {
             .unwrap_or_else(|error| State::Refused(Refusal::Failed(error)))
     }
 
-    /// The records of a store that has opened. `notices` already holds how it was opened.
+    /// What becomes of a store that has opened: its records, or the damaged store as it is. `notices` already
+    /// holds how it was opened.
     fn opened(&self, open: OpenStore, mut notices: Vec<OwnerMessage>) -> Result<State, Error> {
         notices.extend(open.warnings());
+        let view_only = match open.offered() {
+            Offered::Everything => false,
+            Offered::ViewOnly => true,
+            Offered::RescueBackup => {
+                let open = Box::new(open);
+                return Ok(State::Damaged { open, notices });
+            }
+        };
         let records = open
             .into_records(Arc::clone(&self.clock))
             .inspect_err(|error| {
@@ -262,6 +297,7 @@ impl StoreHolder {
             })?;
         Ok(State::Open {
             records: Box::new(records),
+            view_only,
             notices,
         })
     }

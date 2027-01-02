@@ -258,7 +258,7 @@ impl ReadyStore {
 
 impl OpenStore {
     /// Closes the store and keeps its lock. The caller releases the store by dropping the lock.
-    fn close(self) -> StoreLock {
+    pub(crate) fn close(self) -> StoreLock {
         let OpenStore { ready, lock } = self;
         drop(ready);
         lock.store_closed();
@@ -436,18 +436,15 @@ impl OpenStore {
 /// Dropping setup releases the lock but leaves the durable marker for the next start.
 /// Neither the key nor the typed text is included in a diagnostic.
 ///
-/// Setup holds the store's lock until the confirmed store takes it over, so that its page can be served
-/// while nobody else can open the folder (FR-024, SEC-08).
+/// Setup holds the store's lock until the confirmed store takes it over. After a commit that failed it holds
+/// none: the holder's own share keeps the folder (`holder`; FR-024, SEC-08).
 pub struct FirstRun {
     pending: Option<(OpenStore, RecoveryKey)>,
-    /// After a commit that failed: the store is closed, but the folder is still this program's.
-    lock_after_failure: Option<StoreLock>,
     shown: bool,
     restarted: bool,
 }
 
-/// A mismatch can be retried on this setup. A failed commit needs another start, once this setup, which still
-/// holds the lock, is dropped.
+/// A mismatch can be retried on this setup. A failed commit closes its store and needs another start.
 #[derive(Debug)]
 pub enum ConfirmationError {
     NotPending,
@@ -465,18 +462,11 @@ impl FirstRun {
         MessageId::FirstRunConfirm
     }
 
-    /// The store's lock, lent to a step that must happen under it, such as writing the launch file. `None`
-    /// once the confirmed store has taken it over.
-    pub fn store_lock(&self) -> Option<&StoreLock> {
-        let pending = self.pending.as_ref().map(|(open, _)| &open.lock);
-        pending.or(self.lock_after_failure.as_ref())
-    }
-
     /// Give up this setup: close its store and keep the lock, so that a last step can still happen under it
-    /// (SEC-08, "The order at the end"). The marker stays for the next start. `None` as for `store_lock`.
+    /// (SEC-08, "The order at the end"). The marker stays for the next start. `None` once the confirmed
+    /// store has taken the lock over, and after a commit that failed.
     pub fn close(self) -> Option<StoreLock> {
-        let pending = self.pending.map(|(open, _)| open.close());
-        pending.or(self.lock_after_failure)
+        self.pending.map(|(open, _)| open.close())
     }
 
     /// Only the first render may borrow the key (including its separate key ID).
@@ -511,7 +501,7 @@ impl FirstRun {
         match commit_confirmation(&open.ready) {
             Ok(()) => Ok(open),
             Err(error) => {
-                self.lock_after_failure = Some(open.close());
+                drop(open.close());
                 Err(ConfirmationError::Failed(error))
             }
         }
@@ -569,7 +559,6 @@ impl Ready {
             } => Started::Created {
                 setup: FirstRun {
                     pending: Some((store.holding(lock), recovery_key)),
-                    lock_after_failure: None,
                     shown: false,
                     restarted,
                 },

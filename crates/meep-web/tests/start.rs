@@ -1034,11 +1034,14 @@ mod launched {
         };
         let pages = Router::new().route("/", get(never));
         let (meep, address, page) = signed_in_to(&setup, &holder, pages).await;
-        let waiting = tokio::spawn(async move { is_open(address, &page).await });
+        let waiting =
+            tokio::spawn(async move { exchange_raw(SocketAddr::V4(address), page.raw()).await });
         in_time(heard.recv()).await.expect("the page is asked");
         assert_eq!(in_time(meep.close()).await, StoreEnd::Released);
         assert!(!setup.place.is_locked());
-        assert!(!waiting.await.unwrap());
+        // The connection is closed or reset, as the system does it: either way without a byte of an answer.
+        let received = waiting.await.unwrap();
+        assert!(received.unwrap_or_default().is_empty());
     }
 
     /// Pages that hold the store, as real pages will.

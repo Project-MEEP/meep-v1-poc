@@ -9,9 +9,10 @@
 //!
 //! Nothing outside this crate can read the random part or the cookie out of a `Session`: the exchange
 //! (`launch.rs`), inside this crate, is the one place that hands the cookie to a browser that has none
-//! (FR-052). The form token goes only into the forms of pages that require that cookie, never into an
-//! address, a link or a GET form (FOUND-11). So the guard gives it (`FormToken`) to the page of a request
-//! that brought the cookie, and to nothing else. No page has a form yet.
+//! (FR-052). The form token goes only into the forms of pages that require that cookie (FOUND-11), never into
+//! an address, a link or a GET form (an addition of the security review, still Proposed in FOUND-11). So the
+//! guard gives it (`FormToken`) to the page of a request that brought the cookie, and to nothing else. No page
+//! has a form yet.
 //! The exception is the module `testing`, which exists only under the test-only feature of that
 //! name (FOUND-07).
 
@@ -73,8 +74,8 @@ impl fmt::Debug for SecretText {
 pub struct FormToken(Arc<SecretText>);
 
 impl FormToken {
-    /// The value of the hidden field `FORM_TOKEN_FIELD` of a POST form. Never for an address, a link, a GET
-    /// form or a log (FOUND-11).
+    /// The value of the hidden field `FORM_TOKEN_FIELD` of a POST form. Never for a log (SEC-07), nor for an
+    /// address, a link or a GET form (still Proposed in FOUND-11).
     pub fn field_value(&self) -> &str {
         self.0.as_str()
     }
