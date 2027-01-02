@@ -190,7 +190,8 @@ class WhyItDidNotStart(unittest.TestCase):
             "cannot open '\\\\server\\Jane Doe\\x'", "cannot open /home/Jane Doe/x", "at ~/Jane Doe/x",
             f"at http://127.9.8.7:4321/{self.SECRET}/elsewhere", f"file:///C:/Users/Jane%20Doe/{self.SECRET}",
             f"token={self.SECRET}", "listening on 127.9.8.7:4321", "key Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg==",
-            "user Jane on JANE-pc")
+            "user Jane on JANE-pc", "%2Fhome%2FJane%20Doe%2Fx",
+            "t=" + "".join(f"%{ord(digit):02x}" for digit in self.SECRET))
         with mock.patch("last_words.personal_names", lambda: ["Jane"]):
             for line in lines:
                 shown = last_words.public(line)
@@ -245,21 +246,34 @@ class Preflight(unittest.TestCase):
             has_failed = run.run_all(options)
         return has_failed, results, said.getvalue()
 
-    def expect_not_run(self, browser_class, trial_command, cause, detail):
+    def expect_not_run(self, browser_class, trial_command, cause, detail, tries):
         has_failed, results, said = self.run_all(browser_class, trial_command)
         self.assertTrue(has_failed)
         self.assertEqual([(result.outcome, result.detail) for result in results], [(run.NOT_RUN, detail)] * 3)
-        self.assertEqual(said.count(cause), 1, said)
+        self.assertEqual(said.count(cause), tries, said)
 
     def test_a_trial_program_that_does_not_start_is_said_once(self):
         self.expect_not_run(StandInBrowser, [sys.executable, "-c", "import sys; sys.exit('made-up cause')"],
-                            "made-up cause", "the trial program did not start")
+                            "made-up cause", "the trial program did not start", tries=1)
 
-    def test_a_browser_that_does_not_start_is_said_once(self):
+    def test_a_browser_that_does_not_start_is_said_once_for_each_try(self):
         class NoPort(StandInBrowser):
             def start(self, first_file=None):
                 raise ControlError("made-up cause")
-        self.expect_not_run(NoPort, STAND_IN_TRIAL, "made-up cause", "the browser did not start")
+        self.expect_not_run(NoPort, STAND_IN_TRIAL, "made-up cause", "the browser did not start",
+                            tries=2)
+
+    def test_a_trial_program_that_starts_only_the_second_time_has_failed(self):
+        """Meep that starts on the second try is a finding, never a pass."""
+        starts = []
+
+        def start_trial(_):
+            starts.append(1)
+            if len(starts) == 1:
+                raise TrialError("made-up cause")
+        with mock.patch.object(run, "start_trial", start_trial):
+            self.expect_not_run(StandInBrowser, STAND_IN_TRIAL, "made-up cause",
+                                "the trial program did not start", tries=1)
 
     def test_a_browser_that_starts_only_the_second_time_is_used(self):
         starts = []
@@ -273,6 +287,7 @@ class Preflight(unittest.TestCase):
         has_failed, results, said = self.run_all(Slow, STAND_IN_TRIAL)
         self.assertFalse(has_failed, results)
         self.assertIn("StandIn/1 starts", said)
+        self.assertIn("slow", said)
 
 
 class NothingStaysBehind(unittest.TestCase):

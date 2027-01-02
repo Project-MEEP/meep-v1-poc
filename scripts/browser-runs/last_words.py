@@ -5,6 +5,7 @@ import platform
 import re
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote
 
 LINES = 10
 LONGEST_LINE = 300
@@ -43,7 +44,8 @@ def personal_names():
 def public(line, places=None):
     """One line without paths, addresses, secrets and names. `places` gives folders of the run that may be
     named, each with the word that stands for it."""
-    line = re.sub(r"[\x00-\x1f\x7f]", " ", line).replace("\\", "/")
+    # A web address may write any character as %41.
+    line = re.sub(r"[\x00-\x1f\x7f]", " ", unquote(line)).replace("\\", "/")
     for place, word in sorted((places or {}).items(), key=lambda known: -len(str(known[0]))):
         line = re.sub(re.escape(str(place).replace("\\", "/")) + r"(?![\w.-])", f"<{word}>", line,
                       flags=re.I if os.name == "nt" else 0)

@@ -88,19 +88,18 @@ def print_error(error):
         print(f"  {public(line)}", file=sys.stderr, flush=True)
 
 
-# A browser's very first start on a computer can take longer than any other.
-TRIES_TO_START = 2
+# Meep has to start the first time. A browser's very first start on a computer can take longer than any other.
+TRIES_OF_MEEP = 1
+TRIES_OF_A_BROWSER = 2
 
 
 def why_not(start):
-    """What kept `start` from working, each time it was tried. None when it works."""
-    for _ in range(TRIES_TO_START):
-        try:
-            start()
-            return None
-        except Exception as error:  # Whatever it is, it would end every line in the same way.
-            reason = error
-    return reason
+    """What kept `start` from working. None when it works."""
+    try:
+        start()
+        return None
+    except Exception as error:  # Whatever it is, it would end every line in the same way.
+        return error
 
 
 def start_trial(program):
@@ -116,13 +115,16 @@ def start_browser(browser_class, program, is_shown):
             print(f"{browser.version} starts", flush=True)
 
 
-def is_ready(what, start):
-    """Whether it starts at all. If not, the reason is said here, once for all the lines."""
-    reason = why_not(start)
-    if reason is not None:
-        print(f"{what} does not start, so its lines are not run ({type(reason).__name__}):", flush=True)
+def is_ready(what, start, tries):
+    """Whether it starts at all. Each try that failed is said here, once for all the lines."""
+    for number in range(1, tries + 1):
+        reason = why_not(start)
+        if reason is None:
+            return True
+        print(f"{what} did not start, try {number} of {tries} ({type(reason).__name__}):", flush=True)
         print_error(reason)
-    return reason is None
+    print(f"The lines of {what} are not run.", flush=True)
+    return False
 
 
 def run_one(scenario, name, kit):
@@ -145,7 +147,7 @@ def run_one(scenario, name, kit):
 
 def run_all(options):
     results = []
-    trial_is_ready = is_ready("the trial program", lambda: start_trial(options.program))
+    trial_is_ready = is_ready("the trial program", lambda: start_trial(options.program), TRIES_OF_MEEP)
     for name in options.browser or BROWSERS:
         program = BROWSERS[name].program()
         if program is None:
@@ -171,7 +173,7 @@ def what_is_missing(name, kit, trial_is_ready):
     """Why no line can run in this browser, or nothing. A browser is tried also without a trial program, so
     that one run tells about both."""
     browser_is_ready = is_ready(name, lambda: start_browser(
-        kit.browser_class, kit.browser_program, kit.is_shown))
+        kit.browser_class, kit.browser_program, kit.is_shown), TRIES_OF_A_BROWSER)
     both = (("the trial program", trial_is_ready), ("the browser", browser_is_ready))
     missing = [what for what, ready in both if not ready]
     return f"{' and '.join(missing)} did not start" if missing else ""
