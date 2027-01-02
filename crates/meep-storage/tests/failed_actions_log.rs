@@ -26,11 +26,14 @@ use meep_core::failpoint::{Action, armed};
 use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::ids::RecordId;
 use meep_core::messages::Severity;
-use meep_core::ports::{Change, EventKind, FoundationLog, KeyCustody, Provenance, RecordStore};
+use meep_core::ports::{
+    BackupLedger, Change, EventKind, FoundationLog, KeyCustody, Provenance, RecordStore,
+};
 use meep_core::restore::ReplaceConfirmation;
 use meep_storage::boot_log::BOOT_FILE;
-use meep_storage::diagnostic::LoggedEntry;
+use meep_storage::diagnostic::{DiagnosticLog, LoggedEntry, SizeCap};
 use meep_storage::keychain::KeyStore;
+use meep_storage::keys::DataKey;
 use meep_storage::records::Records;
 use meep_storage::restore::{RestoreRefusal, Restored, restore_commit, restore_prepare};
 use std::io::{Cursor, ErrorKind};
@@ -347,6 +350,129 @@ fn a_history_that_cannot_be_read_leaves_one_line() {
         .unwrap();
     let failed = meep_core::ui::tray::entries(&records).unwrap_err();
     assert_eq!(codes(&records), [failed.diagnostic_code()]);
+}
+
+/// The one line of a read that fails for lack of `table`, in a store that holds one record; `read` gives the
+/// error it met.
+fn a_line_without(table: &str, read: impl FnOnce(&Records, RecordId) -> Error) {
+    let _serial = serial();
+    let data_key: [u8; 32] = rand::random();
+    let kit = Kit::with_data_key(data_key);
+    let records = kit.records();
+    let id = kit::save(&records, NOTES, CANARY, Provenance::Entered);
+    support::keyed(&kit.dir, &data_key)
+        .execute_batch(&format!("DROP TABLE {table}"))
+        .unwrap();
+    assert!(codes(&records).is_empty());
+    let met = read(&records, id);
+    assert_eq!(codes(&records), [met.diagnostic_code()], "{table}");
+}
+
+#[test]
+fn a_snapshot_that_cannot_be_taken_leaves_one_line() {
+    a_line_without("change_log", |records, _| {
+        records.snapshot().err().expect("no snapshot")
+    });
+}
+
+#[test]
+fn a_history_that_cannot_be_checked_leaves_one_line() {
+    a_line_without("change_log", |records, _| records.verify().unwrap_err());
+}
+
+#[test]
+fn a_head_of_the_history_that_cannot_be_read_leaves_one_line() {
+    a_line_without("change_log", |records, _| {
+        records.history_head().unwrap_err()
+    });
+}
+
+#[test]
+fn a_time_of_the_last_backup_that_cannot_be_read_leaves_one_line() {
+    a_line_without("store_header", |records, _| {
+        records.last_successful_backup().unwrap_err()
+    });
+}
+
+#[test]
+fn a_purpose_value_that_cannot_be_made_leaves_one_line() {
+    a_line_without("record_keys", |records, id| {
+        records
+            .purpose_value(id, "fingerprint", CANARY.as_bytes())
+            .unwrap_err()
+    });
+}
+
+/// A page asks for the tray at every view. The first failure is a line at once, the later ones are one line
+/// with their number as the store closes, so they never push the log's other entries out. (Break: a line each.)
+#[test]
+fn a_history_that_stays_unreadable_leaves_two_lines_however_often_it_is_asked_for() {
+    let _serial = serial();
+    let data_key: [u8; 32] = rand::random();
+    let kit = Kit::with_data_key(data_key);
+    let records = kit.records();
+    support::keyed(&kit.dir, &data_key)
+        .execute_batch("DROP TABLE change_log")
+        .unwrap();
+    let met = meep_core::ui::tray::entries(&records).unwrap_err();
+    for _ in 0..3 {
+        meep_core::ui::tray::entries(&records).unwrap_err();
+    }
+    let code = met.diagnostic_code();
+    assert_eq!(codes(&records), [code]);
+    drop(records);
+    // The store may not open without its History, so its log is read with the log's own key.
+    let key = DataKey::from_bytes(data_key).diagnostic_key().unwrap();
+    let log = DiagnosticLog::open(&kit.dir, key, SizeCap::default(), kit.clock.clone());
+    let told: Vec<_> = log
+        .read()
+        .expect("the log reads")
+        .entries
+        .iter()
+        .map(|l| (l.entry.event().code(), l.entry.count()))
+        .collect();
+    assert_eq!(told, [(code, None), (code, Some(3))]);
+}
+
+/// #273: a copy an earlier check left holds more than the store, so it is kept: one line, in a sound store too.
+#[test]
+fn a_working_copy_that_is_kept_leaves_one_line() {
+    let _serial = serial();
+    let f = Fixture::new(Case::Healthy);
+    let live = std::fs::read(f.kit.dir.join(damage_kit::DB)).unwrap();
+    let work = f.kit.dir.join(".meep-damaged");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join(damage_kit::DB), [&live[..], b"more"].concat()).unwrap();
+    assert_eq!(codes(&f.kit.records()), ["W-WORK-COPY-KEPT"]);
+}
+
+/// A restore over a damaged store is refused, and the owner goes on to the rescue backup. That way opens no
+/// Diagnostic log, so the boot log says why the restore did not go ahead. (Break: the reason is dropped.)
+#[test]
+fn a_refused_restore_before_a_rescue_leaves_one_line_in_the_boot_log() {
+    let _serial = serial();
+    let data_key: [u8; 32] = rand::random();
+    let kit = Kit::with_data_key(data_key);
+    let sound = kit.records();
+    kit::seed(&sound, &kit.clock);
+    let backup = kit::backup(&sound);
+    drop(sound);
+    damage_kit::break_history(&kit.dir, &data_key);
+    let typed = ReplaceConfirmation::Typed(CANARY.to_string());
+    let refusal = prepared_from(&kit, kit.records(), backup, typed).expect_err("refused");
+    let code = refusal.reason.diagnostic_code();
+    let Some(Ok(open)) = refusal.reopened else {
+        panic!("not open again: {code}");
+    };
+    assert!(!kit.dir.join(BOOT_FILE).exists());
+    let session = open
+        .into_damaged_session(|_| Vec::new(), kit.clock.as_ref())
+        .unwrap();
+    session.expect("a damaged store").close().unwrap();
+    let boot = std::fs::read_to_string(kit.dir.join(BOOT_FILE)).unwrap();
+    assert_eq!(boot.lines().count(), 1, "{boot}");
+    assert!(boot.trim_end().ends_with(code), "{boot}");
+    assert!(!boot.contains(CANARY));
 }
 
 #[test]

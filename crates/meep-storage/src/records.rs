@@ -357,6 +357,8 @@ struct Session {
     unread: AtomicU64,
     /// What history read so far says about a newer Meep (T155); reported once, as the store closes.
     newer: Newer,
+    /// Reads that failed otherwise, each told as it first happened.
+    failed_reads: FailedReads,
     checkpoints_failed: AtomicU64,
     /// The private copy a damaged store is read from (T104). It goes as the session ends: after the store's
     /// connection is closed and before the lock is released.
@@ -418,6 +420,41 @@ impl Newer {
     }
 }
 
+/// Reads that failed for a reason other than what was asked for not reading, such as a History table that is
+/// gone. A page asks again at every view, and a line each time would push the log's other entries out: the
+/// first is a line at once, and the later ones with the same code and cause are counted until the store closes.
+#[derive(Default)]
+struct FailedReads(Mutex<Vec<(DiagnosticCode, Cause, u64)>>);
+
+impl FailedReads {
+    /// Whether `error` is the first of its kind. A later one is counted.
+    fn is_first(&self, error: &Error) -> bool {
+        // ERR-01: a poisoned lock is not entered; the failure then has its own line.
+        let Ok(mut met) = self.0.lock() else {
+            return true;
+        };
+        let (code, cause) = (DiagnosticCode::from(error), error.cause());
+        for (known_code, known_cause, again) in met.iter_mut() {
+            if (*known_code, *known_cause) == (code, cause) {
+                *again = again.saturating_add(1);
+                return false;
+            }
+        }
+        met.push((code, cause, 0));
+        true
+    }
+
+    /// Each code with how often it happened again, and its count starts anew.
+    fn take_repeats(&self) -> Vec<(DiagnosticCode, u64)> {
+        let Ok(mut met) = self.0.lock() else {
+            return Vec::new();
+        };
+        met.drain(..)
+            .map(|(code, _, again)| (code, again))
+            .collect()
+    }
+}
+
 impl Session {
     /// Remove the private copy, if the store was read from one. FR-029, FR-045: a copy that stays, or an original
     /// that changed meanwhile, is never silent, so the caller logs the error or passes it to one who does.
@@ -434,13 +471,14 @@ impl Drop for Session {
         }
         let counted = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         let unread = counted(&self.left_out).saturating_add(counted(&self.unread));
-        for (code, count) in [
+        let counts = [
             (DiagnosticCode::ROWS_LEFT_OUT, unread),
             (
                 DiagnosticCode::CHECKPOINTS_FAILED,
                 counted(&self.checkpoints_failed),
             ),
-        ] {
+        ];
+        for (code, count) in counts.into_iter().chain(self.failed_reads.take_repeats()) {
             if count > 0 {
                 log::write_count(|entry| self.diagnostics.append(entry), code, count);
             }
@@ -500,6 +538,7 @@ impl Records {
                 left_out: AtomicU64::new(0),
                 unread: AtomicU64::new(0),
                 newer: Newer::default(),
+                failed_reads: FailedReads::default(),
                 checkpoints_failed: AtomicU64::new(0),
                 work_copy: None,
                 diagnostics,
@@ -714,14 +753,19 @@ impl Records {
     }
 
     /// As `noted`, for something read. A page may ask for the same damaged thing again and again, so what
-    /// does not read is counted and told as the store closes. A record that is not there is an answer.
+    /// does not read is counted and told as the store closes, and any other failure is a line the first time and
+    /// counted after that. A record that is not there is an answer.
     fn noted_read<T>(&self, done: Result<T, Error>) -> Result<T, Error> {
         done.inspect_err(|error| match error {
             Error::NotFound => {}
             Error::Unreadable { .. } | Error::RecordKeyDestroyed | Error::ChainBroken { .. } => {
                 self.session.unread.fetch_add(1, Ordering::Relaxed);
             }
-            other => self.note_failure(other),
+            other => {
+                if self.session.failed_reads.is_first(other) {
+                    self.note_failure(other);
+                }
+            }
         })
     }
 
