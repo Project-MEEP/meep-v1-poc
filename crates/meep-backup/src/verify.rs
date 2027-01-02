@@ -732,14 +732,14 @@ mod tests {
     //! D159 and D168: each limit decides on its own. The limits are set one under a real archive's sizes, so
     //! only the limit named can refuse it (each has a fail-side break). Synthetic values only.
     use super::{
-        Discard, Fault, check_archive_within, check_finished_rescue, check_open, read_in_order,
-        verify_source,
+        Discard, Fault, InOrder, Kind, check_archive_within, check_finished_rescue, check_open,
+        read_entry, read_in_order, verify_source,
     };
     use crate::archive::Built;
     use crate::build_archive;
-    use crate::entry::{self, Limits, Refusal, central_directory_at};
+    use crate::entry::{self, EntryReader, Limits, Refusal, central_directory_at};
     use crate::layout::sha256_hex;
-    use crate::manifest::{ZipManifest, read_archive_manifest, read_zip_manifest};
+    use crate::manifest::{Feature, ZipManifest, read_archive_manifest, read_zip_manifest};
     use crate::size::Fullness;
     use crate::source::{ArchiveSource, Watch, Watched};
     use meep_core::address::Address;
@@ -748,6 +748,8 @@ mod tests {
     use meep_core::fragment::BackupFragment;
     use meep_core::ports::{ChangeLog, Provenance, RecordStore};
     use meep_core::testing::{FakeStore, SampleFragment};
+    use meep_core::ui::fragment::InterfaceFragment;
+    use std::collections::BTreeSet;
     use std::io::{self, Read, Seek, SeekFrom};
     use std::sync::Arc;
 
@@ -964,6 +966,30 @@ mod tests {
             ..Limits::D159
         };
         assert_eq!(check(&bytes, &fragments, &limits), Err(Fault::Damaged));
+    }
+
+    /// CWE-400 (break: the part's own limit asked after the parse): nothing of a part over it is read, so nothing is
+    /// parsed.
+    #[test]
+    fn a_part_over_its_own_limit_is_refused_before_it_is_read() {
+        let size = InterfaceFragment.data_limit() + 1;
+        let feature = Feature {
+            fragment_id: InterfaceFragment.fragment_id().to_string(),
+            fragment_version: "1.0".to_string(),
+            record_count: 0,
+        };
+        let mut found = InOrder {
+            store: None,
+            visited: BTreeSet::new(),
+            history: None,
+            rescue: None,
+        };
+        let mut content = io::Cursor::new(br#"{"settings":[]}"#);
+        let reader = EntryReader::new(&mut content, size);
+        let kind = Kind::Fragment(&InterfaceFragment, &feature);
+        let read = read_entry(kind, reader, size, "", &mut found, &mut Discard);
+        assert_eq!(read, Err(Fault::Damaged));
+        assert_eq!(content.position(), 0);
     }
 
     /// D159 (break: the manifest's limit removed): a manifest one byte over its limit is refused.

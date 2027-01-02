@@ -1,6 +1,6 @@
 //! A dismissed tray notice in the History log (spec 002 T136; LOG-01 item 7, UI-03, FR-049): one
 //! `notice_dismissed` entry for each dismissal, by the owner, linked to the entry before it, with only the
-//! notice's registered ID; and the `FoundationLog` port it goes through, on a real store
+//! number of the dismissed entry (spec 010 T037, FR-014 to FR-016); and the `FoundationLog` port it goes through, on a real store
 //! (contracts/ports.md). Synthetic values only.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
@@ -9,14 +9,14 @@
 mod support;
 
 use meep_core::address::Address;
-use meep_core::change_log::record_notice_dismissed;
 use meep_core::clock::Clock;
-use meep_core::detail::{DetailKey, DetailValue, NoticeId};
+use meep_core::detail::{DetailKey, DetailValue};
 use meep_core::errors::Error;
 use meep_core::ids::RecordId;
 use meep_core::ports::{
-    Actor, EventKind, FoundationLog, LogEntryView, Outcome, Provenance, RecordStore,
+    Actor, BackupLedger, EventKind, FoundationLog, LogEntryView, Outcome, Provenance, RecordStore,
 };
+use meep_core::ui::tray::{dismiss, entries};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
@@ -61,57 +61,112 @@ fn save_note(records: &Records) -> RecordId {
         .id
 }
 
-/// Every notice Meep has gives one whole entry, and the chain still verifies. (Break: the entry is by the system;
-/// another notice's ID is stored; the store has no entry.)
+/// A backup recorded in the store; gives the number of its entry.
+fn backup(records: &Records) -> u64 {
+    records.record_backup(support::clock().now(), 1).unwrap()
+}
+
+fn in_tray(records: &Records) -> Vec<u64> {
+    entries(records).unwrap().iter().map(|e| e.seq).collect()
+}
+
+/// A dismissal is one whole entry, and the chain still verifies. (Break: the entry is by the system; another
+/// number is stored; the store has no entry.)
 #[test]
 fn a_dismissal_is_one_entry_by_the_owner_linked_to_the_one_before() {
     let (dir, raw) = made();
     let records = opened(dir.path(), &raw, Access::ReadWrite);
-    for notice in NoticeId::ALL {
-        let before = log(&records);
-        record_notice_dismissed(&records, *notice).unwrap();
-        let mut expected = before.clone();
-        expected.push(LogEntryView {
-            seq: before.last().unwrap().seq + 1,
-            ts: support::clock().now(),
-            record_alias: None,
-            actor: Actor::Owner,
-            outcome: Outcome::Ok,
-            kind: EventKind::new("notice_dismissed"),
-            details: vec![DetailValue::NoticeId(*notice)],
-        });
-        assert_eq!(log(&records), expected, "{notice}");
-        assert_eq!(records.verify(), Ok(expected.len() as u64), "{notice}");
+    let seq = backup(&records);
+    let mut expected = log(&records);
+    dismiss(&records, seq).unwrap();
+    expected.push(LogEntryView {
+        seq: seq + 1,
+        ts: support::clock().now(),
+        record_alias: None,
+        actor: Actor::Owner,
+        outcome: Outcome::Ok,
+        kind: EventKind::new("notice_dismissed"),
+        details: vec![DetailValue::EntrySeq(seq)],
+    });
+    assert_eq!(log(&records), expected);
+    assert_eq!(records.verify(), Ok(expected.len() as u64));
+}
+
+/// FR-016: what was dismissed stays dismissed after Meep is closed and opened again, and the rest is still there.
+/// (Break: the dismissal is kept in memory only.)
+#[test]
+fn the_tray_is_the_same_after_a_restart() {
+    let (dir, raw) = made();
+    let records = opened(dir.path(), &raw, Access::ReadWrite);
+    let (first, second) = (backup(&records), backup(&records));
+    assert_eq!(in_tray(&records), [second, first]);
+    dismiss(&records, first).unwrap();
+    drop(records);
+    let records = opened(dir.path(), &raw, Access::ReadWrite);
+    assert_eq!(in_tray(&records), [second]);
+}
+
+/// FR-044: a dismissal this version cannot read does not count, so its entry is listed. (Break: any entry of that
+/// kind hides the entry before it.)
+#[test]
+fn a_dismissal_that_cannot_be_read_hides_nothing() {
+    for details in [r#"{"entry_seq":"01"}"#, r#"{"a_future_key":"1"}"#] {
+        let (dir, raw) = made();
+        let records = opened(dir.path(), &raw, Access::ReadWrite);
+        let seq = backup(&records);
+        dismiss(&records, seq).unwrap();
+        drop(records);
+        let conn = support::keyed(dir.path(), &raw);
+        conn.execute_batch("DROP TRIGGER change_log_no_update")
+            .unwrap();
+        conn.execute(
+            "UPDATE change_log SET details = ?1 WHERE kind = 'notice_dismissed'",
+            [details],
+        )
+        .unwrap();
+        drop(conn);
+        let records = opened(dir.path(), &raw, Access::ReadOnly);
+        assert_eq!(in_tray(&records), [seq], "{details}");
     }
 }
 
-/// Every dismissal is recorded (UI-03; spec 010 SC-004): the ID names the kind of notice, so the same ID again is
-/// another notice. (Break: an ID that the log already has is skipped.)
+/// FR-013: a History that cannot be read is an error, for the list and for a dismissal, never an empty tray.
+/// (Break: the failed read reads as no entries.)
 #[test]
-fn the_same_notice_dismissed_twice_gives_two_entries() {
+fn a_history_that_cannot_be_read_is_no_empty_tray() {
     let (dir, raw) = made();
     let records = opened(dir.path(), &raw, Access::ReadWrite);
-    let before = log(&records).len();
-    record_notice_dismissed(&records, NoticeId::SaveFailed).unwrap();
-    record_notice_dismissed(&records, NoticeId::SaveFailed).unwrap();
-    assert_eq!(log(&records).len(), before + 2);
-    assert_eq!(records.verify(), Ok(before as u64 + 2));
+    let seq = backup(&records);
+    support::keyed(dir.path(), &raw)
+        .execute_batch("DROP TABLE change_log")
+        .unwrap();
+    assert!(matches!(entries(&records), Err(Error::StoreFailed { .. })));
+    assert!(matches!(
+        dismiss(&records, seq),
+        Err(Error::StoreFailed { .. })
+    ));
+    assert!(log(&records).is_empty(), "the plain read still gives none");
+    assert_eq!(records.left_out(), 1, "counted by the plain read alone");
 }
 
-/// FR-028: a view-only store refuses every write. (Break: the port does not ask whether the store takes writes.)
+/// FR-028, spec 010 FR-015: a view-only store lists the tray, says beforehand that it takes no change, and refuses
+/// one. (Breaks: the port does not ask whether the store takes writes; every store says that it does.)
 #[test]
-fn a_view_only_store_refuses_a_dismissal_and_stays_as_it_is() {
+fn a_view_only_store_lists_the_tray_and_takes_no_dismissal() {
     let (dir, raw) = made();
+    let records = opened(dir.path(), &raw, Access::ReadWrite);
+    assert!(records.takes_changes());
+    let seq = backup(&records);
+    drop(records);
     let records = opened(dir.path(), &raw, Access::ReadOnly);
+    assert!(!records.takes_changes());
     let before = log(&records);
-    assert_eq!(
-        record_notice_dismissed(&records, NoticeId::BackupMade),
-        Err(Error::StoreReadOnly)
-    );
+    assert_eq!(in_tray(&records), [seq]);
+    assert_eq!(dismiss(&records, seq), Err(Error::StoreReadOnly));
     assert_eq!(log(&records), before);
 }
 
-/// LOG-01 item 2, FR-049: the stored row has the notice's ID and nothing of any record. It is read on another
+/// LOG-01 item 2, FR-049: the stored row has the entry's number and nothing of any record. It is read on another
 /// connection, so it was committed. (Break: the entry carries a record's alias.)
 #[test]
 fn a_dismissal_holds_no_record_data() {
@@ -119,7 +174,8 @@ fn a_dismissal_holds_no_record_data() {
     let records = opened(dir.path(), &raw, Access::ReadWrite);
     let id = save_note(&records);
     let alias = log(&records).last().unwrap().record_alias.clone().unwrap();
-    record_notice_dismissed(&records, NoticeId::BackupFailed).unwrap();
+    let seq = backup(&records);
+    dismiss(&records, seq).unwrap();
     drop(records);
     let conn = support::keyed(dir.path(), &raw);
     let row: Vec<Option<String>> = conn
@@ -134,8 +190,8 @@ fn a_dismissal_holds_no_record_data() {
     assert_eq!(row[5].as_deref(), Some("notice_dismissed"));
     assert_eq!(
         row[6].as_deref(),
-        Some(r#"{"notice_id":"backup-failed"}"#),
-        "the notice's ID and nothing else"
+        Some(format!(r#"{{"entry_seq":"{seq}"}}"#).as_str()),
+        "the entry's number and nothing else"
     );
     let text = row.into_iter().flatten().collect::<Vec<_>>().join("\n");
     for record_data in [CONTENT, NOTES, alias.as_str(), id.to_string().as_str()] {
@@ -201,7 +257,11 @@ fn a_log_without_its_head_takes_no_dismissal() {
     let records = opened(dir.path(), &raw, Access::ReadWrite);
     let before = log(&records);
     assert_eq!(
-        record_notice_dismissed(&records, NoticeId::BackupMade),
+        records.append(
+            EventKind::new("notice_dismissed"),
+            None,
+            vec![DetailValue::EntrySeq(0)]
+        ),
         Err(Error::ChainBroken { first_seq: 1 })
     );
     assert_eq!(log(&records), before);

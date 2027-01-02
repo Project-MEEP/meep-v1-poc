@@ -6,8 +6,9 @@
 use meep_core::detail::DetailKey;
 use meep_core::errors::{AddressReason, Cause, Error, OpenStep, RestoreFolder, RestoreKeyFor};
 use meep_core::ids::RecordId;
-use meep_core::messages::MessageId;
-use std::collections::BTreeSet;
+use meep_core::log::{self, DiagnosticCode};
+use meep_core::messages::{MessageId, Severity};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 
 fn id_of(e: &Error) -> Option<MessageId> {
@@ -134,15 +135,15 @@ fn expected_code(e: &Error) -> &'static str {
         Error::KindExists => "E-KIND-EXISTS",
         Error::UnknownKind => "E-KIND-UNKNOWN",
         Error::DetailRefused { .. } => "E-DETAIL-REFUSED",
-        Error::ChainBroken { .. } => "E-HISTORY-UNVERIFIED",
-        Error::RecordsMissing { .. } => "E-RECORDS-MISSING",
+        Error::ChainBroken { .. } => "W-HISTORY-UNVERIFIED",
+        Error::RecordsMissing { .. } => "W-RECORDS-MISSING",
         Error::RecordKeyDestroyed => "E-RECORD-DELETED",
         Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
         Error::WorkCopyFolderRefused { .. } => "E-WORK-COPY-FOLDER-REFUSED",
         Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
         Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
         Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
-        Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
+        Error::WorkCopyKept { .. } => "W-WORK-COPY-KEPT",
         Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
         Error::StoreMissing => "E-STORE-MISSING",
         Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
@@ -182,8 +183,8 @@ fn expected_code(e: &Error) -> &'static str {
         Error::RestoreMismatch { .. } => "E-RESTORE-MISMATCH",
         Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
         Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
-        Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
-        Error::RestoreOtherAccount => "E-RESTORE-OTHER-ACCOUNT",
+        Error::RestoreNeedsReplaceEverything => "W-RESTORE-NEEDS-REPLACE-EVERYTHING",
+        Error::RestoreOtherAccount => "W-RESTORE-OTHER-ACCOUNT",
         Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
         Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
         Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",
@@ -588,7 +589,7 @@ fn missing_records_name_how_many() {
     let m = missing.message().unwrap();
     assert_eq!(m.id, MessageId::RecordsMissingReadonly);
     assert_eq!(m.args, vec![("count", "3".to_string())]);
-    assert_eq!(missing.diagnostic_code(), "E-RECORDS-MISSING");
+    assert_eq!(missing.diagnostic_code(), "W-RECORDS-MISSING");
     assert_eq!(missing.cause(), Cause::None);
 }
 
@@ -633,7 +634,7 @@ fn programmer_errors_share_one_generic_message_with_a_diagnostic_code() {
         (Error::UnknownKind, "E-KIND-UNKNOWN"),
         (
             Error::DetailRefused {
-                key: DetailKey::NoticeId,
+                key: DetailKey::EntrySeq,
             },
             "E-DETAIL-REFUSED",
         ),
@@ -658,7 +659,7 @@ fn diagnostic_codes_are_uppercase_area_condition_and_unique() {
     let mut seen = BTreeSet::new();
     for e in every_error() {
         let code = e.diagnostic_code();
-        assert!(code.starts_with("E-"), "{code}");
+        assert!(code.starts_with("E-") || code.starts_with("W-"), "{code}");
         assert!(
             code.chars()
                 .all(|c| c.is_ascii_uppercase() || c == '-' || c.is_ascii_digit()),
@@ -712,6 +713,58 @@ fn the_registered_codes_are_exactly_these() {
     for e in every_error() {
         assert_eq!(e.diagnostic_code(), expected_code(&e));
     }
+}
+
+/// FR-046, spec 010 FR-033 (owner, 2027-01-01): an error is as serious as its message, its code says the same when
+/// it is logged alone, as a boot line is, and the entry takes it as its level. (Breaks: the code names another
+/// message than the error; the entry has a level of its own.)
+#[test]
+fn an_error_its_code_and_its_log_entry_have_the_severity_of_its_message() {
+    let asked = [Some(RestoreKeyFor::New), None].map(|which| Error::RestoreCannotTell { which });
+    let old_history = Error::BackupTooLarge { records_fit: true };
+    for e in every_error().into_iter().chain(asked).chain([old_history]) {
+        let severity = e.message().unwrap().id.severity();
+        assert_eq!(e.severity(), severity, "{e}");
+        let code = DiagnosticCode::find(e.diagnostic_code()).unwrap();
+        assert_eq!(code.severity(), severity, "{e}");
+        let entry = log::write(|entry| entry, &e, None, None, None, None);
+        assert_eq!(entry.level(), severity, "{e}");
+    }
+}
+
+/// FR-046, spec 010 FR-033: a code of no error is as serious as its row in contracts/diagnostic-codes.md says, and
+/// each of them has a row. (Break: such a code is logged with another level, a blocking one as an error.)
+#[test]
+fn a_code_of_no_error_has_the_severity_of_its_row() {
+    let contract = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../specs/002-foundation/contracts/diagnostic-codes.md"
+    ))
+    .expect("registry file");
+    let (_, table) = contract
+        .split_once("## Codes that are no `Error` variant")
+        .expect("the table");
+    let reviewed: BTreeMap<&str, Severity> = table
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `")?.strip_suffix(" |"))
+        .map(|row| {
+            let (code, goes_with) = row
+                .split_once("` | ")
+                .expect("a code, then what it goes with");
+            let message = MessageId::ALL
+                .iter()
+                .find(|id| format!("`{}`", id.as_str()) == goes_with)
+                .map(|id| id.severity());
+            let severity = message.or_else(|| Severity::from_code(goes_with).ok());
+            (code, severity.expect("a message or a severity"))
+        })
+        .collect();
+    let of_errors: BTreeSet<&str> = every_error().iter().map(Error::diagnostic_code).collect();
+    let registered: BTreeMap<&str, Severity> = DiagnosticCode::registered()
+        .filter(|code| !of_errors.contains(code.as_str()))
+        .map(|code| (code.as_str(), code.severity()))
+        .collect();
+    assert_eq!(registered, reviewed);
 }
 
 /// The registry in contracts/diagnostic-codes.md lists every code exactly once.

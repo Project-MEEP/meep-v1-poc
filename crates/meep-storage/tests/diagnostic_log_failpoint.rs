@@ -9,7 +9,7 @@ mod support;
 use meep_core::clock::Clock;
 use meep_core::errors::Error;
 use meep_core::failpoint::{Action, armed};
-use meep_core::log::{self, Level};
+use meep_core::log;
 use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
 use std::io::ErrorKind;
@@ -31,7 +31,6 @@ fn open_with(dir: &Path, data_key: [u8; 32]) -> DiagnosticLog {
 fn stale(log: &DiagnosticLog) {
     log::write(
         |entry| log.append(entry),
-        Level::Error,
         &Error::Stale,
         None,
         None,
@@ -115,15 +114,7 @@ fn a_full_disk_loses_entries_that_the_log_then_admits_to() {
     let key = DataKey::from_bytes([0x5A; 32]).diagnostic_key().unwrap();
     let log = DiagnosticLog::open(dir.path(), key, SizeCap::default(), clock.clone());
     let write = |error: &Error| {
-        log::write(
-            |entry| log.append(entry),
-            Level::Error,
-            error,
-            None,
-            None,
-            None,
-            None,
-        );
+        log::write(|entry| log.append(entry), error, None, None, None, None);
     };
     write(&Error::Stale);
     let full = armed("diagnostic.append", Action::Error(ErrorKind::StorageFull));

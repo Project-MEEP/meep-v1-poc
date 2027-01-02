@@ -169,8 +169,11 @@ pub trait ChangeLog {
     /// `ChainBroken{first_seq}`.
     fn verify(&self) -> Result<u64, Error>;
 
-    /// Entries whose `seq` lies in `range`.
+    /// Entries whose `seq` lies in `range`; a log that cannot be read gives none (`try_read_log` says so).
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView>;
+
+    /// As `read_log`, for a caller to whom a log that cannot be read is no empty one.
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error>;
 }
 
 /// Foundation-internal appends for store-level kinds (`store_created`, `backup_made`,

@@ -17,6 +17,7 @@ use crate::fragment::{
     BackupFragment, FormatVersion, LogHead, Problem, RestoreSink, RestoredRecord, Snapshot,
 };
 use crate::ids::{AccountId, RecordId};
+use crate::log::Entry;
 use crate::ports::{
     Actor, ApplyError, BackupLedger, Change, ChangeLog, Envelope, Event, EventKind, FoundationLog,
     KeyCustody, LogEntryView, Outcome, Provenance, Record, RecordStore,
@@ -145,6 +146,7 @@ impl FakeStore {
             key_destroyed: Vec::new(),
             unlisted_left_out: 0,
             other_account: BTreeMap::new(),
+            noted: Mutex::new(Vec::new()),
         }
     }
 
@@ -390,6 +392,10 @@ impl ChangeLog for FakeStore {
         Ok(state.log.len() as u64)
     }
 
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        Ok(self.read_log(range))
+    }
+
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         self.lock()
             .log
@@ -509,9 +515,19 @@ pub struct FakeSnapshot {
     unlisted_left_out: u64,
     /// Listed records whose envelope reports another account than the store's.
     other_account: BTreeMap<RecordId, AccountId>,
+    /// What `note` was given, in order.
+    noted: Mutex<Vec<Entry>>,
 }
 
 impl FakeSnapshot {
+    /// The entries that were noted in this snapshot's log, in order.
+    pub fn noted(&self) -> Vec<Entry> {
+        self.noted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Leave record `id` out, as a real snapshot does for a damaged row (D51-C): it is no longer
     /// listed, it counts in `left_out`, and it is never a destroyed key. The partition holds by
     /// construction: every record is either listed or left out (WDP-7b 7b2c Revision 1).
@@ -638,12 +654,25 @@ impl Snapshot for FakeSnapshot {
         false
     }
 
+    /// The fake's whole log after its genesis entry, which it always holds (WDP-7c N2).
+    fn log_entries_after_first(&self) -> Option<Vec<LogEntryView>> {
+        let after_first = self.state.log.iter().filter(|entry| entry.seq > 0);
+        Some(after_first.cloned().collect())
+    }
+
     fn key_destroyed(&self) -> &[RecordId] {
         &self.key_destroyed
     }
 
     fn old_archive(&self, _: u64) -> Result<Option<KeptArchive>, Error> {
         Ok(self.old_archive.clone())
+    }
+
+    fn note(&self, entry: Entry) {
+        self.noted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
     }
 }
 

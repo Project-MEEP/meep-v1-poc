@@ -5,9 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::address::Address;
-use meep_core::change_log::{STORE_FORMAT_VERSION, record_notice_dismissed};
+use meep_core::change_log::STORE_FORMAT_VERSION;
 use meep_core::clock::{Clock, FixedClock};
-use meep_core::detail::{DetailKey, DetailValue, NoticeId, PartRole};
+use meep_core::detail::{DetailKey, DetailValue, PartRole};
 use meep_core::errors::{AddressReason, Error};
 use meep_core::ids::RecordId;
 use meep_core::ports::{
@@ -363,17 +363,12 @@ fn foundation_append_refuses_unknown_kinds_and_bad_details() {
     );
 }
 
-/// T136: the fake records a dismissal as the real store does, and refuses an entry about a record it does not have
-/// (FR-048). (Break: an unknown record is logged without an alias.)
+/// The fake refuses an entry about a record it does not have (FR-048), as the real store does. (Break: an unknown
+/// record is logged without an alias.)
 #[test]
-fn the_fake_records_a_dismissal_and_refuses_an_unknown_record() {
+fn the_fake_refuses_an_entry_about_an_unknown_record() {
     let (s, _) = store();
-    record_notice_dismissed(&s, NoticeId::SaveFailed).unwrap();
     let before = s.read_log(0..u64::MAX);
-    let entry = before.last().unwrap();
-    assert_eq!(entry.kind, kind("notice_dismissed"));
-    assert_eq!(entry.record_alias, None);
-    assert_eq!(entry.details, [DetailValue::NoticeId(NoticeId::SaveFailed)]);
     assert_eq!(
         s.append(kind("record_updated"), Some(RecordId::new()), vec![]),
         Err(Error::NotFound)

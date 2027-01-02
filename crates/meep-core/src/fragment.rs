@@ -6,7 +6,8 @@ use crate::address::Address;
 use crate::change_log::ChainHash;
 use crate::errors::Error;
 use crate::ids::{AccountId, RecordId};
-use crate::ports::{Envelope, Provenance, Record};
+use crate::log::Entry;
+use crate::ports::{Envelope, LogEntryView, Provenance, Record};
 use crate::rescue::KeptArchive;
 use serde_json::Value;
 use std::fmt;
@@ -108,11 +109,26 @@ pub trait Snapshot {
     /// refuses an ordinary one. A store that is whole says `false`. Every implementer answers.
     fn opened_read_only_for_damage(&self) -> bool;
 
+    /// Every change-log entry after the first, in `seq` order, `1` up to the head, as of this snapshot. It is
+    /// `None` unless the snapshot can give every one of them exactly: a read that failed, a row this version
+    /// cannot show (a newer Meep's, or damaged), a gap or more rows than the head says. Restore asks for them
+    /// only to tell whether the history is the entries that settings make themselves (spec 010 FR-042), and
+    /// `None` there means it is not. The default is `None`, so a snapshot that cannot read its history cannot
+    /// prove it.
+    fn log_entries_after_first(&self) -> Option<Vec<LogEntryView>> {
+        None
+    }
+
     /// The old, unverified history the store keeps from a rescue restore, which every later owner backup carries
     /// along (FR-031); `None` when it keeps none. It is `BackupTooLarge` when it takes more than `limit` bytes as
     /// JSON (whether the records alone would fit is not known here), and any other failure is an error too, never "none". Every implementer answers. For a damaged store
     /// it is an error: there `RescueSource::old_history` has it.
     fn old_archive(&self, limit: u64) -> Result<Option<KeptArchive>, Error>;
+
+    /// Write `entry` to the log of the store this snapshot was taken from: how a backup that fails, or is made
+    /// with something left undone, leaves its line (LOG-01; contracts/logging.md, "Failed actions"). Every
+    /// implementer answers.
+    fn note(&self, entry: Entry);
 }
 
 /// A problem found in imported data. The restore refusal lists every problem (FR-017). A problem
@@ -133,9 +149,10 @@ pub trait BackupFragment {
     /// The version of this fragment's data, kept in the manifest (CHK042).
     fn fragment_version(&self) -> FormatVersion;
 
-    /// The most bytes this feature's data may take in a backup, as written there. A reader refuses a larger one
-    /// before it parses it, so a made-up backup cannot fill memory (CWE-400), and the writer makes no backup the
-    /// reader would refuse. The archive's own limit for a part (D159) holds for every feature.
+    /// The most bytes this feature's data may take in a backup, as written there. A reader checks the size the
+    /// backup declares for this part against it before it parses the part, and refuses a larger one (CWE-400). It
+    /// sets no peak for the memory of a whole restore. The writer makes no backup the reader would refuse. The
+    /// archive's own limit for a part (D159) holds for every feature.
     fn data_limit(&self) -> u64 {
         u64::MAX
     }

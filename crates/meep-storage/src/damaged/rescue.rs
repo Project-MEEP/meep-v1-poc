@@ -14,6 +14,7 @@ use meep_core::{
     errors::{Cause, Error},
     fragment::{LogHead, Snapshot},
     ids::{AccountId, RecordId},
+    log::{DiagnosticEvent, Entry},
     ports::{Envelope, Record},
     rescue::{
         KeptArchive, Missing, OLD_HISTORY_LIMIT, OldHistory, RescueSource, Unread, UnreadRecord,
@@ -25,6 +26,7 @@ use time::OffsetDateTime;
 /// What can be rescued of a damaged store, fixed when it is taken. Contents are read as they are asked for.
 pub struct DamagedSnapshot<'a> {
     session: &'a Session,
+    clock: &'a dyn Clock,
     as_of: OffsetDateTime,
     account_id: AccountId,
     envelopes: Vec<Envelope>,
@@ -42,26 +44,36 @@ impl Session {
     /// Read every record once more and give what can be rescued. The session holds the store's lock, so what
     /// it shows is the store as of now. An error means the working copy could not be used, never that a
     /// record is damaged: those are in `unread`.
-    pub fn rescue_source(&self, clock: &dyn Clock) -> Result<DamagedSnapshot<'_>, Error> {
-        self.source_within(clock, OLD_HISTORY_LIMIT)
+    pub fn rescue_source<'a>(&'a self, clock: &'a dyn Clock) -> Result<DamagedSnapshot<'a>, Error> {
+        self.noted_source(clock, OLD_HISTORY_LIMIT)
     }
 
     /// `rescue_source` with another limit for the old history, so no test needs a gigabyte (FOUND-07: only
     /// with `failpoints`).
     #[cfg(feature = "failpoints")]
-    pub fn rescue_source_within(
-        &self,
-        clock: &dyn Clock,
+    pub fn rescue_source_within<'a>(
+        &'a self,
+        clock: &'a dyn Clock,
         history_limit: u64,
-    ) -> Result<DamagedSnapshot<'_>, Error> {
-        self.source_within(clock, history_limit)
+    ) -> Result<DamagedSnapshot<'a>, Error> {
+        self.noted_source(clock, history_limit)
     }
 
-    fn source_within(
-        &self,
-        clock: &dyn Clock,
+    /// A rescue that cannot begin is a failed action: one line (contracts/logging.md, "Failed actions").
+    fn noted_source<'a>(
+        &'a self,
+        clock: &'a dyn Clock,
         history_limit: u64,
-    ) -> Result<DamagedSnapshot<'_>, Error> {
+    ) -> Result<DamagedSnapshot<'a>, Error> {
+        self.source_within(clock, history_limit)
+            .inspect_err(|error| self.note(error.into(), clock))
+    }
+
+    fn source_within<'a>(
+        &'a self,
+        clock: &'a dyn Clock,
+        history_limit: u64,
+    ) -> Result<DamagedSnapshot<'a>, Error> {
         let as_of = clock.now();
         // Before `unread` and `warnings`: a record that fails now moves to the session's unreadable ones.
         let envelopes = self.list(None)?;
@@ -70,6 +82,7 @@ impl Session {
         let has_archive = header.format_version >= FORMAT_VERSION_WITH_OLD_LOG;
         Ok(DamagedSnapshot {
             session: self,
+            clock,
             as_of,
             account_id: header.account_id,
             envelopes,
@@ -176,6 +189,11 @@ impl Snapshot for DamagedSnapshot<'_> {
     /// An error, never "none": `old_history` has it.
     fn old_archive(&self, _: u64) -> Result<Option<KeptArchive>, Error> {
         Err(Error::StoreFailed { cause: Cause::None })
+    }
+
+    fn note(&self, entry: Entry) {
+        let DiagnosticEvent::Error(code) = entry.event();
+        self.session.note(code, self.clock);
     }
 }
 
