@@ -1,7 +1,7 @@
 //! Where the store lives (spec 002; owner decision D32, FR-004). The platform's own data folder,
 //! then `Meep/store`. No Meep variable moves it.
 
-use meep_web::store_dir::{Platform, store_dir_for};
+use meep_web::store_dir::{Platform, launch_folder_beside, store_dir_for};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -99,4 +99,12 @@ fn no_meep_variable_is_read() {
             .all(|n| ["LOCALAPPDATA", "HOME", "XDG_DATA_HOME"].contains(&n.as_str())),
         "{asked:?}"
     );
+}
+
+/// T139: the launch files have a folder of their own beside the store, and never lie in it.
+#[test]
+fn the_launch_folder_is_beside_the_store() {
+    let meep = base("local").join("Meep");
+    let launch_folder = launch_folder_beside(&meep.join("store"));
+    assert_eq!(launch_folder, meep.join("launch"));
 }

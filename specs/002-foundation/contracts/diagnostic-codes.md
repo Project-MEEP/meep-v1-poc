@@ -32,6 +32,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-STORE-MISSING` | `StoreMissing` | The store file to open does not exist | `store-unreadable` |
 | `E-STORE-EXISTS` | `StoreExists` | Create was asked to write where a store already exists, and refused so nothing is overwritten (programmer error) | `internal-error` |
 | `E-STORE-FIRST-RUN-UNPROVEN` | `StoreFirstRunUnproven` | A first-run marker beside a store that start-up cannot prove is an unfinished first run: no key on this computer, records, or history past its first entry; nothing is opened or deleted (XDL8) | `store-first-run-unproven` |
+| `E-STORE-FIRST-RUN-HOLDS-DATA` | `StoreFirstRunHoldsData` | The owner asked to discard an unfinished first run, and the store beside its marker shows use: records, history, a Diagnostic log, a renewed key slot, or a size above a new store's when Meep cannot look into it; nothing is deleted or changed (FIRST-01, XDL8). **Proposed** | `store-first-run-unproven` |
 | `E-WORK-COPY-FOLDER-REFUSED` | `WorkCopyFolderRefused` | Meep could not make sure the temporary folder is private. Confirmed (T103; owner, 2026-12-29). | `work-copy-folder-refused` |
 | `E-WORK-COPY-NO-SPACE` | `WorkCopyNoSpace` | There is not enough space to make a temporary copy of your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-no-space` |
 | `E-WORK-COPY-FAILED` | `WorkCopyFailed` | Meep could not make a temporary copy to check your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-failed` |
@@ -85,7 +86,7 @@ Not an `Error` variant: `E-CLOCK-NO-LOCAL-OFFSET` is reported once per process w
 
 Not `Error` variants: five codes an owner or rescue backup returns in its `diagnostics` when it still counts as made (`DiagnosticCode::BACKUP_*`). `W-BACKUP-ADDRESS-UNNAMED`: a rescue backup holds a record at an address no fragment names; it is written with every readable record, a restore of it lists the record and refuses until a Meep that names the address reads it (T154; log only, no owner text). `W-BACKUP-RECORD-FAILED`: the verified file is in place but recording it failed, so the last-backup time stays older (D98-A). `W-BACKUP-CHANGES-UNKNOWN`: whether a change came after the backup could not be read, so the changes-after messages are shown (the safe direction). `W-BACKUP-STALE-PARTIAL-KEPT`: a `.partial` file left by an earlier crash is still there: an ordinary backup could not remove it (D103-A) or kept it, because a finished backup's name is a link that may lead to it, or a rescue backup found it, which removes none (warn, never block). `W-BACKUP-FLUSH-UNCONFIRMED`: the backup has its final name, but a folder flush after publishing failed, so the name may not survive a power loss (warn, never block). Each of them is one line in the log of the store the backup was taken from (contracts/logging.md, "Failed actions"). Until 2027-01-01 they were dropped (#176).
 
-Not `Error` variants: the codes of a start that ends without an open Meep (`meep_web::start_failure`; SHELL S2 slice 10). With texts of their own, as the owner chose them (2026-12-27): `E-WEB-NO-ADDRESS` (`start-no-address`), `E-LAUNCH-NO-BROWSER` (`start-no-browser`) and `E-LAUNCH-FOLDER-REFUSED` (`start-folder-refused`). Without a text of their own, also **Confirmed** (owner, 2026-12-29): `E-WEB-PORT-NOT-EXCLUSIVE`, Windows did not give Meep the port alone (`start-no-address`); and with `internal-error`: `E-WEB-NO-RANDOM`, the operating system gave no random bytes; `E-LAUNCH-FOLDER-NOT-JUDGED`, nothing on this system says yet whether the launch folder is private; `E-LAUNCH-NO-LOCK`, the store was handed over without its lock (programmer error).
+Not `Error` variants: the codes of a start that ends without an open Meep (`meep_web::start_failure`; SHELL S2 slice 10). With texts of their own, as the owner chose them (2026-12-27): `E-WEB-NO-ADDRESS` (`start-no-address`), `E-LAUNCH-NO-BROWSER` (`start-no-browser`) and `E-LAUNCH-FOLDER-REFUSED` (`start-folder-refused`). Without a text of their own, also **Confirmed** (owner, 2026-12-29): `E-WEB-PORT-NOT-EXCLUSIVE`, Windows did not give Meep the port alone (`start-no-address`); and with `internal-error`: `E-WEB-NO-RANDOM`, the operating system gave no random bytes; `E-LAUNCH-FOLDER-NOT-JUDGED`, nothing on this system says yet whether the launch folder is private; `E-LAUNCH-NO-LOCK`, the store was handed over without its lock (programmer error). **Proposed** (T161, 2027-01-02), also with `internal-error`: `E-LAUNCH-NO-DATA-FOLDER`, this computer does not say where programs keep their data, so nothing was made or opened; `E-WEB-NO-RUNTIME`, the operating system did not give the server its threads, and the store was not touched.
 
 Not `Error` variants, with codes only for the boot log (**Proposed**, T133; owner decision 2026-12-30 that a refused start leaves a line): `E-STORE-KEYCHAIN-UNREACHABLE` for `Refusal::KeychainUnreachable`, `E-STORE-NEEDS-RECOVERY-KEY` for `Refusal::NeedsRecoveryKey`, and `E-STORE-LOST-BOTH-KEYS` for `Refusal::LostBothKeys`. They have no owner message of their own: the owner sees the refusal's message as before. A recovery key typed wrong, `Refusal::WrongKey`, leaves no line anywhere (**Confirmed**, owner, 2027-01-01: "Don't log typing slips").
 
@@ -113,6 +114,7 @@ How serious each of them is: as serious as the owner message it goes with, or wh
 | `E-LAUNCH-FOLDER-NOT-JUDGED` | `internal-error` |
 | `E-LAUNCH-FOLDER-REFUSED` | `start-folder-refused` |
 | `E-LAUNCH-NO-BROWSER` | `start-no-browser` |
+| `E-LAUNCH-NO-DATA-FOLDER` | `internal-error` |
 | `E-LAUNCH-NO-LOCK` | `internal-error` |
 | `E-LOG-ENTRIES-LOST` | error |
 | `E-PANIC` | error |
@@ -121,6 +123,7 @@ How serious each of them is: as serious as the owner message it goes with, or wh
 | `E-STORE-NEEDS-RECOVERY-KEY` | `store-needs-recovery-key` |
 | `E-WEB-NO-ADDRESS` | `start-no-address` |
 | `E-WEB-NO-RANDOM` | `internal-error` |
+| `E-WEB-NO-RUNTIME` | `internal-error` |
 | `E-WEB-PORT-NOT-EXCLUSIVE` | `start-no-address` |
 | `W-BACKUP-ADDRESS-UNNAMED` | warning |
 | `W-BACKUP-CHANGES-UNKNOWN` | `backup-changes-after` |

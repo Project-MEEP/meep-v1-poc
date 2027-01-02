@@ -60,10 +60,10 @@ How slice 8 builds the check, where the rules leave it open (Confirmed (owner, 2
 
 Rewritten 2026-12-27 for SHELL S2 (D203: the cookie is limited to the random path part, and the cookie and the form token are each compared with Meep's own secret; `crates/meep-web/src/session.rs`).
 
-- At start Meep creates a random 256-bit session secret kept only in memory, one each for the random part of the address, the cookie and the form token. They end with the program (D135-A).
+- At start Meep creates a random 256-bit session secret kept only in memory, one each for the random part of the address, the cookie, the form token and the key of the page check ("Page check" below). They end with the program (D135-A).
 - The cookie is `HttpOnly`, `SameSite=Strict`, `Secure` and `Path=/<random>/`, with no `Domain` and no end time. Tabs share it (FR-024). Meep serves plain http, but an address in 127.0.0.0/8 counts as trustworthy (W3C Secure Contexts, section 3.1). `Secure` stays part of the rule: a trial has shown that Chrome and Edge on Windows keep and send such a cookie on these addresses (2026-12-27, against a stand-in for Meep). Firefox, Linux and the real Meep come with SHELL S2 slice 11.
 - The cookie is issued only through the launch-token exchange below, never to an ordinary page load. The exchange issues no form token.
-- The form token is given only inside the forms of pages that require that cookie (owner, 2026-12-27, FOUND-11; until then the exchange was to issue both). So it is never in an answer to a request without the cookie: the guard refuses every such request before a page sees it. It is never in an address, a link or a GET form either (an addition of the security review, Proposed; see FOUND-11). No page has a form yet, so the rest is for the review and the tests of the first page that has one.
+- The form token is given only inside the forms of pages that require that cookie (owner, 2026-12-27, FOUND-11; until then the exchange was to issue both). So it is never in an answer to a request without the cookie: the guard refuses every such request before a page sees it. It is never in an address, a link or a GET form either (an addition of the security review, Proposed; see FOUND-11). A page takes it from its admitted request (`session::FormToken`, put there by the guard only; `crates/meep-web/tests/session.rs`). The setup page is the first with a form (`crates/meep-web/tests/first_run.rs`).
 - Each is compared with Meep's own secret in constant time, never with the other: a made-up pair that matches is refused (F6).
 - The token is not a sign-in and does not identify the owner. It only stops other web pages from making Meep act (FR-021).
 
@@ -80,6 +80,7 @@ Changed with S2 (D203: the token travels in a form, the file is never under `sto
 - **Without an exchange (owner, 2026-12-27, SEC-08; built in slice 10, not used by the program yet)** Meep stops when the token runs out, on the monotonic clock, and releases the store. After an exchange it does not. A second start waits for the first exchange or the release of the lock. Technical additions, confirmed by the owner as a whole on 2026-12-27 (SEC-08, "How a second start waits"): it takes a launch file that is at most 70 seconds old as the sign of such a Meep, without opening it, and can be wrong; it waits at most 70 seconds from its first look; without such a file it tries for 2 seconds; without an answer it then says that Meep may already be open. The lock alone says who holds the store.
 - **How a start ends without a sign-in** (slice 10; what SEC-08 leaves open is Confirmed: owner, 2026-12-29):
   - **The order:** the token is dead; the server ends, with every connection; the store closes; the launch file goes under the lock; the lock is released. The server ends before the store, because its pages hold the store, and an open connection holds the pages. If something still holds the store after that, the launch does not close it: the file stays, the store closes and its lock goes when the last holder lets it go, at the latest when the program ends, and the launch says so (`StoreEnd::StillHeld`), so that the closing message does not take this Meep's own lock for another Meep.
+  - **An open Meep that closes** (written 2027-01-01, not yet run; the button "Close Meep" asks for it) keeps the same order, but its server first finishes the answers it has begun, for at most 5 seconds (`LAST_ANSWERS_TIME`; an inner limit, settled 2027-01-02 by the orchestrator under the owner's rule of 2026-12-31 for inner details, listed for the owner's veto), so that the last page arrives. It takes no new connection meanwhile. Before it gives up the port it stops admitting requests: one that is complete only afterwards, on a connection from before, gets the one refusal (`Guard::refuse_then_free`). Otherwise a program that took the port and held such a connection could have Meep prove itself to an open page, or give it the page with the key of the proofs.
   - **The first browser could not be opened:** the token ends at once, and the text says so. If the browser has signed in all the same, Meep goes on. If the opener has not returned in time, the browser may have the page, so Meep waits for the 60 seconds.
   - **A second start that waits** says so once, after 3 seconds, with `start-waiting` on standard error and as a page (Confirmed: owner, 2026-12-28). It says so only while a launch file counts: when the file goes before the 3 seconds, the wait ends at most 2 seconds later, so up to about 5 seconds can pass without the text.
   - **At the limits of that wait:** exactly at 2 or 70 seconds there is one last try. After them there is none, even if a pause took longer than asked, as on a computer that slept; and a file that shows up at the limit or later does not end the 2 seconds. The time is taken again after each look for a file: a look that ends at the limit or later counts for nothing, whatever it saw, and nothing is said after it.
@@ -112,6 +113,94 @@ Changed with S2 (D203: the token travels in a form, the file is never under `sto
   - Tested against stand-ins only. Real browsers have to show it (slice 11), Firefox before it counts as done.
 - **JavaScript off at launch:** the launch file sends neither number nor token and shows its text for that case; Meep does not start. **JavaScript switched off later,** with Meep open: pages stay readable and forms are off (010:FR-040).
 - Residual risk, stated in the documentation: the same operating-system account, and an administrator or root, can still reach Meep; other operating-system accounts are blocked at the port.
+
+## Page check (spec 010 FR-040, D207)
+
+Written 2027-01-01 (T161; `crates/meep-web/src/page_check.rs`, `page_check.js`). FR-040 is the owner's: forms stay off until the page has checked that it is talking to Meep. How it checks is a technical choice. The setup page is the first with a form. No real browser has run the check against Meep yet.
+
+- **In the page as sent** every form is off: what it holds stands in `<fieldset disabled data-off-until-checked>`. With JavaScript off it stays so, the page can be read, and a `<noscript>` beside the form shows `form-needs-javascript` (Confirmed: owner, 2027-01-01).
+- **The question** is a GET of `page-check?number=<number>` under the session's random part, sent by the page's script: 128 bits, new for every question, as exactly 32 lowercase hex characters. It passes the guard like any page. It is a GET because a change would have to carry the form token, and would so hand it to whoever answers.
+- **The answer** is HMAC-SHA-256 over `meep-page-proof-v1 <address>:<port> <number>`, in the form of the start-up check's proof. A query of any other form gets status 400 without a text.
+- **The key** is 256 bits from the system's random source, one for the session, and never the start-up check's. It goes into a page the way the form token does, only with the cookie. It is never sent back, and never logged.
+- **The script is tied to the page:** its tag names the SHA-256 of the script (`integrity`, W3C Subresource Integrity), and so does that of every other script of a page (`crates/meep-web/src/script.rs`). The browser asks for a script after the page, so another program could answer there; its script does not run, and the forms stay off. The tag's hash and the file come from the same text.
+- **Only a valid proof turns the forms on.** A false, missing, late or redirected answer, or a browser that cannot calculate the proof, leaves them off. The whole question may take 10 seconds (Proposed, the time of the start-up check).
+- **A page that the browser kept** and shows again with Back or Forward is off again until a new proof.
+- **Before each sending** the script asks again (**Confirmed**, owner, 2027-01-01: "Yes, check each time"). It holds the form back, asks with a new number, and sends the form only after a new valid proof, at once. Otherwise nothing is sent, the form is off, and what was typed stays. A button, the Enter key and a script's `requestSubmit()` all raise the event `submit` that the script stops. A script's `submit()` raises none, so no other script of Meep's may call it.
+- **When a check fails,** the first one or one before a sending, the page shows `page-check-failed` (**Confirmed**, owner, 2027-01-01).
+- **After a sending** the forms are off, so a second click cannot send the same form again while the answer is on its way (Proposed). If the owner stops the loading, a reload turns them on.
+- **What stays open:** the sending is a request of its own, a moment after the proof: usually milliseconds, longer when the browser or the computer stands still in between. If Meep ends in that moment and another program takes the address, that program gets the form, with what was typed and the form token. A program that takes the address earlier gets nothing, because a Meep that closes gives no proof from before its port is free.
+
+## Setup page (T161, FR-002)
+
+Written 2027-01-01 (`crates/meep-web/src/first_run.rs`, `shown_once.js`, `templates/first_run/`). `main` does not serve it yet ("The whole program" below). The words are Confirmed (owner, 2027-01-01; `owner-messages.md`).
+
+| Address | GET | POST, with the form token |
+|---|---|---|
+| `setup` | The button "Show my recovery key"; once the key was shown, the field for the typed key | Finishes the setup with the typed key |
+| `setup-key` | As `setup`, so a reload leads to a page | The one answer with the key and its key ID |
+
+- **The key is in one answer only.** A GET or HEAD never shows it and never uses it up. A reload, a second click or a second tab gets the page without it.
+- **It never stands** in an address, a title, a header or a log. `no-store` forbids the browser to keep the answer. A page that is left takes the key, the typed text and the words about a new or an earlier key out of itself, because Back can show a page from memory, and after a finished setup there is no new key to get and none to throw away. When such a page comes back, it goes to `setup` again once the page check has a new proof. Without one it stays as it is, with its forms off and `page-check-failed`.
+- **The field** asks the browser for no autofill (`autocomplete`), correction (`autocorrect`, `autocapitalize`), spell check (`spellcheck`), text prediction (`writingsuggestions`) or translation (`translate`), because a browser may send text away for them. The tests show that the page says so. **Not proven:** that a browser obeys; no real browser has shown the page yet (T053, T116). An add-on, or a keyboard of the system that predicts text, is out of Meep's reach.
+- **A mismatch** changes nothing, names the first group that differs on top and at the field, and keeps what was typed (FR-030).
+- **A finished setup,** one whose last step failed, and a Meep without a setup lead to the launch's start page (303 to `./`), which shows what the store's stage says.
+- **Every step of the store** runs in `spawn_blocking`.
+
+## Start page and "Close Meep" (T161, 010:FR-039)
+
+Written 2027-01-02, not yet run (`crates/meep-web/src/start_page.rs`, `templates/start/`, `templates/ui/close_meep.html`). The words are Confirmed (owner, 2027-01-01; `owner-messages.md`).
+
+| Address | GET | POST, with the form token |
+|---|---|---|
+| The random part alone | What the store's stage says, as below | Refused by the router (405) |
+| `close` | To the start page; it closes nothing | Ends Meep; the answer is the last page |
+
+| Stage | The start page |
+|---|---|
+| Setup | The setup page, in the same answer: a browser that has just signed in gets no redirect |
+| Open, or open to look at only | "Meep is open." and what the start has to tell |
+| Damaged | What the start has to tell. The rescue backup is not built here yet (FR-028) |
+| Refused, and the recovery key can still open the data | The recovery page, below |
+| Refused for any other reason | The refusal's text |
+| Closing | "Meep is closed. You can close this tab." |
+
+- **The button is on every page** but the last, in a form of its own, off as sent like every form. Closing the tab leaves Meep running (Confirmed: owner, 2027-01-01).
+- **The last page** loads no script and holds no form, because the Meep that sent it is going. Another program that takes the address is asked for nothing.
+- **Buttons for a setup that Meep cannot prove unfinished** are open with the owner. Their one place is `templates/start/unfinished_setup.html`, which is empty. Until then the page offers only "Close Meep".
+
+## Recovery page (T162, FR-004, FR-056)
+
+Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templates/recovery/`). The start page shows it when the key on this computer is missing or out of reach, and after an answer that did not open the data. The words are Confirmed (owner, 2027-01-01; `owner-messages.md`), but for its title, which is open.
+
+| Address | GET | POST, with the form token |
+|---|---|---|
+| `recovery` | To the start page; it tries nothing | Tries the typed key |
+| `recovery-lost` | To the start page | "I don't have my recovery key" |
+
+| Answer | What the owner sees |
+|---|---|
+| Not a recovery key: other characters, or another number of digits | `recovery-key-not-valid`; what was typed stays |
+| A group whose check digit does not fit | `recovery-key-group-mistyped` for each such group; what was typed stays |
+| A whole key that is not this store's | `store-wrong-key`; what was typed stays |
+| The right key | The start page of the open store, without a restart, with `store-recovered-new-key` or `store-recovered-key-not-stored` |
+| "I don't have my recovery key" | `store-lost-both-keys`; the field stays. Where the keychain is only out of reach, `store-keychain-unreachable` stays, since the key may not be lost |
+| The store could not be read for a reason that can pass: the drive fails for a moment, or another program holds a file | The store's message (`store-unreadable`) in place of the reason; the field and what was typed stay. Not where a restore was interrupted, nor for a failure with a text of its own: then the start page (`docs/known-issues.md`, READ-01) |
+| The store is damaged or has gone | The start page with that message. In this run, no new store is made in place of one whose key was asked for. A store whose files have gone is replaced once Meep is closed and opened again (`docs/known-issues.md`, GONE-01) |
+
+- **The key ID** of the store's recovery key is on the page every time (FR-056). For an interrupted restore it is the ID of the key that the restore asks for, and none when Meep cannot tell which that is.
+- **None of the person's data is deleted** from this page. One exception to "nothing is deleted": where a restore was interrupted, either button can roll it back, which removes the files that the restore had staged and the one keychain entry of the store it was making.
+- **Reloading an answer** that shows this page again sends the same key again, after the browser has asked, as on the setup page. That does no harm.
+- **No line in any log, nor on standard error,** for a key typed wrong (Confirmed: owner, 2027-01-01). "I don't have my recovery key" leaves its line in the boot log, as any refused start (`logging.md`).
+- **Tries are not limited or slowed down:** the key is a random number of 256 bits, and no requirement asks for a limit.
+- **The field, the forms and the way back** are those of the setup page. The second button has a form of its own, so it never sends what stands in the field.
+- **Another Meep** cannot be open beside this page: this one holds the store's lock, and a second start opens this Meep in another tab.
+
+## The whole program (T161, FR-035)
+
+Written 2027-01-02, not yet run (`crates/meep-web/src/program.rs`): the server's threads, the store's lock, the store, the launch, the open Meep until "Close Meep". **`main` does not call it:** the runs in real browsers come first ("Tests", "Start-up check").
+
+- **A refused store** is told on standard error at once and on the start page. The exit code is 1, also after "Close Meep" on that page, unless the recovery key has opened the store since: then it is 0. A setup whose last step failed ends with 1 too, and standard error says why at the end. That Meep stays until then, and holds the store's lock, is Proposed.
+- **The browser's opener** may run for as long as the browser does, so the end of Meep does not wait for it.
 
 ## Responses
 
@@ -149,6 +238,11 @@ Rewritten 2026-12-13 for SHELL S1 (D203); the launch token tests came with S2.
 - Binding (`crates/meep-web/tests/binding.rs`, `src/address.rs`): Meep listens on the picked `127.x.y.z` only, on an ephemeral port; `127.0.0.1` on Meep's port and the machine's network address do not reach Meep; two launches never share an address; a read-back mismatch is a failed try; after five failed tries the start fails with nothing bound and `127.0.0.1` never tried; another program listening on all addresses does not take Meep's requests; macOS returns the unsupported error. The address picker's range, no-repeat rule, rejection sampling and spread are unit tests with a fixed source.
 - Requests (`crates/meep-web/tests/request_checks.rs`): every refusal case in the table above gets 403 and is byte-identical to one reference refusal; the accepted cases (each with this launch's random part and cookie, and a POST with its form token: a GET with the exact `Host` and neither `Origin` nor `Sec-Fetch-Site`, a GET with `Sec-Fetch-Site: none`, a POST with `Sec-Fetch-Site: same-origin` and the exact `Origin`, a POST with the exact `Origin` only) succeed; an HTTP/2 preface is not answered as HTTP/2; a change with `Sec-Fetch-Site: none` and no form token is refused.
 - Session (`crates/meep-web/tests/session.rs`): the random part, the cookie and the form token, each wrong by one digit, missing or taken from another launch; a planted cookie; a made-up pair; the form's size and time limits; a form in chunks; every method on a page that says nothing about the token; dots and percent signs in the path; an `Expect` header; a second request sent right behind a refused one; the refusal byte for byte, a HEAD's compared with a HEAD's, and the same on every page's address; routes, a page's own fallback and HEAD behind the guard; the cookie's attributes; no secret in a `Debug` output. The tests read the secrets through the test-only feature `testing` (FOUND-07).
+- Page check (`crates/meep-web/tests/page_check.rs`, `page_check.test.mjs`): over a real socket, the proof against the rule above, another key at every launch, every other query without a proof, nothing without the cookie, the script's type, and the key only in a page of this session; in `first_run.rs`, that each script's tag names the hash of the file Meep gives; in `start.rs`, that a request which ends after the port is free is refused. The script runs in Node against stand-ins for a browser: forms off until a valid proof, and off after every other answer, silence, and a page that comes back; before a sending, a new question, nothing sent without its proof, and what was typed kept.
+- Setup page (`crates/meep-web/tests/first_run.rs`, `shown_once.test.mjs`): over a real socket and a real setup, the key in the answer to the button and in no other, GET, HEAD, reload, second click and second tab included, and in no header or title; a request without the cookie or the form token uses nothing up; the right key, pasted too, finishes; a wrong group is named and the typed text stays, escaped; a setup that starts again warns first; no setup, no page; every form off as sent, with its token and both sentences; a slow store does not hold up other pages. No real browser has shown the page yet.
+- Start page and "Close Meep" (`crates/meep-web/tests/start_page.rs`): over a real socket and a real store, the page of a setup, an open and a refused store; the button on each, off as sent; nothing without the cookie or the form token, and no GET, closes Meep; the last page without script, form or link. Not tested: the pages of a damaged store and of one that can only be read.
+- Recovery page (`crates/meep-web/tests/recovery_page.rs`, `shown_once.test.mjs`): over a real socket and a real store whose key is missing or out of reach, the field, both buttons and the key ID; mistyped groups, text that is no key, another store's key, the right key as pasted, "I don't have my recovery key" and then the right key; no file changed and no line for a typing slip; a store that does not open; nothing tried without the cookie or the form token, by a GET, or where no key is asked for; every form off as sent. Not tested with a page: the prompt of an interrupted restore.
+- The whole program (`crates/meep-web/tests/program.rs`): with its own launch file and a stand-in for the browser, a first start to the open Meep, "Close Meep", and the next starts; a setup left before the key, with the key and after a mismatch, and begun again; a setup whose last step fails; a refused store; a start without a browser; each with its exit code, a free store and no launch file left.
 - Responses (`crates/meep-web/tests/response_headers.rs`): the four headers exactly, on an accepted response, a refusal and the router's own 404; no `Access-Control-*` header; an inner route cannot weaken them; the refusal has no `Location` and does not show the address, port or path.
 - These are Rust integration tests that send raw HTTP/1.x over a real socket to a server bound with `bind_fresh` and dummy routes. Raw requests are needed because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface cannot be sent through tower `oneshot`, and S1 adds no dependency; no browser is needed (SEC-05). Browser-level tests stay with spec 010.
 - No egress (`crates/meep-web/tests/no_egress.rs`): no crate in the `deny.toml` ban list is in `Cargo.lock` (FR-027). The check that Meep makes no outbound connection when started comes with S2, when `main` starts the server.

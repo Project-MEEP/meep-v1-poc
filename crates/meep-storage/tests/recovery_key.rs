@@ -72,6 +72,11 @@ fn a_printed_key_reads_back_to_the_same_key() {
                 .unwrap()
                 .ct_eq(&key)
         );
+        // A field of several lines sends its line breaks, and a copied table its tabs.
+        for between in ["\r\n", "\n", "\t", "\u{a0}"] {
+            let pasted = printed.replace(' ', between) + "\r\n";
+            assert!(RecoveryKey::parse(&pasted).unwrap().ct_eq(&key));
+        }
     }
     let max = RecoveryKey::parse(MAX_PRINTED).unwrap();
     assert!(max.ct_eq(&RecoveryKey::from_bytes([0xff; 32])));

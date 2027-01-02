@@ -14,7 +14,7 @@
 //! `delete.*` (T067), `save.*` (T058), `update.*` and `apply.*` (T057) failpoints fire. `save`
 //! saves one record at the fixture address; `apply` runs one batch that updates the first record,
 //! deletes the second and saves a new one. `restore` (7c2b2's kill rows) is described at `fn restore`;
-//! `rescue` (T101) at `fn rescue`;
+//! `rescue` (T101) at `fn rescue`; `discard` (FIRST-01) at `fn discard`;
 //! `restore-commit` and `restore-start` (7c2b3's) at `fn restore` and `fn restore_start`.
 
 #![forbid(unsafe_code)]
@@ -90,6 +90,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_USAGE);
             };
             return restore_start(dir, Path::new(keychain));
+        }
+        "discard" => {
+            let Some(keychain) = args.get(5) else {
+                return ExitCode::from(EXIT_USAGE);
+            };
+            return discard(dir, Path::new(keychain));
         }
         "backup" => {
             let (Some(target), Some(as_of)) = (args.get(4), args.get(5)) else {
@@ -381,6 +387,23 @@ fn restore_start(dir: &Path, keychain: &Path) -> ExitCode {
     let keys = FileKeyStore::at(keychain);
     match startup::start(dir, &keys, Recovery::NotGiven, &SystemClock) {
         Ok(_) => ExitCode::from(EXIT_OK),
+        Err(_) => ExitCode::from(EXIT_REFUSED),
+    }
+}
+
+/// The discard's kill rows (FIRST-01). Usage: `crash_child discard <absolute store dir> <key fill byte> -
+/// <keychain file>`: discard the unfinished setup in the locked folder, with the keychain kept in `keychain`,
+/// where the `first.discard.*` failpoints fire. OK when it is gone; REFUSED when the discard refused or failed;
+/// STORE_ERROR when the folder could not be locked.
+fn discard(dir: &Path, keychain: &Path) -> ExitCode {
+    use meep_storage::keychain::FileKeyStore;
+    use meep_storage::startup::{self, FolderOutcome};
+    let keys = FileKeyStore::at(keychain);
+    let Ok(FolderOutcome::Locked(folder)) = startup::try_lock(dir) else {
+        return ExitCode::from(EXIT_STORE_ERROR);
+    };
+    match startup::discard_unfinished_first_run_holding(&folder, &keys) {
+        Ok(()) => ExitCode::from(EXIT_OK),
         Err(_) => ExitCode::from(EXIT_REFUSED),
     }
 }

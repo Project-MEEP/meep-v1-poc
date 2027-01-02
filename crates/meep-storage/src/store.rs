@@ -38,6 +38,13 @@ pub const NEWEST_FORMAT_VERSION: u32 = FORMAT_VERSION_WITH_OLD_LOG;
 pub(crate) const BUSY_TIMEOUT_MS: u64 = 5000;
 /// One SQLCipher page (PLAN-14): the smallest file that can be a store.
 pub(crate) const MIN_STORE_FILE_BYTES: u64 = 4096;
+/// The pages `create` writes: one for the schema, one for each of the five tables and one for each of the three
+/// indexes that SQLite makes for their keys. All of them are in its one transaction.
+const NEW_STORE_PAGES: u64 = 1 + 5 + 3;
+/// The database file as `create` leaves it once its log is folded in; it is never larger before.
+pub(crate) const NEW_STORE_BYTES: u64 = NEW_STORE_PAGES * MIN_STORE_FILE_BYTES;
+/// The log `create` leaves until then: SQLite's 32-byte header, then each page once, after 24 bytes of its own.
+pub(crate) const NEW_STORE_WAL_BYTES: u64 = 32 + NEW_STORE_PAGES * (24 + MIN_STORE_FILE_BYTES);
 
 /// What SQLite puts after the store file's name for the files it opens by itself.
 const SIDE_FILE_ENDS: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -1057,6 +1064,21 @@ mod tests {
             assert_eq!(refused, std::io::ErrorKind::InvalidData, "{end}");
             std::fs::remove_dir(&side).unwrap();
         }
+    }
+
+    /// FIRST-01 (break: a table or an index more, and the limits stay): the limits are exactly what a new store
+    /// takes, so that one page more is never taken for a new store.
+    #[test]
+    fn a_new_store_takes_exactly_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let size = |name: &str| std::fs::metadata(dir.path().join(name)).unwrap().len();
+        let key = DbKey::from_bytes(rand::random());
+        let store = Store::create(dir.path(), &key, &clock()).unwrap();
+        assert!(size(STORE_FILE) <= NEW_STORE_BYTES);
+        assert_eq!(size(STORE_WAL_FILE), NEW_STORE_WAL_BYTES);
+        crate::shred::checkpoint(store.conn()).unwrap();
+        assert_eq!(size(STORE_FILE), NEW_STORE_BYTES);
+        assert_eq!(size(STORE_WAL_FILE), 0);
     }
 
     /// #162 (mend review): a failed set-up is never remembered as done. No file is opened or made after

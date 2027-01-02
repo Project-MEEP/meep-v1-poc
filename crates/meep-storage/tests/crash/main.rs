@@ -19,7 +19,14 @@ mod restore;
 mod save;
 mod unexpected_stop;
 
+use meep_core::clock::SystemClock;
+use meep_core::errors::Error;
+use meep_core::ids::StoreId;
+use meep_storage::keychain::{FileKeyStore, KeyStore, KeychainKey};
+use meep_storage::slots;
+use meep_storage::startup::{Refusal, Started, discard_unfinished_first_run};
 use meep_storage::store::Store;
+use std::path::PathBuf;
 use support::{HeldStore, child_exit, key, run_child, temp_store};
 
 /// PLAN-18: a child stopped by a `terminate` failpoint ends with the failpoint exit code, and the
@@ -185,6 +192,248 @@ fn first_setup_undo_removes_the_marker_last() {
             for name in ["store.db", "store.db-wal", "store.db-shm", "store.keys"] {
                 assert!(!dir.path().join(name).exists(), "{point} {name}");
             }
+        }
+    }
+}
+
+/// The keychain of a computer that never got the key of the stopped child.
+struct NoKeys;
+
+impl KeyStore for NoKeys {
+    fn get(&self, _: &StoreId) -> Result<Option<KeychainKey>, Error> {
+        Ok(None)
+    }
+    fn set(&self, _: &StoreId, _: &KeychainKey) -> Result<(), Error> {
+        Ok(())
+    }
+    fn delete(&self, _: &StoreId) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// FIRST-01, FOUND-02: what a stopped setup or its stopped clean-up leaves can be discarded. One stop is refused:
+/// between the owner's match and its checkpoint the log is not folded in, and no log is taken as proof.
+#[test]
+fn a_stopped_setup_can_be_discarded() {
+    for (action, point, expected) in [
+        ("first-run", "first.marker=terminate", Ok(())),
+        ("first-run", "first.database=terminate", Ok(())),
+        ("first-run", "first.checkpoint=terminate", Ok(())),
+        ("first-run", "first.slots=terminate", Ok(())),
+        ("first-run", "first.keychain=terminate", Ok(())),
+        ("first-run", "first.shown=terminate", Ok(())),
+        ("first-run", "first.matched=terminate", Ok(())),
+        (
+            "first-run",
+            "first.version=terminate",
+            Err(Error::StoreFirstRunUnproven),
+        ),
+        ("first-run", "first.confirmed=terminate", Ok(())),
+        ("first-undo", "first.undo.file=terminate@1", Ok(())),
+        ("first-undo", "first.undo.file=terminate@2", Ok(())),
+        ("first-undo", "first.undo.file=terminate@5", Ok(())),
+        ("first-undo", "first.undo.flushed=terminate", Ok(())),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let code = run_child(action, dir.path(), 0, point);
+        assert_eq!(code, child_exit::TERMINATED, "{point}");
+        let discarded = discard_unfinished_first_run(dir.path(), &NoKeys);
+        assert_eq!(discarded, expected, "{point}");
+        for name in ["store.creating", "store.db", "store.keys"] {
+            let stays = dir.path().join(name).exists();
+            assert_eq!(stays, expected.is_err(), "{point} {name}");
+        }
+    }
+}
+
+/// The names the discard removes, in its order.
+const DISCARDED: [&str; 5] = [
+    "store.keys",
+    "store.db",
+    "store.db-wal",
+    "store.db-shm",
+    "store.creating",
+];
+
+/// Each step of the discard, and how many of `DISCARDED` are gone after it. `file@1` is the staged slot file, which a
+/// setup never makes, and `file@5` the slot file again. The computer's key goes first.
+const DISCARD_STOPS: [(&str, usize); 9] = [
+    ("entry", 0),
+    ("slots", 1),
+    ("file@1", 1),
+    ("file@2", 2),
+    ("file@3", 3),
+    ("file@4", 4),
+    ("file@5", 4),
+    ("flushed", 4),
+    ("released", 5),
+];
+
+/// Files in the store folder that the discard has no business with.
+const NEIGHBORS: [&str; 2] = ["boot.log", "someone-elses.txt"];
+
+/// An unfinished setup, beside `NEIGHBORS`. Its keychain is a file outside the store folder, and holds the key of
+/// another store too.
+struct StoppedSetup {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    keychain: PathBuf,
+    other: StoreId,
+}
+
+impl StoppedSetup {
+    /// A first start that is stopped at `point`.
+    fn at(point: &str) -> StoppedSetup {
+        let tmp = tempfile::tempdir().unwrap();
+        let setup = StoppedSetup {
+            dir: tmp.path().join("store"),
+            keychain: tmp.path().join("keychain.json"),
+            _tmp: tmp,
+            other: StoreId::new(),
+        };
+        std::fs::create_dir(&setup.dir).unwrap();
+        for name in NEIGHBORS {
+            std::fs::write(setup.dir.join(name), name).unwrap();
+        }
+        let key = KeychainKey::from_bytes(rand::random());
+        setup.keys().set(&setup.other, &key).unwrap();
+        setup.stop("restore-start", point);
+        setup
+    }
+
+    fn keys(&self) -> FileKeyStore {
+        FileKeyStore::at(&self.keychain)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.dir.join(name).exists()
+    }
+
+    /// Run the child's `op`, which ends at `point`.
+    fn stop(&self, op: &str, point: &str) {
+        let (name, hit) = point.split_once('@').unwrap_or((point, "1"));
+        let code = support::exit_code(
+            std::process::Command::new(env!("CARGO_BIN_EXE_crash_child"))
+                .arg(op)
+                .arg(&self.dir)
+                .arg("0")
+                .arg("-")
+                .arg(&self.keychain)
+                .env(
+                    meep_core::failpoint::FAILPOINTS_ENV,
+                    format!("{name}=terminate@{hit}"),
+                ),
+        );
+        assert_eq!(code, child_exit::TERMINATED, "{op} {point}");
+    }
+
+    fn stop_discard(&self, step: &str) {
+        self.stop("discard", &format!("first.discard.{step}"));
+    }
+
+    /// Whether the next start makes a new setup. The only other answer it may give is that the one it found is
+    /// unproven: a store that opens, or any other refusal, fails the test.
+    fn starts_anew(&self, case: &str) -> bool {
+        let started = support::start(&self.dir, &self.keys(), &SystemClock);
+        let anew = matches!(started, Ok(Started::Created { .. }));
+        let refused = started.err();
+        let unproven = Some(Refusal::Failed(Error::StoreFirstRunUnproven));
+        assert!(anew || refused == unproven, "{case}: {refused:?}");
+        anew
+    }
+
+    /// The next start makes a new setup, if need be after the discard is asked for again. What is not of the
+    /// unfinished setup is still there.
+    fn has_a_way_on(&self, case: &str) {
+        if !self.starts_anew(case) {
+            let again = support::alone(|| discard_unfinished_first_run(&self.dir, &self.keys()));
+            assert_eq!(again, Ok(()), "{case}");
+            assert!(self.starts_anew(case), "{case}");
+        }
+        for name in NEIGHBORS {
+            let kept = std::fs::read(self.dir.join(name)).unwrap();
+            assert_eq!(kept, name.as_bytes(), "{case} {name}");
+        }
+        assert!(
+            self.keys().get(&self.other).unwrap().is_some(),
+            "{case}: the other store's key"
+        );
+    }
+
+    /// The keychain holds the other store's key and that of the new setup, and none of the discarded one.
+    fn left_no_key(&self, case: &str) {
+        let mut expected = [self.other, slots::read(&self.dir).unwrap().store_id];
+        expected.sort();
+        assert_eq!(self.keys().store_ids().unwrap(), expected, "{case}");
+    }
+}
+
+/// FIRST-01, FOUND-02 (breaks: the marker goes before a file; the key stays until after its slots): the discard is
+/// stopped after each of its steps, over a setup stopped before its slot file, before its key and after it. The
+/// next start finds an unfinished setup that can be discarded again, or a folder where a new one begins.
+#[test]
+fn a_stop_at_any_step_of_the_discard_leaves_a_way_on() {
+    for stopped in ["first.database", "first.slots", "first.keychain"] {
+        for (step, gone) in DISCARD_STOPS {
+            let case = format!("{stopped}, {step}");
+            let setup = StoppedSetup::at(stopped);
+            let had_slots = setup.has("store.keys");
+            setup.stop_discard(step);
+            for name in &DISCARDED[..gone] {
+                assert!(!setup.has(name), "{case} {name}");
+            }
+            for name in &DISCARDED[gone..] {
+                // The side files come and go with the connections, and the earliest stop has no slots yet.
+                let stays = match *name {
+                    "store.keys" => had_slots,
+                    "store.db" | "store.creating" => true,
+                    _ => continue,
+                };
+                assert_eq!(setup.has(name), stays, "{case} {name}");
+            }
+            let keys = setup.keys().store_ids().unwrap();
+            assert_eq!(keys, [setup.other], "{case}: the key goes first");
+            setup.has_a_way_on(&case);
+            setup.left_no_key(&case);
+        }
+    }
+}
+
+/// FIRST-01: the discard that is asked for again is stopped too, at the same step or at the next one.
+#[test]
+fn two_stops_of_the_discard_in_a_row_leave_a_way_on() {
+    for pair in DISCARD_STOPS.windows(2) {
+        let (first, next) = (pair[0].0, pair[1].0);
+        for second in [first, next] {
+            let case = format!("{first}, then {second}");
+            let setup = StoppedSetup::at("first.keychain");
+            setup.stop_discard(first);
+            setup.stop_discard(second);
+            setup.has_a_way_on(&case);
+            setup.left_no_key(&case);
+        }
+    }
+}
+
+/// FIRST-01 (break: the database goes before the slot file): a power cut can also undo a removal that was not
+/// flushed. The computer's key comes back after each step, or one of the files does before the flush.
+#[test]
+fn a_removal_that_a_power_cut_undoes_leaves_a_way_on() {
+    for stopped in ["first.database", "first.keychain"] {
+        for (step, _) in DISCARD_STOPS {
+            let setup = StoppedSetup::at(stopped);
+            let keychain = std::fs::read(&setup.keychain).unwrap();
+            setup.stop_discard(step);
+            std::fs::write(&setup.keychain, keychain).unwrap();
+            setup.has_a_way_on(&format!("{stopped}, {step}, the key is back"));
+        }
+        for name in ["store.db", "store.db-wal", "store.db-shm"] {
+            let setup = StoppedSetup::at(stopped);
+            let path = setup.dir.join(name);
+            let before = std::fs::read(&path).unwrap();
+            setup.stop_discard("file@5");
+            std::fs::write(&path, before).unwrap();
+            setup.has_a_way_on(&format!("{stopped}, {name} is back"));
         }
     }
 }
