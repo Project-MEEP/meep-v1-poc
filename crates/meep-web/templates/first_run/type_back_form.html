@@ -1,0 +1,13 @@
+{% include "ui/form_notes.html" %}
+<form method="post" action="setup" autocomplete="off" data-when-back="setup">
+<fieldset disabled data-off-until-checked>
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<p id="typed-key-hint">{{ t("first-run-confirm", [])? }}</p>
+<p><label for="typed-key">{{ t("recovery-key-field", [])? }}</label></p>
+{% include "ui/typed_key.html" %}
+{% if let Some(mistake) = mistake %}
+<p id="typed-key-error">{{ mistake }}</p>
+{% endif %}
+<p><button type="submit">{{ t("first-run-finish", [])? }}</button></p>
+</fieldset>
+</form>

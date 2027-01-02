@@ -1,0 +1,46 @@
+{% extends "ui/layout.html" %}
+{% block title %}{{ name }}{% endblock %}
+{% block scripts %}<script src="shown_once.js" integrity="{{ integrity("shown_once.js")? }}" defer></script>{% endblock %}
+{% block content %}
+{# The one place for a title of this page: its words are open with the owner (T162), so it is the program's name. #}
+<h1>{{ name }}</h1>
+{# Once the data is open, none of these words is true any more, and Back can still show this page. #}
+{% if let Some(mistake) = mistake %}
+<div role="alert" tabindex="-1" autofocus data-until-left>
+{% for line in mistake %}
+<p><a href="#typed-key">{{ line }}</a></p>
+{% endfor %}
+</div>
+{% endif %}
+{% for reason in reasons %}
+<p data-until-left>{{ reason }}</p>
+{% endfor %}
+{% include "ui/form_notes.html" %}
+<form method="post" action="recovery" autocomplete="off" data-when-back="./">
+<fieldset disabled data-off-until-checked>
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<div id="typed-key-hint">
+{% for key_id in key_ids %}
+<p>{{ key_id }}</p>
+{% endfor %}
+</div>
+<p><label for="typed-key">{{ t("recovery-key-field", [])? }}</label></p>
+{% include "ui/typed_key.html" %}
+{% if let Some(mistake) = mistake %}
+<div id="typed-key-error" data-until-left>
+{% for line in mistake %}
+<p>{{ line }}</p>
+{% endfor %}
+</div>
+{% endif %}
+<p><button type="submit">{{ t("recovery-open-data", [])? }}</button></p>
+</fieldset>
+</form>
+{# A form of its own, so that it never sends what stands in the field. #}
+<form method="post" action="recovery-lost" autocomplete="off">
+<fieldset disabled data-off-until-checked>
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<button type="submit">{{ t("recovery-key-lost", [])? }}</button>
+</fieldset>
+</form>
+{% endblock %}

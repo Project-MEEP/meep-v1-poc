@@ -6,9 +6,9 @@
 
 | Level | Rule used here | Messages |
 |---|---|---|
-| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 12 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 33 |
-| error | What was asked for did not happen. Meep itself goes on. | 37 |
+| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 22 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 35 |
+| error | What was asked for did not happen. Meep itself goes on. | 38 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
 
 ## Answered by the owner
@@ -21,6 +21,15 @@
 | Message | Severity | Status | Why |
 |---|---|---|---|
 | `first-run-confirm` | info | Confirmed | What to do next |
+| `first-run-title` | info | Proposed | The title of a page |
+| `first-run-show-key` | info | Proposed | The label of a button |
+| `first-run-finish` | info | Proposed | The label of a button |
+| `recovery-key-field` | info | Proposed | The label of a field |
+| `recovery-open-data` | info | Proposed | The label of a button |
+| `recovery-key-lost` | info | Proposed | The label of a button |
+| `meep-open` | info | Proposed | The title of a page |
+| `close-meep` | info | Proposed | The label of a button |
+| `meep-closed` | info | Proposed | The title of a page |
 | `backup-made` | info | Confirmed | It worked |
 | `backup-make-another` | info | Confirmed | The label of a button |
 | `last-successful-backup` | info | Confirmed | A fact |
@@ -32,6 +41,7 @@
 | `store-recovered-new-key` | info | Confirmed | It worked |
 | `recovery-key-id` | info | Confirmed | A fact |
 | `start-waiting` | info | Confirmed | A fact |
+| `form-needs-javascript` | info | Proposed | What to do next |
 
 ## Warning
 
@@ -39,6 +49,8 @@
 |---|---|---|---|
 | `first-run-restarted` | warning | Confirmed | An earlier key opens nothing |
 | `store-created-recovery-key` | warning | Confirmed | Shown only once, and data can be lost without it |
+| `first-run-key-shown-before` | warning | Proposed | Without the saved key the setup has to start again |
+| `recovery-key-print` | warning | Proposed | A copy that others can open gives the key away |
 | `store-damaged-readonly` | warning | Confirmed | The store can only be read: the line at the top (FR-032) |
 | `store-damaged-readonly-interim` | warning | Confirmed | The store can only be read: the line at the top (FR-032) |
 | `work-copy-kept` | warning | Confirmed | The store is open, but newer records may be only in the copy that was kept. Second use: the store was not opened, because the data file does not open or a new check needs the copy's place |
@@ -105,6 +117,7 @@
 | `save-failed` | error | Confirmed | A failed save (FR-032) |
 | `store-read-only` | error | Confirmed | A refused write. Second use: a start shows it beside `history-does-not-verify` |
 | `request-refused` | error | Confirmed | The request was refused |
+| `page-check-failed` | error | Proposed | The form was not sent, or cannot be |
 | `record-changed` | error | Confirmed | The save was refused |
 | `record-not-found` | error | Confirmed | The item cannot be shown |
 | `record-unreadable` | error | Confirmed | The item cannot be shown |

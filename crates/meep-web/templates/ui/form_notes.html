@@ -1,0 +1,3 @@
+{# Beside a form, and not in it: why it is off. The rules are in src/page_check.rs. #}
+<noscript><p>{{ t("form-needs-javascript", [])? }}</p></noscript>
+<p role="alert" hidden data-page-check-failed>{{ t("page-check-failed", [])? }}</p>
