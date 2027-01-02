@@ -8,10 +8,13 @@ use meep_core::messages::{MessageId, OwnerMessage};
 use meep_web::i18n::render;
 use std::collections::BTreeMap;
 
-const CATALOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en/foundation.ftl");
+const CATALOGS: [&str; 2] = [
+    include_str!("../locales/en/foundation.ftl"),
+    include_str!("../locales/en/ui.ftl"),
+];
 
-/// A value for every named value a foundation message uses.
-const VALUES: [(&str, &str); 12] = [
+/// A value for every named value a message uses.
+const VALUES: [(&str, &str); 15] = [
     ("seq", "42"),
     ("time", "2026-11-30 09:15"),
     ("problems", "the file is cut short"),
@@ -27,13 +30,17 @@ const VALUES: [(&str, &str); 12] = [
     ("percent", "63"),
     // T142: `rescue-backup-already-there`.
     ("file", "meep-rescue-backup-20261122T080000Z.zip"),
+    // Spec 010 U8a: `log-filter-area`, `log-count`.
+    ("area", "backup"),
+    ("matching", "60"),
+    ("total", "180"),
 ];
 
 /// The catalog's `id = text` lines (every foundation message is a single line).
 fn catalog() -> BTreeMap<String, String> {
-    std::fs::read_to_string(CATALOG)
-        .expect("catalog file")
-        .lines()
+    CATALOGS
+        .iter()
+        .flat_map(|file| file.lines())
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
         .map(|l| {
             let (id, text) = l.split_once(" = ").expect("`id = text` line");
@@ -57,7 +64,7 @@ const PDI: &str = "\u{2069}";
 /// Every message renders as its catalog text, with each named value put in its place inside
 /// direction isolation marks.
 #[test]
-fn every_foundation_message_renders_as_its_catalog_text() {
+fn every_message_renders_as_its_catalog_text() {
     let c = catalog();
     for id in MessageId::ALL {
         let mut expected = c[id.as_str()].clone();

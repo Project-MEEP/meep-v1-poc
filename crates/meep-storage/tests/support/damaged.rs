@@ -7,6 +7,8 @@ use meep_core::clock::Clock;
 use meep_core::ids::RecordId;
 use meep_core::ports::Provenance;
 use meep_storage::damaged::{Session, Unlock, View, view_fixture};
+use meep_storage::holder::StoreHolder;
+use meep_storage::keychain::FileKeyStore;
 use meep_storage::records::Records;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::startup::{self, FolderOutcome};
@@ -136,6 +138,16 @@ pub fn session(f: &Fixture) -> Box<Session> {
         panic!("expected a damaged session")
     };
     open
+}
+
+/// The store `f` in the hands of its one owner, with the keychain file that the kit made beside the folder.
+pub fn holder(f: &Fixture) -> StoreHolder {
+    let FolderOutcome::Locked(folder) = startup::try_lock(&f.kit.dir).unwrap() else {
+        panic!("lock")
+    };
+    let keys = FileKeyStore::at(&f.kit.dir.with_file_name("keychain.json"));
+    let clock: Arc<dyn Clock> = f.kit.clock.clone();
+    StoreHolder::start(folder, Arc::new(keys), clock)
 }
 
 fn seed(kit: &kit::Kit, case: Case) -> Vec<RecordId> {

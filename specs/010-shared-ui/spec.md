@@ -119,6 +119,30 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 ---
 
+### User Story 6 - The technical log as a table, and as a file (Priority: P3)
+
+Added 2027-01-01. The owner, word for word, on "should the first release have a page that shows the technical log and can export it?" (**Confirmed**): "Yes, I would say simplified, not simple. We should have it rendered in the ability to filter the list as a flat table, and then also when you export it, you should have the option for either CSV, PDF, so that way you can then bring it in however you see fit. If Markdown is the low-cost option, I'd also like Markdown to be an option for download." How that is read below is **Proposed**.
+
+The owner opens the technical log (the Diagnostic log of spec 002), sees its entries as one flat table with the newest first, narrows it with a filter, and takes what is shown along as a CSV file, a Markdown file or a PDF.
+
+**Why this priority**: Every failed action leaves a line in this log (spec 002 FR-046), and today nobody can read it. It comes after the screens that the names need.
+
+**Independent Test**: With a log of made-up entries and a record that holds a planted personal value: filter, turn the pages, take each of the three files along. The planted value is in none of them.
+
+**Acceptance Scenarios**:
+
+1. **Given** a log with entries, **When** the owner opens the page, **Then** one table shows the newest entries first, each with its number, time, severity, code, area, record and details.
+2. **Given** a filter by severity, by area or code, and by time, **When** the owner applies it, **Then** only entries that meet every chosen value are listed, and the page says how many of how many.
+3. **Given** an entry about a record, **When** the owner looks at it on the page, **Then** the value the record stands for is beside its alias; a deleted record shows its alias alone (LOG-01 item 8).
+4. **Given** a filter is on, **When** the owner takes a file along, **Then** the CSV and the Markdown file hold every entry of that filter, from every page of the table, with aliases and never with a value. The PDF is the exception: it holds the newest 2,000 of them at most, and says how many it leaves out.
+5. **Given** the print view, **When** the owner saves it as a PDF, **Then** the PDF holds aliases only, and the view has said how to save it.
+6. **Given** a store that can only be read and a technical log that can be read, **When** the owner opens the page, **Then** everything above works, because nothing in the store is changed.
+7. **Given** the log cannot be read, **When** the owner opens the page, **Then** the page says so and offers no file. It never looks like an empty log. A log that a newer version of Meep made has its own sentence, because waiting or starting again does not help there.
+8. **Given** damaged data that Meep shows for viewing only, where it keeps no technical log, **When** the owner opens the page, **Then** the page says that there is no log and offers no table, no filter and no file.
+9. **Given** a link to one record whose entry has left the log meanwhile, **When** the owner follows it, **Then** the page says that this entry is no longer there and lists the entries without the filter by record; the other chosen values still apply.
+
+---
+
 ### Edge Cases
 
 - Several notices arrive at once: toasts queue, never stack off screen; every one still reaches the tray.
@@ -128,6 +152,8 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 - The theme setting cannot be saved: the theme still applies for the session and the owner is told once.
 - Text is enlarged by the browser to 200 percent: no element loses content or function (WCAG 2.2 AA).
 - A notice's message is not in the catalog: the build fails; a toast never shows a raw ID.
+- The technical log holds entries from a clock that was set back or forward: they stand in the order they were written, and one from the future passes every time filter.
+- The entry that a filter by record names has left the log, because the log was full or was made anew: the page says so and drops this one filter, and its links and files no longer carry it (scenario 9). A file asked for with the old address is not made: the page with the sentence comes instead.
 - The owner types the confirming word with different capitalization or extra spaces: it still matches (Q2). If the action has no verb in the chosen language's catalog, the English verb shows (FR-036).
 
 ## Requirements *(mandatory)*
@@ -224,12 +250,73 @@ The owner's words (**Confirmed**): "the notice list holds only changes that work
   A message that fits no row gets a row first, and passes the message test (what happened, what it means for the reader, what the reader can do), before any wording. **Invariant:** a tray entry is never the only carrier of a fact. It is a History entry, read again, which is what makes FR-044 safe.
 - **FR-044**: The tray lists only entries this version can show. An entry from a newer Meep is not listed, is not changed or deleted, cannot be dismissed by this version, and hides no other entry. It shows again after an update. Note 2027-01-01 (later): the owner's words are now true of History entries, which are never changed. A damaged tray record has no object any more: a damaged History entry is the History's own case (`history-does-not-verify`, spec 002 FR-033). The History reports both with its own diagnostic codes; the tray adds none.
 
+**The technical log (LOG-01 item 8; owner, 2027-01-01)**
+
+The owner's answer is **Confirmed** (Story 6). Everything in FR-045 to FR-050 that it does not say is **Proposed**, except the two answers of 2027-01-01 below: the alias in the line of a failed change, and the texts of the page.
+
+- **FR-045**: A page MUST show the Diagnostic log (spec 002 FR-046) as one flat table, newest first by the entry's number, because a clock can be set back. Columns: number, time, severity, code, area, record, details. 50 entries stand on a page; "Older entries" goes on from the last one shown, so an entry that arrives meanwhile is neither shown twice nor hides another. The page does not change by itself. An alias is resolved to its value only here, on the screen, and only for the entries shown (LOG-01 item 8).
+- **FR-046**: The list MUST be filtered by severity, by area or code, by time (any, last 24 hours, last 7 days, last 30 days) and by record; chosen values all apply together. Every value comes from a closed list. There is no box to type in, so nothing typed, such as a name, can get into an address. The address and the title of a filtered page, which a browser both writes into its history, MUST hold no record alias: the filter by record names the number of an entry and means "the record of this entry". A filter value MUST NOT be logged. A value that Meep does not know filters nothing, and the page says so without repeating it. An entry number that is no longer in the log drops the filter by record alone, with a sentence of its own. Where the filter that is on is told in words, on the page, in its caption and in the files, a record is named by its alias only, never by its value.
+- **FR-047**: The owner MUST be able to take the entries along as a CSV file, as a Markdown file and, through the browser's own "Save as PDF", as a PDF. The CSV and the Markdown file hold every entry of the filter that is on, from all pages; the PDF holds at most the newest 2,000 of them (FR-048). Each is read at the moment it is asked for, so it can hold entries that arrived after the page was shown. Each holds aliases only and never a value (LOG-01 item 8). Times in them are UTC, which also keeps the owner's time zone out.
+- **FR-048**: The print view MUST be a page of its own that is made without any value, so a value cannot be hidden in it. Printing the page of the table itself MUST leave the values out too. The print view says how to choose "Save as PDF". It is the one exception to "every entry" in FR-047: it holds the newest 2,000 entries of the filter. When there are more, it says how many it shows and how many it leaves out, above the table and in the PDF too.
+- **FR-049**: Before a file is offered, the page MUST say that the file is not encrypted, what it shows all the same, and that the browser keeps it. What it shows: when Meep was used, what went wrong and, for a part of a name that Meep did not accept, which part it was, its length and its script (spec 002 FR-047). A file name, and the title that a browser proposes as the name of a PDF, holds fixed words and the time in UTC, and nothing of the filter. No cell of the CSV file can start a formula in a spreadsheet.
+- **FR-050**: The page and the files MUST work in a store that can only be read, as long as its technical log can be read. Where Meep keeps no log, which is the case while it shows damaged data for viewing only, there is nothing to show: the page says so and offers no file. The page and the files write no entry in the History, which records changes to the owner's data, and none in the technical log, with one exception: a log that turns out to be damaged as it is read is repaired then, as at any other use of it (spec 002, contracts/logging.md, "As built"). Meep puts a new log in its place, whose first entry says that entries are missing (`E-LOG-ENTRIES-LOST`), and the page shows that new log. This happens in a store that can only be read too, because the log is a file beside the store; the store and the History stay as they are. (A record whose value cannot be read is counted as in any list, spec 002 contracts/logging.md.) A PDF is made by the browser without Meep knowing, so a History entry for files would also look complete and not be. A log that cannot be read now, a log that a newer version of Meep made, a view that keeps no log, an empty log and a filter without a match each have their own sentence; entries that this version cannot read are counted on the page and in the Markdown file and the print view.
+
+**What the rules say about addresses.** No rule names filters. What binds: the form token is never in an address, a link or a GET form (FOUND-11); the address of a request is never logged (spec 002, contracts/local-access.md); nothing about the owner's activity sits outside the encrypted store (Q3). A browser writes every address into its history, outside the store, so FR-046 keeps aliases and typed text out of it. What is left there, such as `severity=error`, is a fixed word.
+
+**The filter and JavaScript.** The filter is an ordinary form of Meep and follows FR-040 as every form does: it is off until the page has checked that it is talking to Meep. Meep starts only with JavaScript (SEC-08), so this matters only when JavaScript is switched off later. The form then says why it is off, and the links (older entries, one record, the three files) still work, because they are no forms. An exception to FR-040, proposed earlier the same day, is not needed and is withdrawn.
+
+**The alias in the line of a failed change: Confirmed (owner, 2027-01-01, button card): "Yes, log the code".** The code is the record alias. The card said: "Only MEEP on your PC can turn the code into a name, and only on screen: downloaded files hold the code alone." Nothing gives the technical log a record alias today, so the record column, the value beside it (Story 6, scenario 3) and the filter by record have nothing to show until the line of a failed change to one record names the alias of that record. Spec 002 FR-047 allows an alias in an entry, but no requirement there asks for it yet: the list of failed actions (spec 002, contracts/logging.md) has the error code and the cause only. The requirement goes into spec 002 first, in the pull request that builds it (T055, T056).
+
+**Texts of the page: Confirmed (owner, 2027-01-01, button card): "Yes, as written"**
+
+One list, as the owner saw it. A change to a text needs a new answer. The severity is that of a message; the others are labels.
+
+| ID | Text | Severity |
+|---|---|---|
+| `log-title` | Technical log | |
+| `log-intro` | This log shows what went wrong in Meep, and when. The log itself holds no names and nothing you typed. Meep keeps it on this computer only, and removes the oldest entries when it is full. | |
+| `log-alias-note` | A record alias, such as K7XB-9PMD, stands for one of your records. Only Meep can say which. | |
+| `log-filter-severity` | Severity | |
+| `log-filter-code` | Area or code | |
+| `log-filter-area` | Everything in { $area } | |
+| `log-filter-time` | Time | |
+| `log-filter-any` | All | |
+| `log-time-day`, `log-time-week`, `log-time-month` | Last 24 hours; Last 7 days; Last 30 days | |
+| `log-severity-info`, `-warning`, `-error`, `-blocking` | Info; Warning; Error; Blocking | |
+| `log-filter-apply` | Show entries | |
+| `log-filter-clear` | Show all entries | |
+| `log-filter-record` | Only entries about the record { $alias }. | |
+| `log-only-record` | Only { $alias } | |
+| `log-count` | Entries that match: { $matching } of { $total }. | |
+| `log-column-number`, `-time`, `-time-utc`, `-severity`, `-code`, `-area`, `-record`, `-details` | No.; Time; Time (UTC); Severity; Code; Area; Record; Details | |
+| `log-older`, `log-newest` | Older entries; Newest entries | |
+| `log-empty` | The log has no entries. | |
+| `log-none-match` | No entries match this filter. Choose other values, or show all entries. | |
+| `log-filter-unknown` | Meep does not know this filter, so it shows all entries. | warning |
+| `log-record-gone` | The entry this link points to is no longer in the log, so Meep cannot show only its record. Your other choices still apply. | warning |
+| `log-unreadable` | Meep cannot read the technical log right now. It is kept apart from your records. Wait a minute, then open this page again. If this comes back, close Meep and start it again. | warning |
+| `log-too-new` | A newer version of Meep made this technical log, so this version cannot show it or add to it. Nothing in it was changed. Update Meep to see it. | warning |
+| `log-not-kept` | Meep keeps no technical log while it shows damaged data for viewing only. | info |
+| `log-entries-left-out` | Entries that could not be read: { $count }. A newer version of Meep wrote them, or they were changed outside Meep. They are not in this list, and not in a file you make from it. | warning |
+| `log-file-not-encrypted` | A log that you download or print is not encrypted. It holds no names, but it shows when Meep was used and what went wrong. For a part of a name that Meep did not accept, it also shows which part it was, such as a family name, how long it was, and its script, such as Latin or Arabic. Your browser keeps the file, and lists it under its downloads, until you delete it there. | warning |
+| `log-download-csv` | Download as CSV, for a spreadsheet | |
+| `log-download-markdown` | Download as Markdown, for notes | |
+| `log-print` | Print, or save as PDF | |
+| `log-print-how` | To make a PDF, open your browser's print window (Ctrl+P, or Command+P on a Mac) and choose "Save as PDF" in place of a printer. If the preview shows a web address at the edge of the page, switch off headers and footers. | |
+| `log-print-title` | Meep technical log { $time } | |
+| `log-print-button` | Open the print window | |
+| `log-print-back` | Back to the technical log | |
+| `log-print-limited` | This view shows the newest { $shown } of { $matching } entries. Left out: { $left_out }. Choose a filter for fewer entries, or download the CSV or Markdown file, which holds all of them. | warning |
+| `log-made-at` | Made on { $time } (UTC). | |
+| `log-made-filter` | Filter: { $filter }. | |
+
 ### Key Entities
 
 - **Theme setting**: the owner's choice (Light, Dark, Match my device), kept per owner.
 - **Notice**: a History entry of a kind that the tray lists, shown with the catalog message of that kind, its time, and whether it was dismissed. It is not stored (data-model.md). A dismissal names it by its number, never by text (spec 002 FR-049).
 - **Confirmation request**: the action name, its level (plain or typed) and its effect text, supplied by the calling feature.
 - **Field error**: the rule ID, the field reference and the catalog message.
+- **Log entry**: one entry of the Diagnostic log as a row: number, time, severity, code, area, alias and details, all typed (spec 002 FR-047, FR-049). Nothing is stored for the page (data-model.md).
 - **Message severity**: info, warning, error or blocking, a property of each catalog message (FR-033).
 
 ## Success Criteria *(mandatory)*
@@ -244,6 +331,8 @@ The owner's words (**Confirmed**): "the notice list holds only changes that work
 - **SC-006**: For every rule ID in the test table, the message, field link and rule ID are all present, and a search of the logs finds none of the typed text.
 - **SC-007**: A check over the message files finds no rule ID and no notice without a message, and no owner-visible text outside the catalog.
 - **SC-008**: Menus and the theme toggle measure at least 44 by 44 pixels on every screen.
+- **SC-009**: With a planted personal value in a record that the log names, the page on the screen shows it, and a search of the CSV file, the Markdown file, the print view and the printed page of the table finds it in none, the filter in words, the title and the caption included.
+- **SC-010**: For every filter in the test table, the CSV and the Markdown file hold exactly the entries that the page counts, and the print view the newest 2,000 of them with the number left out. Opening the page or making a file leaves the store and the History as they were, and the technical log too, unless it was damaged: then it is replaced once, by a log that begins with `E-LOG-ENTRIES-LOST` (FR-050).
 
 ## Out of scope
 

@@ -64,13 +64,32 @@ where
     P: Params,
     F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
 {
+    let mut mapped = Vec::new();
+    for_each_row(conn, sql, params, |row| {
+        mapped.push(f(row)?);
+        Ok(())
+    })?;
+    Ok(mapped)
+}
+
+/// Run a query with bound parameters and hand each row to `f`, in the order the query gives. One row at a
+/// time is in memory, so this is the way to go through a table that may be long.
+pub fn for_each_row<P, F>(
+    conn: &Connection,
+    sql: &'static str,
+    params: P,
+    mut f: F,
+) -> rusqlite::Result<()>
+where
+    P: Params,
+    F: FnMut(&Row<'_>) -> rusqlite::Result<()>,
+{
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query(params)?;
-    let mut mapped = Vec::new();
     while let Some(row) = rows.next()? {
-        mapped.push(f(row)?);
+        f(row)?;
     }
-    Ok(mapped)
+    Ok(())
 }
 
 /// What a rusqlite error says about the failure, for the diagnostic log: SQLite's extended result code,

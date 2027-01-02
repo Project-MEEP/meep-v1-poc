@@ -21,6 +21,7 @@ pub mod restore;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod text;
+pub mod time_text;
 pub mod ui;
 pub mod validation_state;
 

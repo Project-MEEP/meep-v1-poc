@@ -9,8 +9,8 @@ mod support;
 use meep_core::clock::Clock;
 use meep_core::errors::Error;
 use meep_core::failpoint::{Action, armed};
-use meep_core::log;
-use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
+use meep_core::log::{self, LogQuery};
+use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, NoPage, SizeCap};
 use meep_storage::keys::DataKey;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -104,6 +104,21 @@ fn a_stop_while_a_new_log_is_made_is_not_called_a_loss() {
     assert_eq!(codes(&next), ["E-RECORD-STALE"]);
     drop(next);
     assert_eq!(std::fs::read_dir(left.path()).unwrap().count(), 1);
+}
+
+/// The disk was full after the new log was made and before its first entry: the file is there, and holds nothing.
+/// (Break: only a missing file is looked at.)
+#[test]
+fn a_new_log_that_could_not_take_its_first_entry_is_not_called_empty() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let log = open_with(dir.path(), [0x5A; 32]);
+    let full = armed("diagnostic.append", Action::Error(ErrorKind::StorageFull));
+    stale(&log);
+    drop(full);
+    assert!(dir.path().join(DIAGNOSTIC_FILE).exists());
+    let page = log.page(&LogQuery::default());
+    assert_eq!(page.unwrap_err(), NoPage::NotNow);
 }
 
 #[test]

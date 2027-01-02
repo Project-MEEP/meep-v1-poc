@@ -9,22 +9,9 @@
 //! A moment with no local time, such as the last second of the year 9999 ahead of UTC, is written
 //! in UTC: a backup's file can name any moment.
 
-use meep_core::clock::at_offset;
-use time::{Month, OffsetDateTime, UtcOffset};
-
-/// `{day} {Month} {year}, {HH}:{MM}` in local time: day without a leading zero, the English month
-/// name, a four-digit year and a 24-hour time.
-pub fn on_screen(as_of: OffsetDateTime, offset: UtcOffset) -> String {
-    let (local, _) = local(as_of, offset);
-    format!(
-        "{} {} {}, {:02}:{:02}",
-        local.day(),
-        month_name(local.month()),
-        local.year(),
-        local.hour(),
-        local.minute()
-    )
-}
+use meep_core::time_text::local;
+pub use meep_core::time_text::on_screen;
+use time::{OffsetDateTime, UtcOffset};
 
 /// The on-screen form, then the offset and the UTC time: `… (UTC-06:00); 14:30 UTC`. A zero offset
 /// is written `(UTC)`.
@@ -40,18 +27,6 @@ pub fn read_me(as_of: OffsetDateTime, offset: UtcOffset) -> String {
     )
 }
 
-/// `as_of` at `offset` and that offset, or both in UTC when there is no such local time. A moment that
-/// UTC can't hold either never comes from `parse_rfc3339`; it stays as it is.
-fn local(as_of: OffsetDateTime, offset: UtcOffset) -> (OffsetDateTime, UtcOffset) {
-    match at_offset(as_of, offset) {
-        Some(local) => (local, offset),
-        None => (
-            at_offset(as_of, UtcOffset::UTC).unwrap_or(as_of),
-            UtcOffset::UTC,
-        ),
-    }
-}
-
 fn offset_text(offset: UtcOffset) -> String {
     if offset.is_utc() {
         return "UTC".to_string();
@@ -62,21 +37,4 @@ fn offset_text(offset: UtcOffset) -> String {
         offset.whole_hours().unsigned_abs(),
         offset.minutes_past_hour().unsigned_abs()
     )
-}
-
-fn month_name(month: Month) -> &'static str {
-    match month {
-        Month::January => "January",
-        Month::February => "February",
-        Month::March => "March",
-        Month::April => "April",
-        Month::May => "May",
-        Month::June => "June",
-        Month::July => "July",
-        Month::August => "August",
-        Month::September => "September",
-        Month::October => "October",
-        Month::November => "November",
-        Month::December => "December",
-    }
 }

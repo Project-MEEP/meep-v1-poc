@@ -7,14 +7,20 @@ use crate::errors::{Cause, Error};
 use crate::messages::Severity;
 use std::fmt;
 
+mod area;
 mod codes;
 mod debug_view;
+mod filter;
 mod place;
+mod row;
 mod stored;
 
+pub use area::Area;
 pub use codes::DiagnosticCode;
 pub use debug_view::{AliasResolver, DebugView, DisplayedLine};
+pub use filter::{CodeChoice, Filter, LogQuery, TimeSpan, UnknownFilter};
 pub use place::Place;
+pub use row::LogRow;
 pub use stored::StoredEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
