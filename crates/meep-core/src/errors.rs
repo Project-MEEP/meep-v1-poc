@@ -220,8 +220,9 @@ pub enum Error {
     /// entry. Nothing is opened or deleted (no-data-loss review XDL8; owner direction with D155 and
     /// D156). The owner may discard it explicitly (`startup::discard_unfinished_first_run`).
     StoreFirstRunUnproven,
-    /// The owner asked Meep to discard an unfinished first run, and Meep can read records or history in the
-    /// store beside its marker, so it is no such thing. Nothing is deleted or changed (FIRST-01, XDL8).
+    /// The owner asked Meep to discard an unfinished first run, and the store beside its marker shows that it
+    /// has been used: records, history, a Diagnostic log or a renewed key slot. Nothing is deleted or changed
+    /// (FIRST-01, XDL8).
     StoreFirstRunHoldsData,
     /// Creating or opening the store failed for another reason; the cause is content-free.
     StoreOpenFailed {

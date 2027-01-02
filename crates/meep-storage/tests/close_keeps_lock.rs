@@ -275,6 +275,29 @@ fn two_stores_child() {
     assert!(matches!(started, Ok(Started::Created { .. })));
 }
 
+/// FIRST-01 (break: the discard opens the store by a relative path, which never opens): a discard asked for by a
+/// relative path looks into the store as any other, and goes on when it finds nothing.
+#[test]
+fn a_discard_by_a_relative_path_looks_into_the_store() {
+    let root = tempfile::tempdir().unwrap();
+    run_child("relative_discard_child", root.path(), |_| {});
+    assert_eq!(names(&root.path().join("store")), vec!["store.lock"]);
+}
+
+#[test]
+#[ignore = "runs only as the child process of the test of a relative path"]
+fn relative_discard_child() {
+    let Some(root) = child_root() else {
+        return;
+    };
+    let keys = Keys::new();
+    drop(first_run(&root.join("store"), &keys));
+    assert_eq!(
+        startup::discard_unfinished_first_run(Path::new("store"), &keys),
+        Ok(())
+    );
+}
+
 /// FOUND-07 item 3: without the test variable this build refuses on every way to a started store, and
 /// makes nothing. `start_holding` has no way past `try_lock`: it takes only what that gives.
 #[test]

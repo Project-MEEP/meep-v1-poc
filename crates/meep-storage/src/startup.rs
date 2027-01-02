@@ -1144,23 +1144,14 @@ fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
 /// | No evidence, including empty copy folders alone | First creation | None |
 /// | Live database | Open with slots or refuse | A work copy whose files are the live ones or a beginning of them (#273), eligible restore keys under M6b |
 fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
-    use meep_core::errors::{CopyFolder, RestoreFolder};
-    let marker = entry(&dir.join(CREATING_FILE))?;
-    let marked = marker.is_some();
-    if marker.is_some_and(|m| !m.is_file() || m.len() != 0) {
-        return Err(Error::StoreFirstRunUnproven);
-    }
+    let marked = has_marker(dir)?;
     if !marked && exists(&dir.join(STORE_FILE))? {
         return Ok(false);
     }
-    for folder in [RestoreFolder::Old, RestoreFolder::Staging] {
-        if entry(&dir.join(folder.name()))?.is_some() {
-            return if marked {
-                Err(Error::RestoreLeftoverFolder { folder })
-            } else {
-                Ok(false)
-            };
-        }
+    match restore_folder(dir)? {
+        Some(folder) if marked => return Err(Error::RestoreLeftoverFolder { folder }),
+        Some(_) => return Ok(false),
+        None => {}
     }
     if !marked
         && !matches!(
@@ -1174,38 +1165,9 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
     let candidate = marked || !exists(&dir.join(slots::SLOTS_FILE))?;
     // A temporary record would conflict with the marker if setup were interrupted.
     if candidate {
-        let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
-            cause: Cause::Io(e.kind()),
-        };
-        for item in std::fs::read_dir(dir).map_err(unlisted)? {
-            let name = item.map_err(unlisted)?.file_name();
-            if name
-                .to_string_lossy()
-                .starts_with(restore::record::RECORD_PREFIX)
-            {
-                return Err(Error::RestoreInconsistent);
-            }
-        }
+        check_restore_records(dir)?;
     }
-    for folder in [CopyFolder::Safety, CopyFolder::Work] {
-        let path = dir.join(folder.name());
-        let Some(info) = entry(&path)? else { continue };
-        if info.is_dir()
-            && std::fs::read_dir(path)
-                .and_then(|mut entries| entries.next().transpose())
-                .map_err(|e| io_failed(&e))?
-                .is_none()
-        {
-            continue;
-        }
-        if marked {
-            return Err(Error::StoreFirstRunUnproven);
-        }
-        if info.is_dir() {
-            return Err(Error::StoreMissingWithCopy { folder });
-        }
-        return Err(Error::StoreMissing);
-    }
+    check_copies(dir, marked)?;
     if !marked && entry(&dir.join(slots::STAGED_SLOTS))?.is_some() {
         return Err(Error::StoreMissing);
     }
@@ -1227,6 +1189,68 @@ fn first_run_candidate(dir: &Path) -> Result<bool, Error> {
         }
     }
     Ok(marked)
+}
+
+/// Whether the first-run marker is there. Setup makes an empty file, so anything else in its place proves nothing.
+fn has_marker(dir: &Path) -> Result<bool, Error> {
+    match entry(&dir.join(CREATING_FILE))? {
+        None => Ok(false),
+        Some(marker) if marker.is_file() && marker.len() == 0 => Ok(true),
+        Some(_) => Err(Error::StoreFirstRunUnproven),
+    }
+}
+
+/// The first of the restore's working folders that is there.
+fn restore_folder(dir: &Path) -> Result<Option<meep_core::errors::RestoreFolder>, Error> {
+    use meep_core::errors::RestoreFolder;
+    for folder in [RestoreFolder::Old, RestoreFolder::Staging] {
+        if entry(&dir.join(folder.name()))?.is_some() {
+            return Ok(Some(folder));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuse beside any file in the namespace of the restore's record, temporary ones included.
+fn check_restore_records(dir: &Path) -> Result<(), Error> {
+    let unlisted = |e: std::io::Error| Error::StoreFolderUnreadable {
+        cause: Cause::Io(e.kind()),
+    };
+    for item in std::fs::read_dir(dir).map_err(unlisted)? {
+        let name = item.map_err(unlisted)?.file_name();
+        if name
+            .to_string_lossy()
+            .starts_with(restore::record::RECORD_PREFIX)
+        {
+            return Err(Error::RestoreInconsistent);
+        }
+    }
+    Ok(())
+}
+
+/// Refuse beside a safety or work copy. An empty folder is none.
+fn check_copies(dir: &Path, marked: bool) -> Result<(), Error> {
+    use meep_core::errors::CopyFolder;
+    for folder in [CopyFolder::Safety, CopyFolder::Work] {
+        let path = dir.join(folder.name());
+        let Some(info) = entry(&path)? else { continue };
+        if info.is_dir()
+            && std::fs::read_dir(path)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|e| io_failed(&e))?
+                .is_none()
+        {
+            continue;
+        }
+        if marked {
+            return Err(Error::StoreFirstRunUnproven);
+        }
+        if info.is_dir() {
+            return Err(Error::StoreMissingWithCopy { folder });
+        }
+        return Err(Error::StoreMissing);
+    }
+    Ok(())
 }
 
 enum MarkedSetup {
@@ -1274,11 +1298,11 @@ fn pristine(conn: &rusqlite::Connection) -> bool {
 /// The owner's explicit "start over" for a first-run marker that start-up could not prove was an
 /// unfinished first run (XDL8): remove the store, its side files, its slot file and its keychain
 /// entry, then the marker. It takes the store's lock, and it refuses unless the marker is there, so
-/// it never deletes a store that is not marked as a first run. It also refuses, and changes nothing, when
-/// Meep can read records or history in that store (`StoreFirstRunHoldsData`): the owner confirms only that
-/// Meep found no proof of records. What it cannot read does not stop it. Only the shell calls it, after the
-/// owner confirms. Like `start`, it runs the test-feature guard first (FOUND-07 item 3, D13a): a
-/// build with a test-only feature changes nothing outside tests (Codex P1 on #141).
+/// it never deletes a store that is not marked as a first run. It goes on only when nothing speaks for a
+/// store in use and every question about that got an answer (`check_discard`); otherwise it changes
+/// nothing. Only the shell calls it, after the owner confirms. Like `start`, it runs the test-feature guard
+/// first (FOUND-07 item 3, D13a): a build with a test-only feature changes nothing outside tests (Codex P1 on
+/// #141).
 pub fn discard_unfinished_first_run(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     discard_unfinished_first_run_under(
         dir,
@@ -1307,7 +1331,7 @@ pub fn discard_unfinished_first_run_under(
     profile: &crate::test_features::BuildProfile,
 ) -> Result<(), Error> {
     crate::test_features::check(profile)?;
-    // Absolute, as in `try_lock`: a store in a relative folder does not open, and would seem to hold nothing.
+    // Absolute, as in `try_lock`: a store in a relative folder does not open, so the discard would refuse.
     let dir = std::path::absolute(dir).map_err(|e| io_failed(&e))?;
     match lock::acquire(&dir) {
         LockOutcome::Acquired(lock) => discard_locked(&dir, &lock, key_store),
@@ -1315,18 +1339,103 @@ pub fn discard_unfinished_first_run_under(
     }
 }
 
-/// The discard itself, under the store's lock. Everything that can refuse it comes before the first deletion.
+/// The discard itself, under the store's lock. Everything that can refuse it comes before the first deletion, and
+/// so before the keychain entry goes.
 fn discard_locked(dir: &Path, _lock: &StoreLock, key_store: &dyn KeyStore) -> Result<(), Error> {
-    if !exists(&dir.join(CREATING_FILE))? {
-        return Err(Error::NotFound);
-    }
-    check_archives(dir, true)?;
-    if holds_readable_data(dir, key_store)? {
-        return Err(Error::StoreFirstRunHoldsData);
-    }
+    check_discard(dir, key_store)?;
     remove_first_run_files(dir, key_store)?;
     meep_durable::sync_dir(dir).map_err(|e| io_failed(&e))?;
     remove_durably(dir, &dir.join(CREATING_FILE))
+}
+
+/// Whether the folder may be discarded as an unfinished first run. Every question must be answered with "no": an
+/// answer that cannot be had refuses as a "yes" does.
+///
+/// | Found | Refused with |
+/// | --- | --- |
+/// | No marker | NotFound |
+/// | Something else in the marker's place | StoreFirstRunUnproven |
+/// | A restore's folder or record | As a start refuses it |
+/// | A log, safety or work copy | StoreFirstRunUnproven |
+/// | A staged slot file, or no plain file in the place of one | StoreFirstRunUnproven |
+/// | A Diagnostic log, or slots of different times | StoreFirstRunHoldsData |
+/// | A record, or history past the creation | StoreFirstRunHoldsData |
+/// | A newer store or slot file | StoreTooNew |
+/// | Anything that does not read, or a keychain that gives no answer | StoreFirstRunUnproven |
+fn check_discard(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    if !has_marker(dir)? {
+        return Err(Error::NotFound);
+    }
+    if let Some(folder) = restore_folder(dir)? {
+        return Err(Error::RestoreLeftoverFolder { folder });
+    }
+    check_restore_records(dir)?;
+    check_archives(dir, true)?;
+    check_copies(dir, true)?;
+    check_setup_files(dir)?;
+    check_store_unused(dir, key_store)
+}
+
+/// Setup makes plain files only, never stages slots, and has no Diagnostic log, which a store gets when it is
+/// used after its confirmation (`OpenStore::into_records`).
+fn check_setup_files(dir: &Path) -> Result<(), Error> {
+    for name in FIRST_RUN_FILES {
+        let found = entry(&dir.join(name))?;
+        if found.is_some_and(|file| name == slots::STAGED_SLOTS || !file.is_file()) {
+            return Err(Error::StoreFirstRunUnproven);
+        }
+    }
+    let of_diagnostic_log = |name: &str| {
+        name.to_ascii_lowercase()
+            .starts_with(crate::diagnostic::DIAGNOSTIC_FILE)
+    };
+    if lists_any(dir, of_diagnostic_log) {
+        return Err(Error::StoreFirstRunHoldsData);
+    }
+    Ok(())
+}
+
+/// Refuse unless the store shows, as far as an unfinished setup lets it be read, that it was never used.
+///
+/// Two gaps do not refuse by themselves, because a setup that is stopped leaves them: there is no slot file yet,
+/// or this computer has no key yet for the one there (also after a discard that was stopped, which removes the key
+/// first). Meep cannot open such a store, and the owner is told that it could not check everything. Without these
+/// two, a stopped setup could never be discarded (FIRST-01). A key that is there but does not fit, or a
+/// keychain that gives no answer, is no such gap.
+fn check_store_unused(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
+    let unproven = |_: Error| Error::StoreFirstRunUnproven;
+    let slots = match slots::read(dir) {
+        Ok(slots) => slots,
+        Err(Error::StoreMissing) => return Ok(()),
+        Err(Error::StoreTooNew) => return Err(Error::StoreTooNew),
+        Err(_) => return Err(Error::StoreFirstRunUnproven),
+    };
+    // Setup makes both slots at one time. Only a store in use gets a new one, after a recovery.
+    let mut times = slots.slots.iter().map(|slot| &slot.created_at);
+    let first = times.next();
+    if times.any(|time| Some(time) != first) {
+        return Err(Error::StoreFirstRunHoldsData);
+    }
+    // Setup folds the log in before it writes the slots, and SQLite silently ignores a damaged one. So a setup
+    // stopped right after the owner's match, before its log is folded in, is refused too (FIRST-01).
+    if has_pending_log(dir)? {
+        return Err(Error::StoreFirstRunUnproven);
+    }
+    let Some(key) = key_store.get(&slots.store_id).map_err(unproven)? else {
+        return Ok(());
+    };
+    let data_key = slots::open_keychain_slot(&slots, &key).map_err(unproven)?;
+    match open_checked(dir, &data_key, &slots.store_id, Store::open_read_only) {
+        Ok(store) => check_never_used(store.conn()),
+        Err(Refusal::Failed(Error::StoreTooNew)) => Err(Error::StoreTooNew),
+        Err(_) => Err(Error::StoreFirstRunUnproven),
+    }
+}
+
+/// Whether the database's log holds anything.
+fn has_pending_log(dir: &Path) -> Result<bool, Error> {
+    let log = entry(&dir.join(store::STORE_WAL_FILE))?;
+    Ok(log.is_some_and(|log| log.len() != 0))
 }
 
 /// What a store shows only once it has been used. Each question stops at the first row it finds.
@@ -1351,30 +1460,20 @@ fn history_ends_later(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     sql::query_row(conn, HISTORY_ENDS_LATER, [], |row| row.get(0))
 }
 
-/// Whether Meep can read, with this computer's key, that the store in `dir` has been used. One sign is enough,
-/// however damaged the rest is. An error when the keychain cannot be reached: then it is left alone (D167 C2 b),
-/// and the records it would show may be there.
-fn holds_readable_data(dir: &Path, key_store: &dyn KeyStore) -> Result<bool, Error> {
-    let Ok(slots) = slots::read(dir) else {
-        return Ok(false);
-    };
-    let data_key = match keychain_data_key(&slots, key_store) {
-        Ok(FromKeychain::Found(data_key)) => data_key,
-        Ok(FromKeychain::Unreachable) => {
-            return Err(Error::StoreOpenFailed { cause: Cause::None });
+/// Every question answered with "no", in a store that reads as a setup leaves it: its pages and its one entry.
+fn check_never_used(conn: &rusqlite::Connection) -> Result<(), Error> {
+    let questions: [Question; 3] = [has_record, has_other_entry, history_ends_later];
+    for ask in questions {
+        match ask(conn) {
+            Ok(false) => {}
+            Ok(true) => return Err(Error::StoreFirstRunHoldsData),
+            Err(_) => return Err(Error::StoreFirstRunUnproven),
         }
-        Ok(FromKeychain::Missing) | Err(_) => return Ok(false),
-    };
-    let db_key = data_key.db_key()?;
-    Ok(says_yes(dir, &db_key, has_record)
-        || says_yes(dir, &db_key, has_other_entry)
-        || says_yes(dir, &db_key, history_ends_later))
-}
-
-/// Whether the store answers with yes. On a connection of its own, because a page that failed to read can spoil
-/// what the same connection reads next. Read-only, so the store stays as it was (FR-029).
-fn says_yes(dir: &Path, db_key: &DbKey, ask: Question) -> bool {
-    Store::open_read_only(dir, db_key).is_ok_and(|store| matches!(ask(store.conn()), Ok(true)))
+    }
+    if !pristine(conn) {
+        return Err(Error::StoreFirstRunUnproven);
+    }
+    Ok(())
 }
 
 fn check_archives(dir: &Path, marked: bool) -> Result<(), Error> {
