@@ -212,10 +212,13 @@ async fn a_planted_value_is_in_no_file() {
 async fn a_file_writes_no_history_entry_and_changes_no_byte_of_the_store() {
     let served = Served::new().await;
     served.add(FAILED, 3);
-    let store = served.folder.path().join("store").join("store.db");
+    let folder = served.folder.path().join("store");
     let state = || {
         let head = served.records.history_head().unwrap();
-        (std::fs::read(&store).unwrap(), head, served.total())
+        let store = std::fs::read(folder.join("store.db")).unwrap();
+        // A write waits here until it is folded into the store.
+        let waiting = std::fs::read(folder.join("store.db-wal")).ok();
+        (store, waiting, head, served.total())
     };
     let before = state();
     for file in BOTH {

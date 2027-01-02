@@ -780,7 +780,12 @@ impl LogFile {
         if scan.log != self.renewals {
             scan.begin_again(self.renewals, self.clock.now());
         }
-        let has_more = self.exists() && self.read_part(scan)?;
+        let exists = self.exists();
+        if !exists && scan.next != i64::MAX {
+            // Rows were still to come, and their log is gone: what was read is not the whole.
+            return Err(Unusable::Now);
+        }
+        let has_more = exists && self.read_part(scan)?;
         // `gap`: entries were lost. `pause`: the last write failed, so lines may still wait in the boot log.
         let is_behind = self.gap || self.pause.is_some();
         if !has_more && is_behind && scan.found_nothing() {

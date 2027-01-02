@@ -261,6 +261,21 @@ fn a_log_that_goes_away_between_two_parts_gives_no_list() {
     assert!(next == Err(Unusable::Now));
 }
 
+/// A log that is deleted half-way is a failure too: no file stands in its place. (Break: the missing log read as an
+/// empty one, and the first part taken for the whole list.)
+#[test]
+fn a_log_that_is_deleted_between_two_parts_gives_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = log_file(dir.path());
+    add_rows(&mut file, PART_ROWS + 2);
+    let mut scan = every_number(&file);
+    assert!(read_on(&mut file, &mut scan));
+    file.conn = None;
+    std::fs::remove_file(dir.path().join(DIAGNOSTIC_FILE)).unwrap();
+    let next = file.repaired(|file| file.read_on(&mut scan));
+    assert!(next == Err(Unusable::Now));
+}
+
 #[test]
 fn the_check_meets_damage_that_an_entry_would_not() {
     let dir = tempfile::tempdir().unwrap();
