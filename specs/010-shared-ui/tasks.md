@@ -49,7 +49,7 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
   - Note 2027-01-01 (later): `fragment.rs` is written (`InterfaceFragment`, version 1.0, settings record only) with `register_addresses`, and the page `docs/format/fragments/interface.txt`, whose text the owner confirmed word for word on 2027-01-01 (button card, "Use it"). Still open: nothing calls `register_addresses`, because no start-up code opens the store and registers addresses yet; the call goes where that start-up is made. Not ticked for that reason.
   - Note 2027-01-01: `settings.rs` is written. Until the registration is called the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
-- [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
+- [ ] T021 [US1] "Empty" ignores settings and the dismissals of the tray (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
   - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T023 (data-model.md, Settings)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
@@ -80,11 +80,13 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U6: toasts and the tray
 
-- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
-- [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
-- [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
-  - Note 2027-01-01: notices go into the part `interface` at version 1.0, beside `settings` in `crates/meep-core/src/ui/fragment.rs` (data-model.md "In the backup"), before the first release; the part's `validate` refuses only what no store can hold.
-- [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
+- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_tray.rs`: newest first; no text stored; an entry this version cannot read is not listed, is kept, and hides no other (FR-044); a dismissed entry is gone and only that one (FR-013, FR-014)
+  - Changed 2027-01-01 (owner, button card): the tray is a view of the History. Before, the tests were about stored notices and a notice kept in memory (FR-041, withdrawn)
+- [ ] T037 [P] [US3] Failing storage tests: a dismissal leaves exactly one `notice_dismissed` entry and survives a restart; a store that can only be read takes none and says so before it is asked (FR-014, FR-015, FR-016, SC-004)
+  - Note 2027-01-01: a change and its notice are one entry, so nothing can stop between them and the test of a stop halfway has no object
+- [ ] T038 [US3] `tray.rs`: the list of kinds, the entries and the dismissal
+  - Note 2027-01-01: the part `interface` of a backup keeps the settings only (data-model.md "In the backup")
+- [ ] T039 [US3] The tray page: empty, many entries, dismissing, and a store that can only be read, where no Dismiss is offered (FR-013, FR-015, FR-016). One lock around every dismissal: two at the same moment would record the same entry twice, which changes nothing that is shown
 - [ ] T040 [US3] The toast script: queue, 8 seconds (info and success only), pause, waiting for a dialog, live area (FR-010, FR-011)
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
 - [ ] T042 [US3] Acceptance feature `tests/acceptance/features/shared_ui.feature` for the stories in spec.md, and the quickstart run with its results
@@ -117,8 +119,9 @@ What it shows, by FOUND-10: the head of the history, which is the number of the 
 | FR-034 to FR-036, FR-038 | T023, T024 |
 | FR-037 | T010, T011 |
 | FR-039, FR-040 | T012 |
-| FR-041 | T036 |
+| FR-041 | withdrawn (2027-01-01) |
 | FR-042 | T021 |
+| FR-043, FR-044 | T036, T038 |
 | FOUND-10 (spec 002 T158) | T043 to T045 |
 
 ## Not here

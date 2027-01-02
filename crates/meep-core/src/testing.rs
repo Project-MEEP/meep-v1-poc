@@ -11,7 +11,7 @@ use crate::address::Address;
 use crate::alias::Alias;
 use crate::change_log::{ChainHash, ChainedEntry, Registry, STORE_FORMAT_VERSION};
 use crate::clock::{Clock, parse_rfc3339, to_rfc3339};
-use crate::detail::{DetailKey, DetailValue};
+use crate::detail::{DetailKey, DetailValue, NoticeMark};
 use crate::errors::Error;
 use crate::fragment::{
     BackupFragment, FormatVersion, LogHead, Problem, RestoreSink, RestoredRecord, Snapshot,
@@ -390,6 +390,10 @@ impl ChangeLog for FakeStore {
         Ok(state.log.len() as u64)
     }
 
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        Ok(self.read_log(range))
+    }
+
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         self.lock()
             .log
@@ -412,6 +416,7 @@ impl BackupLedger for FakeStore {
         let details = vec![
             DetailValue::AsOf(as_of),
             DetailValue::RecordCount(record_count),
+            DetailValue::Notice(NoticeMark::Raised),
         ];
         state.registry.check_details(&kind, &details)?;
         let now = self.clock.now().to_offset(UtcOffset::UTC);

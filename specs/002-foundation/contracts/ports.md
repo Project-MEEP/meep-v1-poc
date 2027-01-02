@@ -28,10 +28,11 @@ Rules: addresses go through the shared checker on every save and update (FR-008)
 | `append(kind, record_id?, details)` (the foundation stores the record's alias, not the id, FR-048) | **Foundation-internal** (store-level kinds such as `store_created`, `backup_made`, `restored_from_rescue_backup`, `notice_dismissed`); features do not call it. Appends one entry at the end, linked to the previous, in a transaction of its own; refuses detail keys that were not registered or that look like content or keys (FR-014) | `UnknownKind`; `DetailRefused{key}`; `NotFound` (no record with that id); `StoreReadOnly` |
 | `verify()` | Recomputes the chain from the genesis entry; returns the number of entries checked, or the first broken `seq` (FR-013) | `ChainBroken{first_seq}` |
 | `read(range)` | Returns entries; there is no operation to change or remove an entry (FR-014) | none |
+| `try_read(range)` | As `read`, for a caller to whom a log that cannot be queried is no empty one, such as the tray (spec 010 FR-013). A single entry that cannot be read is left out and counted, as by `read` | `StoreFailed` |
 
 Features add entries only by passing `events` to `save`, `update` and `delete` (FOUND-08), so an entry and the change it describes are always in one transaction (PLAN-18). `append` is used by the foundation for store-level kinds (`store_created`, `restored_from_rescue_backup`, `backup_made`, `notice_dismissed`).
 
-`change_log::record_notice_dismissed(log, notice)` records one dismissed tray notice through `append` (T136, UI-03): `notice` is a registered `NoticeId`, and each call is one dismissal and one entry. `Records::history_head()` gives the present head for the History view (FOUND-10, T158): the last entry's `seq` and the first 12 hex characters of its hash, or `ChainBroken{first_seq}` when the head does not name the last entry or the log is empty (`first_seq` 0, as `verify`; D152). It only reads, so a view-only store gives it too. It does not see a break before the last entry, so the page must show the history warning beside it.
+`ui::tray::dismiss(log, seq)` records one dismissed tray entry through `append` (T136, UI-03; spec 010 FR-014): `seq` is the number of the History entry, and each dismissal is one entry. `Records::takes_changes()` says beforehand whether the store takes one (spec 010 FR-015). `Records::history_head()` gives the present head for the History view (FOUND-10, T158): the last entry's `seq` and the first 12 hex characters of its hash, or `ChainBroken{first_seq}` when the head does not name the last entry or the log is empty (`first_seq` 0, as `verify`; D152). It only reads, so a view-only store gives it too. It does not see a break before the last entry, so the page must show the history warning beside it.
 
 ## KeyCustody
 
@@ -48,7 +49,7 @@ The record of owner backups. `meep-backup` reaches the store only through it, so
 
 | Operation | Behavior | Fails with |
 |---|---|---|
-| `record_backup(as_of, record_count)` | In one transaction, sets the store's last successful backup time to `as_of` and appends `backup_made` with `AsOf` and `RecordCount` (owner decision D97-A). Returns the `seq` of that entry | `StoreReadOnly`; `StoreFailed` (both writes roll back) |
+| `record_backup(as_of, record_count)` | In one transaction, sets the store's last successful backup time to `as_of` and appends `backup_made` with `AsOf`, `RecordCount` and `Notice` (owner decision D97-A; `Notice`: spec 010 FR-013). Returns the `seq` of that entry | `StoreReadOnly`; `StoreFailed` (both writes roll back) |
 | `changed_after(snapshot_seq, own)` | Whether the change log holds an entry after `snapshot_seq` other than `own`, the seq `record_backup` returned. With `own` none, because recording failed (D98-A), every later entry counts (FR-042, SC-016) | `StoreFailed` |
 | `last_successful_backup()` | The last successful backup time, or none before the first one (FR-044). Stored text that does not read is an error, never none | `StoreFailed` |
 

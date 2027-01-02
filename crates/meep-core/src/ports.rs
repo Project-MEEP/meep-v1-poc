@@ -169,8 +169,11 @@ pub trait ChangeLog {
     /// `ChainBroken{first_seq}`.
     fn verify(&self) -> Result<u64, Error>;
 
-    /// Entries whose `seq` lies in `range`.
+    /// Entries whose `seq` lies in `range`; a log that cannot be read gives none (`try_read_log` says so).
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView>;
+
+    /// As `read_log`, for a caller to whom a log that cannot be read is no empty one.
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error>;
 }
 
 /// Foundation-internal appends for store-level kinds (`store_created`, `backup_made`,
@@ -207,7 +210,7 @@ pub trait KeyCustody {
 /// it, so the backup crate never depends on storage (clean code A1).
 pub trait BackupLedger {
     /// In one transaction, set the store's last successful backup time to `as_of` and append
-    /// `backup_made` with `AsOf` and `RecordCount` (D97-A). Returns the `seq` of that entry, so
+    /// `backup_made` with `AsOf`, `RecordCount` (D97-A) and `Notice`. Returns the `seq` of that entry, so
     /// "changed after" can leave the ledger's own entry out (FR-042).
     fn record_backup(&self, as_of: OffsetDateTime, record_count: u32) -> Result<u64, Error>;
 

@@ -81,13 +81,14 @@ closed_set! {
         RecordCount => "record_count",
         ImportCount => "import_count",
         Date => "date",
-        NoticeId => "notice_id",
+        EntrySeq => "entry_seq",
         NameUse => "name_use",
         NameStatus => "name_status",
         EndDate => "end_date",
         FormerAlias => "former_alias",
         PriorFingerprint => "prior_fingerprint",
         PronounSetting => "pronoun_setting",
+        Notice => "notice",
     }
 }
 
@@ -100,16 +101,6 @@ closed_set! {
         Particle => "particle",
         Prefix => "prefix",
         Suffix => "suffix",
-    }
-}
-
-closed_set! {
-    /// A notification-tray notice, one member per notice kind, its code the notice's Fluent
-    /// message ID. The foundation lists its own; a feature adds the notices it raises.
-    NoticeId ['-'] {
-        BackupMade => "backup-made",
-        BackupFailed => "backup-failed",
-        SaveFailed => "save-failed",
     }
 }
 
@@ -168,6 +159,13 @@ closed_set! {
         Visibility => "visibility",
     }
 }
+closed_set! {
+    /// That an entry of the History is a notice: written with the event, so an entry from before its kind was a
+    /// notice never becomes one (spec 010 FR-013).
+    NoticeMark ['_'] {
+        Raised => "raised",
+    }
+}
 
 /// One detail value, typed so that only a number, a time or date, or a member of a closed set
 /// can be built.
@@ -184,13 +182,16 @@ pub enum DetailValue {
     /// How many imports of old, unverified history a store keeps (FR-031).
     ImportCount(u32),
     Date(Date),
-    NoticeId(NoticeId),
+    /// The number of another entry of the History: the one a dismissal is about (spec 010 FR-014).
+    EntrySeq(u64),
     NameUse(NameUse),
     NameStatus(NameStatus),
     EndDate(Date),
     FormerAlias(Alias),
     PriorFingerprint(PriorFingerprint),
     PronounSetting(PronounSetting),
+    /// The tray lists the entry (spec 010 FR-013).
+    Notice(NoticeMark),
 }
 
 /// The most role and position pairs one `ChangedParts` value may carry.
@@ -207,18 +208,19 @@ impl DetailValue {
             DetailValue::RecordCount(_) => DetailKey::RecordCount,
             DetailValue::ImportCount(_) => DetailKey::ImportCount,
             DetailValue::Date(_) => DetailKey::Date,
-            DetailValue::NoticeId(_) => DetailKey::NoticeId,
+            DetailValue::EntrySeq(_) => DetailKey::EntrySeq,
             DetailValue::NameUse(_) => DetailKey::NameUse,
             DetailValue::NameStatus(_) => DetailKey::NameStatus,
             DetailValue::EndDate(_) => DetailKey::EndDate,
             DetailValue::FormerAlias(_) => DetailKey::FormerAlias,
             DetailValue::PriorFingerprint(_) => DetailKey::PriorFingerprint,
             DetailValue::PronounSetting(_) => DetailKey::PronounSetting,
+            DetailValue::Notice(_) => DetailKey::Notice,
         }
     }
 
     /// The canonical stored text: decimal numbers, `family[2],given[1]`, a UTC RFC 3339 time
-    /// ending in `Z`, `YYYY-MM-DD`, the address as written, a notice's code.
+    /// ending in `Z`, `YYYY-MM-DD`, the address as written.
     pub fn to_stored(&self) -> String {
         match self {
             DetailValue::FormatVersion(n)
@@ -238,10 +240,11 @@ impl DetailValue {
             DetailValue::FormerAlias(n) => n.to_string(),
             DetailValue::PriorFingerprint(n) => n.as_str().to_owned(),
             DetailValue::PronounSetting(n) => n.to_string(),
+            DetailValue::Notice(n) => n.to_string(),
             DetailValue::Date(d) | DetailValue::EndDate(d) => {
                 format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
             }
-            DetailValue::NoticeId(n) => n.as_str().to_string(),
+            DetailValue::EntrySeq(n) => n.to_string(),
         }
     }
 
@@ -266,7 +269,7 @@ impl DetailValue {
             DetailKey::ChangedParts => DetailValue::ChangedParts(parse_parts(text)?),
             DetailKey::AsOf => DetailValue::AsOf(parse_rfc3339(text).map_err(|_| malformed)?),
             DetailKey::Date => DetailValue::Date(parse_date(text).ok_or(malformed)?),
-            DetailKey::NoticeId => DetailValue::NoticeId(NoticeId::from_code(text)?),
+            DetailKey::EntrySeq => DetailValue::EntrySeq(text.parse().map_err(|_| malformed)?),
             DetailKey::NameUse => DetailValue::NameUse(NameUse::from_code(text)?),
             DetailKey::NameStatus => DetailValue::NameStatus(NameStatus::from_code(text)?),
             DetailKey::EndDate => DetailValue::EndDate(parse_date(text).ok_or(malformed)?),
@@ -279,6 +282,7 @@ impl DetailValue {
             DetailKey::PronounSetting => {
                 DetailValue::PronounSetting(PronounSetting::from_code(text)?)
             }
+            DetailKey::Notice => DetailValue::Notice(NoticeMark::from_code(text)?),
         };
         // Only the canonical spelling is accepted: no leading zeros, no offset, no stray text.
         if value.to_stored() == text {

@@ -45,9 +45,12 @@ Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are work
 - The script moves the text into the live area after the page loads, queues several, runs the 8 seconds, pauses under pointer or focus, and waits while a dialog is open.
 - An error or warning toast has only a close button, and no timer (the warning: owner, 2027-01-01, button card).
 
-### UIP-7. The tray entry is saved with the change it reports
-- Both go in one `RecordStore::apply`, so a change is never saved without its notice, or the reverse (FR-012, FR-020).
-- A dismissal deletes the entry and adds `notice_dismissed` in the same step (FR-014).
+### UIP-7. The tray is read from the History
+- Changed 2027-01-01 (owner, button card): "Notices read from the History". Before, a notice was a record of its own, saved with its change.
+- The History entry of a change is the tray entry, so a change is never saved without its notice, or the reverse (FR-012, FR-020).
+- A dismissal adds one `notice_dismissed` entry with the number of the entry it dismisses (FR-014). Nothing is deleted.
+- Only an entry that carries the detail `notice` is listed, so a kind added later shows no old event (owner, 2027-01-01, button card; data-model.md). Not chosen: a record of when each version first opened the store. It is state to keep, and an older Meep that writes in between makes it wrong.
+- Not chosen: a "seen up to here" mark. Dismissing single entries costs the same and keeps UI-03 word for word.
 
 ### UIP-8. A dialog is also a page
 - The confirmation is a page the server can show. Where the script runs, the same content opens as a `<dialog>` over the current page.
@@ -84,8 +87,8 @@ The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered on
 | # | Answer | Where it lands |
 |---|---|---|
 | Q-A | Forms stay off with JavaScript off, with a sentence that says why. Pages can still be read (D207). Note 2026-12-27 (owner, SEC-08): only in a Meep that is already open; without JavaScript Meep does not start, which the question of 2026-12-10 did not say | FR-040, T012. Spec 001's screens contract follows when that spec is next revised |
-| Q-D | A notice that can't be saved shows until Meep closes, and says so (D209) | FR-041, T036 |
-| Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves | FR-042, T021 |
+| Q-D | A notice that can't be saved shows until Meep closes, and says so (D209). **Replaced 2027-01-01 (owner, button card):** no notice is held unsaved; the tray holds only changes that worked, a failure stays on screen until closed | FR-012, FR-041 (withdrawn), FR-043, FR-044, T036 |
+| Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves. Since 2027-01-01 a notice is no record; the entries of its dismissals still do not count | FR-042, T021 |
 | Q-F | A "Close Meep" button on every page (D206) | FR-039, T012 |
 | Q-G | PLAN-07 (`askama`) is confirmed (D210) | #239 (merged): PLAN-07 Confirmed, with the two outdated notes corrected |
 
@@ -102,7 +105,7 @@ The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered on
 | # | Earlier decision | What is left to ask |
 |---|---|---|
 | Q-A | The sign-in design the owner approved on 2026-12-10 (D203) keeps forms off until the page has checked that it is talking to Meep, which needs JavaScript. R3 says minimal JavaScript. Spec 001's contract line that every page works without it is not an owner decision | A confirmation in plain words, since the owner's summary did not mention JavaScript |
-| Q-D | A failed save shows a toast and a tray entry (ERR-01 item 7); tray entries live in the store (spec Q3) | Open: neither covers a store that can't be written |
+| Q-D | A failed save shows a toast and a tray entry (ERR-01 item 7); tray entries live in the store (spec Q3) | Answered 2027-01-01: a failure is an error message that stays until closed, with no entry (ERR-01 item 7 amended) |
 | Q-E | "Empty means no records and no log entries other than the first" (owner answer of 2026-11-20, spec 002 CHK033; FR-017, T143) | A change to that answer, for settings and notices |
 | Q-F | The server's design record says Meep serves "until closed" | Open: how |
 | Q-G | The server's design record, confirmed by the owner on 2026-12-06, adopts `askama` 0.16.1 under PLAN-07 | The decision file still says Proposed; it is brought in line |
@@ -122,3 +125,9 @@ The same record (D134) has the server show the first-run and recovery pages itse
 | Texts | Project Fluent | Adopt |
 | Theme before first paint | Usual practice is an inline script | Deviate: the page policy forbids inline code, and the server knows the choice already |
 | Severity | Syslog-style levels | Adapt: the four levels ERR-01 confirms |
+| Message classes (FR-043) | ITIL 4 incident, event, warning and information types of record (event: "a change of state that has significance"); NN/g and GOV.UK notification patterns | Adapt: six classes, each with surface, storage, lifetime and dismisser |
+| An entry that only restates a fact | Event sourcing: a read model derived from the log of events | Adopt: the tray is that read model. It stores nothing and can be made again at any time (materialized view) |
+| Failure that stays until closed | WCAG 2.2 SC 2.2.1 Timing Adjustable; ARIA `alert` role | Adopt: an error or warning is not removed by a timer |
+| Entry this version cannot read | Postel's robustness principle; "must ignore" of IETF protocols (RFC 9413 "maintaining robust protocols") | Adopt: a History entry of a newer Meep is not listed, is kept unchanged, hides no other, and shows after an update |
+| Fixed diagnostic code | Spec 002 ERR-01 item 2 and `diagnostic-codes.md` | Adopt: the History's own codes, `E-HISTORY-NEWER` and, for a row that cannot be read, `E-RECORD-UNREADABLE` with a count; the tray adds none |
+| Held-in-memory notice (D209) | none found | Withdrawn: the invariant makes it unnecessary |

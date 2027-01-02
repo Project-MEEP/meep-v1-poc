@@ -14,7 +14,7 @@
 ## Answered by the owner
 
 - **A store that can only be read** (2026-12-31, button card): a line at the top of every page, which stays and says why. Blocking screens are for a store that cannot be opened. So the messages that say why are `warning`, and show in that line, not as a toast: `store-damaged-readonly`, `store-damaged-readonly-interim`, `records-missing-readonly`, `history-does-not-verify` and `restore-finished-read-only`. `store-read-only` answers a refused write, so it is `error`.
-- **How long a warning toast stays** (2027-01-01, button card): "Until I close it", like an error (FR-010). Why it was proposed: by [WCAG 2.2, SC 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html), a toast that goes away by itself is a time limit when its information cannot be found elsewhere. The tray keeps it, so 8 seconds could pass too; but a notice that cannot be stored is not kept (FR-041), and a warning tells of something missing or at risk, which slow readers and people who use a magnifier must not miss.
+- **How long a warning toast stays** (2027-01-01, button card): "Until I close it", like an error (FR-010). Why it was proposed: by [WCAG 2.2, SC 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html), a toast that goes away by itself is a time limit when its information cannot be found elsewhere. Neither a failure nor a warning is kept in the tray (FR-012, FR-043), and a warning tells of something missing or at risk, which slow readers and people who use a magnifier must not miss.
 
 ## Info
 

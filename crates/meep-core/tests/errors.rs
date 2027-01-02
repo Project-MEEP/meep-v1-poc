@@ -633,7 +633,7 @@ fn programmer_errors_share_one_generic_message_with_a_diagnostic_code() {
         (Error::UnknownKind, "E-KIND-UNKNOWN"),
         (
             Error::DetailRefused {
-                key: DetailKey::NoticeId,
+                key: DetailKey::EntrySeq,
             },
             "E-DETAIL-REFUSED",
         ),
