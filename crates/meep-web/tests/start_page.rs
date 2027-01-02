@@ -14,17 +14,18 @@ use meep_core::messages::MessageId;
 use meep_storage::holder::{Stage, StoreHolder};
 use meep_storage::startup::CREATING_FILE;
 use meep_web::program::pages;
+use meep_web::sync_folder::SyncCheck;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-use support::store_pages::{between, key_on, says, start_in};
+use support::store_pages::{assert_warns_of_sync, between, key_on, says, start_in, sync_checks};
 use support::{Meep, Reply, assert_refused, launch_pages, with_body, with_cookies, with_target};
 
 /// A Meep with all its pages, over the store of a temporary folder.
 struct Started {
     holder: Arc<StoreHolder>,
     meep: Meep,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
 }
 
 impl Started {
@@ -33,11 +34,11 @@ impl Started {
         let folder = tempfile::tempdir().unwrap();
         prepare(folder.path());
         let holder = start_in(folder.path(), &Arc::default());
-        let meep = launch_pages(&mut HashSet::new(), pages(&holder)).await;
+        let meep = launch_pages(&mut HashSet::new(), pages(&holder, SyncCheck::default())).await;
         Started {
             holder,
             meep,
-            _folder: folder,
+            folder,
         }
     }
 
@@ -60,6 +61,12 @@ impl Started {
         let started = Started::after(|folder| foreign(folder).unwrap()).await;
         assert!(matches!(started.holder.stage(), Stage::Refused(_)));
         started
+    }
+
+    /// The same store behind pages whose check for a sync folder has said `check`.
+    async fn checked(self, check: SyncCheck) -> Started {
+        let meep = launch_pages(&mut HashSet::new(), pages(&self.holder, check)).await;
+        Started { meep, ..self }
     }
 
     async fn ask(&self, method: &str, page: &str) -> Reply {
@@ -182,6 +189,47 @@ async fn the_button_closes_meep_and_the_last_page_says_so() {
             for asks_meep in ["<script", "<form", "<a ", "<link", "form_token"] {
                 assert!(!page.contains(asks_meep), "{asks_meep}");
             }
+        }
+    }
+}
+
+/// D163, FR-043, LOG-01 (breaks: a stage whose page does not warn; a warning without a find; a warning that is gone
+/// after a reload; the folder's path on the page; a warning on the page of a Meep that has gone).
+#[tokio::test]
+async fn the_start_page_warns_of_a_sync_folder_in_every_stage() {
+    for (check, warns) in sync_checks() {
+        for (stage, started) in [
+            ("setup", Started::first().await),
+            ("open", Started::open().await),
+            ("refused", Started::refused().await),
+        ] {
+            let started = started.checked(check.clone()).await;
+            for _ in 0..2 {
+                let page = started.ask("GET", "").await.body_text();
+                assert_warns_of_sync(&page, warns, stage);
+                let folder = started.folder.path().file_name().unwrap();
+                assert!(!page.contains(folder.to_str().unwrap()), "{stage}");
+            }
+            let last = started.ask("POST", "close").await.body_text();
+            assert_warns_of_sync(&last, false, stage);
+        }
+    }
+}
+
+/// D163, FR-043: the warning stays while it is true (breaks: a page of the setup without it).
+#[tokio::test]
+async fn every_page_of_the_setup_warns_of_a_sync_folder() {
+    for (check, warns) in sync_checks() {
+        let started = Started::first().await.checked(check).await;
+        for (method, page) in [
+            ("GET", "setup"),
+            ("POST", "setup-key"),
+            ("GET", "setup"),
+            ("POST", "setup"),
+        ] {
+            let reply = started.ask(method, page).await;
+            assert_eq!(reply.status, 200, "{method} {page}");
+            assert_warns_of_sync(&reply.body_text(), warns, page);
         }
     }
 }

@@ -15,6 +15,7 @@
 mod support;
 
 use meep_core::messages::MessageId;
+use meep_storage::boot_log::BOOT_FILE;
 use meep_storage::lock::{self, LockOutcome};
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::startup::CREATING_FILE;
@@ -28,12 +29,13 @@ use std::fs;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use support::browser::{read_launch_file, sign_in};
-use support::store_pages::{Keys, between, key_on, says};
+use support::store_pages::{Keys, assert_warns_of_sync, between, key_on, says};
 use support::{Ask, Reply, origin, send};
 
 /// Far longer than any start here takes: one that never ends fails its test.
@@ -43,6 +45,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 struct Home {
     data: tempfile::TempDir,
     keys: Arc<Keys>,
+    /// Stands in for the check whether the store is in a sync folder.
+    in_sync_folder: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
 }
 
 /// How one run of the program ended.
@@ -57,6 +61,7 @@ impl Home {
         Home {
             data: tempfile::tempdir().unwrap(),
             keys: Arc::default(),
+            in_sync_folder: Arc::new(|_| false),
         }
     }
 
@@ -81,13 +86,15 @@ impl Home {
     ) -> Receiver<End> {
         let (ended, end) = channel();
         let (store, keys) = (self.store(), Arc::clone(&self.keys));
+        let in_sync_folder = Arc::clone(&self.in_sync_folder);
         thread::spawn(move || {
             let computer = Computer {
                 open: Box::new(open),
                 ..Computer::real(launch_folder_beside(&store))
             };
             let mut err = Vec::new();
-            let code = run_at(store, keys, computer, &mut err);
+            let check = move |store: &Path| in_sync_folder(store);
+            let code = run_at(store, keys, computer, check, &mut err);
             let err = String::from_utf8(err).unwrap();
             let _ = ended.send(End { code, err });
         });
@@ -135,6 +142,18 @@ impl Tab {
         let reply = block_on(send(self.address, ask.raw()));
         assert_eq!(reply.status, 200);
         reply.body_text()
+    }
+
+    /// The start page once it warns of a sync folder. The check runs beside the start, so the first page can be earlier.
+    fn get_warned(&self) -> String {
+        for _ in 0..600 {
+            let page = self.get("");
+            if says(&page, MessageId::StoreInSyncFolder) {
+                return page;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no warning");
     }
 
     /// Sends the form of `page` with this `action`, and `typed` in the field for the key.
@@ -361,4 +380,72 @@ fn a_start_without_a_browser_ends_and_leaves_the_store_free() {
         tab.close(&tab.get(""));
     });
     assert_ended_well(&end);
+}
+
+/// D163, LOG-01 (breaks: the program does not check, checks another folder or more than once; the warning is a refusal
+/// or changes the exit code; standard error says anything).
+#[test]
+fn a_store_in_a_sync_folder_is_warned_of_and_works() {
+    let mut home = Home::new();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let (counted, expected) = (Arc::clone(&checks), home.store());
+    home.in_sync_folder = Arc::new(move |store| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        store == expected
+    });
+    let ((), end) = home.start(|tab| {
+        tab.get_warned();
+        let (page, key) = tab.show_key();
+        tab.finish(&page, &key);
+        let open = tab.get("");
+        assert!(says(&open, MessageId::MeepOpen));
+        assert_warns_of_sync(&open, true, "open");
+        tab.close(&open);
+    });
+    assert_ended_well(&end);
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+}
+
+/// D163 (breaks: a check that gets no answer, as from a dead network drive, holds up the start, a page or the end, or
+/// counts as a find).
+#[test]
+fn a_check_without_an_answer_holds_nothing_up() {
+    let mut home = Home::new();
+    let (answer, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    home.in_sync_folder = Arc::new(move |_| wait.lock().unwrap().recv().is_ok());
+    let ((), end) = home.start(|tab| {
+        let page = tab.get("");
+        assert_warns_of_sync(&page, false, "no answer");
+        tab.close(&page);
+    });
+    assert_ended_well(&end);
+    // Until here the check was waiting.
+    drop(answer);
+}
+
+/// D163, D30-A, LOG-01 (breaks: a refused start does not warn; standard error or the boot log, which is plain text, says
+/// more than the refusal).
+#[test]
+fn the_warning_leaves_no_line_in_the_log_or_on_standard_error() {
+    let (mut home, _) = without_its_key();
+    home.in_sync_folder = Arc::new(|_| true);
+    let ((), end) = home.start(|tab| {
+        let page = tab.get_warned();
+        assert!(says(&page, MessageId::StoreNeedsRecoveryKey));
+        tab.close(&page);
+    });
+    assert_eq!(end.code, ExitCode::from(REFUSED_EXIT));
+    assert!(says(&end.err, MessageId::StoreNeedsRecoveryKey));
+    assert_eq!(end.err.lines().count(), 1);
+    let log = fs::read_to_string(home.store().join(BOOT_FILE)).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(
+        log.trim_end().ends_with(" E-STORE-NEEDS-RECOVERY-KEY"),
+        "{log}"
+    );
+    let folder = home.data.path().file_name().unwrap().to_str().unwrap();
+    for told in [&end.err, &log] {
+        assert!(!told.contains(folder));
+    }
 }

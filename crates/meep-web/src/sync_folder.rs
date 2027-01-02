@@ -12,17 +12,57 @@
 //! 4. Mac: `HOME/Library/CloudStorage` and `HOME/Library/Mobile Documents`, whatever is inside.
 //!
 //! Nothing is logged, not even the answer, and no path or account name leaves this module (LOG-01).
+//!
+//! **Its one caller is the start** (`program.rs`): `SyncCheck` runs the check once, beside the start, and the pages warn
+//! with `store-in-sync-folder` while it says yes.
 
 use crate::store_dir::Platform;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::{Arc, OnceLock};
+use std::thread;
 
 /// The most accounts read from one `info.json`; Dropbox has two kinds, so more is not real.
 const MAX_ACCOUNTS: usize = 16;
 
 /// The most one `info.json` may hold; a larger file counts as "no".
 const INFO_LIMIT: usize = 64 * 1024;
+
+/// One start's check, shared with its pages (D163). It has no answer while the check runs, and none at all where the
+/// check never ends or could not begin. All of that counts as "not found".
+#[derive(Debug, Clone, Default)]
+pub struct SyncCheck(Arc<OnceLock<bool>>);
+
+impl SyncCheck {
+    /// Runs `check` on a thread of its own, and waits for nothing: a dead network drive can hold up the check, but never
+    /// the start, a page or the end of Meep.
+    pub(crate) fn beside_the_start(check: impl FnOnce() -> bool + Send + 'static) -> Self {
+        let this = Self::default();
+        let answer = Arc::clone(&this.0);
+        // Without a thread there is no answer, and Meep starts all the same.
+        let _ = thread::Builder::new()
+            .name(String::from("meep-sync-check"))
+            .spawn(move || answer.set(check()));
+        this
+    }
+
+    /// Whether the store was found in a sync folder so far.
+    pub(crate) fn has_found(&self) -> bool {
+        self.0.get().is_some_and(|found| *found)
+    }
+}
+
+/// A check that has its answer. Only under the test-only feature `testing`, which no release build can have (FOUND-07;
+/// `lib.rs`).
+#[cfg(feature = "testing")]
+pub mod testing {
+    use super::{Arc, OnceLock, SyncCheck};
+
+    pub fn answered(found: bool) -> SyncCheck {
+        SyncCheck(Arc::new(OnceLock::from(found)))
+    }
+}
 
 /// Whether `store` lies in a folder that a known sync service copies. `false` can also mean
 /// "cannot tell".

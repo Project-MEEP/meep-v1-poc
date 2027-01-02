@@ -52,6 +52,7 @@ pub fn pages(holder: Arc<StoreHolder>) -> Router {
 struct BeforeKey<'a> {
     form_token: &'a str,
     page_key: &'a str,
+    in_sync_folder: bool,
     /// That an earlier setup did not finish.
     notices: &'a [String],
 }
@@ -63,6 +64,7 @@ impl Texts for BeforeKey<'_> {}
 struct WithKey<'a> {
     form_token: &'a str,
     page_key: &'a str,
+    in_sync_folder: bool,
     key: &'a str,
     key_id: &'a str,
     mistake: Option<&'a str>,
@@ -76,6 +78,7 @@ impl Texts for WithKey<'_> {}
 struct TypeBack<'a> {
     form_token: &'a str,
     page_key: &'a str,
+    in_sync_folder: bool,
     mistake: Option<&'a str>,
     typed: &'a str,
 }
@@ -155,6 +158,7 @@ fn before_key(keys: &FormKeys, notices: &[OwnerMessage]) -> Response {
     page(&BeforeKey {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         notices: &texts(notices),
     })
 }
@@ -163,6 +167,7 @@ fn with_key(keys: &FormKeys, key: &ShownKey) -> Response {
     page(&WithKey {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         key: &key.printed,
         key_id: &key.id,
         mistake: None,
@@ -175,6 +180,7 @@ fn type_back(keys: &FormKeys, mistake: Option<&OwnerMessage>, typed: &str) -> Re
     page(&TypeBack {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         mistake: mistake.as_deref(),
         typed,
     })

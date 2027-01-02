@@ -166,6 +166,7 @@ Written 2027-01-02, not yet run (`crates/meep-web/src/start_page.rs`, `templates
 
 - **The button is on every page** but the last, in a form of its own, off as sent like every form. Closing the tab leaves Meep running (Confirmed: owner, 2027-01-01).
 - **The last page** loads no script and holds no form, because the Meep that sent it is going. Another program that takes the address is asked for nothing.
+- **The warning `store-in-sync-folder`** (D163; words and "a warning, never a refusal" Confirmed: owner, 2026-12-29) stands on the start page in every stage but Closing, and on the answers that show a page again. It names no service, path or account, and leaves no line in a log or on standard error. Proposed: its place, above the heading of every page but the last (`templates/ui/sync_folder.html`).
 - **Buttons for a setup that Meep cannot prove unfinished** are open with the owner. Their one place is `templates/start/unfinished_setup.html`, which is empty. Until then the page offers only "Close Meep".
 
 ## Recovery page (T162, FR-004, FR-056)
@@ -200,6 +201,7 @@ Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templa
 Written 2027-01-02, not yet run (`crates/meep-web/src/program.rs`): the server's threads, the store's lock, the store, the launch, the open Meep until "Close Meep". **`main` does not call it:** the runs in real browsers come first ("Tests", "Start-up check").
 
 - **A refused store** is told on standard error at once and on the start page. The exit code is 1, also after "Close Meep" on that page, unless the recovery key has opened the store since: then it is 0. A setup whose last step failed ends with 1 too, and standard error says why at the end. That Meep stays until then, and holds the store's lock, is Proposed.
+- **The check for a sync folder** (`sync_folder.rs`) runs once for a start, on a thread of its own, after the store's lock is taken. Nothing waits for it. A page made before it has an answer, or without one, does not warn; the next page after the answer does. A service set up while Meep is open is seen at the next start.
 - **The browser's opener** may run for as long as the browser does, so the end of Meep does not wait for it.
 
 ## Responses

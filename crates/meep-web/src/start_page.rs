@@ -44,6 +44,7 @@ pub fn pages(holder: Arc<StoreHolder>) -> Router {
 struct Open<'a> {
     form_token: &'a str,
     page_key: &'a str,
+    in_sync_folder: bool,
     notices: &'a [String],
 }
 impl Texts for Open<'_> {}
@@ -54,6 +55,7 @@ impl Texts for Open<'_> {}
 struct NotOpen<'a> {
     form_token: &'a str,
     page_key: &'a str,
+    in_sync_folder: bool,
     name: &'a str,
     reasons: &'a [String],
     /// That a setup stands in the way which Meep cannot prove unfinished (FIRST-01).
@@ -105,6 +107,7 @@ fn open(keys: &FormKeys, notices: &[OwnerMessage]) -> Response {
     page(&Open {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         notices: &texts(notices),
     })
 }
@@ -113,6 +116,7 @@ fn not_open(keys: &FormKeys, reasons: &[OwnerMessage], is_unfinished_setup: bool
     page(&NotOpen {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         name: NAME,
         reasons: &texts(reasons),
         is_unfinished_setup,

@@ -9,6 +9,8 @@
 //! 2. The store's lock. A start that finds another Meep gets its page from that one and is done.
 //! 3. The store. Whatever comes of it, the holder keeps the lock. A refusal is written to standard error at once,
 //!    and its page shows it too.
+//!    Beside it runs the check for a sync folder (`SyncCheck`), once and only here, where the store's folder exists and
+//!    is this start's. Nothing waits for it; the pages warn from its answer on (D163).
 //! 4. The launch, and the open Meep until a page asks for its end.
 //!
 //! **The exit code** is 0 for a Meep that was open, also one that only the recovery key opened, or that had another one
@@ -24,15 +26,16 @@ use crate::refusal::{report, report_refusal};
 use crate::start::{Computer, Launched, launch_with, take_store_lock};
 use crate::start_failure::{StartFailure, StoreEnd, tell, tell_waiting};
 use crate::store_dir::{launch_folder_beside, store_dir};
+use crate::sync_folder::{SyncCheck, in_sync_folder};
 use crate::ui::store::ask;
 use crate::{first_run, recovery_page, start_page};
-use axum::Router;
+use axum::{Extension, Router};
 use meep_core::clock::SystemClock;
 use meep_storage::holder::{Stage, StoreHolder};
 use meep_storage::keychain::{KeyStore, OsKeyStore};
 use meep_storage::startup::Refusal;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
@@ -45,14 +48,16 @@ pub fn run() -> ExitCode {
     };
     let place = Place::of(store);
     let computer = Computer::real(place.launch_folder.clone());
-    run_at(&place, Arc::new(OsKeyStore::new()), computer, err)
+    let keys = Arc::new(OsKeyStore::new());
+    run_at(&place, keys, computer, in_sync_folder, err)
 }
 
-/// Every page of Meep, over the store of `holder`.
-pub fn pages(holder: &Arc<StoreHolder>) -> Router {
+/// Every page of Meep, over the store of `holder`. Each but the last warns once `sync_check` has found a sync folder.
+pub fn pages(holder: &Arc<StoreHolder>, sync_check: SyncCheck) -> Router {
     start_page::pages(Arc::clone(holder))
         .merge(first_run::pages(Arc::clone(holder)))
         .merge(recovery_page::pages(Arc::clone(holder)))
+        .layer(Extension(sync_check))
 }
 
 /// Where one start finds its two folders.
@@ -79,6 +84,7 @@ fn run_at(
     place: &Place,
     keys: Arc<dyn KeyStore + Send + Sync>,
     computer: Computer,
+    is_synced: impl FnOnce(&Path) -> bool + Send + 'static,
     err: &mut dyn Write,
 ) -> ExitCode {
     let Ok(runtime) = Runtime::new() else {
@@ -97,12 +103,14 @@ fn run_at(
         Ok(None) => return ExitCode::SUCCESS,
         Err(failure) => return place.tell(&failure, StoreEnd::Released, err),
     };
+    let store = place.store.clone();
+    let sync_check = SyncCheck::beside_the_start(move || is_synced(&store));
     let holder = Arc::new(StoreHolder::start(folder, keys, Arc::new(SystemClock)));
     let refused = match holder.stage() {
         Stage::Refused(refusal) => Some(report_refusal(&refusal, err)),
         _ => None,
     };
-    let served = runtime.block_on(serve(holder, computer));
+    let served = runtime.block_on(serve(holder, sync_check, computer));
     runtime.shutdown_background();
     match served {
         Ok(at_the_end) => match (refused, at_the_end) {
@@ -121,9 +129,10 @@ fn run_at(
 /// Why nobody signed in, and whether the store is closed.
 async fn serve(
     holder: Arc<StoreHolder>,
+    sync_check: SyncCheck,
     computer: Computer,
 ) -> Result<Option<Refusal>, (StartFailure, StoreEnd)> {
-    let pages = pages(&holder);
+    let pages = pages(&holder, sync_check);
     let asked = Arc::clone(&holder);
     match launch_with(holder, pages, computer).await {
         Launched::Open(mut open) => {
@@ -142,16 +151,17 @@ async fn serve(
 /// have (FOUND-07; `lib.rs`).
 #[cfg(feature = "testing")]
 pub mod testing {
-    use super::{Arc, Computer, ExitCode, KeyStore, PathBuf, Place, Write};
+    use super::{Arc, Computer, ExitCode, KeyStore, Path, PathBuf, Place, Write};
 
-    /// A start with the store in the folder `store`. A failure that shows a page panics here, as the opener of a
-    /// test build does.
+    /// A start with the store in the folder `store`. `is_synced` stands in for `sync_folder::in_sync_folder`. A failure
+    /// that shows a page panics here, as the opener of a test build does.
     pub fn run_at(
         store: PathBuf,
         keys: Arc<dyn KeyStore + Send + Sync>,
         computer: Computer,
+        is_synced: impl FnOnce(&Path) -> bool + Send + 'static,
         err: &mut dyn Write,
     ) -> ExitCode {
-        super::run_at(&Place::of(store), keys, computer, err)
+        super::run_at(&Place::of(store), keys, computer, is_synced, err)
     }
 }

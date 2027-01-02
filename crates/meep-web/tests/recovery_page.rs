@@ -19,11 +19,14 @@ use meep_storage::lock::LOCK_FILE;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::startup::{CREATING_FILE, Refusal};
 use meep_web::program::pages;
+use meep_web::sync_folder::SyncCheck;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use support::store_pages::{Keys, between, says, shown, start_in, words};
+use support::store_pages::{
+    Keys, assert_warns_of_sync, between, says, shown, start_in, sync_checks, words,
+};
 use support::{Meep, Reply, assert_refused, launch_pages, with_body, with_cookies, with_target};
 
 const ASKED: Stage = Stage::Refused(Refusal::NeedsRecoveryKey);
@@ -37,7 +40,7 @@ struct Started {
 
 impl Started {
     async fn of(holder: Arc<StoreHolder>, folder: tempfile::TempDir) -> Started {
-        let meep = launch_pages(&mut HashSet::new(), pages(&holder)).await;
+        let meep = launch_pages(&mut HashSet::new(), pages(&holder, SyncCheck::default())).await;
         Started {
             holder,
             meep,
@@ -53,6 +56,12 @@ impl Started {
         drop(setup.close().expect("the lock"));
         let holder = start_in(folder.path(), keys);
         (Started::of(holder, folder).await, key)
+    }
+
+    /// The same store behind pages whose check for a sync folder has said `check`.
+    async fn checked(self, check: SyncCheck) -> Started {
+        let meep = launch_pages(&mut HashSet::new(), pages(&self.holder, check)).await;
+        Started { meep, ..self }
     }
 
     async fn get(&self, page: &str) -> Reply {
@@ -461,5 +470,21 @@ async fn typed_markup_stays_text() {
     let page = started.try_key(typed).await.body_text();
     for mark in ['<', '>', '"', '\''] {
         assert_eq!(page.matches(mark).count(), calm.matches(mark).count());
+    }
+}
+
+/// D163, FR-043 (breaks: the page that asks for the key does not warn; the warning is gone from an answer that shows
+/// the page again, or from the open store).
+#[tokio::test]
+async fn the_recovery_page_and_its_answers_warn_of_a_sync_folder() {
+    for (check, warns) in sync_checks() {
+        let (started, key) = Started::without_its_key(&Arc::default()).await;
+        let started = started.checked(check).await;
+        assert_warns_of_sync(&started.start_page().await, warns, "asked");
+        let mistyped = started.try_key("1").await;
+        assert_eq!(mistyped.status, 200);
+        assert_warns_of_sync(&mistyped.body_text(), warns, "mistyped");
+        assert_goes_to_the_start_page(&started.try_key(&key).await, "the right key");
+        assert_warns_of_sync(&started.start_page().await, warns, "open");
     }
 }

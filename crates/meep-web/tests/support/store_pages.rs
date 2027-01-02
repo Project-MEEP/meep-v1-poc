@@ -9,6 +9,8 @@ use meep_storage::holder::StoreHolder;
 use meep_storage::keychain::{InMemoryKeyStore, KeyStore, KeychainKey};
 use meep_storage::startup::{self, FolderOutcome};
 use meep_web::i18n::render;
+use meep_web::sync_folder::SyncCheck;
+use meep_web::sync_folder::testing::answered;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -80,4 +82,26 @@ pub fn words(id: MessageId) -> String {
 
 pub fn says(page: &str, id: MessageId) -> bool {
     page.contains(&words(id))
+}
+
+/// What the check for a sync folder can have said when a page is made, and whether the page then warns: inside one,
+/// not inside, no answer.
+pub fn sync_checks() -> [(SyncCheck, bool); 3] {
+    [
+        (answered(true), true),
+        (answered(false), false),
+        (SyncCheck::default(), false),
+    ]
+}
+
+/// D163: the page warns once, above its heading, or not at all.
+pub fn assert_warns_of_sync(page: &str, warns: bool, what: &str) {
+    let warning = format!("<p>{}</p>", words(MessageId::StoreInSyncFolder));
+    let (above, below) = page.split_once("<h1>").expect("a heading");
+    assert_eq!(
+        above.matches(&warning).count(),
+        usize::from(warns),
+        "{what}"
+    );
+    assert!(!says(below, MessageId::StoreInSyncFolder), "{what}");
 }

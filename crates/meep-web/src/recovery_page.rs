@@ -63,6 +63,7 @@ pub fn pages(holder: Arc<StoreHolder>) -> Router {
 struct RecoveryPage<'a> {
     form_token: &'a str,
     page_key: &'a str,
+    in_sync_folder: bool,
     name: &'a str,
     /// Why the key is asked for, or why the store could not be read; nothing beside a mistake.
     reasons: &'a [String],
@@ -168,6 +169,7 @@ pub(crate) fn recovery_page(
     page(&RecoveryPage {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         name: NAME,
         reasons: &texts(&[refusal.message()]),
         mistake: None,
@@ -184,6 +186,7 @@ fn asked_again(keys: &FormKeys, again: &Again, key_ids: &[OwnerMessage], typed: 
     page(&RecoveryPage {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
+        in_sync_folder: keys.in_sync_folder(),
         name: NAME,
         reasons: &reasons,
         mistake: mistake.as_deref(),
