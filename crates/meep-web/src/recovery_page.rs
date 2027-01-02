@@ -1,8 +1,8 @@
 //! The recovery page (spec 002 T162; FR-004, FR-056, D39-A): the way in when Meep cannot open the data by itself,
 //! because the key on this computer is missing or out of reach. One field for the recovery key and two buttons.
-//! None of the person's data is deleted from here. The one thing that either button can remove is what an interrupted
-//! restore had prepared, when the start behind the button rolls that restore back: its staged files and the keychain
-//! entry of the store it was making (`rollback.rs` in the storage crate).
+//! None of the person's data is deleted from here. What either button can remove belongs to an interrupted restore
+//! that the start behind the button rolls back (its staged files and the keychain entry of the store it was making) or
+//! finishes (its leftovers and side files; the earlier store stays as the safety copy).
 //!
 //! **Where it stands.** The start page shows it for every refusal that a recovery key can still end
 //! (`Refusal::asks_for_recovery_key`). The addresses here only take what the buttons send; a GET of them leads to the

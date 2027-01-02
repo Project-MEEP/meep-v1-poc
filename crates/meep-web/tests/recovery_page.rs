@@ -257,7 +257,7 @@ async fn a_key_of_another_store_is_told_so_and_leaves_no_line() {
     assert_eq!(started.holder.stage(), Stage::Open);
 }
 
-/// FR-004, card 5: "The field stays, so a key that turns up still works", "nothing is ever deleted from this page"
+/// FR-004, card 5: "The field stays, so a key that turns up still works", and none of the person's data is deleted
 /// (breaks: each of the two; the page does not say that there is no way around a key).
 #[tokio::test]
 async fn without_the_recovery_key_the_field_stays_and_nothing_is_deleted() {

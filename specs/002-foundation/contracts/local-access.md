@@ -188,7 +188,7 @@ Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templa
 | The store is damaged or has gone | The start page with that message. In this run, no new store is made in place of one whose key was asked for. A store whose files have gone is replaced once Meep is closed and opened again (`docs/known-issues.md`, GONE-01) |
 
 - **The key ID** of the store's recovery key is on the page every time (FR-056). For an interrupted restore it is the ID of the key that the restore asks for, and none when Meep cannot tell which that is.
-- **None of the person's data is deleted** from this page. One exception to "nothing is deleted": where a restore was interrupted, either button can roll it back, which removes the files that the restore had staged and the one keychain entry of the store it was making.
+- **None of the person's data is deleted** from this page. One exception to "nothing is deleted": where a restore was interrupted, either button can roll it back, which removes the files that the restore had staged and the one keychain entry of the store it was making; or finish it, which removes its leftover files and the side files of the earlier store, whose data stays as the safety copy.
 - **Reloading an answer** that shows this page again sends the same key again, after the browser has asked, as on the setup page. That does no harm.
 - **No line in any log, nor on standard error,** for a key typed wrong (Confirmed: owner, 2027-01-01). "I don't have my recovery key" leaves its line in the boot log, as any refused start (`logging.md`).
 - **Tries are not limited or slowed down:** the key is a random number of 256 bits, and no requirement asks for a limit.
