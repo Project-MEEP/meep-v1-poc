@@ -193,6 +193,17 @@ async fn a_filter_goes_along_to_older_entries_and_stands_in_the_form() {
     assert_eq!(link(&page, "Show all entries").as_deref(), Some("log"));
 }
 
+/// An old address can begin before the oldest entry that is left. It shows the oldest entries, and leads back.
+#[tokio::test]
+async fn a_page_past_the_oldest_entry_shows_the_oldest_entries() {
+    let served = Served::new().await;
+    served.add(STALE, 70);
+    let page = served.page("log?before=1").await;
+    assert_eq!(numbers(&page), (1..=50).rev().collect::<Vec<u64>>());
+    assert_eq!(link(&page, "Older entries"), None);
+    assert_eq!(link(&page, "Newest entries").as_deref(), Some("log"));
+}
+
 /// Markup, a name and an alias in an address come back in no form. (Break: the query shown in the sentence.)
 #[tokio::test]
 async fn an_unknown_filter_shows_all_entries_says_so_and_is_not_repeated() {
@@ -207,9 +218,11 @@ async fn an_unknown_filter_shows_all_entries_says_so_and_is_not_repeated() {
         let page = served.page(&format!("log?{query}")).await;
         assert_eq!(numbers(&page), [2, 1], "{query}");
         assert!(page.contains("Meep does not know this filter, so it shows all entries."));
-        for never in ["script", "alert", "zzqx", "K7XB", "<b>"] {
+        for never in ["script>alert", "60;script", "alert(", "zzqx", "K7XB", "<b>"] {
             assert!(!page.contains(never), "{query} gave {never}");
         }
+        // The page's own script alone.
+        assert_eq!(page.matches("<script").count(), 1, "{query}");
     }
     assert_eq!(served.total(), 2, "a filter is not logged");
 }
@@ -232,17 +245,23 @@ async fn the_form_is_a_get_form_without_the_form_token_and_without_a_typed_field
     let served = Served::new().await;
     served.add(FAILED, 1);
     let page = served.page("log").await;
-    assert_eq!(page.matches("<form").count(), 1);
-    assert!(page.contains("<form method=\"get\""));
+    let (before, filter) = page.split_once("<form method=\"get\"").unwrap();
+    let (filter, after) = filter.split_once("</form>").unwrap();
+    // The one other form is "Close Meep", a POST, which needs the token.
+    assert_eq!(before.matches("<form method=\"post\"").count(), 1);
+    assert_eq!(before.matches("<form").count(), 1);
+    assert!(!after.contains("<form") && !after.contains("<input"));
+    let token = served.meep.browser.form_token.as_str();
+    assert_eq!(page.matches(token).count(), 1);
     for never in [
         "<input",
         "<textarea",
         "contenteditable",
         "<script",
         FORM_TOKEN_FIELD,
-        served.meep.browser.form_token.as_str(),
+        token,
     ] {
-        assert!(!page.contains(never), "{never}");
+        assert!(!filter.contains(never), "{never}");
     }
 }
 

@@ -15,10 +15,10 @@ workspace = true
 meep-core = { path = "../meep-core", version = "0.0.0" }
 meep-durable = { path = "../meep-durable", version = "0.0.0" }
 meep-storage = { path = "../meep-storage", version = "0.0.0" }
-# The pages (PLAN-07). Without the default features `config` and `urlencode`: they add packages that nothing here
-# needs. Pinned exactly: a newer version only through a reviewed change.
-askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 axum = "0.8.9"
+# The templates of the pages (PLAN-07). Pinned exactly: a newer version only through a reviewed change. Without the
+# default features `config` and `urlencode`: they add packages that nothing here needs.
+askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 # Named for the serve limits (#243). Only the features the resolved tree already has (no `server-auto`:
 # it would turn on HTTP/2); `deny.toml` bans the client side.
@@ -29,7 +29,12 @@ cookie = "0.18.2"
 sha2 = "0.11.1"
 # For the start-up check's proof only (SEC-08).
 hmac = "0.13.0"
+# Base64 for the `integrity` of a page's scripts (010:FR-040). Already a dependency of meep-storage; no new package.
+data-encoding = "2"
 subtle = "2"
+# The copy of the recovery key that the setup page is made from is wiped when it is dropped (T161). Already a
+# dependency of meep-storage; no new package.
+zeroize = "1"
 # Dropbox's own `info.json` (sync_folder, #182): Windows paths are escaped in JSON, so reading it by hand is a fault source.
 # Already in the lock file for meep-core, meep-storage and meep-backup; no new package.
 serde_json = "1"
@@ -45,6 +50,8 @@ socket2 = { version = "0.6.7", features = ["all"] }
 tempfile = "3"
 # The flush probe makes one folder flush fail in the launch-file tests; a dev-only edge, as meep-storage has (FOUND-07).
 meep-durable = { path = "../meep-durable", version = "0.0.0", features = ["probe"] }
+# The setup page's tests run a real setup without this computer's keychain; a dev-only edge (FOUND-07).
+meep-storage = { path = "../meep-storage", version = "0.0.0", features = ["in-memory-key-store"] }
 # The server tests sign in through the `testing` feature; a dev-only edge, so a release build never sees it
 # (FOUND-07, as meep-core and meep-durable do). `browser-trial` is here so that CI compiles and lints the trial
 # program; built together with `testing` it refuses to run.

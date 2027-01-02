@@ -14,7 +14,7 @@ use meep_storage::diagnostic::{
 use meep_storage::keys::DataKey;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const DATA_KEY: [u8; 32] = [0x5A; 32];
 const FAILED: &str = "E-BACKUP-FAILED";
@@ -123,6 +123,26 @@ fn a_page_that_is_just_full_offers_no_older_entries() {
     assert!(!full.has_older);
 }
 
+/// An old address can begin before the oldest entry that is left. The oldest page there is stands in its place, with
+/// the filter of the address. (Break: a page with a count and no entry.)
+#[test]
+fn a_page_past_the_oldest_entry_is_the_oldest_page_that_there_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open(dir.path());
+    for number in 1..=120 {
+        add(&log, if number <= 110 { STALE } else { FAILED });
+    }
+    let oldest = page(&log, "before=1");
+    assert_eq!(numbers(&oldest), (1..=50).rev().collect::<Vec<u64>>());
+    assert_eq!(counts(&oldest), (120, 120, 0));
+    assert!(!oldest.has_older);
+    let filtered = page(&log, "code=backup&before=111");
+    assert_eq!(numbers(&filtered), (111..=120).rev().collect::<Vec<u64>>());
+    // One entry that is old enough is a page.
+    assert_eq!(numbers(&page(&log, "before=2")), [1]);
+    assert_eq!(numbers(&page(&log, "severity=info&before=1")), [0u64; 0]);
+}
+
 /// The counts and the pages follow the filter. What the log holds is told whatever the filter is, because
 /// the filter's own list is made of it.
 #[test]
@@ -222,6 +242,28 @@ fn a_log_not_kept_one_of_a_newer_meep_and_one_that_cannot_be_read_now_are_three_
     assert_eq!(log.page(&any).unwrap_err(), NoPage::NotNow);
 }
 
+/// Story 6, scenario 7: a log that could take no entry is no empty log. (Break: the gap is not looked at.)
+#[test]
+fn a_log_whose_first_entry_could_not_be_written_is_not_called_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(support::clock());
+    let log = open_with(dir.path(), SizeCap::default(), clock.clone());
+    // A new log is finished under this name first. A folder there cannot be replaced, so no log is made.
+    let in_the_way = dir.path().join("diagnostic.db.new");
+    std::fs::create_dir(&in_the_way).unwrap();
+    add(&log, STALE);
+    assert!(!dir.path().join(DIAGNOSTIC_FILE).exists());
+    let any = LogQuery::default();
+    assert_eq!(log.page(&any).unwrap_err(), NoPage::NotNow);
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    clock.set(clock.now() + time::Duration::seconds(2));
+    add(&log, STALE);
+    let page = page(&log, "");
+    let codes: Vec<&str> = page.rows.iter().map(|row| row.code.as_str()).collect();
+    assert_eq!(codes, [STALE, "E-LOG-ENTRIES-LOST"]);
+}
+
 /// Reading is no event: nothing is added, and where there is no log, none is made.
 #[test]
 fn reading_a_sound_log_adds_no_entry() {
@@ -237,11 +279,19 @@ fn reading_a_sound_log_adds_no_entry() {
     assert_eq!(numbers(&page(&open(dir.path()), "")), [1]);
 }
 
-/// A measurement, no check: how many entries a full log holds, and how long a page of it takes. The result
-/// goes into spec 010, data-model.md, "A row".
+/// How long one entry takes.
+fn time_to_add(log: &DiagnosticLog) -> Duration {
+    let started = Instant::now();
+    add(log, STALE);
+    started.elapsed()
+}
+
+/// A measurement, no check: how many entries a full log holds (58,000 short ones by the estimate), how long a page
+/// of it takes, and how long an entry takes that is written meanwhile. The result goes into spec 010,
+/// data-model.md, "A row".
 #[test]
 #[ignore = "a measurement (spec 010 T047): run with --release, --ignored and --nocapture"]
-fn measure_a_page_of_a_full_log() {
+fn measure_a_page_of_a_full_log_and_an_entry_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let log = open(dir.path());
     let mut total = 0;
@@ -256,7 +306,28 @@ fn measure_a_page_of_a_full_log() {
         }
         total = now;
     }
+    let query = "severity=error&code=record&time=week&before=1";
     let started = Instant::now();
-    let full = page(&log, "severity=error&code=record&time=week&before=1");
+    let full = page(&log, query);
     println!("{} entries, {:?} for a page", full.total, started.elapsed());
+
+    let alone = (0..200).map(|_| time_to_add(&log)).max().unwrap();
+    println!("slowest of 200 entries with no page: {alone:?}");
+    let (beside, page_time) = std::thread::scope(|threads| {
+        let reader = threads.spawn(|| {
+            let started = Instant::now();
+            page(&log, query);
+            started.elapsed()
+        });
+        let mut times = Vec::new();
+        while !reader.is_finished() {
+            times.push(time_to_add(&log));
+        }
+        (times, reader.join().unwrap())
+    });
+    let slowest = beside.iter().max();
+    println!(
+        "slowest of {} entries beside a page: {slowest:?}; that page took {page_time:?}",
+        beside.len()
+    );
 }

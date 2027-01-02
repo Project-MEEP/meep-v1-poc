@@ -2,12 +2,14 @@
 //! entries at a time, with its filter. It only reads. The filter is the query of the address, and what the
 //! lists do not hold is refused by `LogQuery` before anything here sees it.
 
-use super::text::{Texts, text};
+use super::form::FormKeys;
+use super::store::ask_in_turn;
+use super::text::{Texts, page, text};
 use askama::Template;
 use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use meep_core::clock::Clock;
 use meep_core::log::{
@@ -19,31 +21,44 @@ use meep_storage::diagnostic::{LogPage, NoPage};
 use meep_storage::records::Records;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::task::spawn_blocking;
+use tokio::sync::Semaphore;
 
 /// The routes of the page, for `server::guarded`. `clock` gives the local time of an entry.
 pub fn pages(records: Arc<Records>, clock: Arc<dyn Clock>) -> Router {
     Router::new()
         .route("/log", get(show))
         .route("/log.css", get(style))
-        .with_state(Source { records, clock })
+        .with_state(Source {
+            records,
+            clock,
+            turn: Arc::new(Semaphore::new(1)),
+        })
 }
 
 #[derive(Clone)]
 struct Source {
     records: Arc<Records>,
     clock: Arc<dyn Clock>,
+    /// Each page goes through the whole log, so one request at a time does.
+    turn: Arc<Semaphore>,
 }
 
 async fn show(
     State(source): State<Source>,
+    keys: FormKeys,
     RawQuery(query): RawQuery,
-) -> Result<Html<String>, StatusCode> {
-    // The log is a database, and going through a full one takes its time.
-    match spawn_blocking(move || source.answer(query.as_deref())).await {
-        Ok(Ok(page)) => Ok(Html(page)),
-        Ok(Err(_)) | Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
-    }
+) -> Result<Response, StatusCode> {
+    let asked = LogQuery::read(query.as_deref().unwrap_or_default());
+    let wanted = asked.unwrap_or_default();
+    let records = source.records;
+    let found = ask_in_turn(source.turn, move || records.diagnostics().page(&wanted)).await?;
+    let content = Content::of(asked, found, source.clock.as_ref())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(page(&Page {
+        form_token: keys.form_token(),
+        page_key: &keys.page_key(),
+        content,
+    }))
 }
 
 async fn style() -> impl IntoResponse {
@@ -53,41 +68,59 @@ async fn style() -> impl IntoResponse {
     )
 }
 
-impl Source {
-    fn answer(&self, query: Option<&str>) -> askama::Result<String> {
-        let asked = LogQuery::read(query.unwrap_or_default());
-        let found = self.records.diagnostics().page(&asked.unwrap_or_default());
-        page_of(asked, found, self.clock.as_ref())
-    }
+#[derive(Template)]
+#[template(path = "ui/log.html")]
+struct Page<'a> {
+    /// For "Close Meep" in the header. The filter never holds it (FOUND-11).
+    form_token: &'a str,
+    page_key: &'a str,
+    content: Content,
 }
 
-fn page_of(
-    asked: Result<LogQuery, UnknownFilter>,
-    found: Result<LogPage, NoPage>,
-    clock: &dyn Clock,
-) -> askama::Result<String> {
-    let found = match found {
-        Ok(found) => found,
-        Err(why) => return Page::saying(vec![text(sentence_for(why), Vec::new())?]).render(),
-    };
-    let mut notices = Vec::new();
-    if asked.is_err() {
-        notices.push(text(MessageId::LogFilterUnknown, Vec::new())?);
+impl Texts for Page<'_> {}
+
+struct Content {
+    /// Sentences above the filter and the table.
+    notices: Vec<String>,
+    /// Absent when the log has nothing that could be filtered or listed.
+    list: Option<List>,
+}
+
+impl Content {
+    fn of(
+        asked: Result<LogQuery, UnknownFilter>,
+        found: Result<LogPage, NoPage>,
+        clock: &dyn Clock,
+    ) -> askama::Result<Content> {
+        let found = match found {
+            Ok(found) => found,
+            Err(why) => return Ok(Content::saying(vec![text(sentence_for(why), Vec::new())?])),
+        };
+        let mut notices = Vec::new();
+        if asked.is_err() {
+            notices.push(text(MessageId::LogFilterUnknown, Vec::new())?);
+        }
+        if found.left_out > 0 {
+            let count = vec![("count", found.left_out.to_string())];
+            notices.push(text(MessageId::LogEntriesLeftOut, count)?);
+        } else if found.total == 0 {
+            notices.push(text(MessageId::LogEmpty, Vec::new())?);
+        }
+        if found.total == 0 {
+            return Ok(Content::saying(notices));
+        }
+        Ok(Content {
+            notices,
+            list: Some(List::of(asked.unwrap_or_default(), found, clock)?),
+        })
     }
-    if found.left_out > 0 {
-        let count = vec![("count", found.left_out.to_string())];
-        notices.push(text(MessageId::LogEntriesLeftOut, count)?);
-    } else if found.total == 0 {
-        notices.push(text(MessageId::LogEmpty, Vec::new())?);
+
+    fn saying(notices: Vec<String>) -> Content {
+        Content {
+            notices,
+            list: None,
+        }
     }
-    if found.total == 0 {
-        return Page::saying(notices).render();
-    }
-    Page {
-        notices,
-        list: Some(List::of(asked.unwrap_or_default(), found, clock)?),
-    }
-    .render()
 }
 
 fn sentence_for(why: NoPage) -> MessageId {
@@ -95,26 +128,6 @@ fn sentence_for(why: NoPage) -> MessageId {
         NoPage::NotKept => MessageId::LogNotKept,
         NoPage::MadeByNewerMeep => MessageId::LogTooNew,
         NoPage::NotNow => MessageId::LogUnreadable,
-    }
-}
-
-#[derive(Template)]
-#[template(path = "ui/log.html")]
-struct Page {
-    /// Sentences above the filter and the table.
-    notices: Vec<String>,
-    /// Absent when the log has nothing that could be filtered or listed.
-    list: Option<List>,
-}
-
-impl Texts for Page {}
-
-impl Page {
-    fn saying(notices: Vec<String>) -> Page {
-        Page {
-            notices,
-            list: None,
-        }
     }
 }
 
@@ -126,7 +139,7 @@ struct List {
     is_filtered: bool,
     /// How many entries match, of how many.
     count: String,
-    none_match: bool,
+    /// Empty only when the filter keeps no entry: for an address past the oldest one, storage gives the oldest page.
     rows: Vec<Line>,
     has_alias: bool,
     /// The addresses of the next page, and of the first one when this is not it.
@@ -174,7 +187,6 @@ impl List {
             times: time_choices(filter.time)?,
             is_filtered: filter != Filter::default(),
             count: text(MessageId::LogCount, counts)?,
-            none_match: found.matching == 0,
             has_alias: found.rows.iter().any(|row| row.record_alias.is_some()),
             older: last
                 .filter(|_| found.has_older)
@@ -316,9 +328,17 @@ mod tests {
     use meep_core::clock::{FixedClock, parse_rfc3339};
     use meep_core::log;
 
+    /// How the form of the filter begins.
+    const FILTER: &str = "<form method=\"get\"";
+
     fn shown(query: &str, found: Result<LogPage, NoPage>) -> String {
         let clock = FixedClock::new(parse_rfc3339("2027-01-01T14:05:00Z").unwrap());
-        page_of(LogQuery::read(query), found, &clock).unwrap()
+        let page = Page {
+            form_token: "the-form-token",
+            page_key: "the-page-key",
+            content: Content::of(LogQuery::read(query), found, &clock).unwrap(),
+        };
+        page.render().unwrap()
     }
 
     fn row(number: u64, severity: Severity) -> LogRow {
@@ -369,8 +389,11 @@ mod tests {
             assert!(!page.contains("<table"), "{id:?}");
             // Only a log with entries has something to choose from.
             let can_filter = id == MessageId::LogNoneMatch;
-            assert_eq!(page.contains("<form"), can_filter, "{id:?}");
+            assert_eq!(page.contains(FILTER), can_filter, "{id:?}");
             assert_eq!(page.contains("<a "), can_filter, "{id:?}");
+            // "Close Meep" is on each, switched off, so each says why (FR-039, FR-040).
+            assert!(has(&page, MessageId::CloseMeep), "{id:?}");
+            assert!(has(&page, MessageId::FormNeedsJavascript), "{id:?}");
         }
     }
 
@@ -415,18 +438,32 @@ mod tests {
         }
     }
 
-    /// FR-040: nothing has checked yet that the page is talking to Meep, so the form goes out switched off.
-    /// The links are no forms, and work.
+    /// FR-040: the script of the page check switches the form on. Until then, and without JavaScript, the page says
+    /// why it is off. The links are no forms, and work.
     #[test]
-    fn the_form_is_sent_off_and_the_links_work() {
+    fn the_form_is_sent_off_with_the_sentence_that_says_why_and_the_links_work() {
         let found = LogPage {
             has_older: true,
             ..page_with(vec![row(7, Severity::Error)])
         };
         let page = shown("severity=error&before=9", Ok(found));
-        let (_, form) = page.split_once("<form").unwrap();
+        assert!(page.contains("<script src=\"page_check.js\" integrity=\"sha256-"));
+        assert!(page.contains(" data-page-key=\"the-page-key\""));
+        for (element, id) in [
+            ("<noscript><p>", MessageId::FormNeedsJavascript),
+            (
+                "<p role=\"alert\" hidden data-page-check-failed>",
+                MessageId::PageCheckFailed,
+            ),
+        ] {
+            let sentence = format!("{element}{}</p>", text(id, Vec::new()).unwrap());
+            assert_eq!(page.matches(&sentence).count(), 1, "{sentence}");
+        }
+        let (_, form) = page.split_once(FILTER).unwrap();
         let (form, after) = form.split_once("</form>").unwrap();
-        let (before_off, off) = form.split_once("<fieldset disabled>").unwrap();
+        let (before_off, off) = form
+            .split_once("<fieldset disabled data-off-until-checked>")
+            .unwrap();
         let (off, after_off) = off.split_once("</fieldset>").unwrap();
         for field in ["<select", "<button"] {
             assert!(off.contains(field), "{field}");
@@ -494,17 +531,12 @@ mod tests {
         assert!(page.contains(&sentence) && !has(&page, MessageId::LogEmpty));
     }
 
-    /// An old address can begin before the oldest entry that is left.
+    /// Sending the same filter again must load the page again. With a jump mark in the address the browser only jumps,
+    /// and the forms, which go off after each sending, stay off.
     #[test]
-    fn a_page_past_the_oldest_entry_leads_back_to_the_newest() {
-        let found = LogPage {
-            matching: 5,
-            total: 5,
-            ..LogPage::default()
-        };
-        let page = shown("before=2", Ok(found));
-        assert!(!page.contains("<table") && !has(&page, MessageId::LogNoneMatch));
-        assert!(page.contains("href=\"log#entries\">Newest entries</a>"));
+    fn the_form_has_no_jump_mark_in_its_address() {
+        let page = shown("", Ok(page_with(vec![row(7, Severity::Error)])));
+        assert!(page.contains(&format!("{FILTER} action=\"log\" ")));
     }
 
     #[test]

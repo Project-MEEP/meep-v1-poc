@@ -1,9 +1,9 @@
 //! What keeps markup and text safe (spec 002 T137; SEC-05 items 2 and 5, FR-051).
 //!
-//! The two pages that are files on disk are `.html` files with `[[place]]` marks that `launch_page::escaped`
-//! fills in; the pages that Meep serves are `askama` templates in `templates/` (spec 010). The test of what
-//! comes out escaped is beside that code, in the unit tests of `message_page.rs`, `launch_page.rs` and
-//! `ui/log.rs`, because the functions are crate-private.
+//! The pages that Meep serves are templates (`ui_templates.rs`, `first_run.rs`). The two that a browser opens from
+//! disk are `.html` files with `[[place]]` marks that `launch_page::escaped` fills in. The test of what comes out
+//! escaped is beside that code, in the unit tests of `message_page.rs`, `launch_page.rs` and `ui/log.rs`, because
+//! the functions are crate-private.
 //! Here: the build check that refuses `|safe`, and Fluent's direction isolation.
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]

@@ -25,13 +25,17 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
   - Changed 2027-01-01 (owner, button card): "one seriousness level per message that the log uses too". Before, it stood in a match of its own, `ui/severity.rs`, and the log had levels of its own
   - Note 2026-12-31: written; a lint refuses a default case added later. First compiled on GitHub (#299). The owner answered both questions: a store that can only be read, on 2026-12-31 (FR-032), and how long a warning toast stays, on 2027-01-01: until the owner closes it (FR-010)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
+  - Note 2027-01-01: `ui_templates.rs` checks every template for words of its own, a style, an inline script, `|safe`, and messages without a text or with other values; and the Rust code for escaping switched off. Open: a bare value without direction marks, and hostile text in every page (the setup page has its own test)
   - Note 2026-12-31, from the trial (T001). These are not checked when the program is built, so the tests here have to: that each ID in a template has a text; that the names of a message's values are the ones its text uses; words in an attribute; a bare `{{ value }}`, which has no direction marks; and escaping switched off in Rust code (`escape = "none"`, `ext = "txt"`, a `Safe` type), which `check-sec05.sh` does not read
 - [ ] T007 [US2] `crates/meep-web/locales/en/ui.ftl`, `src/ui/text.rs` and `templates/ui/layout.html`: header, navigation, skip link, place for toasts, one `<h1>`
+  - Note 2027-01-01: begun with the setup page (spec 002 T161): `askama` is in `crates/meep-web/Cargo.toml`, `src/ui/text.rs` has the helper `t`, and `templates/ui/layout.html` is a bare frame. The trial of T001 is removed, as its manifest said. Open: the header, the navigation, the skip link, the place for toasts and `ui.ftl`
 - [ ] T008 [P] [US2] `crates/meep-web/static/meep.css`: names for colours, spacing and sizes; both themes; reduced motion
 - [ ] T009 [US2] The gallery page, built only with a test feature. A release check fails if it is present
 - [ ] T010 [P] [US2] The pseudo-language, made from English when tests run. A release check fails if it is present (FR-037)
 - [ ] T011 [US2] Browser checks on the gallery: WCAG 2.2 AA in both themes, 320 pixels wide, 200 and 400 percent, once in the pseudo-language (FR-009, SC-002)
 - [ ] T012 [US2] "Close Meep" in the header and its last page (FR-039). Forms are off in the page as sent, with the sentence that says why (FR-040)
+  - Note 2027-01-01: the check that turns the forms on is built with spec 002 T161 (`crates/meep-web/src/page_check.rs`). The sentence is `form-needs-javascript`, its markup is `templates/ui/form_notes.html`, and the last page says "Meep is closed. You can close this tab." (both Confirmed: owner, 2027-01-01). Open here: the markup of each form
+  - Note 2027-01-02 (written, not yet run): the button is in a bare header (`templates/ui/close_meep.html`), and the last page is `templates/start/closed.html`; both with spec 002 T161 (`crates/meep-web/src/start_page.rs`). Open here: their look
 
 ## PR U2: the seven elements
 
@@ -116,8 +120,7 @@ Each pull request is useful by itself: the table, then files to take along, then
 
 Needs U1 and the status label of U2. The filter follows FR-040 as every form does (T012). The page offers no file yet.
 
-Note 2027-01-02: written ahead of U1 and U2, and before any build, so no test has been seen to fail or to pass yet; the boxes are ticked after the first green run. What is not in it:
-- The form is sent off, as FR-040 wants, and stays off until T012 brings the check of the page. The sentence that says why has no Confirmed text. Its place is marked `forms-off-reason` in `templates/ui/log.html`. Until then only the links and the address filter.
+Note 2027-01-02: written ahead of U1 and U2, and before any build, so no test has been seen to fail or to pass yet; the boxes are ticked after the first green run. Since the merge with the setup page it stands in the shared frame (`ui/layout.html`), with the page check that switches the form on and both sentences that say why it is off. What is not in it:
 - No link leads to the page, because the navigation is U1's. The program serves no page yet, so nothing calls `ui::log::pages` but the tests.
 - The filter by record (`entry`) and the filter in words, with their tests in T046: nothing gives the log an alias before U8d. Until then `entry` is an unknown filter.
 - Of T047: the measurement, and a damaged log in a store that can only be read.

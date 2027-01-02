@@ -63,8 +63,12 @@ Added 2027-01-01 (**Proposed**; spec.md Story 6, FR-045 to FR-050).
 
 - **The value of a record** comes from the feature that owns its address: settings give the title of their page; names give theirs with spec 001. A record without such a rule, a deleted one and one that does not decrypt show the alias alone. What does not read is counted as for any list (spec 002, contracts/logging.md, "Failed actions"), so a page that is opened again and again adds no line.
 - **How much the log can hold** (estimate): 5 MiB is about 33,000 entries with every member or 58,000 short ones. Measured with the same table in plain SQLite, less what the encryption takes of each page; not with Meep.
-- **How a page is read and counted:** one SELECT goes through the whole log, newest first, with one row at a time in memory. The code counts every row, tests it against the filter, and keeps only the 50 of the page and the set of codes for the filter's list. SQL does not count, because only reading a row shows whether this version can. So each page costs one pass over the log, whatever the filter.
-- An entry that arrives meanwhile waits for that pass, as it does for any use of the log. How long it takes in a full log is not measured yet: `measure_a_page_of_a_full_log` in `crates/meep-storage/tests/diagnostic_read.rs` measures it (T047).
+- **How a page is read and counted:** one pass goes through the whole log, newest first, with one row at a time in memory. The code counts every row, tests it against the filter, and keeps only the 50 of the page, the last 50 before it, and the set of codes for the filter's list. SQL does not count, because only reading a row shows whether this version can. So each page costs one pass over the log, whatever the filter.
+- **An entry that arrives meanwhile** waits for a part of that pass, not for all of it: the pass lets go of the log after every 500 rows, and whoever waits comes first. So an entry waits for one part, or for two when it comes just as a part begins. It is not on the page. If the log is replaced meanwhile, the pass begins again in the new one.
+- **Why no snapshot:** a second connection with a snapshot of its own would let an entry wait for nothing. But while it reads, a long write-ahead log cannot be folded in, and then entries are lost.
+- **A second request** waits until the pass of the first is done. When its browser is gone, or its connection's time is over, it gives up its wait and reads nothing. A pass that has begun goes on to its end, also when nobody waits for it, so at most one runs at any time.
+- **An address past the oldest entry**, because the log has dropped entries since: the page shows the oldest 50 entries that the filter keeps.
+- How long a page and a waiting entry take in a full log is not measured yet: `measure_a_page_of_a_full_log_and_an_entry_beside_it` in `crates/meep-storage/tests/diagnostic_read.rs` prints both (T047).
 
 ### A filter
 
@@ -104,7 +108,7 @@ An entry number says nothing about a record by itself, and its address opens not
 
 | State | Page | Files |
 |---|---|---|
-| The log cannot be read now, such as while another program holds it | `log-unreadable` in place of the table | none offered; asked for by address: the page with the sentence, no file |
+| The log cannot be read now, such as while another program holds it. Also a log without any entry that could not take one, such as on a full disk: it is not empty | `log-unreadable` in place of the table | none offered; asked for by address: the page with the sentence, no file |
 | A newer version of Meep made the log (a newer layout). `read` gives nothing for it today, as for the row above, so T048 tells the two apart | `log-too-new`; no table and no filter | none offered; asked for by address: the page with the sentence, no file |
 | No log is kept: damaged data shown for viewing only | `log-not-kept`; no table and no filter | none offered; asked for by address: the page with the sentence, no file |
 | The entry of a filter by record is no longer in the log | `log-record-gone` above the list, which the other values still filter | offered without the record; asked for with the old number: the page with the sentence, no file |

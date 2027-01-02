@@ -20,6 +20,7 @@ fn log_file(dir: &Path) -> LogFile {
         conn: None,
         gap: false,
         pause: None,
+        renewals: 0,
     }
 }
 
@@ -97,7 +98,7 @@ fn a_damaged_page_is_reported_as_corrupt() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = damaged(dir.path());
     let conn = file.connection().ok().unwrap();
-    let failed = sql::query_rows(conn, SELECT, [], stored_row).unwrap_err();
+    let failed = sql::query_rows(conn, SELECT, WHOLE_LOG, stored_row).unwrap_err();
     let cause = crate::log_store::store_failed(&failed).cause();
     assert_eq!(cause, Cause::Sqlite(11));
 }
@@ -134,6 +135,52 @@ fn a_read_that_meets_damage_replaces_the_log_and_says_so() {
     assert_eq!(codes(&reading), ["E-LOG-ENTRIES-LOST"]);
 }
 
+/// The next part of a page, as `DiagnosticLog::page` asks for it.
+fn read_on(file: &mut LogFile, scan: &mut Scan<'_>) -> bool {
+    file.repaired(|file| file.read_on(scan)).ok().unwrap()
+}
+
+fn add_rows(file: &mut LogFile, count: i64) {
+    let rows: Vec<NewRow> = (0..count).map(|_| row()).collect();
+    file.write(&rows, Boot::No, false).ok().unwrap();
+}
+
+/// Others use the log between two parts. An entry they add is not on the page, and no row counts twice or not at
+/// all. (Breaks: the last row of a part is read again; the next part is skipped over by one.)
+#[test]
+fn an_entry_written_between_two_parts_of_a_page_changes_nothing_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = log_file(dir.path());
+    add_rows(&mut file, PART_ROWS + 2);
+    let any = LogQuery::default();
+    let mut scan = file.begin(&any);
+    assert!(read_on(&mut file, &mut scan), "two rows are left");
+    assert_eq!(scan.page.total, 500);
+    add_rows(&mut file, 1);
+    assert!(!read_on(&mut file, &mut scan));
+    let page = scan.into_page();
+    assert_eq!((page.matching, page.total, page.left_out), (502, 502, 0));
+    let numbers: Vec<u64> = page.rows.iter().map(|row| row.number).collect();
+    assert_eq!(numbers, (453..=502).rev().collect::<Vec<u64>>());
+}
+
+/// The numbers of a new log begin again at 1, so what was read of the old one is given up. (Break: the page goes on
+/// in the new log, and counts both.)
+#[test]
+fn a_log_replaced_between_two_parts_of_a_page_is_read_from_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = log_file(dir.path());
+    add_rows(&mut file, PART_ROWS + 2);
+    let any = LogQuery::default();
+    let mut scan = file.begin(&any);
+    assert!(read_on(&mut file, &mut scan));
+    file.renew().ok().unwrap();
+    assert!(!read_on(&mut file, &mut scan));
+    let page = scan.into_page();
+    assert_eq!((page.matching, page.total), (1, 1));
+    assert_eq!(page.rows[0].code, DiagnosticCode::LOG_ENTRIES_LOST);
+}
+
 /// The same for the log page: it shows the new log, whose one entry says that entries are missing. What was
 /// counted before the damage was met is gone, and a second look adds nothing (spec 010 FR-050).
 #[test]
@@ -141,10 +188,10 @@ fn a_page_that_meets_damage_is_of_the_new_log() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = damaged(dir.path());
     for _ in 0..2 {
-        let page = file
-            .repaired(|file| file.page(&LogQuery::default()))
-            .ok()
-            .unwrap();
+        let any = LogQuery::default();
+        let mut scan = file.begin(&any);
+        while read_on(&mut file, &mut scan) {}
+        let page = scan.into_page();
         assert_eq!((page.matching, page.total, page.left_out), (1, 1, 0));
         assert_eq!(page.rows[0].code, DiagnosticCode::LOG_ENTRIES_LOST);
     }

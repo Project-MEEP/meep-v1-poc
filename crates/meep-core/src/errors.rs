@@ -220,6 +220,10 @@ pub enum Error {
     /// entry. Nothing is opened or deleted (no-data-loss review XDL8; owner direction with D155 and
     /// D156). The owner may discard it explicitly (`startup::discard_unfinished_first_run`).
     StoreFirstRunUnproven,
+    /// The owner asked Meep to discard an unfinished first run, and the store beside its marker shows that it
+    /// has been used: records, history, a Diagnostic log, a renewed key slot, or a size above a new store's when
+    /// Meep cannot look into it. Nothing is deleted or changed (FIRST-01, XDL8).
+    StoreFirstRunHoldsData,
     /// Creating or opening the store failed for another reason; the cause is content-free.
     StoreOpenFailed {
         cause: Cause,
@@ -508,7 +512,9 @@ impl Error {
                 },
                 vec![("code", self.diagnostic_code().to_string())],
             ),
-            Error::StoreFirstRunUnproven => (MessageId::StoreFirstRunUnproven, Vec::new()),
+            Error::StoreFirstRunUnproven | Error::StoreFirstRunHoldsData => {
+                (MessageId::StoreFirstRunUnproven, Vec::new())
+            }
             // D162 pending: the confirmed backup-failed text, until this refusal has its own.
             Error::BackupRecordsUnclaimed { .. } => (MessageId::BackupFailed, Vec::new()),
             Error::BackupUnconfirmed { .. } => (MessageId::BackupUnconfirmed, Vec::new()),
@@ -630,6 +636,7 @@ impl Error {
             Error::StoreExists => "E-STORE-EXISTS",
             Error::WalCopyFailed { .. } => "E-WAL-COPY-FAILED",
             Error::StoreFirstRunUnproven => "E-STORE-FIRST-RUN-UNPROVEN",
+            Error::StoreFirstRunHoldsData => "E-STORE-FIRST-RUN-HOLDS-DATA",
             Error::StoreOpenFailed { .. } => "E-STORE-OPEN-FAILED",
             Error::StoreFolderUnreadable { .. } => "E-STORE-FOLDER-UNREADABLE",
             Error::TestBuildRefused => "E-BUILD-TEST-FEATURES",
@@ -691,6 +698,7 @@ impl Error {
             | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
+            | Error::StoreFirstRunHoldsData
             | Error::WalCopyFailed { .. }
             | Error::WorkCopyFolderRefused { .. }
             | Error::WorkCopyNoSpace { .. }
@@ -775,6 +783,7 @@ impl Error {
             | Error::StoreMissingWithCopy { .. }
             | Error::StoreExists
             | Error::StoreFirstRunUnproven
+            | Error::StoreFirstRunHoldsData
             | Error::TestBuildRefused
             | Error::StoreTooNew
             | Error::BackupTooNew

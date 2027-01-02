@@ -1698,21 +1698,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "meep-template-trial"
-version = "0.0.0"
-dependencies = [
- "askama",
- "meep-core",
- "meep-web",
-]
-
-[[package]]
 name = "meep-web"
 version = "0.0.0"
 dependencies = [
  "askama",
  "axum",
  "cookie",
+ "data-encoding",
  "fluent-templates",
  "hmac",
  "hyper-util",
@@ -1728,6 +1720,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower-http",
+ "zeroize",
 ]
 
 [[package]]
