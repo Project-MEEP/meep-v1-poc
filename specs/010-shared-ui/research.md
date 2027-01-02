@@ -49,6 +49,7 @@ Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are work
 - Changed 2027-01-01 (owner, button card): "Notices read from the History". Before, a notice was a record of its own, saved with its change.
 - The History entry of a change is the tray entry, so a change is never saved without its notice, or the reverse (FR-012, FR-020).
 - A dismissal adds one `notice_dismissed` entry with the number of the entry it dismisses (FR-014). Nothing is deleted.
+- Only an entry that carries the detail `notice` is listed, so a kind added later shows no old event (owner, 2027-01-01, button card; data-model.md). Not chosen: a record of when each version first opened the store. It is state to keep, and an older Meep that writes in between makes it wrong.
 - Not chosen: a "seen up to here" mark. Dismissing single entries costs the same and keeps UI-03 word for word.
 
 ### UIP-8. A dialog is also a page

@@ -27,6 +27,7 @@ Changed 2027-01-01 (owner, button card): "Notices read from the History". Before
 
 | Tray entry | Read from |
 |---|---|
+| That it is a notice | The entry's detail `notice`, written with the event |
 | Its number | `seq` of the History entry |
 | The message | The entry's `kind`, by the one list in `crates/meep-core/src/ui/tray.rs`: `backup_made` gives `backup-made`. A kind that is not in the list is no tray entry |
 | The values its text needs | The entry's `details`, typed (`as_of`). Never typed text (FR-026) |
@@ -34,12 +35,12 @@ Changed 2027-01-01 (owner, button card): "Notices read from the History". Before
 | Dismissed | A `notice_dismissed` entry carries its number (`entry_seq`) |
 
 - **No text is stored.** The catalog gives the text when the tray is opened, in the chosen language.
-- Newest first (UI-03). **Proposed** (2027-01-01): the highest number is on top, and times do not decide, because a clock can be set back.
+- Newest first (UI-03). **Confirmed** (owner, 2027-01-01, button card): the highest number is on top, and times do not decide, because a clock can be set back.
 - **Invariant (FR-043):** a tray entry is never the only carrier of a fact: it is the History entry.
-- **Must ignore:** an entry this version cannot read, or whose kind it does not know, is not listed, is kept unchanged, and hides no other entry (FR-044). **Proposed** (2027-01-01): a dismissal that cannot be read does not count, so its entry is listed again: shown twice is better than never.
-- **Proposed** (2027-01-01): a kind that is added to the list later also shows its old entries.
-- **Proposed** until the owner answers: both restore kinds (`restored_from_backup`, `restored_from_rescue_backup`) are not in the list, although a restore is a change that worked (FR-012): the restore tells its result itself.
-- If the History cannot be read, the tray says so; it is never shown as empty.
+- **Must ignore:** an entry this version cannot read, or whose kind it does not know, is not listed, is kept unchanged, and hides no other entry (FR-044). **Confirmed** (owner, 2027-01-01, button card): a dismissal that cannot be read does not count, so its entry is listed again: shown twice is better than never.
+- **Only new events.** **Confirmed** (owner, 2027-01-01, button card): "A notice shows only for events after the update." How: the change that makes an event writes the detail `notice` in its History entry, and the tray lists only entries that have it. A kind that is added to the list later gets the detail in the same change, so the entries an earlier Meep wrote lack it and are never listed. Where only some entries of a kind are notices (a change of the Legal name, NAMES-07), only those get it. Nothing is kept about versions, so a new store, a restored one and one that an older Meep used in between follow the same rule. A kind that is in the list but may not carry the detail fails the build's tests.
+- **Confirmed** (owner, 2027-01-01, button card): both restore kinds (`restored_from_backup`, `restored_from_rescue_backup`) are not in the list, although a restore is a change that worked (FR-012): the restore tells its result itself.
+- If the History cannot be read, the tray says so; it is never shown as empty. **Confirmed** (owner, 2027-01-01, button card).
 - **Before a deletion gets a line in the list** (none has one yet): the History keeps only the date of a deletion (spec 002 FR-011), but a dismissal is an entry with its exact time and the number of what it dismisses. A notice dismissed right after a deletion would so hint at the time of the deletion. Settle that first, for example by keeping only the date of such a dismissal.
 
 ## In the backup
@@ -48,7 +49,7 @@ One backup part, `interface`, version 1.0, holds the settings. It brings a schem
 
 The part is at most 4 MiB (**Confirmed**, owner, 2027-01-01: "Yes, 4 MB (Recommended)"); settings take a few hundred bytes. A larger one in a backup is damage, refused by its declared size before it is parsed. That sets no peak for the memory of a whole restore. A store that held more could not be backed up (`E-BACKUP-TOO-LARGE`), as for the limits of every backup (D159).
 
-After a restore the theme is that of the backup. **Proposed** (2027-01-01): nothing about the tray travels in a backup, and after a restore the tray starts new, because the restored store starts a new History. Q3 had decided otherwise. It follows from reading the tray from the History, which the owner chose; the owner has not been asked about this effect.
+After a restore the theme is that of the backup. **Confirmed** (owner, 2027-01-01, button card): nothing about the tray travels in a backup, and after a restore the tray starts empty, because the restored store starts a new History. Q3 had decided otherwise.
 
 ## In memory only
 

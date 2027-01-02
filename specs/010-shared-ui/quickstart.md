@@ -19,6 +19,6 @@ Synthetic data only. Steps marked **person** are not proven by an automatic test
 | 13 | Type the word wrongly, then with capitals and spaces | Refused, then accepted | FR-018 |
 | 14 | Send a form with three problems, one value holding `<script>` and `{ $name }` | Three problems at once; every value still there, shown as typed; none in a log | FR-024, FR-026, SC-006 |
 | 15 | Run the browser checks in the pseudo-language | No plain English and nothing cut off | FR-037 |
-| 16 | Back up, restore into an empty store | The theme is as in the backup; the tray starts new (**Proposed**) | Q3, FR-016 |
+| 16 | Back up, restore into an empty store | The theme is as in the backup; the tray starts empty | Q3, FR-016 |
 | 17 | Enlarge to 200 and 400 percent, and to 320 pixels wide | Nothing lost or overlapping | Edge cases |
 | 18 | With Meep open, turn JavaScript off | Pages can be read; forms say why they are off | FR-040 |
