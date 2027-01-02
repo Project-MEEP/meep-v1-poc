@@ -2,12 +2,11 @@
 //! columns (LOG-01 item 6, PLAN-28). Every text comes from a closed set with its own stable names,
 //! never from `Debug`, so renaming a variant cannot change what is on disk.
 
-use super::{
-    DiagnosticCode, DiagnosticEvent, Entry, FieldRef, Level, Place, RuleId, ScriptClass, Shape,
-};
+use super::{DiagnosticCode, DiagnosticEvent, Entry, FieldRef, Place, RuleId, ScriptClass, Shape};
 use crate::alias::Alias;
 use crate::detail::{DetailKey, PartRole};
 use crate::errors::{Cause, OpenStep};
+use crate::messages::Severity;
 use std::io::ErrorKind;
 
 /// An entry as text and numbers. `Entry::from_stored` accepts only what `Entry::to_stored` makes.
@@ -51,7 +50,7 @@ impl Entry {
     /// newer Meep wrote it, or it was changed outside Meep (LOG-02 item B).
     pub fn from_stored(stored: &StoredEntry) -> Option<Entry> {
         let entry = Entry {
-            level: Level::from_code(&stored.level).ok()?,
+            level: Severity::from_code(&stored.level).ok()?,
             event: DiagnosticEvent::Error(DiagnosticCode::find(&stored.code)?),
             cause: cause_of(&stored.cause)?,
             detail_key: member(&stored.detail_key, |t| DetailKey::from_code(t).ok())?,

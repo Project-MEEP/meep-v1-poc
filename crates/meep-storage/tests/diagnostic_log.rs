@@ -11,7 +11,8 @@ use meep_core::alias::Alias;
 use meep_core::clock::{Clock, FixedClock};
 use meep_core::detail::PartRole;
 use meep_core::errors::{Cause, Error};
-use meep_core::log::{self, DiagnosticCode, FieldRef, Level, RuleId, ScriptClass, Shape};
+use meep_core::log::{self, DiagnosticCode, FieldRef, RuleId, ScriptClass, Shape};
+use meep_core::messages::Severity;
 use meep_storage::boot_log::{BOOT_FILE, BootLog};
 use meep_storage::diagnostic::{DIAGNOSTIC_FILE, DiagnosticLog, SizeCap};
 use meep_storage::keys::DataKey;
@@ -41,15 +42,7 @@ fn pass(clock: &FixedClock, seconds: i64) {
 }
 
 fn write(log: &DiagnosticLog, error: &Error) {
-    log::write(
-        |entry| log.append(entry),
-        Level::Error,
-        error,
-        None,
-        None,
-        None,
-        None,
-    );
+    log::write(|entry| log.append(entry), error, None, None, None, None);
 }
 
 fn codes(log: &DiagnosticLog) -> Vec<&'static str> {
@@ -79,7 +72,6 @@ fn an_entry_is_read_back_after_a_restart_with_its_time_and_every_fact() {
     let log = open(dir.path());
     log::write(
         |entry| log.append(entry),
-        Level::Warn,
         &Error::StoreFailed {
             cause: Cause::Sqlite(13),
         },
@@ -96,7 +88,7 @@ fn an_entry_is_read_back_after_a_restart_with_its_time_and_every_fact() {
             nfc_changed: false,
         }),
     );
-    let flush = DiagnosticCode::find("E-BACKUP-FLUSH-UNCONFIRMED").unwrap();
+    let flush = DiagnosticCode::find("W-BACKUP-FLUSH-UNCONFIRMED").unwrap();
     log::write_code(|entry| log.append(entry), flush);
     drop(log);
 
@@ -106,13 +98,13 @@ fn an_entry_is_read_back_after_a_restart_with_its_time_and_every_fact() {
     };
     assert_eq!(first.at, support::CREATED_AT);
     assert!(!first.from_boot_log);
-    assert_eq!(first.entry.level(), Level::Warn);
+    assert_eq!(first.entry.level(), Severity::Error);
     assert_eq!(first.entry.event().code(), "E-STORE-WRITE-FAILED");
     assert_eq!(first.entry.cause(), Cause::Sqlite(13));
     assert_eq!(first.entry.record_alias(), Some(&alias));
     assert_eq!(first.entry.rule(), Some(RuleId::NameVal03));
     assert_eq!(first.entry.shape().unwrap().byte_count, 5);
-    assert_eq!(second.entry.event().code(), "E-BACKUP-FLUSH-UNCONFIRMED");
+    assert_eq!(second.entry.event().code(), "W-BACKUP-FLUSH-UNCONFIRMED");
 }
 
 /// FR-046, FR-047: neither the encrypted bytes, side files included, nor the decrypted rows show
@@ -125,7 +117,6 @@ fn the_files_hold_no_plaintext_and_the_rows_no_record_id() {
     let log = open(dir.path());
     log::write(
         |entry| log.append(entry),
-        Level::Error,
         &Error::Unreadable { id },
         None,
         Some(alias.clone()),
@@ -362,7 +353,6 @@ fn a_full_log_loses_no_entry_to_its_write_ahead_log() {
         for _ in 0..count {
             log::write(
                 |entry| log.append(entry),
-                Level::Error,
                 &Error::StoreFailed {
                     cause: Cause::Sqlite(i32::MAX),
                 },

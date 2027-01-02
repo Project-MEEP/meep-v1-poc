@@ -142,7 +142,7 @@ fn line_text(entry: &Entry) -> String {
 mod tests {
     use super::*;
     use crate::errors::Error;
-    use crate::log::{Level, Place, RuleId, ScriptClass, Shape, write};
+    use crate::log::{Place, RuleId, ScriptClass, Shape, write};
     use std::cell::Cell;
     use std::collections::HashMap;
 
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn debug_of_a_displayed_line_never_shows_the_value() {
         let shown = DisplayedLine {
-            text: "warn E-RECORD-NOT-FOUND".to_string(),
+            text: "error E-RECORD-NOT-FOUND".to_string(),
             value: Some(VALUE.to_string()),
         };
         let text = format!("{shown:?}");
@@ -170,7 +170,6 @@ mod tests {
     fn entry_for(alias: Option<Alias>) -> Entry {
         write(
             |entry| entry,
-            Level::Warn,
             &Error::NotFound,
             None,
             alias,

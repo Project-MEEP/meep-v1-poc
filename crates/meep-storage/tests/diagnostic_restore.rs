@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The code of issue #176.
-const FLUSH: &str = "E-BACKUP-FLUSH-UNCONFIRMED";
+const FLUSH: &str = "W-BACKUP-FLUSH-UNCONFIRMED";
 const LOST: &str = "E-LOG-ENTRIES-LOST";
 
 /// One test at a time in this binary, so an armed failpoint is never hit by another test.

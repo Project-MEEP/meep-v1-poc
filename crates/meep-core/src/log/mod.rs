@@ -4,6 +4,7 @@
 use crate::alias::Alias;
 use crate::detail::{DetailKey, PartRole, StoredValueError, closed_set, code_grammar};
 use crate::errors::{Cause, Error};
+use crate::messages::Severity;
 use std::fmt;
 
 mod codes;
@@ -15,15 +16,6 @@ pub use codes::DiagnosticCode;
 pub use debug_view::{AliasResolver, DebugView, DisplayedLine};
 pub use place::Place;
 pub use stored::StoredEntry;
-
-closed_set! {
-    Level ['-'] {
-        Error => "error",
-        Warn => "warn",
-        Info => "info",
-        Debug => "debug",
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticEvent {
@@ -105,7 +97,7 @@ pub struct Shape {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    level: Level,
+    level: Severity,
     event: DiagnosticEvent,
     cause: Cause,
     detail_key: Option<DetailKey>,
@@ -118,7 +110,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn level(&self) -> Level {
+    /// The severity of the message the code goes with (FR-046).
+    pub fn level(&self) -> Severity {
         self.level
     }
 
@@ -164,45 +157,45 @@ impl Entry {
 /// Send one structured entry to the adapter and propagate its result.
 /// The caller supplies the error once. Only its registered diagnostic
 /// code, content-free cause and refused detail key reach the adapter (ERR-01).
+/// Its level is the severity of its owner message, so the caller cannot choose another.
 ///
 /// A borrowed line cannot replace a typed error (LOG-01 item 6).
 ///
 /// ```
-/// use meep_core::{errors::Error, log::{write, Level}};
-/// write(|_| (), Level::Info, &Error::NotFound, None, None, None, None);
+/// use meep_core::{errors::Error, log::write};
+/// write(|_| (), &Error::NotFound, None, None, None, None);
 /// ```
 ///
 /// ```compile_fail
-/// use meep_core::{errors::Error, log::{write, Level}};
-/// write(|_| (), Level::Info, "fake\nentry", None, None, None, None);
+/// use meep_core::{errors::Error, log::write};
+/// write(|_| (), "fake\nentry", None, None, None, None);
 /// ```
 ///
 /// Owned text cannot replace an alias.
 ///
 /// ```
-/// use meep_core::{alias::Alias, errors::Error, log::{write, Level}};
-/// write(|_| (), Level::Info, &Error::NotFound, None, Some(Alias::new()), None, None);
+/// use meep_core::{alias::Alias, errors::Error, log::write};
+/// write(|_| (), &Error::NotFound, None, Some(Alias::new()), None, None);
 /// ```
 ///
 /// ```compile_fail
-/// use meep_core::{alias::Alias, errors::Error, log::{write, Level}};
-/// write(|_| (), Level::Info, &Error::NotFound, None, Some(String::from("fake\nentry")), None, None);
+/// use meep_core::{alias::Alias, errors::Error, log::write};
+/// write(|_| (), &Error::NotFound, None, Some(String::from("fake\nentry")), None, None);
 /// ```
 ///
 /// The sink can read the level only through its accessor.
 ///
 /// ```
-/// use meep_core::log::{Entry, Level};
-/// fn level(entry: &Entry) -> Level { entry.level() }
+/// use meep_core::{log::Entry, messages::Severity};
+/// fn level(entry: &Entry) -> Severity { entry.level() }
 /// ```
 ///
 /// ```compile_fail
-/// use meep_core::log::{Entry, Level};
-/// fn level(entry: &Entry) -> Level { entry.level }
+/// use meep_core::{log::Entry, messages::Severity};
+/// fn level(entry: &Entry) -> Severity { entry.level }
 /// ```
 pub fn write<R>(
     sink: impl FnOnce(Entry) -> R,
-    level: Level,
     error: &Error,
     field: Option<FieldRef>,
     record_alias: Option<Alias>,
@@ -210,7 +203,7 @@ pub fn write<R>(
     shape: Option<Shape>,
 ) -> R {
     sink(Entry {
-        level,
+        level: error.severity(),
         event: DiagnosticEvent::from(error),
         cause: error.cause(),
         detail_key: error.detail_key(),
@@ -224,7 +217,7 @@ pub fn write<R>(
 }
 
 /// Send an entry for `code` alone to the adapter: a registered condition that is no [`Error`], such
-/// as a backup that counts as made but could not be flushed. It has the code's own level and no
+/// as a backup that counts as made but could not be flushed. It has the code's severity as its level and no
 /// other member. As in [`write`], there is no parameter that takes text.
 ///
 /// ```compile_fail
@@ -233,7 +226,7 @@ pub fn write<R>(
 /// ```
 pub fn write_code<R>(sink: impl FnOnce(Entry) -> R, code: DiagnosticCode) -> R {
     sink(Entry {
-        level: code.level(),
+        level: code.severity(),
         event: DiagnosticEvent::Error(code),
         cause: Cause::None,
         detail_key: None,

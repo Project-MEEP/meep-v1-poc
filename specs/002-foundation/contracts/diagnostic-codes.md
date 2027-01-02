@@ -1,10 +1,12 @@
 # Contract: Diagnostic codes (foundation)
 
-The registry of every diagnostic code the foundation can produce (ERR-01, NAMING.md section 2). A code is `E-<AREA>-<CONDITION>`, uppercase, with every multi-word condition hyphenated. It is the `Display` text of its `Error` variant (`Error::diagnostic_code()`), so it is also what developers and support see in the Diagnostic log and in the owner's exported debug text.
+The registry of every diagnostic code the foundation can produce (ERR-01, NAMING.md section 2). A code is `<E or W>-<AREA>-<CONDITION>`, uppercase, with every multi-word condition hyphenated. It is the `Display` text of its `Error` variant (`Error::diagnostic_code()`), so it is also what developers and support see in the Diagnostic log and in the owner's exported debug text.
 
 **Rules**
 
 - Codes are permanent: once shipped, a code is never reused for something else and never changes meaning. A removed code stays in this table, marked `Removed`.
+- **One seriousness** (owner, 2027-01-01, button card: "one seriousness level per message that the log uses too"). A code has the severity of the owner message it goes with (spec 010, contracts/message-severity.md), and the Diagnostic log writes that as the entry's level. A code with no owner message states its own in `crates/meep-core/src/log/codes.rs`. A code begins with W when it is a warning, and only then; E stands for an error and for what blocks.
+- Renamed on 2027-01-01, before any release, because the code said error and its message said warning: `HISTORY-NEWER`, `HISTORY-UNVERIFIED`, `RECORDS-MISSING`, `WORK-COPY-KEPT`, `RESTORE-NEEDS-REPLACE-EVERYTHING` and `RESTORE-OTHER-ACCOUNT` now begin with W instead of E. So do the five codes of a backup that still counts as made, which warn and never block: `BACKUP-RECORD-FAILED`, `BACKUP-CHANGES-UNKNOWN`, `BACKUP-STALE-PARTIAL-KEPT`, `BACKUP-FLUSH-UNCONFIRMED` and `BACKUP-ADDRESS-UNNAMED`. **Proposed** (inner names).
 - A code never holds record content, a key, a name or a path.
 - The owner never sees prose from `Display` or `Debug` (R10). The owner sees the message in the last column. Programmer errors share `internal-error`, which shows the code itself.
 - A test (`crates/meep-core/tests/errors.rs`) fails if a code in the code is missing here or listed twice.
@@ -24,8 +26,8 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-KIND-EXISTS` | `KindExists` | The event kind is already registered, or a feature sent one of the foundation's own kinds as its event (programmer error, #173) | `internal-error` |
 | `E-KIND-UNKNOWN` | `UnknownKind` | The event kind is not registered, or a kind to register is not a well-formed kind name (`[a-z][a-z0-9_]*`, at most 64 characters; T155) (programmer error) | `internal-error` |
 | `E-DETAIL-REFUSED` | `DetailRefused` | A detail key is not allowed for this event kind; the `DetailKey` goes to the Diagnostic log only (programmer error) | `internal-error` |
-| `E-HISTORY-UNVERIFIED` | `ChainBroken` | The history chain does not verify; carries the first broken entry number | `history-does-not-verify` |
-| `E-RECORDS-MISSING` | `RecordsMissing` | The history says records should exist whose rows are gone: a created or updated alias with no deletion and no row, or fewer rows than a restore plus the entries since it account for (#173, FR-028). Carries how many. The pages and the history both verified first. The store opens for viewing only and no ordinary backup is made from it | `records-missing-readonly` (Confirmed text) |
+| `W-HISTORY-UNVERIFIED` | `ChainBroken` | The history chain does not verify; carries the first broken entry number | `history-does-not-verify` |
+| `W-RECORDS-MISSING` | `RecordsMissing` | The history says records should exist whose rows are gone: a created or updated alias with no deletion and no row, or fewer rows than a restore plus the entries since it account for (#173, FR-028). Carries how many. The pages and the history both verified first. The store opens for viewing only and no ordinary backup is made from it | `records-missing-readonly` (Confirmed text) |
 | `E-STORE-KEY-REJECTED` | `StoreKeyRejected` | No key, a wrong key, or a file that is not a Meep store; SQLCipher cannot tell these apart, and telling them apart would reveal something about the file (FR-003) | `store-wrong-key` |
 | `E-STORE-MISSING` | `StoreMissing` | The store file to open does not exist | `store-unreadable` |
 | `E-STORE-EXISTS` | `StoreExists` | Create was asked to write where a store already exists, and refused so nothing is overwritten (programmer error) | `internal-error` |
@@ -34,7 +36,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-WORK-COPY-NO-SPACE` | `WorkCopyNoSpace` | There is not enough space to make a temporary copy of your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-no-space` |
 | `E-WORK-COPY-FAILED` | `WorkCopyFailed` | Meep could not make a temporary copy to check your data. Confirmed (T103; owner, 2026-12-29). | `work-copy-failed` |
 | `E-WORK-COPY-REMOVE-FAILED` | `WorkCopyRemoveFailed` | Meep could not remove the temporary copy it just made. Confirmed (T103; owner, 2026-12-29). | `work-copy-remove-failed` |
-| `E-WORK-COPY-KEPT` | `WorkCopyKept` | A working copy left by an earlier check holds more than the live data and was kept (#273); carries the content-free `Cause` for which the live data did not open. | `work-copy-kept` |
+| `W-WORK-COPY-KEPT` | `WorkCopyKept` | A working copy left by an earlier check holds more than the live data and was kept (#273); carries the content-free `Cause` for which the live data did not open. | `work-copy-kept` |
 | `E-STORE-ORIGINAL-CHANGED` | `StoreOriginalChanged` | Meep could not confirm that your original files stayed the same. Confirmed (T103; owner, 2026-12-29). | `store-original-changed` |
 | `W-WAL-REMINDER-SKIPPED` | Startup warning | An earlier pending copy could not be checked. Logged once per scan without a path (#262). | None |
 | `E-WAL-COPY-FAILED` | `WalCopyFailed` | Could not check or retain the pending log before writable open (#262). | `wal-copy-failed` |
@@ -72,8 +74,8 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 | `E-RESTORE-MISMATCH` | `RestoreMismatch` | A restore's staged store, read back and re-exported, did not equal the backup it came from, record by record and by count; refused and rolled back before Staged (WDP-7c R7, XDL11; FR-018, SC-004, DL20). Carries the number of record ids that differ, for the diagnostic log only. Text Confirmed (D170 B1) | `restore-mismatch` |
 | `E-RESTORE-NO-SPACE` | `RestoreNoSpace` | A restore was refused, touching nothing at P1 or rolled back in the call at P6: the free space where the data is kept is below the staged store's size plus D168's margin (the larger of 512 MiB and 10% of the free space before the restore). Carries the shortfall in bytes, shown in plain units. Text Confirmed (D170 B4) | `restore-no-space` |
 | `E-RESTORE-KEY-NOT-CONFIRMED` | `RestoreKeyNotConfirmed` | Commit was given a key confirmation made for another prepared restore: a programmer error (directive 7c2b Q6). Confirmed with no text of its own (D170 C4) | `internal-error` |
-| `E-RESTORE-NEEDS-REPLACE-EVERYTHING` | `RestoreNeedsReplaceEverything` | A restore into a store that holds data was asked without "Replace everything" typed exactly, or with the words typed twice on another preview; nothing is changed (FR-017, T143, NAMES-07, DL18) | `restore-needs-replace-everything` |
-| `E-RESTORE-OTHER-ACCOUNT` | `RestoreOtherAccount` | A restore of another account's backup over a store that holds data was asked with "Replace everything" typed once, not twice; refused at the first step, nothing is changed (D167 C1 b; #180) | `restore-other-account` |
+| `W-RESTORE-NEEDS-REPLACE-EVERYTHING` | `RestoreNeedsReplaceEverything` | A restore into a store that holds data was asked without "Replace everything" typed exactly, or with the words typed twice on another preview; nothing is changed (FR-017, T143, NAMES-07, DL18) | `restore-needs-replace-everything` |
+| `W-RESTORE-OTHER-ACCOUNT` | `RestoreOtherAccount` | A restore of another account's backup over a store that holds data was asked with "Replace everything" typed once, not twice; refused at the first step, nothing is changed (D167 C1 b; #180) | `restore-other-account` |
 | `E-RESTORE-NO-SAFETY-COPY` | `RestoreNoSafetyCopy` | Meep could not keep an exact copy of the earlier store (M13 as amended by D197). A file of it could not be read to hash it, so the restore was refused before anything was written; or, in commit, a file had changed or could not be read since prepare (found before anything moved), could not be set aside, a write-ahead log was still in the store folder, or a file set aside did not match its recorded hash, so the restore rolled back in the call. Nothing is changed. Damage in the store is never the cause: a copy that does not verify is kept and marked. A volume without hard links keeps its own code. Text Confirmed (D199) | `restore-no-safety-copy` |
 | `E-RESTORE-CANNOT-TELL` | `RestoreCannotTell` | A start finds an interrupted restore and cannot tell from this computer's keychain that it is this computer's (no computer id, the keychain unavailable, or an adopted record from another id; Y2 to Y4). Carries which store's recovery key is asked for (a prompt), or none when the owner has no key. Nothing is changed until that key is proven. Texts Confirmed (D199) | `restore-ask-old-key`, `restore-ask-new-key`, `restore-cannot-tell` |
 | `E-RESTORE-SAFETY-FOLDER-EXISTS` | `RestoreSafetyFolderExists` | A restore refused before anything was written: the safety folder named for this second already exists, because the clock was set back (directive 7c2b Q7). Text Confirmed (D199) | `restore-safety-folder-exists` |
@@ -81,7 +83,7 @@ The registry of every diagnostic code the foundation can produce (ERR-01, NAMING
 
 Not an `Error` variant: `E-CLOCK-NO-LOCAL-OFFSET` is reported once per process when the local offset cannot be determined and times are shown in UTC (D99-A; `meep_core::clock`). It is code only. `meep_storage::startup` makes `meep_storage::diagnostic::note_clock_code` the clock's sink at every start (T133); the next entry of the Diagnostic log, or its closing, keeps it as one entry, in the order it came. Before any log is open it waits for the first one that is.
 
-Not `Error` variants: five codes an owner or rescue backup returns in its `diagnostics` when it still counts as made (`meep_backup::codes`). `E-BACKUP-ADDRESS-UNNAMED`: a rescue backup holds a record at an address no fragment names; it is written with every readable record, a restore of it lists the record and refuses until a Meep that names the address reads it (T154; log only, no owner text). `E-BACKUP-RECORD-FAILED`: the verified file is in place but recording it failed, so the last-backup time stays older (D98-A). `E-BACKUP-CHANGES-UNKNOWN`: whether a change came after the backup could not be read, so the changes-after messages are shown (the safe direction). `E-BACKUP-STALE-PARTIAL-KEPT`: a `.partial` file left by an earlier crash is still there: an ordinary backup could not remove it (D103-A) or kept it, because a finished backup's name is a link that may lead to it, or a rescue backup found it, which removes none (warn, never block). `E-BACKUP-FLUSH-UNCONFIRMED`: the backup has its final name, but a folder flush after publishing failed, so the name may not survive a power loss (warn, never block). The Diagnostic log can take them (T133); until the shell passes them to it, they are dropped (#176).
+Not `Error` variants: five codes an owner or rescue backup returns in its `diagnostics` when it still counts as made (`meep_backup::codes`). `W-BACKUP-ADDRESS-UNNAMED`: a rescue backup holds a record at an address no fragment names; it is written with every readable record, a restore of it lists the record and refuses until a Meep that names the address reads it (T154; log only, no owner text). `W-BACKUP-RECORD-FAILED`: the verified file is in place but recording it failed, so the last-backup time stays older (D98-A). `W-BACKUP-CHANGES-UNKNOWN`: whether a change came after the backup could not be read, so the changes-after messages are shown (the safe direction). `W-BACKUP-STALE-PARTIAL-KEPT`: a `.partial` file left by an earlier crash is still there: an ordinary backup could not remove it (D103-A) or kept it, because a finished backup's name is a link that may lead to it, or a rescue backup found it, which removes none (warn, never block). `W-BACKUP-FLUSH-UNCONFIRMED`: the backup has its final name, but a folder flush after publishing failed, so the name may not survive a power loss (warn, never block). The Diagnostic log can take them (T133); until the shell passes them to it, they are dropped (#176).
 
 Not `Error` variants: the codes of a start that ends without an open Meep (`meep_web::start_failure`; SHELL S2 slice 10). With texts of their own, as the owner chose them (2026-12-27): `E-WEB-NO-ADDRESS` (`start-no-address`), `E-LAUNCH-NO-BROWSER` (`start-no-browser`) and `E-LAUNCH-FOLDER-REFUSED` (`start-folder-refused`). Without a text of their own, also **Confirmed** (owner, 2026-12-29): `E-WEB-PORT-NOT-EXCLUSIVE`, Windows did not give Meep the port alone (`start-no-address`); and with `internal-error`: `E-WEB-NO-RANDOM`, the operating system gave no random bytes; `E-LAUNCH-FOLDER-NOT-JUDGED`, nothing on this system says yet whether the launch folder is private; `E-LAUNCH-NO-LOCK`, the store was handed over without its lock (programmer error).
 
@@ -93,8 +95,36 @@ Not an `Error` variant: `E-PANIC` is the fixed code the panic hook writes (ERR-0
 
 Not an `Error` variant: `E-LOG-ENTRIES-LOST` (**Proposed**, T133) is an entry of the Diagnostic log, or a line of the boot log, about the log itself. It stands where entries are missing: one or more could not be written, or the earlier log could not be read with this store's key or was damaged and a new one was started, or part of the boot log did not read. It has no owner message.
 
-Not an `Error` variant: `E-HISTORY-NEWER` (T155) is an entry of the Diagnostic log, written once as a record store closes when history entries were read that a newer Meep wrote: a kind this version has not registered, or a detail key or value code it does not know, each well formed (a kind is `[a-z][a-z0-9_]*`, at most 64 characters; anything else is damage and counts as left out). The entries stay unchanged and still verify. Its owner message is `history-from-newer-version`. E-HISTORY-UNVERIFIED stays for integrity failures.
+Not an `Error` variant: `W-HISTORY-NEWER` (T155) is an entry of the Diagnostic log, written once as a record store closes when history entries were read that a newer Meep wrote: a kind this version has not registered, or a detail key or value code it does not know, each well formed (a kind is `[a-z][a-z0-9_]*`, at most 64 characters; anything else is damage and counts as left out). The entries stay unchanged and still verify. Its owner message is `history-from-newer-version`. W-HISTORY-UNVERIFIED stays for integrity failures.
 
 Not an `Error` variant: `W-STORE-CHECKPOINT-FAILED` (**Proposed**, T133) is logged as a store closes, with the number of checkpoints after a deletion that could not finish (D56-A). Each was owed and tried again. It has no owner message.
 
 With a count, the code of `RecordUnreadable` in the Diagnostic log stands for everything lists and log reads left out while the store was open, one for each row that does not read and one for each query that failed (`Records::left_out`, D51-C; D54-A adds no code for it).
+
+## Codes that are no `Error` variant
+
+How serious each of them is: as serious as the owner message it goes with, or what the table says where it has none. A test (`crates/meep-core/tests/errors.rs`) holds the code to this table.
+
+| Code | Goes with |
+|---|---|
+| `E-CLOCK-NO-LOCAL-OFFSET` | error |
+| `E-LAUNCH-FOLDER-NOT-JUDGED` | `internal-error` |
+| `E-LAUNCH-FOLDER-REFUSED` | `start-folder-refused` |
+| `E-LAUNCH-NO-BROWSER` | `start-no-browser` |
+| `E-LAUNCH-NO-LOCK` | `internal-error` |
+| `E-LOG-ENTRIES-LOST` | error |
+| `E-PANIC` | error |
+| `E-STORE-KEYCHAIN-UNREACHABLE` | `store-keychain-unreachable` |
+| `E-STORE-LOST-BOTH-KEYS` | `store-lost-both-keys` |
+| `E-STORE-NEEDS-RECOVERY-KEY` | `store-needs-recovery-key` |
+| `E-WEB-NO-ADDRESS` | `start-no-address` |
+| `E-WEB-NO-RANDOM` | `internal-error` |
+| `E-WEB-PORT-NOT-EXCLUSIVE` | `start-no-address` |
+| `W-BACKUP-ADDRESS-UNNAMED` | warning |
+| `W-BACKUP-CHANGES-UNKNOWN` | `backup-changes-after` |
+| `W-BACKUP-FLUSH-UNCONFIRMED` | warning |
+| `W-BACKUP-RECORD-FAILED` | warning |
+| `W-BACKUP-STALE-PARTIAL-KEPT` | warning |
+| `W-HISTORY-NEWER` | `history-from-newer-version` |
+| `W-STORE-CHECKPOINT-FAILED` | warning |
+| `W-WAL-REMINDER-SKIPPED` | warning |

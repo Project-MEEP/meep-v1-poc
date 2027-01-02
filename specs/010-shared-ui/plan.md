@@ -48,7 +48,6 @@ Approach:
 
 ```text
 crates/meep-core/src/ui/        rules, no web types
-  severity.rs                   severity of every message (FR-033)
   tray.rs                       the tray: a view of the History
   settings.rs                   theme and language choices
   confirm.rs                    plain and typed confirmation, word matching

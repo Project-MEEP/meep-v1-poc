@@ -36,7 +36,8 @@ Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are work
 - **Why**: focus, keyboard and names come from the browser and don't need to be rebuilt (principle 22).
 
 ### UIP-5. A severity for every message, checked by the compiler
-- A function from message ID to severity with no default case. A new message without one does not compile (FR-033).
+- Each message states its severity in the one list of messages (`crates/meep-core/src/messages.rs`). A new message without one does not compile (FR-033).
+- The Diagnostic log uses the same severity as its level (owner, 2027-01-01, button card).
 - Every message in the foundation catalog (81 once #215 is merged) gets its severity in U1, reviewed as a table. **Confirmed** (owner, 2027-01-01, button card): every row of [contracts/message-severity.md](contracts/message-severity.md).
 - **Instead of**: an attribute in the Fluent files, which only a test could check.
 
@@ -129,5 +130,5 @@ The same record (D134) has the server show the first-run and recovery pages itse
 | An entry that only restates a fact | Event sourcing: a read model derived from the log of events | Adopt: the tray is that read model. It stores nothing and can be made again at any time (materialized view) |
 | Failure that stays until closed | WCAG 2.2 SC 2.2.1 Timing Adjustable; ARIA `alert` role | Adopt: an error or warning is not removed by a timer |
 | Entry this version cannot read | Postel's robustness principle; "must ignore" of IETF protocols (RFC 9413 "maintaining robust protocols") | Adopt: a History entry of a newer Meep is not listed, is kept unchanged, hides no other, and shows after an update |
-| Fixed diagnostic code | Spec 002 ERR-01 item 2 and `diagnostic-codes.md` | Adopt: the History's own codes, `E-HISTORY-NEWER` and, for a row that cannot be read, `E-RECORD-UNREADABLE` with a count; the tray adds none |
+| Fixed diagnostic code | Spec 002 ERR-01 item 2 and `diagnostic-codes.md` | Adopt: the History's own codes, `W-HISTORY-NEWER` and, for a row that cannot be read, `E-RECORD-UNREADABLE` with a count; the tray adds none |
 | Held-in-memory notice (D209) | none found | Withdrawn: the invariant makes it unnecessary |
