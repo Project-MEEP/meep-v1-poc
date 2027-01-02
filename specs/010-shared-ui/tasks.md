@@ -142,6 +142,11 @@ The tests that need no store stand beside the code in `ui/log.rs`.
 
 Needs U8a.
 
+Note 2027-01-02: written before any build, as U8a was, so no test has been seen to fail or to pass yet; the boxes are ticked after the first green run. Where it differs from the tasks below:
+- The texts are in `meep-web`, so `the_lines_above_the_table_say_time_filter_count_and_what_is_left_out` stands beside its code in `ui/log/file.rs`, and `the_sentence_about_encryption_stands_before_the_links_to_the_files` in `ui/log.rs`.
+- `a_planted_value_is_in_no_file` plants the value in a record and in a refused save. That the log names the alias of that record comes with U8d.
+- Still open: `a_store_that_can_only_be_read_with_a_readable_log_gives_both_files`. The tests of `meep-web` cannot make such a store yet. Nothing in the two files asks whether the store takes changes.
+
 - [ ] T052 [P] [US6] Failing tests in `crates/meep-core/tests/log_export.rs`:
   - CSV: `the_header_line_is_exactly_the_published_columns`; `lines_end_in_crlf_and_each_has_every_column`; `a_cell_with_a_comma_a_quote_or_a_line_break_is_quoted`; `a_cell_that_could_start_a_formula_is_defused` **(b)**, with each start that OWASP names, on made-up text; `no_member_of_any_closed_set_can_start_a_formula` **(c)**; `the_file_is_ascii`; `an_empty_result_is_the_header_line_alone`
   - Markdown: `a_pipe_and_a_dependency_place_stay_in_their_cell` **(b)**; `the_lines_above_the_table_say_time_filter_count_and_what_is_left_out`

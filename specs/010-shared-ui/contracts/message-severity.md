@@ -6,8 +6,8 @@
 
 | Level | Rule used here | Messages |
 |---|---|---|
-| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 50 |
-| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 39 |
+| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 55 |
+| warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 40 |
 | error | What was asked for did not happen. Meep itself goes on. | 38 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
 
@@ -59,6 +59,7 @@
 | `log-count` | info | Proposed | A fact |
 | `log-column-number` | info | Proposed | A label |
 | `log-column-time` | info | Proposed | A label |
+| `log-column-time-utc` | info | Proposed | A label |
 | `log-column-severity` | info | Proposed | A label |
 | `log-column-code` | info | Proposed | A label |
 | `log-column-area` | info | Proposed | A label |
@@ -69,6 +70,10 @@
 | `log-empty` | info | Proposed | A fact |
 | `log-none-match` | info | Proposed | A fact |
 | `log-not-kept` | info | Confirmed | A fact. The owner's list of texts has this level |
+| `log-download-csv` | info | Proposed | The label of a link |
+| `log-download-markdown` | info | Proposed | The label of a link |
+| `log-made-at` | info | Proposed | A fact |
+| `log-made-filter` | info | Proposed | A fact |
 | `form-needs-javascript` | info | Proposed | What to do next |
 
 ## Warning
@@ -114,6 +119,7 @@
 | `log-unreadable` | warning | Confirmed | The log cannot be seen now |
 | `log-too-new` | warning | Confirmed | The log cannot be seen, and nothing is added to it |
 | `log-entries-left-out` | warning | Confirmed | Entries are missing from the list |
+| `log-file-not-encrypted` | warning | Confirmed | Before a download: anyone with the file can read it |
 
 ## Error
 

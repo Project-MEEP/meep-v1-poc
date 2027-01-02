@@ -7,107 +7,9 @@
 
 mod support;
 
-use meep_core::clock::{FixedClock, parse_rfc3339};
-use meep_core::errors::Error;
-use meep_core::ids::StoreId;
-use meep_core::log::{self, DiagnosticCode, LogQuery};
-use meep_storage::keychain::{KeyStore, KeychainKey};
-use meep_storage::records::Records;
-use meep_storage::startup::{self, Recovery, Started};
 use meep_web::session::FORM_TOKEN_FIELD;
-use meep_web::ui;
-use std::collections::HashSet;
-use std::path::Path;
-use std::sync::Arc;
-use support::{
-    Ask, Meep, Reply, assert_refused, launch_pages, with_cookies, with_lines, with_target,
-};
-
-const FAILED: &str = "E-BACKUP-FAILED";
-const STALE: &str = "E-RECORD-STALE";
-
-/// Keys of a store that is made once and never opened again.
-struct NoKeys;
-
-impl KeyStore for NoKeys {
-    fn get(&self, _: &StoreId) -> Result<Option<KeychainKey>, Error> {
-        Ok(None)
-    }
-    fn set(&self, _: &StoreId, _: &KeychainKey) -> Result<(), Error> {
-        Ok(())
-    }
-    fn delete(&self, _: &StoreId) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
-/// A new store whose clock stands at 14:05 UTC in a zone six hours behind it.
-fn records(folder: &Path) -> (Arc<Records>, Arc<FixedClock>) {
-    let now = parse_rfc3339("2027-01-01T14:05:00Z").unwrap();
-    let clock = Arc::new(FixedClock::with_zone(now, |_| {
-        parse_rfc3339("2027-01-01T00:00:00-06:00").unwrap().offset()
-    }));
-    let started = startup::start(
-        &folder.join("store"),
-        &NoKeys,
-        Recovery::NotGiven,
-        clock.as_ref(),
-    );
-    let Ok(Started::Created { mut setup }) = started else {
-        panic!("a new store");
-    };
-    let printed = setup.show_once().unwrap().printed();
-    let open = setup.confirm_first_run(&printed).unwrap();
-    let records = open.into_records(clock.clone()).unwrap();
-    (Arc::new(records), clock)
-}
-
-/// A Meep that serves the page, with what the test needs to write to its log.
-struct Served {
-    _folder: tempfile::TempDir,
-    records: Arc<Records>,
-    meep: Meep,
-}
-
-impl Served {
-    async fn new() -> Served {
-        let folder = tempfile::tempdir().unwrap();
-        let (records, clock) = records(folder.path());
-        let pages = ui::log::pages(Arc::clone(&records), clock);
-        let meep = launch_pages(&mut HashSet::new(), pages).await;
-        Served {
-            _folder: folder,
-            records,
-            meep,
-        }
-    }
-
-    fn add(&self, code: &str, times: usize) {
-        let code = DiagnosticCode::find(code).expect("a registered code");
-        for _ in 0..times {
-            log::write_code(|entry| self.records.diagnostics().append(entry), code);
-        }
-    }
-
-    fn total(&self) -> u64 {
-        let all = self.records.diagnostics().page(&LogQuery::default());
-        all.expect("the log reads").total
-    }
-
-    fn ask(&self, page: &str) -> Ask {
-        with_target(self.meep.ask("GET"), self.meep.target(page))
-    }
-
-    async fn get(&self, page: &str) -> Reply {
-        self.meep.send(&self.ask(page)).await
-    }
-
-    async fn page(&self, page: &str) -> String {
-        let reply = self.get(page).await;
-        assert_eq!(reply.status, 200, "{page}");
-        reply.body_text()
-    }
-}
+use support::log_pages::{FAILED, STALE, Served};
+use support::{assert_refused, with_cookies, with_lines};
 
 /// The numbers in the first column, as shown.
 fn numbers(page: &str) -> Vec<u64> {
@@ -265,12 +167,18 @@ async fn the_form_is_a_get_form_without_the_form_token_and_without_a_typed_field
     }
 }
 
-/// The page stands behind the guard, like every page.
+/// The page and its files stand behind the guard, like every page: another site can neither show nor start one.
 #[tokio::test]
 async fn no_page_without_the_cookie_or_for_another_site() {
     let served = Served::new().await;
     served.add(FAILED, 1);
-    for page in ["log", "log?severity=error", "log.css"] {
+    for page in [
+        "log",
+        "log?severity=error",
+        "log.css",
+        "log.csv",
+        "log.md?code=backup",
+    ] {
         let ask = served.ask(page);
         assert_eq!(served.meep.send(&ask).await.status, 200, "{page}");
         let no_cookie = with_cookies(ask.clone(), Vec::new());

@@ -58,8 +58,9 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest a connection lives, from accept to its end, whatever it does: a request every few
 /// seconds, or answers that are never read (a client that does not read keeps the write pending,
 /// and hyper does not time a pending write). 30 seconds is a chosen default, not measured. Every
-/// route today is a small page. A later route that needs longer (a stream, a big download) has to
-/// change this knowingly, not work around it. The limit also assumes that handlers give the thread
+/// route today is a small page, or a file of the technical log: up to about 10 MB (estimate), sent to
+/// this same computer. A later route that needs longer (a stream, a big download) has to change this
+/// knowingly, not work around it. The limit also assumes that handlers give the thread
 /// back: a handler that blocks its thread stops the timer from firing, and work a handler spawns
 /// lives on after the connection and its slot are gone.
 pub const CONNECTION_TIME_LIMIT: Duration = Duration::from_secs(30);

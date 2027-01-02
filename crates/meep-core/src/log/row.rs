@@ -6,6 +6,24 @@ use crate::alias::Alias;
 use crate::messages::Severity;
 use time::OffsetDateTime;
 
+/// The details of a row by the log's own names, in their order on the page. They are columns of the CSV file, so
+/// a new one goes to the end and none is renamed or removed (data-model.md, "The files").
+pub(super) const DETAIL_NAMES: [&str; 11] = [
+    "cause",
+    "detail_key",
+    "field",
+    "rule",
+    "grapheme_count",
+    "byte_count",
+    "script",
+    "nfc_changed",
+    "count",
+    "place",
+    FROM_BOOT_LOG,
+];
+/// The one detail that every entry has: a row without it did not come from the boot log.
+pub(super) const FROM_BOOT_LOG: &str = "from_boot_log";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogRow {
     /// The entry's number in the log. It gives the order, because a clock can be set back.
@@ -42,7 +60,7 @@ impl LogRow {
 }
 
 /// The stored form is taken apart whole: a member added to it later does not compile here until it has its
-/// place in the row.
+/// place in the row and its name in `DETAIL_NAMES`.
 fn details_of(stored: StoredEntry, from_boot_log: bool) -> Vec<(&'static str, String)> {
     let StoredEntry {
         level: _,
@@ -60,20 +78,22 @@ fn details_of(stored: StoredEntry, from_boot_log: bool) -> Vec<(&'static str, St
         place,
     } = stored;
     let number = |member: Option<i64>| member.map(|n| n.to_string());
-    [
-        ("cause", Some(cause).filter(|cause| cause != "none")),
-        ("detail_key", detail_key),
-        ("field", field),
-        ("rule", rule),
-        ("grapheme_count", number(grapheme_count)),
-        ("byte_count", number(byte_count)),
-        ("script", script),
-        ("nfc_changed", nfc_changed.map(|is| is.to_string())),
-        ("count", number(count)),
-        ("place", place),
-        ("from_boot_log", from_boot_log.then(|| "true".to_owned())),
-    ]
-    .into_iter()
-    .filter_map(|(name, member)| member.map(|text| (name, text)))
-    .collect()
+    let members: [Option<String>; DETAIL_NAMES.len()] = [
+        Some(cause).filter(|cause| cause != "none"),
+        detail_key,
+        field,
+        rule,
+        number(grapheme_count),
+        number(byte_count),
+        script,
+        nfc_changed.map(|is| is.to_string()),
+        number(count),
+        place,
+        from_boot_log.then(|| "true".to_owned()),
+    ];
+    DETAIL_NAMES
+        .into_iter()
+        .zip(members)
+        .filter_map(|(name, member)| member.map(|text| (name, text)))
+        .collect()
 }

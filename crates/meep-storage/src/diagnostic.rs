@@ -32,12 +32,15 @@
 //! and then whoever waits comes first (`InTurn`), so an entry waits for a part of the pass and never for all of it.
 //! A second connection with a snapshot of its own would let an entry wait for nothing. But while it reads, a long
 //! write-ahead log cannot be folded in, and then entries are lost (`fold_in_if_long`).
+//!
+//! **A file of the log** (`list`; spec 010 FR-047) is made in the same pass, of every entry that the filter keeps.
+//! A pass that fails half-way gives nothing, so no file holds a part of the log and looks whole.
 
 mod in_turn;
 mod scan;
 
 use self::in_turn::InTurn;
-use self::scan::Scan;
+use self::scan::{EveryRow, Keep, PageRows, Scan};
 use crate::boot_log::{BootLine, BootLines, BootLog};
 use crate::damaged;
 use crate::sql;
@@ -45,7 +48,7 @@ use crate::store::{self, DbKey};
 use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
 use meep_core::errors::{Cause, Error};
 use meep_core::log::{
-    self, DiagnosticCode, DiagnosticEvent, Entry, LogQuery, LogRow, Place, StoredEntry,
+    self, DiagnosticCode, DiagnosticEvent, Entry, Filter, LogQuery, LogRow, Place, StoredEntry,
 };
 use rusqlite::{Connection, Row, params};
 use std::collections::BTreeSet;
@@ -190,15 +193,20 @@ pub struct LogPage {
     pub codes: BTreeSet<DiagnosticCode>,
 }
 
-impl LogPage {
-    /// The log has no row at all. When entries are missing too, it must not pass for an empty log (spec 010
-    /// Story 6, scenario 7).
-    fn holds_nothing(&self) -> bool {
-        self.total == 0 && self.left_out == 0
-    }
+/// Every entry that a filter keeps, and what the filter found in the whole log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WholeList<T> {
+    /// What the caller made of the entries, newest first.
+    pub rows: T,
+    /// How many entries are in `rows`.
+    pub matching: u64,
+    /// Entries of the whole log.
+    pub total: u64,
+    /// Rows this version cannot read, as in `LogPage`.
+    pub left_out: u64,
 }
 
-/// Why there is no page of the log.
+/// Why there is no page of the log, and no list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPage {
     /// No log is kept, as for damaged data that is only viewed.
@@ -386,13 +394,34 @@ impl DiagnosticLog {
     /// # Errors
     /// `NoPage` says why there is none.
     pub fn page(&self, query: &LogQuery) -> Result<LogPage, NoPage> {
-        let mut scan = self.for_page(|file| Ok(file.begin(query)))?;
-        while self.for_page(|file| file.repaired(|file| file.read_on(&mut scan)))? {}
+        let scan = self.pass(query.filter, PageRows::before(query.before))?;
         Ok(scan.into_page())
     }
 
-    /// One step of `page`. The log is free again after it.
-    fn for_page<T>(
+    /// Every entry that `filter` keeps, newest first, in one pass as for a page. `add` writes each down in what
+    /// becomes `WholeList::rows`, which begins empty, and empty again when the log is replaced meanwhile. The log
+    /// is held while `add` runs.
+    ///
+    /// # Errors
+    /// `NoPage` says why there is none. What was read until then is dropped.
+    pub fn list<T: Default>(
+        &self,
+        filter: &Filter,
+        add: impl FnMut(&mut T, &LogRow),
+    ) -> Result<WholeList<T>, NoPage> {
+        let scan = self.pass(*filter, EveryRow::<T, _>::with(add))?;
+        Ok(scan.into_list())
+    }
+
+    /// Goes through the whole log in parts.
+    fn pass<K: Keep>(&self, filter: Filter, kept: K) -> Result<Scan<K>, NoPage> {
+        let mut scan = self.for_pass(|file| Ok(file.begin(filter, kept)))?;
+        while self.for_pass(|file| file.repaired(|file| file.read_on(&mut scan)))? {}
+        Ok(scan)
+    }
+
+    /// One step of `pass`. The log is free again after it.
+    fn for_pass<T>(
         &self,
         step: impl FnOnce(&mut LogFile) -> Result<T, Unusable>,
     ) -> Result<T, NoPage> {
@@ -741,27 +770,27 @@ impl LogFile {
         Ok(reading)
     }
 
-    fn begin<'q>(&self, query: &'q LogQuery) -> Scan<'q> {
-        Scan::new(query, self.renewals, self.clock.now())
+    fn begin<K: Keep>(&self, filter: Filter, kept: K) -> Scan<K> {
+        Scan::new(filter, kept, self.renewals, self.clock.now())
     }
 
     /// Hands `scan` its next part, or the first one again when the log is a new one since. `false` when that was
     /// the last.
-    fn read_on(&mut self, scan: &mut Scan<'_>) -> Result<bool, Unusable> {
+    fn read_on<K: Keep>(&mut self, scan: &mut Scan<K>) -> Result<bool, Unusable> {
         if scan.log != self.renewals {
-            *scan = self.begin(scan.query);
+            scan.begin_again(self.renewals, self.clock.now());
         }
         let has_more = self.exists() && self.read_part(scan)?;
         // `gap`: entries were lost. `pause`: the last write failed, so lines may still wait in the boot log.
         let is_behind = self.gap || self.pause.is_some();
-        if !has_more && is_behind && scan.page.holds_nothing() {
+        if !has_more && is_behind && scan.found_nothing() {
             return Err(Unusable::Now);
         }
         Ok(has_more)
     }
 
     /// `false` when no row is left after this part.
-    fn read_part(&mut self, scan: &mut Scan<'_>) -> Result<bool, Unusable> {
+    fn read_part<K: Keep>(&mut self, scan: &mut Scan<K>) -> Result<bool, Unusable> {
         let part = [scan.next, PART_ROWS];
         let mut rows = 0;
         sql::for_each_row(self.connection()?, SELECT, part, |row| {

@@ -143,6 +143,30 @@ fn a_page_past_the_oldest_entry_is_the_oldest_page_that_there_is() {
     assert_eq!(numbers(&page(&log, "severity=info&before=1")), [0u64; 0]);
 }
 
+/// A file has every entry of the filter, from all pages, and the counts of a page (spec 010 FR-047, SC-010). (Break:
+/// the entries of one page.)
+#[test]
+fn a_list_holds_every_entry_of_the_filter_and_counts_as_a_page_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = open(dir.path());
+    for number in 1..=180 {
+        add(&log, if number % 3 == 0 { FAILED } else { STALE });
+    }
+    for (query, every) in [("", 1_u64), ("code=backup", 3)] {
+        let filter = LogQuery::read(query).unwrap().filter;
+        let list = log.list(&filter, |rows: &mut Vec<u64>, row| rows.push(row.number));
+        let list = list.expect("the log reads");
+        let expected: Vec<u64> = (1..=180).rev().filter(|n| n % every == 0).collect();
+        assert_eq!(list.rows, expected, "{query}");
+        let page = page(&log, query);
+        assert_eq!((list.matching, list.total, list.left_out), counts(&page));
+    }
+    let none = LogQuery::read("severity=info").unwrap().filter;
+    let list = log.list(&none, |rows: &mut Vec<u64>, row| rows.push(row.number));
+    let list = list.expect("the log reads");
+    assert_eq!((list.rows.len(), list.matching, list.total), (0, 0, 180));
+}
+
 /// The counts and the pages follow the filter. What the log holds is told whatever the filter is, because
 /// the filter's own list is made of it.
 #[test]
@@ -209,14 +233,20 @@ fn a_row_that_does_not_read_is_counted_as_left_out() {
     assert_eq!(counts(&page), (3, 3, 4));
 }
 
+/// Why there is no list of the whole log.
+fn no_list(log: &DiagnosticLog) -> NoPage {
+    let everything = LogQuery::default().filter;
+    log.list(&everything, |rows: &mut u64, _| *rows += 1)
+        .unwrap_err()
+}
+
 /// (Break: each of the three answered as the next one.)
 #[test]
 fn a_log_not_kept_one_of_a_newer_meep_and_one_that_cannot_be_read_now_are_three_answers() {
     let any = LogQuery::default();
-    assert_eq!(
-        DiagnosticLog::not_kept().page(&any).unwrap_err(),
-        NoPage::NotKept
-    );
+    let not_kept = DiagnosticLog::not_kept();
+    assert_eq!(not_kept.page(&any).unwrap_err(), NoPage::NotKept);
+    assert_eq!(no_list(&not_kept), NoPage::NotKept);
 
     let dir = tempfile::tempdir().unwrap();
     let log = open(dir.path());
@@ -229,6 +259,7 @@ fn a_log_not_kept_one_of_a_newer_meep_and_one_that_cannot_be_read_now_are_three_
     let before = std::fs::read(&file).unwrap();
     let newer = open(dir.path());
     assert_eq!(newer.page(&any).unwrap_err(), NoPage::MadeByNewerMeep);
+    assert_eq!(no_list(&newer), NoPage::MadeByNewerMeep);
     drop(newer);
     assert!(
         std::fs::read(&file).unwrap() == before,
@@ -240,6 +271,7 @@ fn a_log_not_kept_one_of_a_newer_meep_and_one_that_cannot_be_read_now_are_three_
     std::fs::create_dir(dir.path().join(DIAGNOSTIC_FILE)).unwrap();
     let log = open(dir.path());
     assert_eq!(log.page(&any).unwrap_err(), NoPage::NotNow);
+    assert_eq!(no_list(&log), NoPage::NotNow);
 }
 
 /// Story 6, scenario 7: a log that could take no entry is no empty log. (Break: the gap is not looked at.)

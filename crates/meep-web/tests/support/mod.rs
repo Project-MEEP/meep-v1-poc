@@ -11,6 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 pub mod browser;
+pub mod log_pages;
 pub mod store_pages;
 
 use axum::Router;

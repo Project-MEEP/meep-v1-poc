@@ -201,6 +201,7 @@ messages! {
     LogCount => "log-count", Info;
     LogColumnNumber => "log-column-number", Info;
     LogColumnTime => "log-column-time", Info;
+    LogColumnTimeUtc => "log-column-time-utc", Info;
     LogColumnSeverity => "log-column-severity", Info;
     LogColumnCode => "log-column-code", Info;
     LogColumnArea => "log-column-area", Info;
@@ -211,10 +212,15 @@ messages! {
     LogEmpty => "log-empty", Info;
     LogNoneMatch => "log-none-match", Info;
     LogNotKept => "log-not-kept", Info;
+    LogDownloadCsv => "log-download-csv", Info;
+    LogDownloadMarkdown => "log-download-markdown", Info;
+    LogMadeAt => "log-made-at", Info;
+    LogMadeFilter => "log-made-filter", Info;
     LogFilterUnknown => "log-filter-unknown", Warning;
     LogUnreadable => "log-unreadable", Warning;
     LogTooNew => "log-too-new", Warning;
     LogEntriesLeftOut => "log-entries-left-out", Warning;
+    LogFileNotEncrypted => "log-file-not-encrypted", Warning;
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

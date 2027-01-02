@@ -1,6 +1,8 @@
 //! The page of the technical log (spec 010 Story 6, FR-045, FR-046, FR-050): one table, newest first, 50
-//! entries at a time, with its filter. It only reads. The filter is the query of the address, and what the
-//! lists do not hold is refused by `LogQuery` before anything here sees it.
+//! entries at a time, with its filter, and the same entries as a file (`file.rs`). It only reads. The filter is
+//! the query of the address, and what the lists do not hold is refused by `LogQuery` before anything here sees it.
+
+mod file;
 
 use super::form::FormKeys;
 use super::store::ask_in_turn;
@@ -13,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use meep_core::clock::Clock;
 use meep_core::log::{
-    Area, CodeChoice, DiagnosticCode, Filter, LogQuery, LogRow, TimeSpan, UnknownFilter,
+    Area, CodeChoice, DiagnosticCode, FileKind, Filter, LogQuery, LogRow, TimeSpan, UnknownFilter,
 };
 use meep_core::messages::{MessageId, Severity};
 use meep_core::time_text;
@@ -23,15 +25,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-/// The routes of the page, for `server::guarded`. `clock` gives the local time of an entry.
+/// The routes of the page and its files, for `server::guarded`. `clock` gives the local time of an entry.
 pub fn pages(records: Arc<Records>, clock: Arc<dyn Clock>) -> Router {
     Router::new()
         .route("/log", get(show))
+        .route("/log.csv", get(file::csv))
+        .route("/log.md", get(file::markdown))
         .route("/log.css", get(style))
         .with_state(Source {
             records,
             clock,
             turn: Arc::new(Semaphore::new(1)),
+            files: Arc::new(Semaphore::new(1)),
         })
 }
 
@@ -39,8 +44,18 @@ pub fn pages(records: Arc<Records>, clock: Arc<dyn Clock>) -> Router {
 struct Source {
     records: Arc<Records>,
     clock: Arc<dyn Clock>,
-    /// Each page goes through the whole log, so one request at a time does.
+    /// Each page and each file goes through the whole log, so one request at a time does.
     turn: Arc<Semaphore>,
+    /// A file is whole in memory until it has been sent, so there is one at a time. It is not the turn: a browser
+    /// that takes its time over a file must not hold up the page.
+    files: Arc<Semaphore>,
+}
+
+/// What an address asks for.
+type Asked = Result<LogQuery, UnknownFilter>;
+
+fn asked_by(query: Option<String>) -> Asked {
+    LogQuery::read(query.as_deref().unwrap_or_default())
 }
 
 async fn show(
@@ -48,12 +63,26 @@ async fn show(
     keys: FormKeys,
     RawQuery(query): RawQuery,
 ) -> Result<Response, StatusCode> {
-    let asked = LogQuery::read(query.as_deref().unwrap_or_default());
-    let wanted = asked.unwrap_or_default();
-    let records = source.records;
-    let found = ask_in_turn(source.turn, move || records.diagnostics().page(&wanted)).await?;
-    let content = Content::of(asked, found, source.clock.as_ref())
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    source.page(&keys, asked_by(query)).await
+}
+
+impl Source {
+    async fn page(self, keys: &FormKeys, asked: Asked) -> Result<Response, StatusCode> {
+        let wanted = asked.unwrap_or_default();
+        let records = self.records;
+        let found = ask_in_turn(self.turn, move || records.diagnostics().page(&wanted)).await?;
+        answer(keys, asked, found, self.clock.as_ref())
+    }
+}
+
+fn answer(
+    keys: &FormKeys,
+    asked: Asked,
+    found: Result<LogPage, NoPage>,
+    clock: &dyn Clock,
+) -> Result<Response, StatusCode> {
+    let content =
+        Content::of(asked, found, clock).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(page(&Page {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
@@ -88,7 +117,7 @@ struct Content {
 
 impl Content {
     fn of(
-        asked: Result<LogQuery, UnknownFilter>,
+        asked: Asked,
         found: Result<LogPage, NoPage>,
         clock: &dyn Clock,
     ) -> askama::Result<Content> {
@@ -101,8 +130,7 @@ impl Content {
             notices.push(text(MessageId::LogFilterUnknown, Vec::new())?);
         }
         if found.left_out > 0 {
-            let count = vec![("count", found.left_out.to_string())];
-            notices.push(text(MessageId::LogEntriesLeftOut, count)?);
+            notices.push(left_out_text(found.left_out)?);
         } else if found.total == 0 {
             notices.push(text(MessageId::LogEmpty, Vec::new())?);
         }
@@ -121,6 +149,20 @@ impl Content {
             list: None,
         }
     }
+}
+
+fn left_out_text(entries: u64) -> askama::Result<String> {
+    let count = vec![("count", entries.to_string())];
+    text(MessageId::LogEntriesLeftOut, count)
+}
+
+/// How many entries match, of how many.
+fn count_text(matching: u64, total: u64) -> askama::Result<String> {
+    let counts = vec![
+        ("matching", matching.to_string()),
+        ("total", total.to_string()),
+    ];
+    text(MessageId::LogCount, counts)
 }
 
 fn sentence_for(why: NoPage) -> MessageId {
@@ -145,6 +187,9 @@ struct List {
     /// The addresses of the next page, and of the first one when this is not it.
     older: Option<String>,
     newest: Option<String>,
+    /// The addresses of the two files. They are offered when there is an entry to put in.
+    csv: String,
+    markdown: String,
 }
 
 /// One choice in a list of the filter.
@@ -177,21 +222,19 @@ impl List {
         let LogQuery { filter, before } = asked;
         let last = found.rows.last().map(|row| row.number);
         let page_before = |before| address(LogQuery { filter, before });
-        let counts = vec![
-            ("matching", found.matching.to_string()),
-            ("total", found.total.to_string()),
-        ];
         Ok(List {
             severities: severity_choices(filter.severity)?,
             areas: area_choices(found.codes, filter.code)?,
             times: time_choices(filter.time)?,
             is_filtered: filter != Filter::default(),
-            count: text(MessageId::LogCount, counts)?,
+            count: count_text(found.matching, found.total)?,
             has_alias: found.rows.iter().any(|row| row.record_alias.is_some()),
             older: last
                 .filter(|_| found.has_older)
                 .map(|number| page_before(Some(number))),
             newest: before.map(|_| page_before(None)),
+            csv: file_address(FileKind::Csv, filter),
+            markdown: file_address(FileKind::Markdown, filter),
             rows: found
                 .rows
                 .iter()
@@ -203,9 +246,22 @@ impl List {
 
 /// Relative, so the random part of this launch's address stands in no page.
 fn address(asked: LogQuery) -> String {
+    format!("log{}#entries", question(asked))
+}
+
+/// The same for a file, which holds the entries of every page.
+fn file_address(kind: FileKind, filter: Filter) -> String {
+    let every_page = LogQuery {
+        filter,
+        before: None,
+    };
+    format!("log.{}{}", kind.extension(), question(every_page))
+}
+
+fn question(asked: LogQuery) -> String {
     let query = asked.to_string();
     let mark = if query.is_empty() { "" } else { "?" };
-    format!("log{mark}{query}#entries")
+    format!("{mark}{query}")
 }
 
 fn severity_choices(chosen: Option<Severity>) -> askama::Result<Vec<Choice>> {
@@ -225,18 +281,26 @@ fn time_choices(chosen: Option<TimeSpan>) -> askama::Result<Vec<Choice>> {
     TimeSpan::ALL
         .iter()
         .map(|span| {
-            let id = match span {
-                TimeSpan::Day => MessageId::LogTimeDay,
-                TimeSpan::Week => MessageId::LogTimeWeek,
-                TimeSpan::Month => MessageId::LogTimeMonth,
-            };
             Ok(Choice {
                 value: span.to_string(),
-                text: text(id, Vec::new())?,
+                text: words_for(*span)?,
                 chosen: chosen == Some(*span),
             })
         })
         .collect()
+}
+
+fn words_for(span: TimeSpan) -> askama::Result<String> {
+    let id = match span {
+        TimeSpan::Day => MessageId::LogTimeDay,
+        TimeSpan::Week => MessageId::LogTimeWeek,
+        TimeSpan::Month => MessageId::LogTimeMonth,
+    };
+    text(id, Vec::new())
+}
+
+fn everything_in(area: Area) -> askama::Result<String> {
+    text(MessageId::LogFilterArea, vec![("area", area.to_string())])
 }
 
 /// What the log holds now, by area. What is chosen is always among it: an address can name a code that has
@@ -266,16 +330,14 @@ fn area_choices(
     areas
         .into_iter()
         .map(|(area, codes)| {
-            let name = area.to_string();
-            let everything = text(MessageId::LogFilterArea, vec![("area", name.clone())])?;
-            let mut choices = vec![choice(CodeChoice::Area(area), everything)];
+            let mut choices = vec![choice(CodeChoice::Area(area), everything_in(area)?)];
             choices.extend(
                 codes
                     .into_iter()
                     .map(|code| choice(CodeChoice::Code(code), code.as_str().to_owned())),
             );
             Ok(AreaChoices {
-                area: name,
+                area: area.to_string(),
                 choices,
             })
         })
@@ -387,6 +449,9 @@ mod tests {
                 assert_eq!(has(&page, other), other == id, "{id:?}, {other:?}");
             }
             assert!(!page.contains("<table"), "{id:?}");
+            // Nothing to take along, and no word about files (Story 6, scenarios 7 and 8).
+            assert!(!page.contains("log.csv") && !page.contains("log.md"));
+            assert!(!has(&page, MessageId::LogFileNotEncrypted), "{id:?}");
             // Only a log with entries has something to choose from.
             let can_filter = id == MessageId::LogNoneMatch;
             assert_eq!(page.contains(FILTER), can_filter, "{id:?}");
@@ -492,6 +557,25 @@ mod tests {
             );
         }
         assert!(!page.contains(" selected"));
+    }
+
+    /// FR-049: what a file gives away is said before it is offered. The links carry the filter and no page, have no
+    /// jump mark, and no `download`: with it, a page that says why there is no file would be saved as one.
+    #[test]
+    fn the_sentence_about_encryption_stands_before_the_links_to_the_files() {
+        let found = page_with(vec![row(7, Severity::Error)]);
+        let page = shown("severity=error&code=backup&before=9", Ok(found));
+        let sentence = text(MessageId::LogFileNotEncrypted, Vec::new()).unwrap();
+        let (before, after) = page.split_once(&sentence).unwrap();
+        for (name, id) in [
+            ("log.csv", MessageId::LogDownloadCsv),
+            ("log.md", MessageId::LogDownloadMarkdown),
+        ] {
+            let words = text(id, Vec::new()).unwrap();
+            let link = format!("<a href=\"{name}?severity=error&#38;code=backup\">{words}</a>");
+            assert!(after.contains(&link), "{link}: {after}");
+            assert!(!before.contains(name), "{name}");
+        }
     }
 
     /// (Break: the form says "All" while a filter is on.)

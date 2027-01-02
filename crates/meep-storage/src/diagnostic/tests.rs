@@ -136,8 +136,20 @@ fn a_read_that_meets_damage_replaces_the_log_and_says_so() {
 }
 
 /// The next part of a page, as `DiagnosticLog::page` asks for it.
-fn read_on(file: &mut LogFile, scan: &mut Scan<'_>) -> bool {
+fn read_on<K: Keep>(file: &mut LogFile, scan: &mut Scan<K>) -> bool {
     file.repaired(|file| file.read_on(scan)).ok().unwrap()
+}
+
+fn first_page(file: &LogFile) -> Scan<PageRows> {
+    file.begin(Filter::default(), PageRows::before(None))
+}
+
+type EveryNumber = EveryRow<Vec<u64>, fn(&mut Vec<u64>, &LogRow)>;
+
+/// A pass for the numbers of every entry, as `DiagnosticLog::list` begins one.
+fn every_number(file: &LogFile) -> Scan<EveryNumber> {
+    let add: fn(&mut Vec<u64>, &LogRow) = |numbers, row| numbers.push(row.number);
+    file.begin(Filter::default(), EveryRow::with(add))
 }
 
 fn add_rows(file: &mut LogFile, count: i64) {
@@ -152,10 +164,9 @@ fn an_entry_written_between_two_parts_of_a_page_changes_nothing_on_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = log_file(dir.path());
     add_rows(&mut file, PART_ROWS + 2);
-    let any = LogQuery::default();
-    let mut scan = file.begin(&any);
+    let mut scan = first_page(&file);
     assert!(read_on(&mut file, &mut scan), "two rows are left");
-    assert_eq!(scan.page.total, 500);
+    assert_eq!(scan.counts.total, 500);
     add_rows(&mut file, 1);
     assert!(!read_on(&mut file, &mut scan));
     let page = scan.into_page();
@@ -171,8 +182,7 @@ fn a_log_replaced_between_two_parts_of_a_page_is_read_from_its_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = log_file(dir.path());
     add_rows(&mut file, PART_ROWS + 2);
-    let any = LogQuery::default();
-    let mut scan = file.begin(&any);
+    let mut scan = first_page(&file);
     assert!(read_on(&mut file, &mut scan));
     file.renew().ok().unwrap();
     assert!(!read_on(&mut file, &mut scan));
@@ -188,13 +198,67 @@ fn a_page_that_meets_damage_is_of_the_new_log() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = damaged(dir.path());
     for _ in 0..2 {
-        let any = LogQuery::default();
-        let mut scan = file.begin(&any);
+        let mut scan = first_page(&file);
         while read_on(&mut file, &mut scan) {}
         let page = scan.into_page();
         assert_eq!((page.matching, page.total, page.left_out), (1, 1, 0));
         assert_eq!(page.rows[0].code, DiagnosticCode::LOG_ENTRIES_LOST);
     }
+}
+
+/// The list of a file goes over the same parts. An entry that arrives meanwhile is not in it, and one that the log
+/// drops before its part is read is neither in it nor counted.
+#[test]
+fn a_list_holds_what_it_counts_when_entries_come_and_go_between_two_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = log_file(dir.path());
+    add_rows(&mut file, PART_ROWS + 20);
+    let mut scan = every_number(&file);
+    assert!(read_on(&mut file, &mut scan), "20 rows are left");
+    add_rows(&mut file, 1);
+    sql::execute(file.connection().ok().unwrap(), DROP_OLDEST, []).unwrap();
+    assert!(!read_on(&mut file, &mut scan));
+    let list = scan.into_list();
+    assert_eq!(list.rows, (17..=520).rev().collect::<Vec<u64>>());
+    assert_eq!((list.matching, list.total, list.left_out), (504, 504, 0));
+}
+
+/// (Break: what was written down of the old log stays in front of the new one's entry.)
+#[test]
+fn a_list_that_meets_damage_or_a_new_log_is_of_the_new_log_alone() {
+    let hurt = tempfile::tempdir().unwrap();
+    let mut file = damaged(hurt.path());
+    let mut scan = every_number(&file);
+    while read_on(&mut file, &mut scan) {}
+    let list = scan.into_list();
+    assert_eq!((list.rows, list.matching, list.total), (vec![1], 1, 1));
+
+    let replaced = tempfile::tempdir().unwrap();
+    let mut file = log_file(replaced.path());
+    add_rows(&mut file, PART_ROWS + 2);
+    let mut scan = every_number(&file);
+    assert!(read_on(&mut file, &mut scan));
+    file.renew().ok().unwrap();
+    assert!(!read_on(&mut file, &mut scan));
+    let list = scan.into_list();
+    assert_eq!((list.rows, list.matching, list.total), (vec![1], 1, 1));
+}
+
+/// A log that cannot be read any more half-way is a failure, not a last part. (Break: what was read until then
+/// taken for the whole list.)
+#[test]
+fn a_log_that_goes_away_between_two_parts_gives_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = log_file(dir.path());
+    add_rows(&mut file, PART_ROWS + 2);
+    let mut scan = every_number(&file);
+    assert!(read_on(&mut file, &mut scan));
+    file.conn = None;
+    // A folder has the log's name: it cannot be read, and nothing replaces it.
+    std::fs::remove_file(dir.path().join(DIAGNOSTIC_FILE)).unwrap();
+    std::fs::create_dir(dir.path().join(DIAGNOSTIC_FILE)).unwrap();
+    let next = file.repaired(|file| file.read_on(&mut scan));
+    assert!(next == Err(Unusable::Now));
 }
 
 #[test]

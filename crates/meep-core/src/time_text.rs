@@ -2,6 +2,8 @@
 //! `6 December 2026, 08:30`, because that is how the owner thinks about it. The offset is the one in force
 //! at that moment, never today's (`Clock::offset_at`).
 //!
+//! A file to take along has UTC instead (`in_utc`).
+//!
 //! A moment with no local time, such as the last second of the year 9999 ahead of UTC, is written in UTC.
 
 use crate::clock::at_offset;
@@ -28,6 +30,18 @@ pub fn local(at: OffsetDateTime, offset: UtcOffset) -> (OffsetDateTime, UtcOffse
         Some(local) => (local, offset),
         None => (at_offset(at, UtcOffset::UTC).unwrap_or(at), UtcOffset::UTC),
     }
+}
+
+/// The date and the time in UTC and whole seconds, such as `2027-01-01` and `14:05:02`, for a file that the
+/// owner takes along: such times can be sorted, and they keep the owner's time zone out (spec 010 FR-047).
+pub fn in_utc(at: OffsetDateTime) -> (String, String) {
+    let (utc, _) = local(at, UtcOffset::UTC);
+    let (year, month, day) = (utc.year(), u8::from(utc.month()), utc.day());
+    let (hour, minute, second) = utc.to_hms();
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!("{hour:02}:{minute:02}:{second:02}"),
+    )
 }
 
 fn month_name(month: Month) -> &'static str {

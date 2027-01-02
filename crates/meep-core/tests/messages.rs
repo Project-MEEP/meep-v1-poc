@@ -80,8 +80,8 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273),
     // 118 with `form-needs-javascript`, 119 with `page-check-failed` (010:FR-040),
     // 125 with the six texts of the setup page, 128 with the three of the open and the closed Meep (T161).
-    // 162 with the 34 of the log page (spec 010 U8a).
-    assert_eq!(MessageId::ALL.len(), 162);
+    // 162 with the 34 of the log page (spec 010 U8a), 168 with the six of its two files (U8b).
+    assert_eq!(MessageId::ALL.len(), 168);
 }
 
 #[test]
@@ -991,7 +991,7 @@ fn the_owner_confirmed_texts_of_the_log_page_are_exact() {
         .filter(|line| line.starts_with("| `log-"))
         .flat_map(texts_in)
         .collect();
-    assert!(confirmed.len() > 34, "{}", confirmed.len());
+    assert!(confirmed.len() > 40, "{}", confirmed.len());
     let mut compared = 0;
     for (id, text) in catalog() {
         if id.starts_with("log-") {
@@ -999,5 +999,5 @@ fn the_owner_confirmed_texts_of_the_log_page_are_exact() {
             compared += 1;
         }
     }
-    assert_eq!(compared, 34);
+    assert_eq!(compared, 40);
 }

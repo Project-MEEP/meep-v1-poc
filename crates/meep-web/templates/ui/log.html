@@ -95,5 +95,13 @@
 <p><a href="{{ newest }}">{{ t("log-newest", [])? }}</a></p>
 {% endif %}
 </div>
+{% if !found.rows.is_empty() %}
+{# No `download` on the links: the answer itself says that it is a file, or is a page that says why there is none. #}
+<p>{{ t("log-file-not-encrypted", [])? }}</p>
+<ul>
+<li><a href="{{ found.csv }}">{{ t("log-download-csv", [])? }}</a></li>
+<li><a href="{{ found.markdown }}">{{ t("log-download-markdown", [])? }}</a></li>
+</ul>
+{% endif %}
 {% endif %}
 {% endblock %}

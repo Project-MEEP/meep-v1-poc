@@ -110,7 +110,7 @@ Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's 
 | Severity in a row | The status label (U2) and FR-033 | Used |
 | Filter form | The field errors of U4: not needed, because nothing is typed | Three native `<select>` lists and a button, GET. `code` groups its choices by area (`<optgroup>`) |
 | Going on to older entries | The tray: newest first by number, no pages | Links with `before`. No page numbers, which would shift as entries arrive |
-| Rows and files | `DebugView` in `crates/meep-core/src/log/debug_view.rs`: lines of text, and an `export` that takes no resolver | The rows take the place of the lines. `export` has no caller and gives way to `csv` and `markdown`, which take no resolver either; its `compile_fail` example moves with it |
+| Rows and files | `DebugView` in `crates/meep-core/src/log/debug_view.rs`: lines of text, and an `export` that takes no resolver | The rows take the place of the lines. `export` had no caller and gave way to `FileKind::add_row` in `log/export.rs`, which takes no resolver either; its `compile_fail` example moved with it |
 | Download | `headers.rs`: the four headers on every answer stay | The route adds its content type and `Content-Disposition: attachment` |
 | Print | No print rules exist | A print view, and `@media print` rules in `meep.css` (T008), which also leave the values out when the table's own page is printed |
 | Time as text | `time_text::on_screen` in `meep-backup`, which `meep-web` does not use | The function moves to `meep-core`; `meep-backup` calls it there |
