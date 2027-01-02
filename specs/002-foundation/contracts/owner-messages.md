@@ -14,6 +14,9 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `first-run-key-shown-before` | The setup page opened again, also after a mismatch: the key is never shown twice. Confirmed (owner, 2027-01-01) | "Meep has already shown this recovery key. If you saved it, type it below. If not, close Meep and open it again to get a new key." |
 | `recovery-key-print` | Beside the key. There is no print button. Confirmed (owner, 2027-01-01) | "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key." |
 | `recovery-key-field` | The label of the field for the typed key. Confirmed (owner, 2027-01-01) | "Recovery key" |
+| `meep-open` | The title of the start page while the data is open (T161). Confirmed (owner, 2027-01-01) | "Meep is open." |
+| `close-meep` | The button on every page that ends Meep (010:FR-039). Confirmed (owner, 2027-01-01) | "Close Meep" |
+| `meep-closed` | The last page, after that button. Confirmed (owner, 2027-01-01) | "Meep is closed. You can close this tab." |
 | `store-needs-recovery-key` | The normal key is not available (FR-004) | "Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data." |
 | `store-keychain-unreachable` | The keychain cannot be reached, so Meep cannot tell whether a key is there; the recovery key still opens the store (FR-004). Confirmed (D167 C2 b) | "Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key." |
 | `store-lost-both-keys` | Neither key works (FR-004) | "Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store." |
@@ -156,9 +159,13 @@ history-from-newer-version = Some history was written by a newer version of Meep
 
 "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
 
-**The pages of the first start** (T161; Confirmed: owner, 2027-01-01, button cards; fixed). The words of the setup page are in the table above. Not built yet, without IDs until their page is:
+**The page when Meep cannot open the data by itself** (T162; **Confirmed**: owner, 2027-01-02, button card; fixed). Not built yet, so the buttons have no IDs:
 
-- **Open and closed:** "Meep is open." and, after the button "Close Meep", "Meep is closed. You can close this tab." Closing the tab leaves Meep running.
+- **The field:** "Recovery key" (`recovery-key-field`).
+- **The buttons:** "Open my data" and "I don't have my recovery key". The second shows `store-lost-both-keys`, as it is in the table above. The field stays, so a key that turns up still works.
+- **Nothing is ever deleted from this page.**
+
+**An unfinished setup that Meep cannot prove unfinished** (`store-first-run-unproven`; FIRST-01): the words of its buttons are **open** (owner). Their place is `crates/meep-web/templates/start/unfinished_setup.html`.
 
 ## Rules
 

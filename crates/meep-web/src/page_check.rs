@@ -21,13 +21,15 @@
 //!   a check failed, the first one or the one before a sending.
 //! - Give a button no name, value or address of its own, and no field the name `submit`: the script sends the form
 //!   itself, and then only the form's own fields and address count.
+//! - Name an address in `data-when-back` on its form if its words can be out of date when Back shows it out of the
+//!   browser's memory. After a new proof the script goes there.
 //! - Let no other script call a form's `submit()`: it raises no event, so nothing would ask before that sending.
 //!   `requestSubmit()` raises one, as a button and the Enter key do.
 //!
 //! **What it does not show:** who answers the sending itself. It is a request of its own, a moment after the proof:
 //! usually milliseconds, longer when the browser or the computer stands still in between. If Meep ends in that
 //! moment and another program takes the address, that program gets the form. The program that takes it only later
-//! gets nothing: a Meep that closes gives no proof from before its port is free (`Guard::refuse_from_now_on`).
+//! gets nothing: a Meep that closes gives no proof from before its port is free (`Guard::refuse_then_free`).
 //! SEC-08 says the same of the start-up check.
 
 use crate::launch_proof::{ProofKey, number_in};

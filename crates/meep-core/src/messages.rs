@@ -62,6 +62,9 @@ messages! {
     StoreCreatedRecoveryKey => "store-created-recovery-key", Warning;
     RecoveryKeyPrint => "recovery-key-print", Warning;
     RecoveryKeyField => "recovery-key-field", Info;
+    MeepOpen => "meep-open", Info;
+    CloseMeep => "close-meep", Info;
+    MeepClosed => "meep-closed", Info;
     StoreNeedsRecoveryKey => "store-needs-recovery-key", Blocking;
     StoreKeychainUnreachable => "store-keychain-unreachable", Blocking;
     StoreLostBothKeys => "store-lost-both-keys", Blocking;

@@ -1,29 +1,31 @@
 //! The setup page (spec 002 T161; FR-002, FR-030, #175): it shows the new recovery key once, and the setup is
-//! finished when the owner has typed the key back. The program does not serve it yet.
+//! finished when the owner has typed the key back.
 //!
 //! **The key is in one answer only**, the one to the button "Show my recovery key", a POST with the form token. A
 //! GET never shows it and never uses it up, so a browser that loads ahead costs nothing. A reload, a second click
 //! and a second tab get the page without the key. It never stands in an address, a title, a header or a log, and
 //! the guard forbids the browser to keep the answer (`headers.rs`). `shown_once.js` takes the key and what was
-//! typed out of a page that is left, because Back can show a page from the browser's memory.
+//! typed out of a page that is left, because Back can show a page from the browser's memory, and with them the words
+//! about a new key, which a finished setup makes wrong. After a new proof such a page asks for `setup` again.
 //!
-//! **Known limits** (`docs/known-issues.md`, KEY-PAGE): the text of the page with the key, and the form with the
-//! typed key, are not wiped from Meep's memory. What the browser, a screenshot or a printer keeps is out of Meep's
-//! reach; the line beside the key says so.
+//! **Known limits** (`docs/known-issues.md`, KEY-PAGE): Meep's copy of the key is wiped once the page is made. The
+//! text of the page itself, and the form with the typed key, are not wiped from Meep's memory. What the browser, a
+//! screenshot or a printer keeps is out of Meep's reach; the line beside the key says so.
 //!
-//! **Where a setup is not under way,** or ends, the answer leads to the start page of this launch, which shows
-//! whatever `StoreHolder::stage` says: the open store, a refusal (also of a setup whose last step failed), or this
-//! page again. Whoever adds the start page has to do that.
+//! **Where a setup is not under way,** or ends, the answer leads to the start page of this launch (`start_page.rs`),
+//! which shows whatever `StoreHolder::stage` says: the open store, a refusal (also of a setup whose last step
+//! failed), or this page again.
 
 use crate::i18n::render;
 use crate::script::SHOWN_ONCE;
 use crate::ui::form::FormKeys;
+use crate::ui::store::{ask, to_the_start_page};
 use crate::ui::text::{Texts, page};
 use askama::Template;
 use axum::Router;
 use axum::extract::{Form, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::Response;
 use axum::routing::get;
 use meep_core::messages::OwnerMessage;
 use meep_storage::holder::{Stage, StoreHolder};
@@ -31,7 +33,7 @@ use meep_storage::recovery::RecoveryKey;
 use meep_storage::startup::ConfirmationError;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::task::spawn_blocking;
+use zeroize::Zeroizing;
 
 /// The name of the field for the typed key, in `type_back_form.html` too.
 const TYPED_KEY_FIELD: &str = "recovery_key";
@@ -83,27 +85,17 @@ impl Texts for TypeBack<'_> {}
 
 /// What the page takes from the key. No `Debug` (SEC-07).
 struct ShownKey {
-    printed: String,
+    printed: Zeroizing<String>,
     id: String,
 }
 
 impl ShownKey {
     fn of(key: &RecoveryKey) -> Self {
         Self {
-            printed: key.printed().to_string(),
+            printed: key.printed(),
             id: key.key_id().to_string(),
         }
     }
-}
-
-/// Asks the holder on a thread that may wait for the disk. An error is a panic there, in a debug build only.
-async fn ask<T: Send + 'static>(
-    holder: Arc<StoreHolder>,
-    question: impl FnOnce(&StoreHolder) -> T + Send + 'static,
-) -> Result<T, StatusCode> {
-    spawn_blocking(move || question(&holder))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn setup(
@@ -112,8 +104,7 @@ async fn setup(
 ) -> Result<Response, StatusCode> {
     let (stage, notices) = ask(holder, |holder| (holder.stage(), holder.notices())).await?;
     Ok(match stage {
-        Stage::Setup { key_shown: false } => before_key(&keys, &notices),
-        Stage::Setup { key_shown: true } => type_back(&keys, None, ""),
+        Stage::Setup { key_shown } => setup_page(&keys, key_shown, &notices),
         _ => to_the_start_page(),
     })
 }
@@ -153,9 +144,13 @@ async fn script() -> Response {
     SHOWN_ONCE.answer()
 }
 
-/// Relative, so that no address of this launch stands in a header.
-fn to_the_start_page() -> Response {
-    Redirect::to("./").into_response()
+/// The page of a setup that is under way, never with the key. The start page shows it too.
+pub(crate) fn setup_page(keys: &FormKeys, key_shown: bool, notices: &[OwnerMessage]) -> Response {
+    if key_shown {
+        type_back(keys, None, "")
+    } else {
+        before_key(keys, notices)
+    }
 }
 
 fn before_key(keys: &FormKeys, notices: &[OwnerMessage]) -> Response {

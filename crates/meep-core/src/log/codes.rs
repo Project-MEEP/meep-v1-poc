@@ -139,6 +139,7 @@ codes! {
     "E-LAUNCH-FOLDER-NOT-JUDGED" => message InternalError;
     "E-LAUNCH-FOLDER-REFUSED" => message StartFolderRefused;
     "E-LAUNCH-NO-BROWSER" => message StartNoBrowser;
+    "E-LAUNCH-NO-DATA-FOLDER" => message InternalError;
     "E-LAUNCH-NO-LOCK" => message InternalError;
     "E-LOG-ENTRIES-LOST" => own Error;
     "E-PANIC" => own Error;
@@ -188,6 +189,7 @@ codes! {
     "E-WAL-COPY-FAILED" => message WalCopyFailed;
     "E-WEB-NO-ADDRESS" => message StartNoAddress;
     "E-WEB-NO-RANDOM" => message InternalError;
+    "E-WEB-NO-RUNTIME" => message InternalError;
     "E-WEB-PORT-NOT-EXCLUSIVE" => message StartNoAddress;
     "E-WORK-COPY-CLEANUP-FAILED" => message WorkCopyCleanupFailed;
     "E-WORK-COPY-FAILED" => message WorkCopyFailed;

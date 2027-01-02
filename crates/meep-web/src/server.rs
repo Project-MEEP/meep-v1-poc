@@ -240,8 +240,7 @@ async fn serve_until(
         end = stop => end,
     };
     // First: from the moment the port is free, another program can have it.
-    router.guard.refuse_from_now_on();
-    drop(listener);
+    router.guard.refuse_then_free(listener);
     if let End::AfterLastAnswers = end {
         finishing.send_replace(true);
         let last_answers = async { while connections.join_next().await.is_some() {} };

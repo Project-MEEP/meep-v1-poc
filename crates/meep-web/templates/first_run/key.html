@@ -4,12 +4,11 @@
 {% block content %}
 <h1>{{ t("first-run-title", [])? }}</h1>
 {# The script takes this part out when the page is left. A browser that translates pages would send the key away. #}
-<div data-shown-once>
+<div data-until-left>
 <p>{{ t("store-created-recovery-key", [])? }}</p>
 <p translate="no"><code dir="ltr">{{ key }}</code></p>
 <p>{{ t("recovery-key-id", [("key_id", key_id)])? }}</p>
 <p>{{ t("recovery-key-print", [])? }}</p>
 </div>
-<p hidden data-after-shown-once>{{ t("first-run-key-shown-before", [])? }}</p>
 {% include "first_run/type_back_form.html" %}
 {% endblock %}

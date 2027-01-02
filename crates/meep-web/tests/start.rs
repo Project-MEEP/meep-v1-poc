@@ -36,6 +36,18 @@ fn each_failure() -> Vec<(StartFailure, MessageId, Vec<&'static str>, bool)> {
     let already_open = StartFailure::Refused(Refusal::AlreadyOpen);
     vec![
         (StartFailure::NotOnMacs, StartNotOnMacs, vec![], false),
+        (
+            StartFailure::NoDataFolder,
+            InternalError,
+            vec!["E-LAUNCH-NO-DATA-FOLDER"],
+            false,
+        ),
+        (
+            StartFailure::NoRuntime,
+            InternalError,
+            vec!["E-WEB-NO-RUNTIME"],
+            true,
+        ),
         (already_open, StoreAlreadyOpen, vec![], true),
         (too_new, StoreVersionTooNew, vec![], true),
         (
@@ -137,7 +149,8 @@ fn on_a_mac_meep_refuses_to_launch() {
 
 #[cfg(not(target_os = "macos"))]
 mod launched {
-    use super::support::{Ask, Meep, exchange_raw, launch as dummy_meep, origin, parse};
+    use super::support::browser::{Opened, read_launch_file, sign_in, sign_in_form};
+    use super::support::{Ask, exchange_raw, origin, parse};
     use super::*;
     use axum::routing::get;
     use axum::{Extension, Router};
@@ -303,29 +316,6 @@ mod launched {
         }
     }
 
-    /// What the browser finds in the launch file, and where Meep is.
-    struct Opened {
-        address: SocketAddrV4,
-        file: Carried,
-    }
-
-    /// What a browser reads from the launch file, which is therefore written before it is shown.
-    fn read_launch_file(path: &Path) -> Opened {
-        let page = fs::read_to_string(path).unwrap();
-        let value_of = |attribute: &str| {
-            let after = page.split(&format!("{attribute}=\"")).nth(1).unwrap();
-            after.split('"').next().unwrap().to_string()
-        };
-        Opened {
-            address: value_of("data-host").parse().unwrap(),
-            file: Carried {
-                path: value_of("data-path"),
-                token: value_of("data-token"),
-                proof_key: value_of("data-proof-key"),
-            },
-        }
-    }
-
     /// A launch on the test's computer. `open` stands for the opener.
     struct Setup {
         place: Place,
@@ -384,44 +374,6 @@ mod launched {
     /// Runs `work` for the browser, on the opener's own thread.
     fn block_on<T>(work: impl Future<Output = T>) -> T {
         tokio::runtime::Handle::current().block_on(work)
-    }
-
-    /// The sign-in that the page of the launch file sends, and the request that follows it. It gives the
-    /// request for the start page, as the browser that signed in sends it.
-    async fn sign_in(opened: &Opened) -> Option<Ask> {
-        let ask = sign_in_form(opened).await;
-        let received = exchange_raw(SocketAddr::V4(opened.address), ask.raw()).await;
-        let reply = parse(&received.ok()?);
-        if reply.status != 200 {
-            return None;
-        }
-        let cookie = reply.header("set-cookie")?.split(';').next()?.to_string();
-        let start = reply
-            .body_text()
-            .split("url=")
-            .nth(1)?
-            .split('"')
-            .next()?
-            .to_string();
-        Some(Ask {
-            method: "GET".into(),
-            target: start,
-            cookies: vec![cookie.into_bytes()],
-            lines: Vec::new(),
-            body: String::new(),
-            ..ask
-        })
-    }
-
-    async fn sign_in_form(opened: &Opened) -> Ask {
-        // Only what a sign-in needs is this launch's: its address and what its file carries.
-        let dummy = dummy_meep(&mut HashSet::new()).await;
-        Meep {
-            address: opened.address,
-            file: opened.file.clone(),
-            ..dummy
-        }
-        .sign_in()
     }
 
     async fn is_open(address: SocketAddrV4, page: &Ask) -> bool {

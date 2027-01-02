@@ -1,0 +1,9 @@
+{% extends "ui/layout.html" %}
+{% block title %}{{ t("meep-open", [])? }}{% endblock %}
+{% block content %}
+<h1>{{ t("meep-open", [])? }}</h1>
+{% for notice in notices %}
+<p>{{ notice }}</p>
+{% endfor %}
+{% include "ui/form_notes.html" %}
+{% endblock %}

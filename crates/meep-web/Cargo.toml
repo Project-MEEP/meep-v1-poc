@@ -32,6 +32,9 @@ hmac = "0.13.0"
 # Base64 for the `integrity` of a page's scripts (010:FR-040). Already a dependency of meep-storage; no new package.
 data-encoding = "2"
 subtle = "2"
+# The copy of the recovery key that the setup page is made from is wiped when it is dropped (T161). Already a
+# dependency of meep-storage; no new package.
+zeroize = "1"
 # Dropbox's own `info.json` (sync_folder, #182): Windows paths are escaped in JSON, so reading it by hand is a fault source.
 # Already in the lock file for meep-core, meep-storage and meep-backup; no new package.
 serde_json = "1"

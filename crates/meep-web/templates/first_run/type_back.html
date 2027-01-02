@@ -6,6 +6,6 @@
 {% if let Some(mistake) = mistake %}
 <p role="alert" tabindex="-1" autofocus><a href="#typed-key">{{ mistake }}</a></p>
 {% endif %}
-<p>{{ t("first-run-key-shown-before", [])? }}</p>
+<p data-until-left>{{ t("first-run-key-shown-before", [])? }}</p>
 {% include "first_run/type_back_form.html" %}
 {% endblock %}

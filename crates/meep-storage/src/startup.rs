@@ -1402,7 +1402,7 @@ fn discard_locked(dir: &Path, _lock: &StoreLock, key_store: &dyn KeyStore) -> Re
 /// | A Diagnostic log, or slots of different times | StoreFirstRunHoldsData |
 /// | A record, or history past the creation | StoreFirstRunHoldsData |
 /// | No slot file or no key, and more than a setup writes | StoreFirstRunHoldsData |
-/// | A store whose setup was confirmed, or with a value there that Meep does not know | StoreFirstRunUnproven |
+/// | A store that opens and says that its setup was confirmed, or a value there that Meep does not know | StoreFirstRunUnproven |
 /// | A newer store or slot file | StoreTooNew |
 /// | Anything that does not read, or a keychain that gives no answer | StoreFirstRunUnproven |
 fn check_discard(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
@@ -1483,7 +1483,8 @@ fn has_pending_log(dir: &Path) -> Result<bool, Error> {
 
 /// Refuse a store that Meep cannot look into when its database or its log is larger than a setup makes it. Each has
 /// its own limit: a stop while the log is folded in leaves both at theirs. A store in use that is still as small
-/// passes (known-issues, FIRST-01).
+/// passes, and so does a confirmed setup: that its key has matched stands only inside the encrypted database
+/// (known-issues, FIRST-01).
 fn check_size(dir: &Path) -> Result<(), Error> {
     let database = file_size(&dir.join(STORE_FILE))?;
     let log = file_size(&dir.join(store::STORE_WAL_FILE))?;

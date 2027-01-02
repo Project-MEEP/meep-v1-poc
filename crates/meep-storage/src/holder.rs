@@ -233,7 +233,8 @@ impl StoreHolder {
     ///
     /// Never the setup whose key has matched. The commit of the match can fail and leave the setup's marker, and a
     /// retry without an answer from the keychain then calls the setup unproven. `retry` can still open it. After a
-    /// restart of Meep the store itself says so (`startup`, `check_never_used`).
+    /// restart of Meep the store itself says so (`startup`, `check_never_used`), but only where its slot file and
+    /// this computer's key open it; without them a small one is discarded (known-issues, FIRST-01).
     ///
     /// # Errors
     /// As `DiscardError` says. Nothing is deleted when the discard refuses.

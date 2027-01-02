@@ -1,6 +1,5 @@
 //! One start of Meep, from the store's lock to the sign-in or to the end without one (spec 002 T139,
-//! T145; FR-024, FR-052, SEC-08; SHELL work order slice 10). The program does not call this yet: it
-//! serves nothing before the page protection of a later slice exists.
+//! T145; FR-024, FR-052, SEC-08; SHELL work order slice 10). `program.rs` is the caller.
 //!
 //! The order of a start:
 //! 1. `take_store_lock` returns the locked store or completes a second start without opening the store.
@@ -174,7 +173,7 @@ type Write = dyn FnOnce(&StoreLock, LaunchPass, SocketAddrV4) -> Result<Box<dyn 
 type Open = dyn FnOnce(&Path) -> Result<(), OpenerError> + Send;
 
 /// What a launch asks of the computer. The program has one, `Computer::real`; only this crate's own
-/// tests can hand in another (`testing::launch_on`).
+/// tests can hand in another (`testing::launch_on`, `program::testing::run_at`).
 pub struct Computer {
     /// Makes the token, whose 60 seconds start then.
     pub begin: Box<Begin>,
@@ -299,8 +298,17 @@ impl<S: HeldStore> OpenMeep<S> {
 /// `store` is all that may keep the store open, apart from `pages`: whatever else holds on to it keeps
 /// it from closing.
 pub async fn launch<S: HeldStore>(store: S, pages: Router, launch_folder: &Path) -> Launched<S> {
-    let bound = bind_fresh(&mut HashSet::new()).await;
     let computer = Computer::real(launch_folder.to_path_buf());
+    launch_with(store, pages, computer).await
+}
+
+/// The same on the given `computer`.
+pub(crate) async fn launch_with<S: HeldStore>(
+    store: S,
+    pages: Router,
+    computer: Computer,
+) -> Launched<S> {
+    let bound = bind_fresh(&mut HashSet::new()).await;
     launch_on(bound, store, pages, computer).await
 }
 

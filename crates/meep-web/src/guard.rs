@@ -56,7 +56,7 @@ pub struct Launch {
     session: Session,
     page_check: PageCheck,
     exchange: crate::launch::Current,
-    /// Whether the server is about to give up the port (`Guard::refuse_from_now_on`).
+    /// Whether the server is about to give up the port (`Guard::refuse_then_free`).
     closing: AtomicBool,
 }
 
@@ -323,12 +323,14 @@ impl Guard {
         self.launch.exchange.clone()
     }
 
-    /// For the server, before it gives up the port. A program that takes the port gets what the owner's browser
-    /// sends there: the cookie, the address and a page's question. Over a connection that it has held open since
-    /// before, it could have Meep answer the question, or give it a page with the key of the proofs (010:FR-040).
-    /// So every request that is not admitted by now is refused; one that was still gets its answer.
-    pub(crate) fn refuse_from_now_on(&self) {
+    /// For the server that gives up its `port`: refuses every request from now on, and only then frees the port. A
+    /// program that takes the port gets what the owner's browser sends there: the cookie, the address and a page's
+    /// question. Over a connection that it has held open since before, it could have Meep answer the question, or
+    /// give it a page with the key of the proofs (010:FR-040). So every request that is not admitted by now is
+    /// refused; one that was still gets its answer.
+    pub(crate) fn refuse_then_free<Port>(&self, port: Port) {
         self.launch.closing.store(true, Ordering::Release);
+        drop(port);
     }
 
     pub fn new(address: SocketAddrV4, session: Session, exchange: Arc<Exchange>) -> Self {
@@ -383,6 +385,31 @@ mod tests {
         assert!(!is_origin_form("*"), "asterisk-form");
         assert!(!is_origin_form("127.0.0.1:80"), "authority-form");
         assert!(!is_origin_form("http://127.0.0.1:80/a"), "absolute-form");
+    }
+
+    /// 010:FR-040, SEC-08 (break: the two steps of `refuse_then_free` swapped). Over a socket the moment between
+    /// them is too short to be met, so here the port itself looks at the guard when it goes.
+    #[test]
+    fn the_guard_refuses_before_the_port_is_free() {
+        struct Port<'a> {
+            guard: &'a Guard,
+            refused_when_freed: &'a AtomicBool,
+        }
+        impl Drop for Port<'_> {
+            fn drop(&mut self) {
+                let refuses = self.guard.launch.closing.load(Ordering::Acquire);
+                self.refused_when_freed.store(refuses, Ordering::Release);
+            }
+        }
+        let (exchange, _pass) = Exchange::begin().unwrap();
+        let address = "127.0.0.1:12345".parse().unwrap();
+        let guard = Guard::new(address, Session::generate().unwrap(), exchange.into());
+        let refused_when_freed = AtomicBool::new(false);
+        guard.refuse_then_free(Port {
+            guard: &guard,
+            refused_when_freed: &refused_when_freed,
+        });
+        assert!(refused_when_freed.load(Ordering::Acquire));
     }
 
     // SEC-08 point 7. Hold the exchange as admitted() does before the body

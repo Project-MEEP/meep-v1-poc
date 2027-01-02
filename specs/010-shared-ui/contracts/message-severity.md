@@ -6,7 +6,7 @@
 
 | Level | Rule used here | Messages |
 |---|---|---|
-| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 17 |
+| info | It worked, or it is a fact, a label or the next step. Nothing is at risk. | 20 |
 | warning | Meep goes on, or asks first. Something is missing, lost or at risk, and the owner should know it. A store that can only be read belongs here. | 35 |
 | error | What was asked for did not happen. Meep itself goes on. | 38 |
 | blocking | Meep did not start, or the store cannot be opened, or not yet. | 35 |
@@ -25,6 +25,9 @@
 | `first-run-show-key` | info | Proposed | The label of a button |
 | `first-run-finish` | info | Proposed | The label of a button |
 | `recovery-key-field` | info | Proposed | The label of a field |
+| `meep-open` | info | Proposed | The title of a page |
+| `close-meep` | info | Proposed | The label of a button |
+| `meep-closed` | info | Proposed | The title of a page |
 | `backup-made` | info | Confirmed | It worked |
 | `backup-make-another` | info | Confirmed | The label of a button |
 | `last-successful-backup` | info | Confirmed | A fact |

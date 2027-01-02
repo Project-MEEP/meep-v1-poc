@@ -118,10 +118,20 @@ addEventListener("submit", (event) => {
   sendAfterProof(event.target);
 });
 
-// Back and Forward can show a page as it was left, without loading it. Meep may have closed since.
-addEventListener("pageshow", (event) => {
-  if (event.persisted) {
-    checkPage(thisPage);
+// A page that can be out of date names the address, on its form, where Meep says what is true now. The page takes its
+// own place in the history, so Back still leads further back.
+const askAgain = () => {
+  const outOfDate = document.querySelector("form[data-when-back]");
+  if (outOfDate !== null) {
+    location.replace(outOfDate.dataset.whenBack);
+  }
+};
+
+// Back and Forward can show a page as it was left, without loading it. Meep may have closed since, and another
+// program may have its address: nobody is asked for a page before the proof.
+addEventListener("pageshow", async (event) => {
+  if (event.persisted && await checkPage(thisPage)) {
+    askAgain();
   }
 });
 checkPage(thisPage);

@@ -1,11 +1,11 @@
 {% include "ui/form_notes.html" %}
-<form method="post" action="setup" autocomplete="off">
+<form method="post" action="setup" autocomplete="off" data-when-back="setup">
 <fieldset disabled data-off-until-checked>
 <input type="hidden" name="form_token" value="{{ form_token }}">
 <p id="typed-key-hint">{{ t("first-run-confirm", [])? }}</p>
 <p><label for="typed-key">{{ t("recovery-key-field", [])? }}</label></p>
-{# Nothing typed here may be filled in, kept, corrected, checked or translated by the browser: some send it away to do so. The line break after the tag is not part of the text. #}
-<textarea id="typed-key" name="recovery_key" rows="4" cols="32" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" translate="no" data-forget-typed{% if mistake.is_some() %} aria-invalid="true" aria-describedby="typed-key-hint typed-key-error"{% else %} aria-describedby="typed-key-hint"{% endif %}>
+{# Nothing typed here may be filled in, kept, corrected, checked, continued or translated by the browser: some send it away to do so. The line break after the tag is not part of the text. #}
+<textarea id="typed-key" name="recovery_key" rows="4" cols="32" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" writingsuggestions="false" translate="no" data-forget-typed{% if mistake.is_some() %} aria-invalid="true" aria-describedby="typed-key-hint typed-key-error"{% else %} aria-describedby="typed-key-hint"{% endif %}>
 {{ typed }}</textarea>
 {% if let Some(mistake) = mistake %}
 <p id="typed-key-error">{{ mistake }}</p>

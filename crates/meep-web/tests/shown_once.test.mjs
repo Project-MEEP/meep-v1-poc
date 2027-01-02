@@ -12,13 +12,11 @@ const script = readFileSync(new URL("../src/shown_once.js", import.meta.url), "u
 const openPage = () => {
   const page = {
     key: { isThere: true, remove() { this.isThere = false; } },
-    afterwards: { hidden: true },
     field: { defaultValue: "sent with the page", value: "typed" },
     listeners: {},
   };
   const places = {
-    "[data-shown-once]": [page.key],
-    "[data-after-shown-once]": [page.afterwards],
+    "[data-until-left]": [page.key],
     "[data-forget-typed]": [page.field],
   };
   const document = { querySelectorAll: (selector) => places[selector] };
@@ -28,15 +26,14 @@ const openPage = () => {
 };
 
 test("the key stays while the page is open", () => {
-  const { key, afterwards, field, listeners } = openPage();
+  const { key, field, listeners } = openPage();
   assert.deepEqual(Object.keys(listeners), ["pagehide"]);
-  assert.deepEqual([key.isThere, afterwards.hidden, field.value], [true, true, "typed"]);
+  assert.deepEqual([key.isThere, field.value], [true, "typed"]);
 });
 
-test("a page that is left keeps neither the key nor what was typed, and says so if it comes back", () => {
-  const { key, afterwards, field, listeners } = openPage();
+test("a page that is left keeps neither the key nor what was typed", () => {
+  const { key, field, listeners } = openPage();
   listeners.pagehide();
   assert.equal(key.isThere, false);
-  assert.equal(afterwards.hidden, false);
   assert.deepEqual(field, { defaultValue: "", value: "" });
 });

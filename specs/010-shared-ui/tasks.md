@@ -34,7 +34,8 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T010 [P] [US2] The pseudo-language, made from English when tests run. A release check fails if it is present (FR-037)
 - [ ] T011 [US2] Browser checks on the gallery: WCAG 2.2 AA in both themes, 320 pixels wide, 200 and 400 percent, once in the pseudo-language (FR-009, SC-002)
 - [ ] T012 [US2] "Close Meep" in the header and its last page (FR-039). Forms are off in the page as sent, with the sentence that says why (FR-040)
-  - Note 2027-01-01: the check that turns the forms on is built with spec 002 T161 (`crates/meep-web/src/page_check.rs`). The sentence is `form-needs-javascript`, its markup is `templates/ui/form_notes.html`, and the last page says "Meep is closed. You can close this tab." (both Confirmed: owner, 2027-01-01). Open here: the button, the last page and the markup of each form
+  - Note 2027-01-01: the check that turns the forms on is built with spec 002 T161 (`crates/meep-web/src/page_check.rs`). The sentence is `form-needs-javascript`, its markup is `templates/ui/form_notes.html`, and the last page says "Meep is closed. You can close this tab." (both Confirmed: owner, 2027-01-01). Open here: the markup of each form
+  - Note 2027-01-02 (written, not yet run): the button is in a bare header (`templates/ui/close_meep.html`), and the last page is `templates/start/closed.html`; both with spec 002 T161 (`crates/meep-web/src/start_page.rs`). Open here: their look
 
 ## PR U2: the seven elements
 

@@ -35,11 +35,14 @@ const settle = async () => {
 
 /**
  * A browser with a page that holds two forms, as sent: off, unless `areOn`. `answer(number)` gives the response
- * to the script's question; `missing` names parts that this browser does not have.
+ * to the script's question; `missing` names parts that this browser does not have; `whenBack` is the address that
+ * the page's form names for a page that comes back.
  */
 class Browser {
-  constructor({ answer = valid, areOn = false, missing = [] } = {}) {
+  constructor({ answer = valid, areOn = false, missing = [], whenBack } = {}) {
     this.answer = answer;
+    this.whenBack = whenBack;
+    this.wentTo = [];
     this.asked = [];
     this.waits = [];
     this.listeners = [];
@@ -64,8 +67,12 @@ class Browser {
       document: {
         currentScript: { src: `${BASE}page_check.js`, dataset: { pageKey: KEY } },
         querySelectorAll: (selector) => places[selector],
+        querySelector: (selector) => (
+          selector === "form[data-when-back]" && this.whenBack !== undefined
+            ? { dataset: { whenBack: this.whenBack } }
+            : null),
       },
-      location: { host: HOST },
+      location: { host: HOST, replace: (address) => this.wentTo.push(address) },
       fetch: async (address, options) => {
         this.asked.push({ address, options });
         const { signal } = options;
@@ -335,4 +342,29 @@ test("two sendings at once: one is sent", async () => {
   browser.send("the second");
   await settle();
   assert.deepEqual(browser.sent.map(({ what }) => what), ["the second"]);
+});
+
+// T161, FR-002. Breaks: after a finished setup, Back goes on showing the setup; another program at Meep's old address
+// is asked for a page; a page that was just loaded goes round in circles.
+test("a page that can be out of date asks Meep again when it comes back, after the proof and not before", async () => {
+  const browser = await open({ whenBack: "setup" });
+  browser.show(false);
+  await settle();
+  assert.deepEqual(browser.wentTo, [], "a page that was just loaded stays");
+  browser.show(true);
+  assert.deepEqual(browser.wentTo, [], "no proof yet");
+  await settle();
+  assert.deepEqual(browser.wentTo, ["setup"]);
+
+  browser.answer = () => respond("");
+  browser.show(true);
+  await settle();
+  assert.deepEqual([browser.wentTo, browser.state()], [["setup"], FAILED]);
+});
+
+test("any other page that comes back stays", async () => {
+  const browser = await open();
+  browser.show(true);
+  await settle();
+  assert.deepEqual([browser.wentTo, browser.state()], [[], ON]);
 });

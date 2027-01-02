@@ -12,50 +12,22 @@ mod support;
 
 use axum::http::header;
 use data_encoding::BASE64;
-use meep_core::clock::SystemClock;
-use meep_core::errors::Error;
-use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_storage::holder::{Stage, StoreHolder};
-use meep_storage::keychain::{InMemoryKeyStore, KeyStore, KeychainKey};
 use meep_storage::recovery::RecoveryKey;
-use meep_storage::startup::{self, CREATING_FILE, FolderOutcome};
+use meep_storage::startup::CREATING_FILE;
 use meep_web::first_run::pages;
 use meep_web::i18n::render;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use support::store_pages::{between, key_on, says, start_in, words};
 use support::{Meep, Reply, assert_refused, launch_pages, with_body, with_cookies, with_target};
 
 const WAITING: Stage = Stage::Setup { key_shown: false };
 const SHOWN: Stage = Stage::Setup { key_shown: true };
-
-/// The in-memory keychain, shared by the threads of a server.
-#[derive(Default)]
-struct Keys(Mutex<InMemoryKeyStore>);
-
-impl KeyStore for Keys {
-    fn get(&self, id: &StoreId) -> Result<Option<KeychainKey>, Error> {
-        self.0.lock().unwrap().get(id)
-    }
-    fn set(&self, id: &StoreId, key: &KeychainKey) -> Result<(), Error> {
-        self.0.lock().unwrap().set(id, key)
-    }
-    fn delete(&self, id: &StoreId) -> Result<(), Error> {
-        self.0.lock().unwrap().delete(id)
-    }
-}
-
-fn start_in(folder: &Path, keys: &Arc<Keys>) -> Arc<StoreHolder> {
-    let Ok(FolderOutcome::Locked(locked)) = startup::try_lock(folder) else {
-        panic!("the lock is free");
-    };
-    let keys: Arc<Keys> = Arc::clone(keys);
-    Arc::new(StoreHolder::start(locked, keys, Arc::new(SystemClock)))
-}
 
 /// A Meep that serves the setup pages over the store of `folder`.
 struct Setup {
@@ -101,27 +73,6 @@ impl Setup {
         let ask = with_target(self.meep.ask("POST"), self.meep.target("setup"));
         self.meep.send(&with_body(ask, body)).await
     }
-}
-
-/// What stands between the first `before` and the next `after` of the page.
-fn between<'a>(page: &'a str, before: &str, after: &str) -> Option<&'a str> {
-    Some(page.split_once(before)?.1.split_once(after)?.0)
-}
-
-/// The recovery key that a page shows.
-fn key_on(page: &str) -> Option<String> {
-    between(page, "<code dir=\"ltr\">", "</code>").map(str::to_owned)
-}
-
-/// The text of a message without values, as a page shows it: the engine writes some marks as numbers.
-fn words(id: MessageId) -> String {
-    let args = Vec::new();
-    let text = render(&OwnerMessage { id, args }).unwrap();
-    text.replace('\'', "&#39;")
-}
-
-fn says(page: &str, id: MessageId) -> bool {
-    page.contains(&words(id))
 }
 
 /// A page that shows no key, and nothing that looks like a group of one.
@@ -343,9 +294,10 @@ async fn without_a_setup_there_is_nothing_here() {
     }
 }
 
-/// 010:FR-040, FOUND-11 and the plan's "no autofill" (breaks: a form that is on in the page as sent; a GET form;
-/// the token outside the form; no words without JavaScript; a field that a browser fills in, remembers, corrects or
-/// sends away to check or translate it).
+/// 010:FR-040, 010:FR-039, FOUND-11 and the plan's "no autofill" (breaks: a page without its form or without "Close
+/// Meep"; a form that is on in the page as sent; a GET form; the token outside the form; no words without
+/// JavaScript; a field that a browser fills in, remembers, corrects or sends away to check, continue or translate
+/// it).
 #[tokio::test]
 async fn every_form_is_off_as_sent_and_a_browser_keeps_nothing_typed() {
     let setup = Setup::new().await;
@@ -359,17 +311,20 @@ async fn every_form_is_off_as_sent_and_a_browser_keeps_nothing_typed() {
         (&opened_again, "setup"),
         (&mismatch, "setup"),
     ] {
-        assert_eq!(page.matches("<form").count(), 1);
-        let start = format!("<form method=\"post\" action=\"{action}\" autocomplete=\"off\">");
-        let form = between(page, &start, "</form>").expect("the form");
-        let fields = "<fieldset disabled data-off-until-checked>";
-        let inside = between(form, fields, "</fieldset>").expect("its fields");
-        assert!(!form.replace(inside, "").contains("<input"));
+        assert_eq!(page.matches("<form").count(), 2);
         let token = format!(
             "name=\"form_token\" value=\"{}\"",
             setup.meep.browser.form_token
         );
-        assert!(inside.contains(&token) && page.matches(&token).count() == 1);
+        assert_eq!(page.matches(&token).count(), 2);
+        for action in [action, "close"] {
+            let start = format!("<form method=\"post\" action=\"{action}\" autocomplete=\"off\"");
+            let form = between(page, &start, "</form>").expect("the form");
+            let fields = "<fieldset disabled data-off-until-checked>";
+            let inside = between(form, fields, "</fieldset>").expect("its fields");
+            assert!(!form.replace(inside, "").contains("<input"));
+            assert!(inside.contains(&token));
+        }
         let script = between(page, "<script src=\"page_check.js\" ", "></script>").expect("it");
         let key = format!("data-page-key=\"{}\"", setup.meep.browser.page_key);
         assert!(script.ends_with(&format!(" defer {key}")));
@@ -385,6 +340,7 @@ async fn every_form_is_off_as_sent_and_a_browser_keeps_nothing_typed() {
             "autocorrect=\"off\"",
             "autocapitalize=\"off\"",
             "spellcheck=\"false\"",
+            "writingsuggestions=\"false\"",
             "translate=\"no\"",
             "data-forget-typed",
         ] {
@@ -422,8 +378,8 @@ async fn a_page_takes_only_the_scripts_that_meep_gives() {
     }
 }
 
-/// The plan's "page memory may still show the key" (breaks: the script does not come, or the key and the words for
-/// afterwards are not marked for it).
+/// The plan's "page memory may still show the key" (breaks: the script does not come; the key, or the promise of a
+/// new one, is not marked for it; the page does not say where to ask again when it comes back).
 #[tokio::test]
 async fn the_page_with_the_key_can_forget_it() {
     let setup = Setup::new().await;
@@ -433,12 +389,17 @@ async fn the_page_with_the_key_can_forget_it() {
     assert_eq!(kind, Some("text/javascript; charset=utf-8"));
     assert!(script.body_text() == include_str!("../src/shown_once.js"));
     let page = setup.press_show().await.body_text();
-    let once = between(&page, "<div data-shown-once>", "</div>").expect("the part");
+    let once = between(&page, "<div data-until-left>", "</div>").expect("the part");
     assert!(key_on(once).is_some() && says(once, MessageId::StoreCreatedRecoveryKey));
-    let after = between(&page, "<p hidden data-after-shown-once>", "</p>").expect("the words");
-    assert_eq!(after, words(MessageId::FirstRunKeyShownBefore));
+    assert!(!says(&page, MessageId::FirstRunKeyShownBefore));
     assert!(between(&page, "<code", ">").unwrap().contains("ltr"));
     assert!(page.contains("<p translate=\"no\"><code"));
+    let afterwards = setup.ask("GET", "setup").await.body_text();
+    let promise = between(&afterwards, "<p data-until-left>", "</p>").expect("the words");
+    assert_eq!(promise, words(MessageId::FirstRunKeyShownBefore));
+    for page in [page, afterwards] {
+        assert!(page.contains(" data-when-back=\"setup\">"));
+    }
 }
 
 /// T161: a page waits for the store on a thread of its own (break: the handler itself asks the holder, and a slow
