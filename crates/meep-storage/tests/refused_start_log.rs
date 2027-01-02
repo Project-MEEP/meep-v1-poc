@@ -7,7 +7,7 @@
 mod support;
 
 use meep_core::errors::{Cause, Error};
-use meep_core::log::Level;
+use meep_core::messages::Severity;
 use meep_storage::boot_log::{BOOT_CAP_BYTES, BOOT_FILE};
 use meep_storage::diagnostic::DIAGNOSTIC_FILE;
 use meep_storage::lock::{self, LockOutcome};
@@ -133,7 +133,7 @@ fn after_unlock_the_lines_are_in_the_encrypted_log_and_the_boot_log_is_empty() {
     assert_eq!(logged(&records), moved);
     let first = &records.diagnostics().read().unwrap().entries[0];
     assert_eq!(first.at, support::CREATED_AT);
-    assert_eq!(first.entry.level(), Level::Error);
+    assert_eq!(first.entry.level(), Severity::Blocking);
     assert_eq!(first.entry.cause(), Cause::None);
     assert!(!dir.join(BOOT_FILE).exists());
 }

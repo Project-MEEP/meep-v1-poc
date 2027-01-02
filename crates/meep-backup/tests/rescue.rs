@@ -20,6 +20,7 @@ use meep_backup::{
 use meep_core::address::Address;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::RecordId;
+use meep_core::log::DiagnosticCode;
 use meep_core::messages::MessageId;
 use meep_core::rescue::{Missing, UnreadRecord};
 use meep_core::testing::FakeSnapshot;
@@ -423,7 +424,7 @@ fn a_rescue_leaves_every_leftover_as_it_is() {
                 assert_eq!(made_new, hours == 0, "{kind}, {name}");
                 assert_eq!(
                     rescued(outcome).diagnostics,
-                    [meep_backup::codes::BACKUP_STALE_PARTIAL_KEPT],
+                    [DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT],
                     "{kind}, {name}"
                 );
                 assert_eq!(names(dir.path()), [name, NAME], "{kind}");

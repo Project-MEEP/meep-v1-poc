@@ -31,7 +31,6 @@ pub use crate::old_log::WrittenHistory;
 use crate::shred;
 use crate::snapshot::{Fixed, StoreSnapshot};
 use crate::sql;
-use crate::startup::error_code;
 use crate::store::FORMAT_VERSION_WITH_OLD_LOG;
 use crate::store::{DbKey, Store};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
@@ -354,6 +353,8 @@ pub struct Records {
 /// entry for each count that is not zero: a list of a damaged store may be asked for many times.
 struct Session {
     left_out: AtomicU64,
+    /// Single reads that found something unreadable. Not in `left_out`, which is what lists left out.
+    unread: AtomicU64,
     /// What history read so far says about a newer Meep (T155); reported once, as the store closes.
     newer: Newer,
     checkpoints_failed: AtomicU64,
@@ -419,26 +420,27 @@ impl Newer {
 
 impl Session {
     /// Remove the private copy, if the store was read from one. FR-029, FR-045: a copy that stays, or an original
-    /// that changed meanwhile, is never silent.
+    /// that changed meanwhile, is never silent, so the caller logs the error or passes it to one who does.
     fn close_copy(&mut self) -> Result<(), Error> {
-        let Some(copy) = self.work_copy.take() else {
-            return Ok(());
-        };
-        copy.close().inspect_err(|error| {
-            log::write_code(|entry| self.diagnostics.append(entry), error_code(error));
-        })
+        self.work_copy.take().map_or(Ok(()), |copy| copy.close())
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Logged there. Nobody is left to take the error.
-        let _ = self.close_copy();
+        // Nobody is left to take the error.
+        if let Err(error) = self.close_copy() {
+            log::write_failure(|entry| self.diagnostics.append(entry), &error);
+        }
+        let counted = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        let unread = counted(&self.left_out).saturating_add(counted(&self.unread));
         for (code, count) in [
-            (DiagnosticCode::ROWS_LEFT_OUT, &self.left_out),
-            (DiagnosticCode::CHECKPOINTS_FAILED, &self.checkpoints_failed),
+            (DiagnosticCode::ROWS_LEFT_OUT, unread),
+            (
+                DiagnosticCode::CHECKPOINTS_FAILED,
+                counted(&self.checkpoints_failed),
+            ),
         ] {
-            let count = count.load(Ordering::Relaxed);
             if count > 0 {
                 log::write_count(|entry| self.diagnostics.append(entry), code, count);
             }
@@ -496,6 +498,7 @@ impl Records {
             failed_check: false,
             session: Session {
                 left_out: AtomicU64::new(0),
+                unread: AtomicU64::new(0),
                 newer: Newer::default(),
                 checkpoints_failed: AtomicU64::new(0),
                 work_copy: None,
@@ -527,6 +530,10 @@ impl Records {
     /// once, here, over every row (item 6). A record store made without a snapshot source refuses
     /// with `StoreFailed`.
     pub fn snapshot(&self) -> Result<StoreSnapshot<'_>, Error> {
+        self.noted(self.take_snapshot())
+    }
+
+    fn take_snapshot(&self) -> Result<StoreSnapshot<'_>, Error> {
         let source = self
             .snapshot_source
             .as_ref()
@@ -567,7 +574,8 @@ impl Records {
     /// taken, the account its header named when it was opened (owner decisions D197, D167 C1 b). The
     /// preview's caller and prepare both read the live store through here, so they cannot disagree.
     pub fn read_live<T>(&self, read: impl FnOnce(LiveStore<'_>) -> T) -> T {
-        match self.snapshot() {
+        // Not `snapshot`: that none can be taken is an answer here, not a failed action.
+        match self.take_snapshot() {
             Ok(snapshot) => read(LiveStore::Read(&snapshot)),
             Err(_) => read(LiveStore::Unreadable {
                 account: Some(self.account_id),
@@ -695,6 +703,28 @@ impl Records {
         self
     }
 
+    /// `done`, after the one line of a failed action is written (LOG-01; contracts/logging.md, "Failed
+    /// actions"). Called with the store's own lock released, so a slow log holds no save up.
+    fn noted<T>(&self, done: Result<T, Error>) -> Result<T, Error> {
+        done.inspect_err(|error| self.note_failure(error))
+    }
+
+    fn note_failure(&self, error: &Error) {
+        log::write_failure(|entry| self.session.diagnostics.append(entry), error);
+    }
+
+    /// As `noted`, for something read. A page may ask for the same damaged thing again and again, so what
+    /// does not read is counted and told as the store closes. A record that is not there is an answer.
+    fn noted_read<T>(&self, done: Result<T, Error>) -> Result<T, Error> {
+        done.inspect_err(|error| match error {
+            Error::NotFound => {}
+            Error::Unreadable { .. } | Error::RecordKeyDestroyed | Error::ChainBroken { .. } => {
+                self.session.unread.fetch_add(1, Ordering::Relaxed);
+            }
+            other => self.note_failure(other),
+        })
+    }
+
     /// The same record store, marked as one whose start-up check failed, when it did.
     pub(crate) fn with_failed_check(self, failed_check: bool) -> Records {
         Records {
@@ -766,7 +796,8 @@ impl Records {
     }
 
     /// Close a damaged store: its connection, then the private copy it was read from (T104). An error when the
-    /// copy could not be removed, or the originals are not what they were.
+    /// copy could not be removed, or the originals are not what they were; the restore that closes the store logs
+    /// it as its reason (contracts/logging.md, "Failed actions").
     pub(crate) fn close_damaged(self) -> Result<(), Error> {
         let Records {
             store, mut session, ..
@@ -809,19 +840,21 @@ impl Records {
     /// queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). An entry left out
     /// here is still checked by `verify`. An entry a newer Meep wrote (a kind this record store has
     /// not registered, or a detail key or value code it does not know, each well formed) is kept
-    /// unchanged and is not counted: it is reported once for the record store (`E-HISTORY-NEWER`,
+    /// unchanged and is not counted: it is reported once for the record store (`W-HISTORY-NEWER`,
     /// `history_from_newer`, T155). A kind that is not a well-formed name is damage. A kind not registered
     /// yet is remembered, not judged (`Newer`).
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
-        let rows = match self.store() {
-            Ok(mut store) => log_store::read_rows(store.conn_mut(), range),
-            Err(e) => Err(e),
-        };
-        let Ok(rows) = rows else {
+        self.read_own_log(range).unwrap_or_else(|_| {
             self.count_left_out();
-            return Vec::new();
-        };
-        rows.into_iter()
+            Vec::new()
+        })
+    }
+
+    /// `read_log`, with a log that cannot be queried as the error it is and not counted.
+    fn read_own_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        let rows = log_store::read_rows(self.store()?.conn_mut(), range)?;
+        let entries = rows
+            .into_iter()
             .filter_map(|row| match row {
                 Reading::Entry(entry) => {
                     if !self.kind_is_registered(entry.kind.as_str()) {
@@ -838,7 +871,8 @@ impl Records {
                     None
                 }
             })
-            .collect()
+            .collect();
+        Ok(entries)
     }
 
     /// The owner's message when entries written by a newer Meep were read since this record
@@ -868,7 +902,10 @@ impl Records {
     /// FR-013): the number of entries checked, or `ChainBroken { first_seq }` at the first
     /// position where it deviates (D66-A, D67-A). Integrity only (T080).
     pub fn verify(&self) -> Result<u64, Error> {
-        log_store::verify_store(self.store()?.conn_mut())
+        self.noted_read(
+            self.store()
+                .and_then(|mut store| log_store::verify_store(store.conn_mut())),
+        )
     }
 
     /// The change log's present head for the History view (FOUND-10, T158): the last entry's `seq` and
@@ -878,8 +915,11 @@ impl Records {
     /// `verify` says (D152). A break before the last entry is not seen here: the head then reads as any
     /// other, so the page must show the history warning beside it.
     pub fn history_head(&self) -> Result<HistoryHead, Error> {
-        let head = log_store::head(self.store()?.conn())?;
-        let head = head.ok_or(Error::ChainBroken { first_seq: 0 })?;
+        let head = self
+            .store()
+            .and_then(|store| log_store::head(store.conn()))
+            .and_then(|head| head.ok_or(Error::ChainBroken { first_seq: 0 }));
+        let head = self.noted_read(head)?;
         Ok(HistoryHead {
             seq: head.seq,
             hash: head.hash.short(),
@@ -1131,6 +1171,12 @@ impl Records {
         self.store.lock().map_err(|_| poisoned())
     }
 
+    /// Whether this store takes changes. A page asks it before it offers one, so that it offers nothing a store
+    /// that can only be read would refuse (spec 010 FR-015, FR-032).
+    pub fn takes_changes(&self) -> bool {
+        self.access == Access::ReadWrite
+    }
+
     fn writable(&self) -> Result<(), Error> {
         match self.access {
             Access::ReadWrite => Ok(()),
@@ -1261,30 +1307,10 @@ fn tampered(mut record: RestoredRecord) -> RestoredRecord {
     record
 }
 
-/// The change-log port over the same store (contracts/ports.md `ChangeLog`; T077): each call is
-/// the record store's own method of that name.
-impl ChangeLog for Records {
-    fn register_address(&self, address: Address) -> Result<(), Error> {
-        Records::register_address(self, address)
-    }
-
-    fn register_kind(&self, kind: EventKind, allowed_details: &[DetailKey]) -> Result<(), Error> {
-        Records::register_kind(self, kind, allowed_details)
-    }
-
-    fn verify(&self) -> Result<u64, Error> {
-        Records::verify(self)
-    }
-
-    fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
-        Records::read_log(self, range)
-    }
-}
-
-/// The foundation's own entries over the same store (contracts/ports.md `append`; T136): one entry by the
-/// owner in one transaction, checked against the registry first.
-impl FoundationLog for Records {
-    fn append(
+/// The ports' actions, before a failure is logged (`noted`).
+impl Records {
+    /// `FoundationLog::append`, before its failure is logged.
+    fn append_own(
         &self,
         kind: EventKind,
         record: Option<RecordId>,
@@ -1306,10 +1332,8 @@ impl FoundationLog for Records {
             log_store::append(tx, new).map(|_| ())
         })
     }
-}
 
-impl RecordStore for Records {
-    fn save(
+    fn save_one(
         &self,
         address: &str,
         content: Vec<u8>,
@@ -1323,7 +1347,7 @@ impl RecordStore for Records {
         })
     }
 
-    fn update(
+    fn update_one(
         &self,
         id: RecordId,
         expected_updated_at: OffsetDateTime,
@@ -1337,43 +1361,14 @@ impl RecordStore for Records {
         })
     }
 
-    fn read(&self, id: RecordId) -> Result<Record, Error> {
-        let store = self.store()?;
-        read_in(&self.wrap_subkey, self.account_id, store.conn(), id)
-    }
-
-    /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an
-    /// envelope is left out, and a store that cannot be queried lists nothing; each is counted
-    /// (`left_out`, D51-C, D54-A).
-    fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope> {
-        let Ok(store) = self.store() else {
-            self.count_left_out();
-            return Vec::new();
-        };
-        list_in(
-            self.account_id,
-            store.conn(),
-            address_prefix,
-            &self.session.left_out,
-        )
-    }
-
-    /// One transaction: the record's key is zeroed and deleted, the record is deleted, and
-    /// `record_deleted` and the feature's events are appended with the date only (T069; FR-010,
-    /// FR-011, R8). Then the log is checkpointed (D56-A).
-    fn delete(&self, id: RecordId, events: Vec<Event>) -> Result<(), Error> {
+    fn delete_one(&self, id: RecordId, events: Vec<Event>) -> Result<(), Error> {
         self.writable()?;
         let date = date_only(self.now());
         self.transact(true, |tx| self.delete_in(tx, date, id, events))
             .map(|_| ())
     }
 
-    /// One transaction for the whole batch (T062; FOUND-09, FR-058). Each change runs the same
-    /// code as its single call, in order, at one time for the batch; the first failure rolls
-    /// everything back (D61-A). A change's own refusal carries its position; a read-only store,
-    /// a store failure (`StoreFailed`, a failed commit included) and a log whose head does not
-    /// name its last entry (`ChainBroken`, D66-A) concern the whole batch and carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
-    fn apply(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
+    fn apply_all(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
         self.writable()
             .map_err(|error| ApplyError { index: None, error })?;
         let now = self.now();
@@ -1399,6 +1394,143 @@ impl RecordStore for Records {
             error,
         })
     }
+
+    fn last_backup(&self) -> Result<Option<OffsetDateTime>, Error> {
+        let header = self.store()?.header()?;
+        header
+            .last_successful_backup_at
+            .map(|text| parse_rfc3339(&text).map_err(|_| Error::StoreFailed { cause: Cause::None }))
+            .transpose()
+    }
+
+    fn purpose_value_of(
+        &self,
+        record: RecordId,
+        purpose: &str,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let mut store = self.store()?;
+        let wrapped = self.wrapped_key(store.conn_mut(), record)?;
+        let key = unwrap_key(&self.wrap_subkey, &record, &wrapped)?;
+        keys::purpose_value(&key, purpose, input)
+    }
+
+    fn destroy_key(&self, record: RecordId) -> Result<(), Error> {
+        self.writable()?;
+        let mut store = self.store()?;
+        self.settle(store.conn_mut());
+        let tx = store
+            .conn_mut()
+            .transaction()
+            .map_err(|e| store_failed(&e))?;
+        self.alias(&tx, record)?;
+        // It logs nothing, so it checks the log's end itself: a broken store refuses every write
+        // (contracts/ports.md, D66-A).
+        log_store::chain_end(&tx)?;
+        shred::destroy_key(&tx, &record)?;
+        tx.commit().map_err(|e| store_failed(&e))?;
+        self.checkpoint(store.conn_mut());
+        Ok(())
+    }
+}
+
+/// The change-log port over the same store (contracts/ports.md `ChangeLog`; T077): each call is
+/// the record store's own method of that name.
+impl ChangeLog for Records {
+    fn register_address(&self, address: Address) -> Result<(), Error> {
+        Records::register_address(self, address)
+    }
+
+    fn register_kind(&self, kind: EventKind, allowed_details: &[DetailKey]) -> Result<(), Error> {
+        Records::register_kind(self, kind, allowed_details)
+    }
+
+    fn verify(&self) -> Result<u64, Error> {
+        Records::verify(self)
+    }
+
+    fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
+        Records::read_log(self, range)
+    }
+
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        self.noted_read(self.read_own_log(range))
+    }
+}
+
+/// The foundation's own entries over the same store (contracts/ports.md `append`; T136): one entry by the
+/// owner in one transaction, checked against the registry first.
+impl FoundationLog for Records {
+    fn append(
+        &self,
+        kind: EventKind,
+        record: Option<RecordId>,
+        details: Vec<DetailValue>,
+    ) -> Result<(), Error> {
+        self.noted(self.append_own(kind, record, details))
+    }
+}
+
+impl RecordStore for Records {
+    fn save(
+        &self,
+        address: &str,
+        content: Vec<u8>,
+        provenance: Provenance,
+        events: Vec<Event>,
+    ) -> Result<Envelope, Error> {
+        self.noted(self.save_one(address, content, provenance, events))
+    }
+
+    fn update(
+        &self,
+        id: RecordId,
+        expected_updated_at: OffsetDateTime,
+        content: Vec<u8>,
+        events: Vec<Event>,
+    ) -> Result<Envelope, Error> {
+        self.noted(self.update_one(id, expected_updated_at, content, events))
+    }
+
+    fn read(&self, id: RecordId) -> Result<Record, Error> {
+        self.noted_read(
+            self.store()
+                .and_then(|store| read_in(&self.wrap_subkey, self.account_id, store.conn(), id)),
+        )
+    }
+
+    /// Envelopes ordered by `created_at`, then `id` (D49-A). A row that cannot be read as an
+    /// envelope is left out, and a store that cannot be queried lists nothing; each is counted
+    /// (`left_out`, D51-C, D54-A).
+    fn list(&self, address_prefix: Option<&str>) -> Vec<Envelope> {
+        let Ok(store) = self.store() else {
+            self.count_left_out();
+            return Vec::new();
+        };
+        list_in(
+            self.account_id,
+            store.conn(),
+            address_prefix,
+            &self.session.left_out,
+        )
+    }
+
+    /// One transaction: the record's key is zeroed and deleted, the record is deleted, and
+    /// `record_deleted` and the feature's events are appended with the date only (T069; FR-010,
+    /// FR-011, R8). Then the log is checkpointed (D56-A).
+    fn delete(&self, id: RecordId, events: Vec<Event>) -> Result<(), Error> {
+        self.noted(self.delete_one(id, events))
+    }
+
+    /// One transaction for the whole batch (T062; FOUND-09, FR-058). Each change runs the same
+    /// code as its single call, in order, at one time for the batch; the first failure rolls
+    /// everything back (D61-A). A change's own refusal carries its position; a read-only store,
+    /// a store failure (`StoreFailed`, a failed commit included) and a log whose head does not
+    /// name its last entry (`ChainBroken`, D66-A) concern the whole batch and carry none. A batch that deleted anything is checkpointed after its commit (D56-A).
+    fn apply(&self, changes: Vec<Change>) -> Result<Vec<Envelope>, ApplyError> {
+        self.apply_all(changes)
+            .inspect_err(|failed| self.note_failure(&failed.error))
+    }
 }
 
 const SET_LAST_BACKUP: &str = "UPDATE store_header SET last_successful_backup_at = ?1 WHERE id = 1";
@@ -1408,6 +1540,9 @@ const CHANGED_AFTER: &str =
     "SELECT EXISTS (SELECT 1 FROM change_log WHERE seq > ?1 AND seq IS NOT ?2)";
 
 impl BackupLedger for Records {
+    /// A failure leaves no line here: the backup it belongs to still counts as made, and writes its own
+    /// (`W-BACKUP-RECORD-FAILED`).
+    ///
     /// The header time and `backup_made` in one transaction (D97-A). The failpoint sits after
     /// both writes and before the commit, so the crash and failure tests can prove that both
     /// roll back together (D98-A, T086).
@@ -1456,11 +1591,7 @@ impl BackupLedger for Records {
     /// The header's stored time. Text that does not read as RFC 3339 is `StoreFailed`, never a
     /// silent "no backup yet" (WDP-7b revision 2, S2).
     fn last_successful_backup(&self) -> Result<Option<OffsetDateTime>, Error> {
-        let header = self.store()?.header()?;
-        header
-            .last_successful_backup_at
-            .map(|text| parse_rfc3339(&text).map_err(|_| Error::StoreFailed { cause: Cause::None }))
-            .transpose()
+        self.noted_read(self.last_backup())
     }
 }
 
@@ -1478,30 +1609,13 @@ impl KeyCustody for Records {
         purpose: &str,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let mut store = self.store()?;
-        let wrapped = self.wrapped_key(store.conn_mut(), record)?;
-        let key = unwrap_key(&self.wrap_subkey, &record, &wrapped)?;
-        keys::purpose_value(&key, purpose, input)
+        self.noted_read(self.purpose_value_of(record, purpose, input))
     }
 
     /// Zero and delete the record's key, leaving its row, in one transaction (the restore path,
     /// FR-010). A key already destroyed is not an error. No log entry: the caller logs.
     fn destroy_record_key(&self, record: RecordId) -> Result<(), Error> {
-        self.writable()?;
-        let mut store = self.store()?;
-        self.settle(store.conn_mut());
-        let tx = store
-            .conn_mut()
-            .transaction()
-            .map_err(|e| store_failed(&e))?;
-        self.alias(&tx, record)?;
-        // It logs nothing, so it checks the log's end itself: a broken store refuses every write
-        // (contracts/ports.md, D66-A).
-        log_store::chain_end(&tx)?;
-        shred::destroy_key(&tx, &record)?;
-        tx.commit().map_err(|e| store_failed(&e))?;
-        self.checkpoint(store.conn_mut());
-        Ok(())
+        self.noted(self.destroy_key(record))
     }
 }
 

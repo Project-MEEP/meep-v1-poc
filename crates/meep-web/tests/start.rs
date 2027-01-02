@@ -146,7 +146,7 @@ mod launched {
     use meep_storage::keychain::{KeyStore, KeychainKey};
     use meep_storage::lock::{self, LockOutcome, StoreLock};
     use meep_storage::records::Records;
-    use meep_storage::startup::{self, Recovery, Started};
+    use meep_storage::startup::{self, FolderOutcome, Recovery, RefusedStart, Started};
     use meep_web::address::{BindError, bind_fresh};
     use meep_web::launch::testing::{Carried, begin_with_clock, carried};
     use meep_web::launch::{Exchange, LaunchPass, TokenEnd};
@@ -785,7 +785,8 @@ mod launched {
         let refusal =
             startup::start_holding(locked.unwrap(), &NoKeys, Recovery::NotGiven, &SystemClock)
                 .err()
-                .expect("an unknown entry stops cleanup");
+                .expect("an unknown entry stops cleanup")
+                .refusal;
         let Refusal::Failed(error) = &refusal else {
             panic!("expected a cleanup failure");
         };
@@ -820,7 +821,8 @@ mod launched {
             let refusal =
                 startup::start_holding(locked.unwrap(), &NoKeys, Recovery::NotGiven, &SystemClock)
                     .err()
-                    .expect("no first start over a copy");
+                    .expect("no first start over a copy")
+                    .refusal;
             let Refusal::Failed(error) = &refusal else {
                 panic!("missing store")
             };
@@ -891,6 +893,56 @@ mod launched {
         let printed = setup.show_once().unwrap().printed();
         let open = setup.confirm_first_run(&printed).unwrap();
         Arc::new(open.into_records(clock).unwrap())
+    }
+
+    /// A start in the store folder of `setup`, whatever is in it.
+    fn start_in(setup: &Setup) -> Result<Started, Box<RefusedStart>> {
+        let Ok(FolderOutcome::Locked(folder)) = startup::try_lock(&setup.place.store_folder())
+        else {
+            panic!("the lock is free");
+        };
+        startup::start_holding(folder, &NoKeys, Recovery::NotGiven, &SystemClock)
+    }
+
+    /// A launch on `held` that nobody signs in to: the store is held while the browser opens and until the
+    /// launch file is gone, and free after that.
+    async fn ends_released<S: HeldStore>(setup: &Setup, held: S) {
+        let clock = setup.place.clock.clone();
+        let store_folder = setup.place.store_folder();
+        let computer = setup.computer(move |_| {
+            assert!(matches!(lock::acquire(&store_folder), LockOutcome::Held));
+            clock.set_seconds(60);
+            Ok(())
+        });
+        let bound = bind_fresh(&mut HashSet::new()).await;
+        let launched = in_time(launch_on(bound, held, pages(), computer)).await;
+        assert_eq!(stopped(launched), StartFailure::NoSignIn);
+        assert_eq!(setup.place.events.all(), ["file removed, lock held: true"]);
+        assert!(!setup.place.is_locked());
+    }
+
+    /// FR-002, FR-024 (break: setup lends no lock, so the launch ends with `NoLock`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_runs_under_the_lock_of_an_unfinished_setup() {
+        let setup = setup();
+        let Ok(Started::Created { setup: unfinished }) = start_in(&setup) else {
+            panic!("a first run");
+        };
+        ends_released(&setup, unfinished).await;
+    }
+
+    /// FR-024 (break: a refused start releases the store before its page is served).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_runs_under_the_lock_of_a_refused_start() {
+        let setup = setup();
+        let marker = setup.place.store_folder().join("store.creating");
+        fs::write(marker, b"unexpected").unwrap();
+        let refused = start_in(&setup).err().expect("a damaged marker is refused");
+        assert_eq!(
+            refused.refusal,
+            Refusal::Failed(Error::StoreFirstRunUnproven)
+        );
+        ends_released(&setup, refused.folder).await;
     }
 
     /// Pages that hold the store, as real pages will.

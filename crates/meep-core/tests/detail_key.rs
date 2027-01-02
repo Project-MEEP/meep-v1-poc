@@ -5,17 +5,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::address::Address;
-use meep_core::detail::{DetailKey, DetailValue, NoticeId, PartRole, StoredValueError};
+use meep_core::detail::{DetailKey, DetailValue, NameUse, PartRole, StoredValueError};
 use meep_core::errors::Error;
 use std::collections::BTreeSet;
 use time::macros::{date, datetime};
 
 #[test]
 fn detail_keys_are_copy_and_display_as_their_stable_code() {
-    let k = DetailKey::NoticeId;
+    let k = DetailKey::EntrySeq;
     let copy = k;
     assert_eq!(k, copy);
-    assert_eq!(k.to_string(), "notice_id");
+    assert_eq!(k.to_string(), "entry_seq");
 }
 
 #[test]
@@ -61,12 +61,6 @@ fn part_roles_are_exactly_the_names_data_model_roles() {
 }
 
 #[test]
-fn notice_ids_are_a_closed_set_mirroring_their_fluent_message_ids() {
-    let codes: Vec<&str> = NoticeId::ALL.iter().map(|n| n.as_str()).collect();
-    assert_eq!(codes, ["backup-made", "backup-failed", "save-failed"]);
-}
-
-#[test]
 fn a_typed_value_knows_its_key_and_stores_as_canonical_text() {
     let cases = [
         (DetailValue::FormatVersion(1), DetailKey::FormatVersion, "1"),
@@ -93,9 +87,9 @@ fn a_typed_value_knows_its_key_and_stores_as_canonical_text() {
             "2026-11-22",
         ),
         (
-            DetailValue::NoticeId(NoticeId::BackupFailed),
-            DetailKey::NoticeId,
-            "backup-failed",
+            DetailValue::EntrySeq(u64::MAX),
+            DetailKey::EntrySeq,
+            "18446744073709551615",
         ),
     ];
     for (value, key, text) in cases {
@@ -170,14 +164,17 @@ fn each_key_accepts_only_canonical_text_of_its_own_type() {
             &["2026-13-01", "2026-11-31", "11/22/2026", "Okafor"],
         ),
         (
-            DetailKey::NoticeId,
-            &["backup-made", "save-failed"],
+            DetailKey::EntrySeq,
+            &["0", "12", "18446744073709551615"],
             &[
                 "",
-                "Backup Failed",
-                "name-changed",
-                "okafor",
-                "backup-made ",
+                "-1",
+                "+1",
+                "07",
+                "1 ",
+                "4.2",
+                "18446744073709551616",
+                "backup-made",
             ],
         ),
     ];
@@ -226,30 +223,30 @@ fn synthetic_surnames_are_refused_under_every_detail_key() {
 /// S4: an unknown but well-formed code is newer data; anything else is malformed. The caller
 /// (history reading) never treats the first as tampering.
 #[test]
-fn from_stored_unknown_notice_code_is_unknown() {
+fn from_stored_unknown_code_of_a_closed_set_is_unknown() {
     assert_eq!(
-        DetailValue::from_stored(DetailKey::NoticeId, "backup-restored"),
+        DetailValue::from_stored(DetailKey::NameUse, "a_future_use"),
         Err(StoredValueError::UnknownCode)
     );
     assert_eq!(
-        NoticeId::from_code("backup-restored"),
+        NameUse::from_code("a_future_use"),
         Err(StoredValueError::UnknownCode)
     );
-    assert_eq!(NoticeId::from_code("save-failed"), Ok(NoticeId::SaveFailed));
+    assert_eq!(NameUse::from_code("legal"), Ok(NameUse::Legal));
 }
 
 #[test]
 fn from_stored_garbage_is_malformed() {
     for text in [
         "",
-        "Backup Failed",
+        "Also Known As",
         "9lives",
-        "backup_made",
-        "backup-made ",
-        "-x",
+        "also-known-as",
+        "legal ",
+        "_x",
     ] {
         assert_eq!(
-            DetailValue::from_stored(DetailKey::NoticeId, text),
+            DetailValue::from_stored(DetailKey::NameUse, text),
             Err(StoredValueError::Malformed),
             "{text:?}"
         );
@@ -277,29 +274,6 @@ fn detail_key_garbage_is_malformed() {
             Err(StoredValueError::Malformed),
             "{text:?}"
         );
-    }
-}
-
-/// S5: every tray notice's code is a message ID in the English catalog, so a notice can always be
-/// shown. Test-only file access; product code does no I/O (PLAN-13).
-#[test]
-fn every_notice_id_has_fluent_message() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../meep-web/locales/en");
-    let mut ids = BTreeSet::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("ftl") {
-            continue;
-        }
-        for line in std::fs::read_to_string(&path).unwrap().lines() {
-            let top_level = !line.starts_with(char::is_whitespace) && !line.starts_with('#');
-            if let (true, Some((id, _))) = (top_level, line.split_once('=')) {
-                ids.insert(id.trim().to_string());
-            }
-        }
-    }
-    for notice in NoticeId::ALL {
-        assert!(ids.contains(notice.as_str()), "no message for {notice}");
     }
 }
 

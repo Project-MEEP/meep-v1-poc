@@ -1233,13 +1233,15 @@ fn warns_no_changes(computer: &mut Computer) {
     assert!(texts.iter().any(|t| t.contains("cannot")), "{texts:?}");
 }
 
-#[then("the store's files are unchanged apart from SQLite's index")]
-fn files_unchanged_but_the_index(computer: &mut Computer) {
+#[then("the store's files are unchanged apart from SQLite's index and the Diagnostic log")]
+fn files_unchanged_but_index_and_log(computer: &mut Computer) {
     // D77-A: SQLite's index of the write-ahead file holds no data and may be rewritten in place;
-    // it keeps its length. Every other file stays byte for byte as it was.
+    // it keeps its length. The Diagnostic log is a file beside the store and takes the lines that say why it
+    // can only be read (contracts/logging.md, "Failed actions"). Every other file stays byte for byte as it was.
     let split = |files: Vec<(PathBuf, Vec<u8>)>| {
         let (index, data): (Vec<_>, Vec<_>) = files
             .into_iter()
+            .filter(|(path, _)| !path.ends_with(meep_storage::diagnostic::DIAGNOSTIC_FILE))
             .partition(|(path, _)| path.ends_with("store.db-shm"));
         let index_len: Vec<usize> = index.iter().map(|(_, bytes)| bytes.len()).collect();
         (data, index_len)

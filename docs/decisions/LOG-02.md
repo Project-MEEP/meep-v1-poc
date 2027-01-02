@@ -11,7 +11,7 @@
 
 | Item | Status | Rule |
 |---|---|---|
-| B | Confirmed | Integrity checks and schema checks are separate. An unknown but well-formed code means newer data, never tampering (`StoredValueError::UnknownCode`; task T155; `E-HISTORY-UNVERIFIED` stays reserved for integrity failures). |
+| B | Confirmed | Integrity checks and schema checks are separate. An unknown but well-formed code means newer data, never tampering (`StoredValueError::UnknownCode`; task T155; `W-HISTORY-UNVERIFIED` stays reserved for integrity failures). |
 | A | Confirmed (documentation rule) | Deleting a record destroys its content and key, and the deletion entry holds only the fact and the date (FR-011). Earlier change-log entries for that record survive by design, because the hash chain cannot be rewritten. What survives: its alias, address, event kinds, changed part roles and positions, and dates. The log stores the alias, never the record id. Owner documents must list this. Part roles such as `particle` can hint at a naming tradition; the documents disclose that. Recorded in task T070. |
 | G | Confirmed (design constraint) | v1.0 makes no outbound network requests (FR-027, enforced by the `deny.toml` bans). Every future outbound request (updates in spec 015, SSO in AUTH-01, sync, AI) must be designed against the FTC position that using a health app can itself be health information: minimal identifiers, documented, opt-in where it reveals use. Noted against REG-01 in the master spec; task T156 holds the future `deny.toml` follow-up. |
 | P | Confirmed | Property tests over stored detail text (`crates/meep-core/tests/detail_props.rs`). |

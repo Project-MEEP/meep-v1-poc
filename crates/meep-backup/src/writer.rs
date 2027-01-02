@@ -7,10 +7,9 @@
 //! file is never replaced. Only then is the backup recorded. A failure before publishing leaves
 //! the store unchanged; whether it is known to leave no file either decides the error (`not_finished`).
 //! After publishing, the backup counts as made whatever happens; what could not be done is reported in
-//! `diagnostics`.
+//! `diagnostics`. A failure, and each of those codes, leaves a line in the log of the store (`noted`).
 
 use crate::archive::{Built, OwnerBuilt, OwnerReadMe, build_archive_within};
-use crate::codes;
 use crate::history_file::CarriedHistory;
 use crate::layout::BackupFileName;
 use crate::manifest::{FORMAT_VERSION, Kind, Manifest};
@@ -23,6 +22,7 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{BackupFragment, Snapshot};
 use meep_core::ids::RecordId;
+use meep_core::log::{self, DiagnosticCode};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::BackupLedger;
 use meep_durable::NoLinks;
@@ -55,9 +55,9 @@ pub struct BackupOutcome {
     /// change came after `as_of` or that could not be read, `backup-changes-after` with `time`
     /// and `backup-make-another`.
     pub messages: Vec<OwnerMessage>,
-    /// Content-free codes from `crate::codes` for what could not be done after the file was in
-    /// place, or a stale partial that could not be removed.
-    pub diagnostics: Vec<&'static str>,
+    /// What could not be done after the file was in place, or a stale partial that could not be removed. Each
+    /// is a line in the store's log already.
+    pub diagnostics: Vec<DiagnosticCode>,
 }
 
 /// Write an owner backup of `snapshot` into `target_dir` (steps 0 to 7 of the 7b2b addendum).
@@ -92,7 +92,37 @@ pub fn write_backup_within(
     write_within(snapshot, fragments, ledger, clock, target_dir, &limits)
 }
 
+/// `done`, after its lines are written to the log of the store that `snapshot` was taken from: one for a
+/// failure, or one for each code of a backup that was made (LOG-01; contracts/logging.md, "Failed actions").
+pub(crate) fn noted<T>(
+    snapshot: &(impl Snapshot + ?Sized),
+    done: Result<T, Error>,
+    codes: impl FnOnce(&T) -> &[DiagnosticCode],
+) -> Result<T, Error> {
+    match &done {
+        Ok(made) => {
+            for code in codes(made) {
+                log::write_code(|entry| snapshot.note(entry), *code);
+            }
+        }
+        Err(error) => log::write_failure(|entry| snapshot.note(entry), error),
+    }
+    done
+}
+
 fn write_within(
+    snapshot: &dyn Snapshot,
+    fragments: &[&dyn BackupFragment],
+    ledger: &dyn BackupLedger,
+    clock: &dyn Clock,
+    target_dir: &Path,
+    limits: &SizeLimits,
+) -> Result<BackupOutcome, Error> {
+    let done = write_steps(snapshot, fragments, ledger, clock, target_dir, limits);
+    noted(snapshot, done, |made| &made.diagnostics)
+}
+
+fn write_steps(
     snapshot: &dyn Snapshot,
     fragments: &[&dyn BackupFragment],
     ledger: &dyn BackupLedger,
@@ -163,14 +193,14 @@ fn write_within(
             Some(seq)
         }
         Err(_) => {
-            diagnostics.push(codes::BACKUP_RECORD_FAILED);
+            diagnostics.push(DiagnosticCode::BACKUP_RECORD_FAILED);
             None
         }
     };
 
     // Step 7 (FR-042): a later change, decided by seq; an error shows the pair (the safe way).
     let changed = ledger.changed_after(head.seq, own).unwrap_or_else(|_| {
-        diagnostics.push(codes::BACKUP_CHANGES_UNKNOWN);
+        diagnostics.push(DiagnosticCode::BACKUP_CHANGES_UNKNOWN);
         true
     });
 
@@ -355,19 +385,19 @@ fn verify_as_built(
 }
 
 /// Report what the publish could not do, each code once.
-pub(crate) fn note_publish(moved: &meep_durable::Moved, diagnostics: &mut Vec<&'static str>) {
+pub(crate) fn note_publish(moved: &meep_durable::Moved, diagnostics: &mut Vec<DiagnosticCode>) {
     if moved.source_kept {
         note_kept(diagnostics);
     }
     if !moved.flushed {
-        diagnostics.push(codes::BACKUP_FLUSH_UNCONFIRMED);
+        diagnostics.push(DiagnosticCode::BACKUP_FLUSH_UNCONFIRMED);
     }
 }
 
 /// Report, once, that a partial file is still there.
-pub(crate) fn note_kept(diagnostics: &mut Vec<&'static str>) {
-    if !diagnostics.contains(&codes::BACKUP_STALE_PARTIAL_KEPT) {
-        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+pub(crate) fn note_kept(diagnostics: &mut Vec<DiagnosticCode>) {
+    if !diagnostics.contains(&DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT) {
+        diagnostics.push(DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT);
     }
 }
 
@@ -379,7 +409,7 @@ pub(crate) fn note_kept(diagnostics: &mut Vec<&'static str>) {
 /// written; a file that cannot be removed is kept and reported (Revision 1, item 7).
 fn remove_stale_partials(
     target_dir: &Path,
-    diagnostics: &mut Vec<&'static str>,
+    diagnostics: &mut Vec<DiagnosticCode>,
 ) -> Result<(), Error> {
     let entries: Vec<fs::DirEntry> = fs::read_dir(target_dir)
         .and_then(Iterator::collect)
@@ -400,7 +430,7 @@ fn remove_stale_partials(
         }
     }
     if kept {
-        diagnostics.push(codes::BACKUP_STALE_PARTIAL_KEPT);
+        diagnostics.push(DiagnosticCode::BACKUP_STALE_PARTIAL_KEPT);
     }
     Ok(())
 }
@@ -495,6 +525,7 @@ pub(crate) fn classify(e: &Error) -> Class {
         | Error::StoreExists
         | Error::WalCopyFailed { .. }
         | Error::StoreFirstRunUnproven
+        | Error::StoreFirstRunHoldsData
         | Error::StoreOpenFailed { .. }
         | Error::StoreFolderUnreadable { .. }
         | Error::TestBuildRefused
@@ -739,6 +770,7 @@ mod tests {
             Error::StoreExists,
             Error::WalCopyFailed { cause: Cause::None },
             Error::StoreFirstRunUnproven,
+            Error::StoreFirstRunHoldsData,
             Error::StoreOpenFailed { cause: Cause::None },
             Error::StoreFolderUnreadable { cause: Cause::None },
             Error::TestBuildRefused,
@@ -1091,6 +1123,9 @@ mod tests {
         }
         fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
             self.inner.old_archive(limit)
+        }
+        fn note(&self, entry: meep_core::log::Entry) {
+            self.inner.note(entry);
         }
     }
 }

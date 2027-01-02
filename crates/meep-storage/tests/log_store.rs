@@ -350,7 +350,7 @@ fn a_row_append_did_not_write_reads_as_none_in_its_place() {
         "UPDATE change_log SET details = '{\"address\":\"not an address\"}' WHERE seq = 1",
         "UPDATE change_log SET details = '{\"address\":1}' WHERE seq = 1",
         "UPDATE change_log SET details = '{\"never_a_key\":\"1\"}' WHERE seq = 1",
-        "UPDATE change_log SET details = '{\"notice_id\":\"newer-notice\"}' WHERE seq = 1",
+        "UPDATE change_log SET details = '{\"name_use\":\"a_newer_use\"}' WHERE seq = 1",
         "UPDATE change_log SET details = CAST(x'80' AS TEXT) WHERE seq = 1",
     ];
     for damage in damages {

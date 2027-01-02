@@ -1147,14 +1147,14 @@ fn an_old_history_that_is_not_what_was_given_is_a_mismatch() {
     }
 }
 
-/// T155: an entry with a kind, a detail key and a notice code that this Meep does not know is part of the history
+/// T155: an entry with a kind, a detail key and a value code that this Meep does not know is part of the history
 /// like any other. A rescue backup, a restore, and the owner backup after it keep it word for word, the hashes
 /// it stored too. (Breaks: the entry left out of the rescue; its details read and written again; its hashes made
 /// up.)
 #[test]
 fn an_entry_of_a_newer_meep_goes_through_a_rescue_and_a_restore_unchanged() {
     const KIND: &str = "a_future_kind";
-    const DETAILS: &str = r#"{"a_future_key":"a-future-value","notice_id":"a-future-notice"}"#;
+    const DETAILS: &str = r#"{"a_future_key":"a-future-value","name_use":"a_future_use"}"#;
     let f = Fixture::new(Case::Healthy);
     let db = support::keyed(&f.kit.dir, &f.data_key);
     db.execute(

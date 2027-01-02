@@ -11,9 +11,9 @@
 
 use crate::address::Address;
 use crate::clock::to_rfc3339;
-use crate::detail::{DetailKey, DetailValue, NoticeId};
+use crate::detail::{DetailKey, DetailValue};
 use crate::errors::{AddressReason, Cause, Error};
-use crate::ports::{Actor, Event, EventKind, FoundationLog, LogEntryView, Outcome};
+use crate::ports::{Actor, Event, EventKind, LogEntryView, Outcome};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -325,20 +325,8 @@ const FOUNDATION_KINDS: &[(&str, &[DetailKey])] = &[
     ("backup_made", &[DetailKey::AsOf, DetailKey::RecordCount]),
     ("restored_from_rescue_backup", RESTORE_DETAILS),
     ("restored_from_backup", RESTORE_DETAILS),
-    ("notice_dismissed", &[DetailKey::NoticeId]),
+    ("notice_dismissed", &[DetailKey::EntrySeq]),
 ];
-
-/// Record in the History log that the owner dismissed a tray notice (T136; LOG-01 item 7, UI-03): one
-/// `notice_dismissed` entry with the notice's registered ID and nothing else, about no record. Each call is
-/// one dismissal: the ID names the kind of notice, so the same ID again is another notice. A view-only
-/// store refuses it with `StoreReadOnly`, and the caller tells the owner (spec 010 FR-015).
-pub fn record_notice_dismissed(log: &dyn FoundationLog, notice: NoticeId) -> Result<(), Error> {
-    log.append(
-        EventKind::new("notice_dismissed"),
-        None,
-        vec![DetailValue::NoticeId(notice)],
-    )
-}
 
 /// The registry of event kinds and addresses (the part of T078 the record store needs, D47-A;
 /// FR-014, FOUND-08, FOUND-13). Features register their kinds and addresses when the program

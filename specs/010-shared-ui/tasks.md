@@ -21,7 +21,8 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T003 [US2] Owner card: the `acceptance-web` job and the test-only packages in `tests/browser/`, with a lock file
 - [ ] T004 [P] [US5] Failing tests in `crates/meep-core/tests/ui_severity.rs`: every message ID has the severity in the reviewed table (FR-033)
   - Note 2026-12-31: written, with the table it reads, [contracts/message-severity.md](contracts/message-severity.md). No table existed, so every row was Proposed; the owner accepted all of them on 2027-01-01 (button card; 117 rows since #300). First run on GitHub (#299): passed, and not seen to fail
-- [ ] T005 [US5] `crates/meep-core/src/ui/severity.rs`: one match with no default case
+- [ ] T005 [US5] The severity of each message in the list of `crates/meep-core/src/messages.rs`
+  - Changed 2027-01-01 (owner, button card): "one seriousness level per message that the log uses too". Before, it stood in a match of its own, `ui/severity.rs`, and the log had levels of its own
   - Note 2026-12-31: written; a lint refuses a default case added later. First compiled on GitHub (#299). The owner answered both questions: a store that can only be read, on 2026-12-31 (FR-032), and how long a warning toast stays, on 2027-01-01: until the owner closes it (FR-010)
 - [ ] T006 [P] [US2] Failing tests in `crates/meep-web/tests/ui_templates.rs`: no literal text, no `style` attribute, no inline script and no `|safe` in any template; hostile text is escaped and direction marks are present (FR-006, FR-026, SEC-05, SC-007, with 002 T137)
   - Note 2026-12-31, from the trial (T001). These are not checked when the program is built, so the tests here have to: that each ID in a template has a text; that the names of a message's values are the ones its text uses; words in an attribute; a bare `{{ value }}`, which has no direction marks; and escaping switched off in Rust code (`escape = "none"`, `ext = "txt"`, a `Safe` type), which `check-sec05.sh` does not read
@@ -49,12 +50,14 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 - [ ] T020 [US1] `settings.rs` and `fragment.rs`; addresses registered at start
   - Note 2027-01-01 (later): `fragment.rs` is written (`InterfaceFragment`, version 1.0, settings record only) with `register_addresses`, and the page `docs/format/fragments/interface.txt`, whose text the owner confirmed word for word on 2027-01-01 (button card, "Use it"). Still open: nothing calls `register_addresses`, because no start-up code opens the store and registers addresses yet; the call goes where that start-up is made. Not ticked for that reason.
   - Note 2027-01-01: `settings.rs` is written. Until the registration is called the product cannot store a setting, because a record that no backup part claims makes every backup refuse. Nothing calls `settings.rs` yet. The store cannot refuse a second settings record, which two very first changes at the same moment would save, so T022 and T023 must hold one lock around every call of `settings::change`
-- [ ] T021 [US1] "Empty" ignores settings and notices (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
+- [x] T021 [US1] "Empty" ignores settings (FR-042): a change to spec 002's rule, with its tests first. One of them restores over a store that holds only settings and finds them in the safety copy; the others still need the typed word: one record; a record that was deleted, so only its history is left; a store that cannot be read
+  - Note 2027-01-01: built as `store_is_empty` over `Snapshot::log_entries_after_first` and `entries_are_settings_own` in `crates/meep-core/src/restore.rs`; tests in `crates/meep-core/tests/restore_empty.rs`, `restore_prepare.rs`, `restore_commit.rs` and `restore_check.rs`. One rule also decides the second typing for another account's backup and the history comparison
 - [ ] T022 [US1] The theme on the page before it draws, and the header button as a form (FR-007, FR-008)
   - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T023 (data-model.md, Settings)
 - [ ] T023 [US1] The Settings page: theme, language, and a place for other features' sections (FR-001, FR-034)
   - Note 2027-01-01: it must hold one lock around every call of `settings::change`, the same lock as T022 (data-model.md, Settings)
 - [ ] T024 [US1] English for a missing text, and a build check that every English ID exists (FR-036). The language never changes a name (FR-035), and is logged only as its code (FR-038)
+  - Note 2027-01-01: done: the fallback to English (`i18n::render_in`, `tests/i18n_fallback.rs`, a made-up catalogue in `tests/locales`, test only); the language's fixed code (`the_language_is_named_only_by_its_fixed_code`). Already held, no new code: every English ID exists and none is unused (`the_catalog_has_exactly_the_ids_in_the_code`; `the_table_has_exactly_the_messages_in_the_code`; `severity_of` has no default case). Still open, so the box stays open: FR-035 needs code that enters, splits, stores or shows a name under a language, and none exists; the first task that adds such code (a name field on a page) must prove it with two languages. FR-038 needs the first log call that names the language (T023): it must log `as_str()` and add its test.
 - [ ] T025 [US1] Browser test: 100 loads in each theme setting, first frame right each time (SC-001)
 - [ ] T026 [US1] A setting that can't be saved: used until Meep closes, and the owner is told once
 
@@ -80,11 +83,13 @@ Format: `[ID] [P?] [Story] Description`. `[P]`: can run beside its neighbours, b
 
 ## PR U6: toasts and the tray
 
-- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_notices.rs`: newest first; no text stored; an unknown notice; kept in memory when it can't be stored, and saying so (FR-041)
-- [ ] T037 [P] [US3] Failing storage tests: a change and its notice are saved together or not at all; a dismissal leaves exactly one `notice_dismissed` entry, also when stopped halfway (FR-012, FR-014, FR-015, SC-004)
-- [ ] T038 [US3] `notices.rs`, and notices in the `interface` backup part
-  - Note 2027-01-01: notices go into the part `interface` at version 1.0, beside `settings` in `crates/meep-core/src/ui/fragment.rs` (data-model.md "In the backup"), before the first release; the part's `validate` refuses only what no store can hold.
-- [ ] T039 [US3] The tray page: empty, many entries, dismissing, read-only store (FR-013, FR-016)
+- [ ] T036 [P] [US3] Failing tests in `crates/meep-core/tests/ui_tray.rs`: newest first; no text stored; an entry this version cannot read is not listed, is kept, and hides no other (FR-044); a dismissed entry is gone and only that one (FR-013, FR-014)
+  - Changed 2027-01-01 (owner, button card): the tray is a view of the History. Before, the tests were about stored notices and a notice kept in memory (FR-041, withdrawn)
+- [ ] T037 [P] [US3] Failing storage tests: a dismissal leaves exactly one `notice_dismissed` entry and survives a restart; a store that can only be read takes none and says so before it is asked (FR-014, FR-015, FR-016, SC-004)
+  - Note 2027-01-01: a change and its notice are one entry, so nothing can stop between them and the test of a stop halfway has no object
+- [ ] T038 [US3] `tray.rs`: the list of kinds, the entries and the dismissal
+  - Note 2027-01-01: the part `interface` of a backup keeps the settings only (data-model.md "In the backup")
+- [ ] T039 [US3] The tray page: empty, many entries, dismissing, and a store that can only be read, where no Dismiss is offered (FR-013, FR-015, FR-016). One lock around every dismissal: two at the same moment would record the same entry twice, which changes nothing that is shown
 - [ ] T040 [US3] The toast script: queue, 8 seconds (info and success only), pause, waiting for a dialog, live area (FR-010, FR-011)
 - [ ] T041 [US3] Browser tests for T040 with a controlled clock, and the screen-reader check by a person
 - [ ] T042 [US3] Acceptance feature `tests/acceptance/features/shared_ui.feature` for the stories in spec.md, and the quickstart run with its results
@@ -98,6 +103,12 @@ What it shows, by FOUND-10: the head of the history, which is the number of the 
 - [ ] T043 [P] Failing router tests: the page shows the number and the 12 characters; it has no form and changes nothing; it works on a store that can only be read. A history that does not verify has its warning (`history-does-not-verify`) beside the head, because after a break before the last entry the head reads like any other. Where there is no head to show (`ChainBroken`), only the warning stands there
 - [ ] T044 The page, its link in the navigation and its texts in `ui.ftl`. The texts are Proposed until the owner has confirmed them
 - [ ] T045 The browser checks of U1 on this page, in both themes; then tick spec 002 T158
+
+## PR U8: the page of the Diagnostic log
+
+Added 2027-01-01 (**Proposed**): LOG-01 item 8 is Confirmed and had no task here. Not built yet. Its data is there (spec 002 T135).
+
+- [ ] T046 The page that shows the Diagnostic log to the owner, with aliases resolved only on the page, and its export as text with aliases only. Its texts are Proposed until the owner has confirmed them
 
 ## Every requirement has a place
 
@@ -117,9 +128,11 @@ What it shows, by FOUND-10: the head of the history, which is the number of the 
 | FR-034 to FR-036, FR-038 | T023, T024 |
 | FR-037 | T010, T011 |
 | FR-039, FR-040 | T012 |
-| FR-041 | T036 |
+| FR-041 | withdrawn (2027-01-01) |
 | FR-042 | T021 |
+| FR-043, FR-044 | T036, T038 |
 | FOUND-10 (spec 002 T158) | T043 to T045 |
+| LOG-01 item 8 (spec 002 T135) | T046 |
 
 ## Not here
 

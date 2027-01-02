@@ -6,7 +6,7 @@
 
 use meep_core::detail::PartRole;
 use meep_core::errors::Error;
-use meep_core::log::{self, FieldRef, Level, RuleId};
+use meep_core::log::{self, FieldRef, RuleId};
 use meep_core::messages::MessageId;
 use meep_core::ui::form_errors::{FieldError, FormErrors, NotSaved, SaveOutcome, partly_saved};
 
@@ -90,7 +90,6 @@ fn a_log_line_carries_the_rule_and_the_field_only() {
     // No diagnostic code is registered for a refused field yet, so another error's stands in.
     let entry = log::write(
         |entry| entry,
-        Level::Info,
         &Error::NotFound,
         Some(error.field),
         None,

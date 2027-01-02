@@ -4,7 +4,9 @@
 //!
 //! The order of a start:
 //! 1. `take_store_lock` returns the locked store or completes a second start without opening the store.
-//! 2. The caller opens the store in that locked folder (`startup::start_holding`) and makes the pages.
+//! 2. The caller opens the store in that locked folder (`startup::start_holding`) and makes the pages. A first
+//!    run gives an unfinished setup and a refusal gives the folder back: both hold the lock, so a launch can
+//!    serve their pages too (`HeldStore`).
 //! 3. `launch`: an address, the token, the server, the launch file, the browser, and the wait for the
 //!    sign-in. It ends with an open Meep, or with the reason and whether the store is closed.
 //! 4. `start_failure::tell` for a reason, which also gives the exit code.
@@ -39,7 +41,7 @@ use crate::start_failure::{StartFailure, StoreEnd};
 use axum::Router;
 use meep_storage::lock::StoreLock;
 use meep_storage::records::Records;
-use meep_storage::startup::LockedFolder;
+use meep_storage::startup::{FirstRun, LockedFolder};
 use std::collections::HashSet;
 use std::convert::Infallible;
 
@@ -97,7 +99,8 @@ pub fn take_store_lock(
     Ok(Some(locked))
 }
 
-/// An open store that holds its lock.
+/// What holds the store's lock while a launch serves its pages: an open store, or what a start leaves when there
+/// is none yet.
 pub trait HeldStore {
     /// The lock, lent to a step that must happen under it.
     fn lock(&self) -> Option<&StoreLock>;
@@ -116,6 +119,29 @@ impl HeldStore for Arc<Records> {
 
     fn close(self) -> Option<StoreLock> {
         Arc::into_inner(self).and_then(Records::close)
+    }
+}
+
+/// A first run whose recovery key is still to be typed back. Once it is, the store has the lock and this has
+/// none to lend.
+impl HeldStore for FirstRun {
+    fn lock(&self) -> Option<&StoreLock> {
+        self.store_lock()
+    }
+
+    fn close(self) -> Option<StoreLock> {
+        FirstRun::close(self)
+    }
+}
+
+/// The folder of a refused start (`startup::RefusedStart`).
+impl HeldStore for LockedFolder {
+    fn lock(&self) -> Option<&StoreLock> {
+        Some(self.store_lock())
+    }
+
+    fn close(self) -> Option<StoreLock> {
+        Some(self.into_lock())
     }
 }
 

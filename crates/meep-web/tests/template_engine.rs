@@ -1,7 +1,7 @@
 //! The template engine stays pinned, and only the web part uses it (PLAN-07, owner 2027-01-01; spec 010
 //! T002). `Cargo.lock` holds the version and the checksum of each package, and cargo refuses a download that
-//! does not match. This test holds the lock file to the version the owner agreed to, so a newer one needs a
-//! change here too, which is reviewed. Both files are only read.
+//! does not match. This test holds the lock file to the version and the checksums the owner agreed to, so any
+//! other package needs a change here too, which is reviewed. Both files are only read.
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -11,8 +11,25 @@ const WORKSPACE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 const VERSION: &str = "0.16.1";
 
-/// The engine and its own parts: the four packages the owner agreed to.
-const ENGINE: [&str; 4] = ["askama", "askama_derive", "askama_macros", "askama_parser"];
+/// The engine and its own parts: the four packages the owner agreed to, each with its checksum.
+const ENGINE: [(&str, &str); 4] = [
+    (
+        "askama",
+        "6024d73179f43f15ccd2b881bfea6fee7f3a46ec53f33b52210dea749ebebaa4",
+    ),
+    (
+        "askama_derive",
+        "071ee5ebf2138e3ad180e0aacf6940c2cab5e6d8333741d9925c7bee2b153f39",
+    ),
+    (
+        "askama_macros",
+        "643e1c7cbb6aec1d920332fe51a7c0d8219e273dcb8602db03f5263e4d16487b",
+    ),
+    (
+        "askama_parser",
+        "2c5ae75772275d268b03ab8bdccdd12117b6169ee23256942b34e46c9f476583",
+    ),
+];
 
 /// The only packages that may use the engine, each with its manifest: the web part, and the trial of T001.
 const USERS: [(&str, &str); 2] = [
@@ -68,19 +85,25 @@ fn users(lock: &str) -> BTreeSet<&str> {
 }
 
 #[test]
-fn the_lock_file_has_the_agreed_engine_with_checksums() {
+fn the_lock_file_has_the_agreed_engine_with_the_agreed_checksums() {
     let lock = read("Cargo.lock");
     let engine: Vec<Package<'_>> = packages(&lock)
         .into_iter()
         .filter(Package::is_engine)
         .collect();
-    let names: Vec<&str> = engine.iter().map(Package::name).collect();
-    assert_eq!(names, ENGINE);
+    let found: Vec<(&str, &str)> = engine
+        .iter()
+        .map(|package| {
+            (
+                package.name(),
+                package.value("checksum").unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(found, ENGINE);
     for package in engine {
         let name = package.name();
         assert_eq!(package.value("version"), Some(VERSION), "{name}");
-        let checksum = package.value("checksum").unwrap_or_default();
-        assert_eq!(checksum.len(), 64, "{name} has no checksum");
     }
 }
 

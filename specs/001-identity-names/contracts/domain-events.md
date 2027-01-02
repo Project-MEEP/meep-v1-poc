@@ -5,8 +5,8 @@ Names passes these events as the `events` argument of the foundation's `save`, `
 | Event | When | Payload (log keeps) | Notes |
 |---|---|---|---|
 | NameAdded | A name is saved the first time | record id, use, status, date | Content stays only in the encrypted record |
-| NameEdited | A correction is saved in place | record id, date, which parts changed, keyed fingerprint of the prior value | Only the new wording is stored; the fingerprint is non-reversible and is meaningless once the record key is destroyed (NAMES-02, R8) |
-| NameRetired | Status set to No longer used | record id, date, optional end date | |
+| NameEdited | A correction is saved in place | record id, date, use, which parts changed, keyed fingerprint of the prior value | Only the new wording is stored; the fingerprint is non-reversible and is meaningless once the record key is destroyed (NAMES-02, R8). The use (**Proposed**, 2027-01-01) says whether it was the Legal name, whose change raises a tray entry (NAMES-07); the tray is read from this log (spec 010 FR-013) |
+| NameRetired | Status set to No longer used | record id, date, use, optional end date | The use is that of the name until now, as for NameEdited (**Proposed**, 2027-01-01) |
 | NameReactivated | The owner chooses "Mark as in use again" | record id, date | Status returns to Active and the end date is cleared (FR-028, NAMES-06) |
 | NamePromoted | "Make this my legal name" | record id promoted, record id of the former Legal name, date | The former Legal name becomes an Active Also known as (ID-01) |
 | PreferredReplaced | A new Preferred name replaces the old one | new id, old id, date | Old becomes an Active Also known as (R13) |

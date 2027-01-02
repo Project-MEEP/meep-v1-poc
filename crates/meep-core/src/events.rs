@@ -15,13 +15,17 @@ pub enum NameEvent {
         usage: NameUse,
         status: NameStatus,
     },
+    /// `usage` is what the name was used as: a change of the Legal name raises a notice (NAMES-07, spec 010 FR-020).
     NameEdited {
         date: Date,
+        usage: NameUse,
         changed_parts: Vec<(PartRole, u16)>,
         fingerprint: PriorFingerprint,
     },
+    /// `usage` is what the name was used as until now (NAMES-07, spec 010 FR-020).
     NameRetired {
         date: Date,
+        usage: NameUse,
         end_date: Option<Date>,
     },
     NameReactivated {
@@ -57,8 +61,8 @@ pub fn register_kinds(log: &impl ChangeLog) -> Result<(), Error> {
     use DetailKey::*;
     let kinds: &[(&str, &[DetailKey])] = &[
         (ADDED, &[Date, NameUse, NameStatus]),
-        (EDITED, &[Date, ChangedParts, PriorFingerprint]),
-        (RETIRED, &[Date, EndDate]),
+        (EDITED, &[Date, NameUse, ChangedParts, PriorFingerprint]),
+        (RETIRED, &[Date, NameUse, EndDate]),
         (REACTIVATED, &[Date]),
         (PROMOTED, &[Date, FormerAlias]),
         (REPLACED, &[Date, FormerAlias]),
@@ -83,18 +87,24 @@ impl From<NameEvent> for Event {
             } => (ADDED, vec![Date(date), NameUse(usage), NameStatus(status)]),
             NameEdited {
                 date,
+                usage,
                 changed_parts,
                 fingerprint,
             } => (
                 EDITED,
                 vec![
                     Date(date),
+                    NameUse(usage),
                     ChangedParts(changed_parts),
                     PriorFingerprint(fingerprint),
                 ],
             ),
-            NameRetired { date, end_date } => {
-                let mut details = vec![Date(date)];
+            NameRetired {
+                date,
+                usage,
+                end_date,
+            } => {
+                let mut details = vec![Date(date), NameUse(usage)];
                 details.extend(end_date.map(EndDate));
                 (RETIRED, details)
             }

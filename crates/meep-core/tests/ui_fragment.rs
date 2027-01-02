@@ -241,6 +241,9 @@ impl Snapshot for Destroyed {
     fn old_archive(&self, limit: u64) -> Result<Option<KeptArchive>, Error> {
         self.inner.old_archive(limit)
     }
+    fn note(&self, entry: meep_core::log::Entry) {
+        self.inner.note(entry);
+    }
 }
 
 /// D147: a record whose key alone was destroyed is skipped, and the others are exported.
@@ -264,11 +267,11 @@ fn a_record_whose_key_was_destroyed_is_skipped() {
 fn records_at_other_addresses_are_not_claimed() {
     let source = store();
     source
-        .register_address(Address::parse("Alpha.Meep.Personal.Interface.Notices").unwrap())
+        .register_address(Address::parse("Alpha.Meep.Personal.Interface.Other").unwrap())
         .unwrap();
     source
         .save(
-            "Alpha.Meep.Personal.Interface.Notices",
+            "Alpha.Meep.Personal.Interface.Other",
             b"{}".to_vec(),
             Provenance::Entered,
             vec![],

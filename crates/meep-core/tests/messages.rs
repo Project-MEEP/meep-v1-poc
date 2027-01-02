@@ -634,6 +634,11 @@ const PROVEN: &[(&str, &str, &str)] = &[
         "return Err(Error::StoreFirstRunUnproven);",
     ),
     (
+        "store-first-run-unproven",
+        "../meep-storage/src/startup.rs",
+        "return Err(Error::StoreFirstRunHoldsData);",
+    ),
+    (
         "store-version-too-new",
         "../meep-storage/src/store.rs",
         "return Err(Error::StoreTooNew);",

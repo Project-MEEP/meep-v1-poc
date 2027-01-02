@@ -76,27 +76,30 @@ fn t013_all_kinds_round_trip_through_the_registered_fake_without_text() {
         (
             NameEdited {
                 date,
+                usage: meep_core::detail::NameUse::Legal,
                 changed_parts: vec![(PartRole::Family, 2)],
                 fingerprint,
             },
             "name_edited",
-            &[Date, ChangedParts, PriorFingerprint],
+            &[Date, NameUse, ChangedParts, PriorFingerprint],
         ),
         (
             NameRetired {
                 date,
+                usage: meep_core::detail::NameUse::Legal,
                 end_date: Some(date),
             },
             "name_retired",
-            &[Date, EndDate],
+            &[Date, NameUse, EndDate],
         ),
         (
             NameRetired {
                 date,
+                usage: meep_core::detail::NameUse::Legal,
                 end_date: None,
             },
             "name_retired",
-            &[Date],
+            &[Date, NameUse],
         ),
         (NameReactivated { date }, "name_reactivated", &[Date]),
         (
@@ -228,6 +231,7 @@ fn log01_debug_of_edit_fingerprint_and_refusal_omits_fixture_words() {
     assert_eq!(fingerprint_debug, "PriorFingerprint");
     let mut event = Event::from(NameEdited {
         date: date!(2026 - 11 - 22),
+        usage: NameUse::Legal,
         changed_parts: vec![(PartRole::Family, 2)],
         fingerprint,
     });

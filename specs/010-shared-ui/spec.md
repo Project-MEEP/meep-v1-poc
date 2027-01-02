@@ -64,21 +64,21 @@ Every v1.0 screen is built from one set of elements: text field, ⋯ menu, butto
 
 ### User Story 3 - Toasts and the notification tray (Priority: P2)
 
-When something notable happens, a toast appears briefly. The same notice is kept in the notification tray with the time it happened, until the owner dismisses it. Every dismissal is recorded in the History log.
+When a change works, a toast appears briefly. The same notice is kept in the notification tray with the time it happened, until the owner dismisses it. Every dismissal is recorded in the History log. The tray holds only changes that worked: a failure stays on screen until the owner closes it and is never kept in the tray (owner, 2027-01-01, button card). The tray is read from the History log and stores nothing of its own (owner, 2027-01-01, button card: "Notices read from the History").
 
 **Why this priority**: NAMES-07 requires a toast and a tray entry for keystone changes, so names depends on it, but it follows the elements it is built from.
 
-**Independent Test**: Raise a test notice; the toast appears and goes away on its own, the tray still lists it with a timestamp, dismissing it removes it and the History log gains one `notice_dismissed` entry.
+**Independent Test**: Make a change that works and raises a notice; the toast appears and goes away on its own, the tray still lists it with a timestamp, dismissing it removes it and the History log gains one `notice_dismissed` entry.
 
 **Acceptance Scenarios**:
 
-1. **Given** a notice is raised, **When** it appears, **Then** a toast shows and is announced to screen-reader users without taking focus.
+1. **Given** a change worked and raised a notice, **When** it appears, **Then** a toast shows and is announced to screen-reader users without taking focus.
 2. **Given** an info or success toast is showing, **When** the owner does nothing, **Then** it goes away by itself after 8 seconds (never under 5) and the tray entry remains (UI-02, UI-03).
-2a. **Given** an error or warning toast is showing, **When** the owner does nothing, **Then** it stays until the owner closes it, and the tray entry remains.
+2a. **Given** an error or warning toast is showing, **When** the owner does nothing, **Then** it stays until the owner closes it. It has no tray entry: a failure or a warning is not a change that worked, and it cannot be missed, only closed.
 3. **Given** a toast with a button or link, **When** the owner moves the pointer or keyboard focus onto it, **Then** it stays until they leave it, so no one is timed out mid-action.
 4. **Given** the tray, **When** it is opened, **Then** each entry shows its message and its date and time.
-5. **Given** a tray entry, **When** the owner dismisses it, **Then** it disappears from the tray and one `notice_dismissed` entry (carrying only the notice's enumerated ID) is appended through the foundation (UI-03, LOG-01 item 7, spec 002 T136).
-6. **Given** the store is read-only (FOUND-03), **When** the owner dismisses an entry, **Then** the entry is hidden for the session and the screen says the dismissal could not be recorded; the dismissal is never silently lost.
+5. **Given** a tray entry, **When** the owner dismisses it, **Then** it disappears from the tray and one `notice_dismissed` entry (carrying only the number of the dismissed History entry) is appended through the foundation (UI-03, LOG-01 item 7, spec 002 T136).
+6. **Given** a store that can only be read (FOUND-03), **When** the owner opens the tray, **Then** it lists its entries and offers no Dismiss, because a dismissal has to be recorded and cannot be; the line at the top of the page already says why (FR-032). Changed 2027-01-01 (**Proposed**; it follows the owner's rule that what cannot work is not offered); before, the entry was hidden for the session and the screen said that the dismissal could not be recorded.
 
 ---
 
@@ -153,14 +153,14 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 - **FR-010**: A toast MUST be a notice that is announced to assistive technology without taking focus. An info or success toast goes away by itself after 8 seconds, never under 5, and stays while the pointer or keyboard focus is on it. An error toast never goes away by itself: the owner closes it (UI-02, Q1). A warning toast does the same: it stays until the owner closes it (owner, 2027-01-01, button card).
 - **FR-011**: A toast that holds an action MUST NOT go away while the pointer or keyboard focus is on it, whatever its kind.
-- **FR-012**: Every toast MUST also create a tray entry, so a missed toast is never lost (NAMES-07, UI-03).
+- **FR-012**: A toast that reports a change that worked MUST also have a tray entry, which is the History entry of that change, so the entry cannot fail alone. A toast about a failure or a warning has no tray entry: it stays until the owner closes it, so it cannot be missed (NAMES-07, UI-03, ERR-01 item 7 as amended 2027-01-01). Changed (owner, 2027-01-01, button card); before, every toast also created a tray entry. One exception, **Proposed** until the owner answers: a restore has no tray entry, because the restore tells its result itself (data-model.md).
 
 **Notification tray (UI-03)**
 
-- **FR-013**: The tray MUST keep timestamped entries, newest first, until the owner dismisses them (UI-03).
-- **FR-014**: Dismissing an entry MUST record one `notice_dismissed` entry in the History log through the foundation, carrying only the notice's enumerated ID, never its text (UI-03, LOG-01 item 7, spec 002 T136).
-- **FR-015**: If the dismissal cannot be recorded, the owner MUST be told and the entry MUST NOT be silently lost (spec 002 FR-015 all-or-nothing writes).
-- **FR-016**: Tray entries survive closing and reopening Meep until dismissed. Whether they are stored in the foundation or elsewhere is a planning matter; Q3 (Confirmed) puts them in the foundation store.
+- **FR-013**: The tray MUST list timestamped entries, newest first, until the owner dismisses them (UI-03). **Proposed**: the number of the History entry gives the order, not its time. It is read from the History log each time and stores nothing (owner, 2027-01-01, button card: "Notices read from the History").
+- **FR-014**: Dismissing an entry MUST record one `notice_dismissed` entry in the History log through the foundation, carrying only the number of the History entry it dismisses, never its text (UI-03, LOG-01 item 7, spec 002 T136). Changed 2027-01-01: before, it carried the notice's enumerated ID, which could not say which of two backups was meant. A number that is no listed tray entry, or one that is dismissed already, is refused and writes nothing.
+- **FR-015**: A store that can only be read MUST NOT offer Dismiss; the line at the top says why (FR-032; **Proposed**, 2027-01-01, as scenario 6 above). If a dismissal cannot be recorded for another reason, the owner MUST be told and the entry MUST stay in the tray (spec 002 FR-015 all-or-nothing writes).
+- **FR-016**: Tray entries survive closing and reopening Meep until dismissed, because the History does. **Proposed** (2027-01-01): they do not travel in a backup, so after a restore the tray starts new (Q3).
 
 **Confirmations (NAMES-07)**
 
@@ -188,8 +188,8 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 **Error surfaces and severity (ERR-01 item 7, Confirmed)**
 
-- **FR-032**: Each failure appears on the surface that fits it: validation failures inline per field, all at once, with their rule IDs; a transient save or backup failure as a toast plus a tray entry; a store that cannot be opened (wrong key, unreadable store) as a blocking screen; a store that can only be read (a damaged store among them) as a line at the top of every page, which stays and says why. Changed 2026-12-31 (owner, button card): before, a damaged and a read-only store were blocking screens too.
-- **FR-033**: Every catalog message carries a severity: info, warning, error or blocking. The severity decides the surface, the announcement to assistive technology (blocking and error are announced assertively) and the styling, and is never shown by color alone (FR-004).
+- **FR-032**: Each failure appears on the surface that fits it: validation failures inline per field, all at once, with their rule IDs; a transient save or backup failure as an error message that stays until the owner closes it, and is never kept in the tray; a store that cannot be opened (wrong key, unreadable store) as a blocking screen; a store that can only be read (a damaged store among them) as a line at the top of every page, which stays and says why. Changed 2026-12-31 (owner, button card): before, a damaged and a read-only store were blocking screens too.
+- **FR-033**: Every catalog message carries a severity: info, warning, error or blocking. The severity decides the surface, the announcement to assistive technology (blocking and error are announced assertively) and the styling, and is never shown by color alone (FR-004). It is the only such set: the Diagnostic log takes the level of an entry from it (owner, 2027-01-01, button card; spec 002 FR-046).
 
 **Language (LANG-02, Confirmed)**
 
@@ -203,13 +203,31 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 - **FR-039** (D206): The header MUST hold a "Close Meep" button on every page. It ends on a page that says Meep is closed and the tab can be closed.
 - **FR-040** (D207, D203): Forms MUST stay off until the page has checked that it is talking to Meep. With JavaScript off they stay off, with a sentence that says why, and the owner can still read the page. Note 2026-12-27 (owner, SEC-08): this is about a Meep that is already open. Without JavaScript Meep does not start.
-- **FR-041** (D209): A notice that cannot be stored MUST be shown until Meep closes and MUST say so. Nothing is written outside the encrypted store. This completes FR-012 and FR-016 for a store that cannot be written.
-- **FR-042** (D208): A store that holds only settings and notices MUST NOT need the typed confirmation before a restore. Any record needs it, and so does any history other than the entries that settings and notices make themselves, and a store Meep cannot read (D197). If the history cannot tell them apart, the typed confirmation is needed. It amends the meaning of "empty" in spec 002 FR-017.
+- **FR-041** (D209): *Withdrawn (owner, 2027-01-01, button card).* It said that a notice that cannot be stored is shown until Meep closes. No notice is held unsaved any more: only a change that worked has a tray entry, and it is saved with that change; a failure is shown on screen until closed and never stored. Nothing is written outside the encrypted store.
+- **FR-042** (D208): A store that holds only settings and notices MUST NOT need the typed confirmation before a restore. Any record needs it, and so does any history other than the entries that settings and notices make themselves, and a store Meep cannot read (D197). If the history cannot tell them apart, the typed confirmation is needed. It amends the meaning of "empty" in spec 002 FR-017. Note 2027-01-01: notices are no records any more, so this part of the decision has no object; it stands for settings. A dismissal in the tray follows the entry it dismisses, such as `backup_made`, and that entry already needs the typed confirmation, so the `notice_dismissed` entries need no rule of their own.
+
+**Message classes (owner answer of 2027-01-01, button card)**
+
+The owner's words (**Confirmed**): "the notice list holds only changes that worked"; "Failures can't be missed: they stay until closed. Notices from a newer MEEP aren't listed but are kept, and show up after an update." The answer changes FR-012, FR-032, FR-041 and ERR-01 item 7. A warning toast also stays until it is closed (FR-010). The table that sorts the messages by these words is **Proposed**.
+
+- **FR-043**: Every message belongs to one class, and the class decides the surface, the lifetime and whether anything is stored:
+
+| Class | Situation | Surface | Stored or derived | Lifetime | Who may dismiss | What the History keeps |
+|---|---|---|---|---|---|---|
+| Validation | A field breaks a rule | Beside the field and in the summary | Derived from the request | Until corrected | Nobody | Nothing |
+| Action result, failed | `save-failed`, `backup-failed`, a refused restore | At the action; announced as an alert; a toast that stays | Not stored; in the session's memory for the next page (UIP-6) | Until closed, or Meep closes | The owner closes it | Nothing: nothing changed. A fixed code in the diagnostic log |
+| Event: a change that worked | `backup-made`; a confirmed keystone change (NAMES-07) | Toast, 8 seconds for info, and a tray entry | Derived from the History on each page; nothing is stored beside it | Until dismissed; survives a restart; does not travel in a backup, and starts new after a restore | The owner, where the store takes changes | The change's own entry, and one `notice_dismissed` |
+| Condition | The store can only be read; no backup yet; the store is in a sync folder; history from a newer Meep | A line on every page, or a status on the page of its cause | Derived on each page from the store | While it is true | Nobody: it goes when its cause goes (owner, 2026-12-31) | The cause's entries, never the showing |
+| Warning before an action | `restore-goes-back` and the like | In the confirmation | Derived | While the dialog is open | Cancel or Confirm | The action |
+| Blocking | A store that cannot be opened | Blocking screen | Derived at start | Until fixed | Nobody | Nothing |
+
+  A message that fits no row gets a row first, and passes the message test (what happened, what it means for the reader, what the reader can do), before any wording. **Invariant:** a tray entry is never the only carrier of a fact. It is a History entry, read again, which is what makes FR-044 safe.
+- **FR-044**: The tray lists only entries this version can show. An entry from a newer Meep is not listed, is not changed or deleted, cannot be dismissed by this version, and hides no other entry. It shows again after an update. Note 2027-01-01 (later): the owner's words are now true of History entries, which are never changed. A damaged tray record has no object any more: a damaged History entry is the History's own case (`history-does-not-verify`, spec 002 FR-033). The History reports both with its own diagnostic codes; the tray adds none.
 
 ### Key Entities
 
 - **Theme setting**: the owner's choice (Light, Dark, Match my device), kept per owner.
-- **Notice**: an enumerated ID, a catalog message, the time it was raised, and a dismissed state. Notice IDs are enumerations, never free text (spec 002 FR-049).
+- **Notice**: a History entry of a kind that the tray lists, shown with the catalog message of that kind, its time, and whether it was dismissed. It is not stored (data-model.md). A dismissal names it by its number, never by text (spec 002 FR-049).
 - **Confirmation request**: the action name, its level (plain or typed) and its effect text, supplied by the calling feature.
 - **Field error**: the rule ID, the field reference and the catalog message.
 - **Message severity**: info, warning, error or blocking, a property of each catalog message (FR-033).
@@ -221,7 +239,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 - **SC-001**: Across 100 reloads in each theme setting, the page's first paint is in the chosen theme in 100 of 100 (AT-41).
 - **SC-002**: The automated WCAG 2.2 AA check reports zero failures on every v1.0 screen in both themes (AT-42).
 - **SC-003**: Every element in the gallery can be reached and operated with the keyboard alone, with the focus position visible in every state.
-- **SC-004**: Every notice raised in a test creates exactly one tray entry with a timestamp, and every dismissal creates exactly one `notice_dismissed` History entry.
+- **SC-004**: Every change that raises a notice in a test gives exactly one tray entry with a timestamp and no History entry beside its own, and every dismissal creates exactly one `notice_dismissed` History entry.
 - **SC-005**: Every plain and typed confirmation can be cancelled with no change in data, verified by comparing the store before and after.
 - **SC-006**: For every rule ID in the test table, the message, field link and rule ID are all present, and a search of the logs finds none of the typed text.
 - **SC-007**: A check over the message files finds no rule ID and no notice without a message, and no owner-visible text outside the catalog.
@@ -240,7 +258,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 ## Assumptions
 
-- Spec 002 supplies the History log, the `notice_dismissed` kind (T136) and the message catalog; this spec adds no storage of its own beyond what Open question Q3 settles.
+- Spec 002 supplies the History log, the `notice_dismissed` kind (T136) and the message catalog; this spec adds no storage of its own but the settings record.
 - The theme setting and any tray state are kept for the owner on this computer only, never sent anywhere (R5).
 - Interface language is English only (R10).
 - Examples in tests and documents use synthetic data only (CLAUDE.md rule 4).
@@ -248,7 +266,7 @@ When a field fails a validation rule, the same pattern appears on every form: a 
 
 ## Decisions confirmed by the owner (2026-11-21 and 2026-11-22)
 
-- **Q1 (toast timing, hybrid)**: **Confirmed (owner, 2026-11-22; supersedes the 2026-11-21 default and the directive's)**: info and success toasts stay 8 seconds, never under 5, paused while hovered or focused; error toasts never auto-dismiss and the owner closes them; every toast is also recorded in the notification tray (UI-03). **Added 2027-01-01 (owner, button card):** a warning toast stays "Until I close it", like an error.
+- **Q1 (toast timing, hybrid)**: **Confirmed (owner, 2026-11-22; supersedes the 2026-11-21 default and the directive's)**: info and success toasts stay 8 seconds, never under 5, paused while hovered or focused; error toasts never auto-dismiss and the owner closes them; every toast is also recorded in the notification tray (UI-03; since 2027-01-01 only a change that worked, FR-012). **Added 2027-01-01 (owner, button card):** a warning toast stays "Until I close it", like an error.
 - **Q2 (typed word)**: **Confirmed (owner, 2026-11-22; replaces "DELETE")**: the owner types the action's own verb (for example "delete", "replace", "restore"), taken from the Fluent catalog in the UI language; matching ignores capitalization and surrounding spaces.
-- **Q3 (tray storage)**: Do tray entries live in the foundation's store (so they are encrypted and travel with a backup) or only on this computer's browser? **Confirmed**: the foundation's store, so nothing about the owner's activity sits outside the encrypted store (FOUND-02). Why it matters: it decides whether spec 002 needs one more record kind and whether a backup includes the tray.
+- **Q3 (tray storage)**: Do tray entries live in the foundation's store (so they are encrypted and travel with a backup) or only on this computer's browser? **Confirmed**: the foundation's store, so nothing about the owner's activity sits outside the encrypted store (FOUND-02). Why it matters: it decides whether spec 002 needs one more record kind and whether a backup includes the tray. **Changed 2027-01-01 (owner, button card: "Notices read from the History"):** the tray is read from the History log, in the same encrypted store, so nothing about the owner's activity sits outside it. No record kind is added. **Proposed**, not part of the owner's answer: the tray no longer travels with a backup, and after a restore it starts new.
 

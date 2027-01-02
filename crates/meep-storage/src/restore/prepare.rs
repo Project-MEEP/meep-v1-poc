@@ -45,11 +45,12 @@ use crate::lock::StoreLock;
 use crate::records::Records;
 use crate::recovery::RecoveryKey;
 use crate::shred;
-use crate::startup::{self, OpenStore, Refusal};
+use crate::startup::{OpenStore, Refusal, reopen};
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::fragment::RestoreSink;
 use meep_core::ids::{AccountId, StoreId};
+use meep_core::log;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::restore::{
     LiveAccount, LiveHead, OldHistorySink, PreviewPin, ReplaceConfirmation, RescueNotice,
@@ -653,6 +654,31 @@ fn undone_message(reason: &Error, read_only: bool) -> Option<OwnerMessage> {
 }
 
 impl RestoreRefusal {
+    /// The refusal of a restore that `failed`. Its line is in the log of the store that was opened again
+    /// (`startup::reopen`); where no store was, the undo is unfinished and its code goes to standard error
+    /// (contracts/logging.md, "Failed actions").
+    pub(super) fn of(
+        failed: Failed,
+        reopened: Option<Result<OpenStore, Refusal>>,
+        key_not_used: Option<OwnerMessage>,
+    ) -> RestoreRefusal {
+        if reopened.is_none() {
+            log::last_resort((&failed.reason).into());
+        }
+        RestoreRefusal {
+            reason: failed.reason,
+            undo: failed.undo,
+            reopened,
+            key_not_used,
+        }
+    }
+
+    /// The refusal of a restore that has no lock to open the store again with.
+    pub(super) fn not_reopened(reason: Error) -> RestoreRefusal {
+        let undo = Undo::Unfinished;
+        RestoreRefusal::of(Failed { reason, undo }, None, None)
+    }
+
     /// The owner message for this refusal. When the store was not opened again, because the
     /// restore's own undo could not finish (N10), that is what the owner is told
     /// (`restore-not-undone`), never the reason's "nothing was changed, try again" (the desk's
@@ -715,12 +741,7 @@ pub fn restore_prepare_with<'a>(
     space: &dyn FreeSpace,
 ) -> Result<Prepared<'a>, RestoreRefusal> {
     let mut store =
-        SqlitePrepare::new(records, clock.clone()).map_err(|reason| RestoreRefusal {
-            reason,
-            undo: Undo::Unfinished,
-            reopened: None,
-            key_not_used: None,
-        })?;
+        SqlitePrepare::new(records, clock.clone()).map_err(RestoreRefusal::not_reopened)?;
     let dir = store.dir().to_path_buf();
     let ports = Ports {
         fs,
@@ -755,13 +776,8 @@ pub fn restore_prepare_with<'a>(
         Err(failed) => {
             let reopened = failed
                 .undone()
-                .then(|| startup::reopen(&dir, key_store, clock.as_ref(), lock));
-            Err(RestoreRefusal {
-                reason: failed.reason,
-                undo: failed.undo,
-                reopened,
-                key_not_used: None,
-            })
+                .then(|| reopen(&dir, key_store, clock.as_ref(), lock, Some(&failed.reason)));
+            Err(RestoreRefusal::of(failed, reopened, None))
         }
     }
 }
@@ -895,7 +911,7 @@ impl<'a> Prepared<'a> {
         Cancelled {
             undo,
             reopened: lock
-                .map(|lock| startup::reopen(&self.dir, self.keys, self.clock.as_ref(), lock)),
+                .map(|lock| reopen(&self.dir, self.keys, self.clock.as_ref(), lock, None)),
             key_not_used: self.key_not_used().filter(|_| undone),
         }
     }

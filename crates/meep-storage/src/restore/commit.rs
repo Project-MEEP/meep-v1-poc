@@ -602,12 +602,7 @@ pub fn restore_commit(
     let checked = prepared.check_confirmed(&confirmed);
     let parts = prepared.into_parts();
     let Some(mut parts) = parts else {
-        return Err(RestoreRefusal {
-            reason: Error::RestoreInconsistent,
-            undo: Undo::Unfinished,
-            reopened: None,
-            key_not_used: None,
-        });
+        return Err(RestoreRefusal::not_reopened(Error::RestoreInconsistent));
     };
     let ports = CommitPorts {
         fs: parts.fs,
@@ -621,12 +616,16 @@ pub fn restore_commit(
     let lock = parts.lock.take();
     match (outcome, lock) {
         (Ok(committed), Some(lock)) => {
-            let (record, step) = match &committed {
-                Committed::Done(record) => (record, None),
-                Committed::CleanupPending { record, step, .. } => (record, Some(*step)),
+            let (record, step, left) = match &committed {
+                Committed::Done(record) => (record, None, None),
+                Committed::CleanupPending {
+                    record,
+                    step,
+                    reason,
+                } => (record, Some(*step), Some(reason)),
             };
             let verified = record.safety.as_ref().is_some_and(|copy| copy.verified);
-            let open = startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock)
+            let open = startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock, left)
                 .map(OpenStore::restore_told);
             let pending = match &open {
                 Ok(open) if open.restore_finish_pending() => step.or(Some(CleanupStep::Tidy)),
@@ -644,21 +643,13 @@ pub fn restore_commit(
             })
         }
         (Err(failed), Some(lock)) => {
+            let (keys, clock) = (parts.keys, parts.clock.as_ref());
             let reopened = failed
                 .undone()
-                .then(|| startup::reopen(&parts.dir, parts.keys, parts.clock.as_ref(), lock));
-            Err(RestoreRefusal {
-                key_not_used: parts.key_not_used.filter(|_| failed.undone()),
-                reason: failed.reason,
-                undo: failed.undo,
-                reopened,
-            })
+                .then(|| startup::reopen(&parts.dir, keys, clock, lock, Some(&failed.reason)));
+            let key_not_used = parts.key_not_used.filter(|_| failed.undone());
+            Err(RestoreRefusal::of(failed, reopened, key_not_used))
         }
-        (_, None) => Err(RestoreRefusal {
-            reason: Error::RestoreInconsistent,
-            undo: Undo::Unfinished,
-            reopened: None,
-            key_not_used: None,
-        }),
+        (_, None) => Err(RestoreRefusal::not_reopened(Error::RestoreInconsistent)),
     }
 }

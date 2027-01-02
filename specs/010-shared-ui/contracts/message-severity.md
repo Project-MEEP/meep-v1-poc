@@ -1,6 +1,6 @@
 # Contract: the severity of every message (FR-033)
 
-**Status: Confirmed, every row (owner, 2027-01-01, button card).** The owner accepted the levels of all messages as one batch, and can move any message to another level after seeing it in the real screens. A message that is added later starts as Proposed. To confirm or change a row, change it here; a changed severity also changes its line in `crates/meep-core/src/ui/severity.rs`. The status stands only here. A message with a second use has one severity, for its first; the row names the other.
+**Status: Confirmed, every row (owner, 2027-01-01, button card).** The owner accepted the levels of all messages as one batch, and can move any message to another level after seeing it in the real screens. A message that is added later starts as Proposed. To confirm or change a row, change it here; a changed severity also changes its line in `crates/meep-core/src/messages.rs`, and with it the level in the Diagnostic log and the first letter of its codes (spec 002, contracts/diagnostic-codes.md). The status stands only here. A message with a second use has one severity, for its first; the row names the other.
 
 `crates/meep-core/tests/ui_severity.rs` reads the tables below: every message has one row, and the code gives the severity of that row. The texts are in spec 002, `contracts/owner-messages.md`.
 
@@ -14,7 +14,7 @@
 ## Answered by the owner
 
 - **A store that can only be read** (2026-12-31, button card): a line at the top of every page, which stays and says why. Blocking screens are for a store that cannot be opened. So the messages that say why are `warning`, and show in that line, not as a toast: `store-damaged-readonly`, `store-damaged-readonly-interim`, `records-missing-readonly`, `history-does-not-verify` and `restore-finished-read-only`. `store-read-only` answers a refused write, so it is `error`.
-- **How long a warning toast stays** (2027-01-01, button card): "Until I close it", like an error (FR-010). Why it was proposed: by [WCAG 2.2, SC 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html), a toast that goes away by itself is a time limit when its information cannot be found elsewhere. The tray keeps it, so 8 seconds could pass too; but a notice that cannot be stored is not kept (FR-041), and a warning tells of something missing or at risk, which slow readers and people who use a magnifier must not miss.
+- **How long a warning toast stays** (2027-01-01, button card): "Until I close it", like an error (FR-010). Why it was proposed: by [WCAG 2.2, SC 2.2.1](https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html), a toast that goes away by itself is a time limit when its information cannot be found elsewhere. Neither a failure nor a warning is kept in the tray (FR-012, FR-043), and a warning tells of something missing or at risk, which slow readers and people who use a magnifier must not miss.
 
 ## Info
 

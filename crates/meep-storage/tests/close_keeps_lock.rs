@@ -6,9 +6,13 @@
 mod support;
 
 use meep_core::errors::Error;
+use meep_storage::keychain::KeyStore;
 use meep_storage::lock::{self, LockOutcome, StoreLock};
 use meep_storage::records::Records;
-use meep_storage::startup::{self, CREATING_FILE, FolderOutcome, Recovery, Refusal, Started};
+use meep_storage::recovery::RecoveryKey;
+use meep_storage::startup::{
+    self, CREATING_FILE, ConfirmationError, FirstRun, FolderOutcome, Recovery, Refusal, Started,
+};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -84,6 +88,106 @@ fn a_start_goes_on_under_the_lock_it_was_given() {
     };
     assert!(is_held(dir.path()));
     drop(open);
+    assert_released(dir.path());
+}
+
+/// FR-004, FR-024 (break: a refused start drops the lock): the folder comes back locked, and the next try, with
+/// the recovery key, goes on in it.
+#[test]
+fn a_refused_start_gives_the_locked_folder_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let store_id = made_store(dir.path(), &keys);
+    keys.delete(&store_id).unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
+        panic!("the lock is free");
+    };
+    let clock = support::clock();
+    let refused = startup::start_holding(folder, &keys, Recovery::NotGiven, &clock)
+        .err()
+        .expect("no key on this computer");
+    assert_eq!(refused.refusal, Refusal::NeedsRecoveryKey);
+    assert!(is_held(dir.path()), "still this Meep's");
+
+    let typed = RecoveryKey::from_bytes(RECOVERY_KEY);
+    let started = startup::start_holding(refused.folder, &keys, Recovery::Key(&typed), &clock);
+    assert!(matches!(started, Ok(Started::Recovered { .. })));
+    assert!(is_held(dir.path()));
+    drop(started);
+    assert_released(dir.path());
+}
+
+/// The same refusal, dropped: nothing else keeps the store.
+#[test]
+fn a_refused_start_that_is_dropped_releases_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"unexpected").unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
+        panic!("the lock is free");
+    };
+    let refused =
+        startup::start_holding(folder, &Keys::new(), Recovery::NotGiven, &support::clock());
+    assert!(refused.is_err());
+    assert!(is_held(dir.path()));
+    drop(refused);
+    assert_released(dir.path());
+}
+
+fn first_run(dir: &Path, keys: &Keys) -> FirstRun {
+    let Started::Created { setup } = start(dir, keys, Recovery::NotGiven).unwrap() else {
+        panic!("a first run");
+    };
+    setup
+}
+
+/// FR-002, FR-024 (breaks: setup lends no lock; closing it releases the store at once; its store stays open).
+#[test]
+fn an_unfinished_setup_lends_its_lock_and_gives_it_back_when_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let setup = first_run(dir.path(), &keys);
+    assert!(setup.store_lock().is_some());
+    drop(setup);
+    assert_released(dir.path());
+
+    let lock = first_run(dir.path(), &keys).close().expect("the lock");
+    assert!(is_closed(dir.path()));
+    assert!(is_held(dir.path()), "still this Meep's");
+    drop(lock);
+    assert_released(dir.path());
+    assert!(dir.path().join(CREATING_FILE).exists(), "still unfinished");
+}
+
+/// The confirmed store takes the lock over, so setup has none left to lend or to release.
+#[test]
+fn a_finished_setup_has_no_lock_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = first_run(dir.path(), &Keys::new());
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
+    assert!(setup.store_lock().is_none());
+    assert!(setup.close().is_none());
+    assert!(is_held(dir.path()), "the open store's");
+    drop(open);
+    assert_released(dir.path());
+}
+
+/// FR-002 (break: the lock goes with the store that a failed commit closes): the page that tells the failure
+/// is still served, so nobody else may open the folder meanwhile.
+#[test]
+fn a_setup_whose_commit_failed_keeps_the_lock_until_it_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = first_run(dir.path(), &Keys::new());
+    let printed = setup.show_once().unwrap().printed();
+    meep_durable::probe::fail_next_sync(dir.path());
+    assert!(matches!(
+        setup.confirm_first_run(&printed),
+        Err(ConfirmationError::Failed(_))
+    ));
+    assert!(is_closed(dir.path()));
+    assert!(setup.store_lock().is_some());
+    assert!(is_held(dir.path()));
+    drop(setup);
     assert_released(dir.path());
 }
 

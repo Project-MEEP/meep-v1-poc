@@ -313,13 +313,21 @@ fn a_marker_with_no_key_on_this_computer_deletes_nothing() {
     assert_eq!(names(dir.path()), before);
 }
 
-/// XDL8: the owner's explicit "start over" removes an unproven first run, and the next start makes
+/// An unfinished first run whose database no longer reads, so that a start refuses it.
+fn unreadable_setup(dir: &std::path::Path, keys: &Keys) -> meep_core::ids::StoreId {
+    drop(start(dir, keys, Recovery::NotGiven).unwrap());
+    let id = slots::read(dir).unwrap().store_id;
+    std::fs::write(dir.join(STORE_FILE), b"broken").unwrap();
+    id
+}
+
+/// XDL8, FIRST-01: the owner's explicit "start over" removes an unproven first run, and the next start makes
 /// a new store.
 #[test]
 fn the_owner_can_discard_an_unproven_first_run() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let old_id = legacy_store_with_marker(dir.path(), &keys, 1, 0);
+    let old_id = unreadable_setup(dir.path(), &keys);
     meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
     assert!(keys.get(&old_id).unwrap().is_none());
     let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
@@ -329,6 +337,122 @@ fn the_owner_can_discard_an_unproven_first_run() {
     let printed = setup.show_once().unwrap().printed();
     let open = setup.confirm_first_run(&printed).unwrap();
     assert_ne!(open.store().header().unwrap().store_id, old_id);
+}
+
+/// FIRST-01, XDL8 (break: the discard does not look into the store): records that Meep can read, or the history
+/// of deleted ones, stop the discard. Every file and the keychain entry stay.
+#[test]
+fn a_store_with_readable_records_or_history_is_never_discarded() {
+    for deleted in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let store_id = legacy_store_with_marker(dir.path(), &keys, 1, deleted);
+        let before = files(dir.path());
+        assert_eq!(
+            meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys),
+            Err(Error::StoreFirstRunHoldsData),
+            "{deleted} deleted"
+        );
+        assert!(files(dir.path()) == before, "{deleted} deleted");
+        assert!(keys.get(&store_id).unwrap().is_some());
+    }
+}
+
+/// FIRST-01 (breaks: one of the signs not asked for; a sign that does not read hides the next): each sign of use
+/// stops the discard by itself, also when the tables before it are gone. The first row is the control: a store
+/// with its creation and nothing else.
+#[test]
+fn each_sign_of_use_alone_stops_the_discard() {
+    let holds_data: Result<(), Error> = Err(Error::StoreFirstRunHoldsData);
+    for (sign, change, expected) in [
+        ("none", "", Ok(())),
+        (
+            "a record",
+            "ALTER TABLE records RENAME TO original_records;
+            CREATE TABLE records(id INTEGER); INSERT INTO records VALUES(1)",
+            holds_data.clone(),
+        ),
+        (
+            "a second entry",
+            "DROP TABLE records; INSERT INTO change_log
+            SELECT 1, ts, record_alias, actor, outcome, 'record_created', details, prev_hash, hash
+            FROM change_log",
+            holds_data.clone(),
+        ),
+        (
+            "another first entry",
+            "DROP TABLE records; DROP TRIGGER change_log_no_update;
+            UPDATE change_log SET kind = 'restored_from_rescue_backup'",
+            holds_data.clone(),
+        ),
+        (
+            "a later end of the history",
+            "DROP TABLE records; DROP TABLE change_log; UPDATE change_log_head SET seq = 1",
+            holds_data,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        made_store(dir.path(), &keys);
+        support::keyed(dir.path(), &DATA_KEY)
+            .execute_batch(change)
+            .unwrap();
+        std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
+        let discarded = meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys);
+        assert_eq!(discarded, expected, "{sign}");
+        assert_eq!(
+            dir.path().join(STORE_FILE).exists(),
+            expected.is_err(),
+            "{sign}"
+        );
+    }
+}
+
+/// D167 C2 b (break: an unreachable keychain taken as a missing key): Meep cannot look into the store now, but
+/// could later, so nothing is deleted.
+#[test]
+fn an_unreachable_keychain_stops_the_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    legacy_store_with_marker(dir.path(), &keys, 1, 0);
+    let before = files(dir.path());
+    keys.refuse_get.set(true);
+    assert!(matches!(
+        meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys),
+        Err(Error::StoreOpenFailed { .. })
+    ));
+    assert!(files(dir.path()) == before);
+}
+
+/// FIRST-01, FR-024 (break: the discard takes the lock itself, or lets it go): after a refused start the discard
+/// works under the lock that start still holds, and the next start goes on under the same one.
+#[test]
+fn a_refused_setup_is_discarded_and_started_again_under_one_lock() {
+    use meep_storage::startup::{self, FolderOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let old_id = unreadable_setup(dir.path(), &keys);
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
+        panic!("the lock is free")
+    };
+    let refused = startup::start_holding(folder, &keys, Recovery::NotGiven, &clock())
+        .err()
+        .expect("an unproven setup");
+    assert_eq!(
+        refused.refusal,
+        Refusal::Failed(Error::StoreFirstRunUnproven)
+    );
+    startup::discard_unfinished_first_run_holding(&refused.folder, &keys).unwrap();
+    assert_eq!(names(dir.path()), vec!["store.lock"]);
+    assert!(keys.get(&old_id).unwrap().is_none());
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::AlreadyOpen)
+    );
+    assert!(matches!(
+        startup::start_holding(refused.folder, &keys, Recovery::NotGiven, &clock()),
+        Ok(Started::Created { .. })
+    ));
 }
 
 /// XDL8 (break: discard without its marker): the explicit discard refuses when there is no
