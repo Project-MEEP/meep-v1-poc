@@ -14,6 +14,9 @@ import assert from "node:assert/strict";
 import { createHmac, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+// The CI job `page-script` runs this file alone, so it brings the tests of the other scripts along.
+import "./page_check.test.mjs";
+import "./shown_once.test.mjs";
 
 const HOST = "127.1.2.3:4567";
 const PATH = `/${"ab".repeat(32)}/`;

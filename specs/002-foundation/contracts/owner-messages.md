@@ -8,6 +8,17 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `store-created-recovery-key` | First run (FR-002) | "Your recovery key is shown below. It is shown only once. Print it or write it down and keep it somewhere safe. If you lose both this key and the one on your computer, your data cannot be recovered." |
 | `first-run-restarted` | Before the replacement key on a restarted setup (#175). Confirmed, owner, 2026-12-29 | "The first start was not finished, so Meep made a new recovery key. If you wrote down an earlier key, throw it away. It does not open anything." |
 | `first-run-confirm` | First-run type-back (#175). Confirmed, owner, 2026-12-29 | "Type your recovery key to show you have saved it. Meep finishes setting up only when it matches." |
+| `first-run-title` | The title of the setup page (T161). Confirmed (owner, 2027-01-01) | "Set up Meep" |
+| `first-run-show-key` | The button before the key. The key appears only after it. Confirmed (owner, 2027-01-01) | "Show my recovery key" |
+| `first-run-finish` | The button under the typed key. Confirmed (owner, 2027-01-01) | "Finish setup" |
+| `first-run-key-shown-before` | The setup page opened again, also after a mismatch: the key is never shown twice. Confirmed (owner, 2027-01-01) | "Meep has already shown this recovery key. If you saved it, type it below. If not, close Meep and open it again to get a new key." |
+| `recovery-key-print` | Beside the key. There is no print button. Confirmed (owner, 2027-01-01) | "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key." |
+| `recovery-key-field` | The label of the field for the typed key. Confirmed (owner, 2027-01-01) | "Recovery key" |
+| `recovery-open-data` | The button under the recovery key, on the page when Meep cannot open the data by itself (T162). Confirmed (owner, 2027-01-01) | "Open my data" |
+| `recovery-key-lost` | The second button of that page. It shows `store-lost-both-keys`; the field stays, so a key that turns up still works. None of the person's data is deleted from that page; the one exception to "nothing is deleted" is an interrupted restore that the start behind the button finishes or rolls back: it removes what that restore had prepared or left over, and the earlier store stays as the safety copy (`local-access.md`, "Recovery page"). Confirmed (owner, 2027-01-01) | "I don't have my recovery key" |
+| `meep-open` | The title of the start page while the data is open (T161). Confirmed (owner, 2027-01-01) | "Meep is open." |
+| `close-meep` | The button on every page that ends Meep (010:FR-039). Confirmed (owner, 2027-01-01) | "Close Meep" |
+| `meep-closed` | The last page, after that button. Confirmed (owner, 2027-01-01) | "Meep is closed. You can close this tab." |
 | `store-needs-recovery-key` | The normal key is not available (FR-004) | "Meep cannot find the key it keeps on this computer. Enter your recovery key to open your data." |
 | `store-keychain-unreachable` | The keychain cannot be reached, so Meep cannot tell whether a key is there; the recovery key still opens the store (FR-004). Confirmed (D167 C2 b) | "Meep cannot reach this computer's keychain right now, so it cannot open your data automatically. Your data is safe. Restart your computer and try again, or enter your recovery key." |
 | `store-lost-both-keys` | Neither key works (FR-004) | "Your data cannot be opened without a key, and there is no way around this. If you have an owner backup, you can restore it into a new store." |
@@ -26,7 +37,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `work-copy-cleanup-failed` | Confirmed (2026-12-29). Cleanup of the reserved working folder failed (T103, FR-045) | "Meep could not remove a temporary copy left by an earlier start. The copy is here: {folder}. Close other programs that may be using it, then start Meep again." |
 | `store-unreadable` | Nothing can be read (FR-028) | "Meep cannot read your data file. It has not been changed. Restore your latest owner backup into a new store." |
 | `store-folder-unreadable` | The store folder cannot be listed at a start, so Meep cannot tell what is in it (`E-STORE-FOLDER-UNREADABLE`; LIST-01, #233). **Confirmed** (owner, 2026-12-31, word for word) | "Meep could not look into the folder where your data is kept, so it did not start. Meep itself changed nothing. Check that the folder is there and that your account may open it, then start Meep again." |
-| `store-first-run-unproven` | A first-run marker beside a store that start-up cannot prove is an unfinished first run, so nothing is opened or deleted (no-data-loss review XDL8) | "Meep found an unfinished first start beside your data, so it did not open or delete anything. Your data is unchanged." **Proposed, interim:** for the owner's D153 batch |
+| `store-first-run-unproven` | A first-run marker beside a store that start-up cannot prove is an unfinished first run, so nothing is opened or deleted (no-data-loss review XDL8). Also, **Proposed**, when the owner asks to discard that first run and the store shows use (`E-STORE-FIRST-RUN-HOLDS-DATA`) or Meep cannot judge it | "Meep found an unfinished first start beside your data, so it did not open or delete anything. Your data is unchanged." **Proposed, interim:** for the owner's D153 batch |
 | `store-version-too-new` | The store or its key-slot file was made by a newer version of Meep (T051, D24) | "This store was made by a newer version of Meep. Update Meep to open it. Nothing was changed." |
 | `history-does-not-verify` | Chain check fails (FR-033) | "Your history does not verify. The first entry that does not match is number {seq}. The most likely causes are a software fault or the store being edited outside Meep." |
 | `history-from-newer-version` | History entries with a well-formed kind, key or value code this version does not know: written by a newer Meep, kept unchanged, reported once for each opened store (`W-HISTORY-NEWER`; T155). Approved wording (T155) | "Some history was written by a newer version of Meep. It is kept unchanged. Update Meep to see it." |
@@ -79,6 +90,8 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `recovery-key-not-valid` | Typed text is not a recovery key: other characters, the wrong number of digits, or a number too large (FR-056, PLAN-29) | "That doesn't look like a recovery key. A recovery key is 13 groups of 7 digits. Check it and try again." |
 | `launch-check-failed` | The launch file: the start-up check fails, so no token was sent (SEC-08). Confirmed (owner, 2026-12-27) | "This page could not confirm that it reached Meep, so it stopped and did not sign you in. Close this page and open Meep again. If this keeps happening, your browser may be sending pages through another computer (a proxy). Ask someone who looks after this computer." |
 | `launch-needs-javascript` | The launch file opens with JavaScript off (SEC-08). Confirmed (owner, 2026-12-27) | "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again." |
+| `form-needs-javascript` | A form of an open Meep with JavaScript off (010:FR-040). Confirmed (owner, 2027-01-01) | "Turn on JavaScript to use this form." |
+| `page-check-failed` | The page check failed, when the page opened or before a form was sent. The form is off and nothing was sent (010:FR-040). Confirmed (owner, 2027-01-01) | "This page could not reach Meep, so its form is off. Open Meep again." |
 | `start-no-address` | A start got no address to listen on: none of up to five fresh ones opened (N3), or Windows did not keep the port for Meep alone (PLAN-25). Confirmed (owner, 2026-12-27) | "Meep could not start because this computer did not give it a connection to your browser. Restart your computer, then open Meep again. If this keeps happening, report this code: {code}" |
 | `start-no-browser` | A start could not open the browser. Confirmed (owner, 2026-12-27) | "Meep could not open your browser. Check that a web browser is installed and opens, then open Meep again. If this keeps happening, report this code: {code}" |
 | `start-folder-refused` | A start could not use the private folder of the launch file, or could not write the file. Confirmed (owner, 2026-12-27) | "Meep could not use its own folder on this computer, so it did not start. Ask someone who looks after this computer to check the folder {folder}, and report this code: {code}" |
@@ -148,11 +161,16 @@ history-from-newer-version = Some history was written by a newer version of Meep
 
 "Meep needs JavaScript to open. Turn it on in your browser, then open Meep again."
 
+**The title of the page when Meep cannot open the data by itself** (T162) is **open** (owner). Its one place is `crates/meep-web/templates/recovery/recovery_key.html`; until then it is the program's name.
+
+**An unfinished setup that Meep cannot prove unfinished** (`store-first-run-unproven`; FIRST-01): the words of its buttons are **open** (owner). Their place is `crates/meep-web/templates/start/unfinished_setup.html`.
+
 ## Rules
 
 - The two fixed owner-specified texts are `store-already-open` and `backup-changes-after` (with `{time}`); tests assert them exactly.
 - Messages never contain a key, a recovery key (except the one-time display messages, which show it in a separate element), record content, or an implication of an intruder (FR-033).
 - `history-does-not-verify` and `store-damaged-readonly` are different messages: one is about history, the other about unreadable data (FR-033). The same holds for `store-damaged-readonly-interim` (D75-A).
+- A value goes into a message without the direction characters that SEC-05 item 4 refuses in a name (U+202A to U+202E, U+2066 to U+2069), because one of them could end the isolation around the value and turn the text beside it. The plain marks U+200E, U+200F and U+061C and the joiners stay, since Arabic and Hebrew text can hold them. Only the copy in the message changes, never what is stored. One place does it: `render_in` in `crates/meep-web/src/i18n.rs`.
 - A lint test fails the build if any foundation code path produces owner-visible text that is not one of these IDs (R10).
 
-The notification tray shows a History entry with the message of its kind: a new one gets its line in the list of `crates/meep-core/src/ui/tray.rs` in the same PR (spec 010, data-model.md "Notice").
+The notification tray shows a History entry with the message of its kind: a new one gets its line in the list of `crates/meep-core/src/ui/tray.rs` in the same PR, and its change a line in `raise` in `crates/meep-storage/tests/notice_dismissed.rs`, which fails when that change writes no notice (spec 010, data-model.md "Notice").

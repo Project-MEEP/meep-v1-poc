@@ -6,47 +6,22 @@
 mod support;
 
 use meep_core::errors::Error;
+use meep_storage::keychain::KeyStore;
 use meep_storage::lock::{self, LockOutcome, StoreLock};
 use meep_storage::records::Records;
-use meep_storage::startup::{self, CREATING_FILE, FolderOutcome, Recovery, Refusal, Started};
+use meep_storage::recovery::RecoveryKey;
+use meep_storage::startup::{
+    self, CREATING_FILE, ConfirmationError, FirstRun, FolderOutcome, Recovery, Refusal, Started,
+};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use support::startup_kit::*;
 
 fn records_of(dir: &Path, keys: &Keys) -> Records {
     let started = start(dir, keys, Recovery::NotGiven).unwrap();
     let clock = Arc::new(support::clock());
     open_store(started).into_records(clock).unwrap()
-}
-
-fn is_held(dir: &Path) -> bool {
-    matches!(lock::acquire(dir), LockOutcome::Held)
-}
-
-/// The lock is free. On Linux a child that another test of this binary launches at that moment has a copy
-/// of every open file, this lock's included, until its exec closes them, so the release can lag. The wait
-/// is `lock.rs`'s for the same effect; a lock that is never released fails at its end.
-fn assert_released(dir: &Path) {
-    const RELEASE_DEADLINE: Duration = Duration::from_secs(10);
-    let start = Instant::now();
-    loop {
-        match lock::acquire(dir) {
-            LockOutcome::Acquired(_) => return,
-            other => assert!(
-                start.elapsed() < RELEASE_DEADLINE,
-                "the lock was not released within {RELEASE_DEADLINE:?}: {other:?}"
-            ),
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// The log beside the database is folded in and removed when the last connection closes, so its
-/// absence shows that the store is closed.
-fn is_closed(dir: &Path) -> bool {
-    !dir.join("store.db-wal").exists()
 }
 
 #[test]
@@ -85,6 +60,104 @@ fn a_start_goes_on_under_the_lock_it_was_given() {
     assert!(is_held(dir.path()));
     drop(open);
     assert_released(dir.path());
+}
+
+/// FR-004, FR-024 (break: a refused start drops the lock): the folder comes back locked, and the next try, with
+/// the recovery key, goes on in it.
+#[test]
+fn a_refused_start_gives_the_locked_folder_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let store_id = made_store(dir.path(), &keys);
+    keys.delete(&store_id).unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
+        panic!("the lock is free");
+    };
+    let clock = support::clock();
+    let refused = startup::start_holding(folder, &keys, Recovery::NotGiven, &clock)
+        .err()
+        .expect("no key on this computer");
+    assert_eq!(refused.refusal, Refusal::NeedsRecoveryKey);
+    assert!(is_held(dir.path()), "still this Meep's");
+
+    let typed = RecoveryKey::from_bytes(RECOVERY_KEY);
+    let started = startup::start_holding(refused.folder, &keys, Recovery::Key(&typed), &clock);
+    assert!(matches!(started, Ok(Started::Recovered { .. })));
+    assert!(is_held(dir.path()));
+    drop(started);
+    assert_released(dir.path());
+}
+
+/// The same refusal, dropped: nothing else keeps the store.
+#[test]
+fn a_refused_start_that_is_dropped_releases_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(CREATING_FILE), b"unexpected").unwrap();
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
+        panic!("the lock is free");
+    };
+    let refused =
+        startup::start_holding(folder, &Keys::new(), Recovery::NotGiven, &support::clock());
+    assert!(refused.is_err());
+    assert!(is_held(dir.path()));
+    drop(refused);
+    assert_released(dir.path());
+}
+
+fn first_run(dir: &Path, keys: &Keys) -> FirstRun {
+    let Started::Created { setup } = start(dir, keys, Recovery::NotGiven).unwrap() else {
+        panic!("a first run");
+    };
+    setup
+}
+
+/// FR-002, FR-024 (breaks: setup does not hold the lock; closing it releases the store at once; its store stays
+/// open).
+#[test]
+fn an_unfinished_setup_holds_its_lock_and_gives_it_back_when_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let setup = first_run(dir.path(), &keys);
+    assert!(is_held(dir.path()));
+    drop(setup);
+    assert_released(dir.path());
+
+    let lock = first_run(dir.path(), &keys).close().expect("the lock");
+    assert!(is_closed(dir.path()));
+    assert!(is_held(dir.path()), "still this Meep's");
+    drop(lock);
+    assert_released(dir.path());
+    assert!(dir.path().join(CREATING_FILE).exists(), "still unfinished");
+}
+
+/// The confirmed store takes the lock over, so setup has none left to release.
+#[test]
+fn a_finished_setup_has_no_lock_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = first_run(dir.path(), &Keys::new());
+    let printed = setup.show_once().unwrap().printed();
+    let open = setup.confirm_first_run(&printed).unwrap();
+    assert!(setup.close().is_none());
+    assert!(is_held(dir.path()), "the open store's");
+    drop(open);
+    assert_released(dir.path());
+}
+
+/// FR-002 (break: the store stays open in a setup that can no longer finish). Who still needs the folder keeps
+/// a share of its lock, as the holder does (`holder.rs`).
+#[test]
+fn a_setup_whose_commit_failed_has_closed_its_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = first_run(dir.path(), &Keys::new());
+    let printed = setup.show_once().unwrap().printed();
+    meep_durable::probe::fail_next_sync(dir.path());
+    assert!(matches!(
+        setup.confirm_first_run(&printed),
+        Err(ConfirmationError::Failed(_))
+    ));
+    assert!(is_closed(dir.path()));
+    assert_released(dir.path());
+    assert!(setup.close().is_none());
 }
 
 /// The first try makes the folder, as a start does: without it the lock could not be told.
@@ -169,6 +242,29 @@ fn two_stores_child() {
     let keys = Keys::new();
     let started = startup::start_holding(folder, &keys, Recovery::NotGiven, &support::clock());
     assert!(matches!(started, Ok(Started::Created { .. })));
+}
+
+/// FIRST-01 (break: the discard opens the store by a relative path, which never opens): a discard asked for by a
+/// relative path looks into the store as any other, and goes on when it finds nothing.
+#[test]
+fn a_discard_by_a_relative_path_looks_into_the_store() {
+    let root = tempfile::tempdir().unwrap();
+    run_child("relative_discard_child", root.path(), |_| {});
+    assert_eq!(names(&root.path().join("store")), vec!["store.lock"]);
+}
+
+#[test]
+#[ignore = "runs only as the child process of the test of a relative path"]
+fn relative_discard_child() {
+    let Some(root) = child_root() else {
+        return;
+    };
+    let keys = Keys::new();
+    drop(first_run(&root.join("store"), &keys));
+    assert_eq!(
+        startup::discard_unfinished_first_run(Path::new("store"), &keys),
+        Ok(())
+    );
 }
 
 /// FOUND-07 item 3: without the test variable this build refuses on every way to a started store, and

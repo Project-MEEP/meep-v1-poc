@@ -1,0 +1,9 @@
+{# On every page (010:FR-039). Why the button may be off stands in ui/form_notes.html, which each page has once. #}
+<header>
+<form method="post" action="close" autocomplete="off">
+<fieldset disabled data-off-until-checked>
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<button type="submit">{{ t("close-meep", [])? }}</button>
+</fieldset>
+</form>
+</header>

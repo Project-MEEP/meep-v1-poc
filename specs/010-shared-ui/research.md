@@ -68,7 +68,7 @@ Every choice is **Proposed**, unless it says Confirmed. The IDs `UIP-n` are work
 
 **Confirmed (owner, 2027-01-01, button card): "Yes, pinned".** The four packages of `askama` 0.16.1 may be in the product: the exact version and the checksums are pinned, only the web part (`crates/meep-web`) may use them, and a newer version comes only through a reviewed change. `crates/meep-web/tests/template_engine.rs` checks this.
 
-The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299).
+The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered only the packages in the product. Code: `tests/template-trial/`, tests only; compiled and passed on GitHub (#299). Removed 2027-01-01, when the setup page became the first user of the engine; its checks live on in `crates/meep-web/tests/ui_templates.rs` and `first_run.rs`.
 
 - `askama` fits: `{{ t("message-id", [("name", value)])? }}` calls a helper of the page, a layout can be shared, `<`, `>`, `&`, `"` and `'` are escaped in text and attributes, and Fluent's marks stay. An ID without a text makes no page, but only when the page is made, so a build check over the templates is still needed (T006). The names of a message's values are not checked at build time either.
 - For T006, with either engine: a bare `{{ value }}` is escaped but has no isolation marks. `check-sec05.sh` reads template files only, so `escape = "none"`, `ext = "txt"` or a `Safe` type in Rust code would pass it.

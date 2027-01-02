@@ -313,15 +313,70 @@ fn a_marker_with_no_key_on_this_computer_deletes_nothing() {
     assert_eq!(names(dir.path()), before);
 }
 
-/// XDL8: the owner's explicit "start over" removes an unproven first run, and the next start makes
+/// A first run that stopped before this computer got its key, so that a start refuses it.
+fn setup_without_key(dir: &std::path::Path, keys: &Keys) -> meep_core::ids::StoreId {
+    drop(start(dir, keys, Recovery::NotGiven).unwrap());
+    let id = slots::read(dir).unwrap().store_id;
+    keys.delete(&id).unwrap();
+    id
+}
+
+/// The discard refuses with `expected`, and every file and the keychain entry stay.
+fn never_discarded(dir: &std::path::Path, keys: &Keys, expected: Error, case: &str) {
+    never_discarded_from(dir, keys, &made_id(dir), expected, case);
+}
+
+/// As `never_discarded`, for a folder whose slot file does not name the store.
+fn never_discarded_from(
+    dir: &std::path::Path,
+    keys: &Keys,
+    id: &meep_core::ids::StoreId,
+    expected: Error,
+    case: &str,
+) {
+    let (before, listed) = (files(dir), names(dir));
+    let had_key = keys.get(id).unwrap().is_some();
+    assert_eq!(
+        meep_storage::startup::discard_unfinished_first_run(dir, keys),
+        Err(expected),
+        "{case}"
+    );
+    assert!(files(dir) == before, "{case}");
+    assert_eq!(names(dir), listed, "{case}");
+    assert_eq!(keys.get(id).unwrap().is_some(), had_key, "{case}");
+}
+
+/// The Diagnostic log stops the discard by itself, so a test of another sign takes it away.
+fn remove_diagnostic_log(dir: &std::path::Path) {
+    for name in names(dir) {
+        if name.starts_with("diagnostic.db") {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
+}
+
+fn made_id(dir: &std::path::Path) -> meep_core::ids::StoreId {
+    slots::read(dir).unwrap().store_id
+}
+
+/// `made_store`, changed by `change`, with the marker beside it.
+fn marked_store(dir: &std::path::Path, keys: &Keys, change: &str) -> meep_core::ids::StoreId {
+    let id = made_store(dir, keys);
+    support::keyed(dir, &DATA_KEY)
+        .execute_batch(change)
+        .unwrap();
+    std::fs::write(dir.join(CREATING_FILE), b"").unwrap();
+    id
+}
+
+/// XDL8, FIRST-01: the owner's explicit "start over" removes an unproven first run, and the next start makes
 /// a new store.
 #[test]
 fn the_owner_can_discard_an_unproven_first_run() {
     let dir = tempfile::tempdir().unwrap();
     let keys = Keys::new();
-    let old_id = legacy_store_with_marker(dir.path(), &keys, 1, 0);
+    let old_id = setup_without_key(dir.path(), &keys);
     meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
-    assert!(keys.get(&old_id).unwrap().is_none());
     let Started::Created { mut setup } = start(dir.path(), &keys, Recovery::NotGiven).unwrap()
     else {
         panic!("a new store is made");
@@ -329,6 +384,348 @@ fn the_owner_can_discard_an_unproven_first_run() {
     let printed = setup.show_once().unwrap().printed();
     let open = setup.confirm_first_run(&printed).unwrap();
     assert_ne!(open.store().header().unwrap().store_id, old_id);
+}
+
+/// FIRST-01, XDL8 (break: the discard does not look into the store): records that Meep can read, or the history
+/// of deleted ones, stop the discard. Every file and the keychain entry stay.
+#[test]
+fn a_store_with_readable_records_or_history_is_never_discarded() {
+    for deleted in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        legacy_store_with_marker(dir.path(), &keys, 1, deleted);
+        remove_diagnostic_log(dir.path());
+        let case = format!("{deleted} deleted");
+        never_discarded(dir.path(), &keys, Error::StoreFirstRunHoldsData, &case);
+    }
+}
+
+/// FIRST-01 (break: one of the signs not asked for): each sign of use stops the discard by itself.
+#[test]
+fn each_sign_of_use_alone_stops_the_discard() {
+    for (sign, change) in [
+        (
+            "a record",
+            "ALTER TABLE records RENAME TO original_records;
+            CREATE TABLE records(id INTEGER); INSERT INTO records VALUES(1)",
+        ),
+        (
+            "a second entry",
+            "INSERT INTO change_log
+            SELECT 1, ts, record_alias, actor, outcome, 'record_created', details, prev_hash, hash
+            FROM change_log",
+        ),
+        (
+            "another first entry",
+            "DROP TRIGGER change_log_no_update;
+            UPDATE change_log SET kind = 'restored_from_rescue_backup'",
+        ),
+        (
+            "a later end of the history",
+            "UPDATE change_log_head SET seq = 1",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        marked_store(dir.path(), &keys, change);
+        never_discarded(dir.path(), &keys, Error::StoreFirstRunHoldsData, sign);
+    }
+}
+
+/// The control of the refusals around it: with the creation and nothing else in the store, no confirmation, and its
+/// key here, every question is answered with "no". The keychain entry goes too.
+#[test]
+fn a_store_that_shows_no_use_is_discarded_with_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = marked_store(dir.path(), &keys, "");
+    meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
+    assert_eq!(names(dir.path()), vec!["store.lock"]);
+    assert!(keys.get(&id).unwrap().is_none());
+}
+
+/// FIRST-01, FR-002 (break: the discard asks only for records and history): the store itself says that its setup was
+/// confirmed, or holds a value that this Meep does not know. Empty or not, it is no unfinished setup.
+#[test]
+fn a_store_whose_setup_was_confirmed_is_never_discarded() {
+    for version in [1, 2, -1] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let change = format!("PRAGMA user_version = {version}");
+        marked_store(dir.path(), &keys, &change);
+        never_discarded(dir.path(), &keys, Error::StoreFirstRunUnproven, &change);
+    }
+}
+
+/// FIRST-01 (breaks: a question that fails counts as "no"; a history without its first entry counts as unused):
+/// a damaged table stops the discard, in an unconfirmed store and in a confirmed one.
+#[test]
+fn a_question_without_an_answer_stops_the_discard() {
+    for damage in [
+        "DROP TABLE records",
+        "DROP TABLE change_log",
+        "DROP TABLE change_log_head",
+        "DROP TRIGGER change_log_no_delete; DELETE FROM change_log",
+    ] {
+        for version in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let keys = Keys::new();
+            let change = format!("{damage}; PRAGMA user_version = {version}");
+            marked_store(dir.path(), &keys, &change);
+            never_discarded(dir.path(), &keys, Error::StoreFirstRunUnproven, &change);
+        }
+    }
+}
+
+/// FIRST-01 (break: a store that does not open counts as empty): a newer store, a database that does not read, a
+/// log that is not folded in, no database beside the slots and a key that does not fit.
+#[test]
+fn a_store_that_does_not_open_stops_the_discard() {
+    use meep_storage::keychain::KeychainKey;
+    type Change = fn(&std::path::Path, &Keys);
+    let cases: [(&str, Change, Error); 5] = [
+        (
+            "newer",
+            |dir, _| {
+                support::keyed(dir, &DATA_KEY)
+                    .execute_batch("UPDATE store_header SET format_version = 99")
+                    .unwrap();
+            },
+            Error::StoreTooNew,
+        ),
+        (
+            "unreadable",
+            |dir, _| std::fs::write(dir.join(STORE_FILE), [7_u8; 8192]).unwrap(),
+            Error::StoreFirstRunUnproven,
+        ),
+        (
+            "no database",
+            |dir, _| std::fs::remove_file(dir.join(STORE_FILE)).unwrap(),
+            Error::StoreFirstRunUnproven,
+        ),
+        (
+            "pending log",
+            |dir, _| std::fs::write(dir.join(support::WAL_FILE), [0_u8; 4096]).unwrap(),
+            Error::StoreFirstRunUnproven,
+        ),
+        (
+            "another key",
+            |dir, keys| {
+                keys.set(&made_id(dir), &KeychainKey::from_bytes([0x3C; 32]))
+                    .unwrap();
+            },
+            Error::StoreFirstRunUnproven,
+        ),
+    ];
+    for (case, change, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        marked_store(dir.path(), &keys, "");
+        change(dir.path(), &keys);
+        never_discarded(dir.path(), &keys, expected, case);
+    }
+}
+
+/// FIRST-01 (break: a slot file that does not read counts as none): its store may be one that the recovery key
+/// still opens.
+#[test]
+fn a_slot_file_that_does_not_read_stops_the_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = marked_store(dir.path(), &keys, "");
+    std::fs::write(dir.path().join(SLOTS_FILE), b"broken").unwrap();
+    let expected = Error::StoreFirstRunUnproven;
+    never_discarded_from(dir.path(), &keys, &id, expected, "broken slots");
+}
+
+/// What makes Meep unable to look into a store: its slot file is away, or this computer has no key for it.
+fn lose(what: &str, dir: &std::path::Path, keys: &Keys, id: &meep_core::ids::StoreId) {
+    match what {
+        "slots" => std::fs::remove_file(dir.join(SLOTS_FILE)).unwrap(),
+        _ => keys.delete(id).unwrap(),
+    }
+}
+
+/// FIRST-01 (break: a store without its slot file or its key always counts as unfinished): a sync can bring the
+/// slots back later, and the recovery key needs no key here. So a store with more in it than a setup writes stays:
+/// one record of a page, or a few short ones.
+#[test]
+fn a_store_larger_than_a_setup_makes_is_kept_without_its_slots_or_key() {
+    for lost in ["slots", "key"] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let long_record = "INSERT INTO records VALUES
+            ('synthetic', 'synthetic', '', '', '', '', '', zeroblob(4096), zeroblob(24))";
+        let id = marked_store(dir.path(), &keys, long_record);
+        lose(lost, dir.path(), &keys, &id);
+        let expected = Error::StoreFirstRunHoldsData;
+        let case = format!("a long record, no {lost}");
+        never_discarded_from(dir.path(), &keys, &id, expected.clone(), &case);
+
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let id = legacy_store_with_marker(dir.path(), &keys, 30, 0);
+        remove_diagnostic_log(dir.path());
+        lose(lost, dir.path(), &keys, &id);
+        let case = format!("short records, no {lost}");
+        never_discarded_from(dir.path(), &keys, &id, expected, &case);
+    }
+}
+
+/// FIRST-01 (breaks: a log beside a store without slots is not counted; a limit below what a setup writes): the
+/// database and its log may each be as large as a setup leaves them, as a stop in the fold-in does, and no larger.
+/// `store.rs` proves the two sizes.
+#[test]
+fn without_slots_a_store_may_be_as_large_as_a_setup_makes_it_and_no_larger() {
+    const LOG: usize = 32 + 9 * (24 + 4096);
+    for (more_database, log, kept) in [
+        (0, 0, false),
+        (0, LOG, false),
+        (0, LOG + 1, true),
+        (1, 0, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let id = marked_store(dir.path(), &keys, "");
+        lose("slots", dir.path(), &keys, &id);
+        let database = dir.path().join(STORE_FILE);
+        let mut bytes = std::fs::read(&database).unwrap();
+        bytes.resize(bytes.len() + more_database, 0);
+        std::fs::write(&database, bytes).unwrap();
+        std::fs::write(dir.path().join(support::WAL_FILE), vec![0_u8; log]).unwrap();
+        let case = format!("database + {more_database}, log {log}");
+        if kept {
+            let expected = Error::StoreFirstRunHoldsData;
+            never_discarded_from(dir.path(), &keys, &id, expected, &case);
+        } else {
+            meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
+            assert_eq!(names(dir.path()), vec!["store.lock"], "{case}");
+        }
+    }
+}
+
+/// FIRST-01, WDP-7c (break: the discard looks only at the store): beside a restore or a copy, or with something
+/// else than a plain file in the place of one, nothing goes, and the key of the earlier store least of all.
+#[test]
+fn other_work_in_the_folder_stops_the_discard() {
+    use meep_core::errors::RestoreFolder::{Old, Staging};
+    for (evidence, expected) in [
+        (
+            "restore.old/store.db",
+            Error::RestoreLeftoverFolder { folder: Old },
+        ),
+        (
+            "restore.staging/store.db",
+            Error::RestoreLeftoverFolder { folder: Staging },
+        ),
+        ("store.restore.1", Error::RestoreInconsistent),
+        ("store.restore.1.tmp", Error::RestoreInconsistent),
+        ("safety/earlier/store.db", Error::StoreFirstRunUnproven),
+        (".meep-damaged/store.db", Error::StoreFirstRunUnproven),
+        ("store.db-shm/item", Error::StoreFirstRunUnproven),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        marked_store(dir.path(), &keys, "");
+        let item = dir.path().join(evidence);
+        std::fs::create_dir_all(item.parent().unwrap()).unwrap();
+        std::fs::write(&item, b"synthetic").unwrap();
+        never_discarded(dir.path(), &keys, expected, evidence);
+        assert_eq!(std::fs::read(item).unwrap(), b"synthetic", "{evidence}");
+    }
+}
+
+/// FIRST-01 (break: a missing key ends the questions too early): what can be seen without any key still stops the
+/// discard. Without these signs it goes on (`the_owner_can_discard_an_unproven_first_run`).
+#[test]
+fn a_sign_of_use_that_needs_no_key_stops_the_discard() {
+    for (name, expected) in [
+        ("diagnostic.db", Error::StoreFirstRunHoldsData),
+        ("store.keys.new", Error::StoreFirstRunUnproven),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        setup_without_key(dir.path(), &keys);
+        std::fs::write(dir.path().join(name), b"synthetic").unwrap();
+        never_discarded(dir.path(), &keys, expected, name);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    setup_without_key(dir.path(), &keys);
+    let path = dir.path().join(SLOTS_FILE);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let renewed = text.replacen(support::CREATED_AT, "2026-12-30T00:00:00Z", 1);
+    assert_ne!(renewed, text);
+    std::fs::write(&path, renewed).unwrap();
+    let case = "slots of different times";
+    never_discarded(dir.path(), &keys, Error::StoreFirstRunHoldsData, case);
+}
+
+/// FIRST-01 (break: the marker's kind is seen only when it is removed, after everything else): setup makes an empty
+/// file, so a folder or a file with content is no marker.
+#[test]
+fn something_else_in_the_markers_place_stops_the_discard() {
+    for folder in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        made_store(dir.path(), &keys);
+        let marker = dir.path().join(CREATING_FILE);
+        if folder {
+            std::fs::create_dir(&marker).unwrap();
+        } else {
+            std::fs::write(&marker, b"unexpected").unwrap();
+        }
+        let case = format!("folder: {folder}");
+        never_discarded(dir.path(), &keys, Error::StoreFirstRunUnproven, &case);
+    }
+}
+
+/// D167 C2 b (break: an unreachable keychain taken as a missing key): Meep cannot look into the store now, but
+/// could later, so nothing is deleted.
+#[test]
+fn an_unreachable_keychain_stops_the_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    let id = marked_store(dir.path(), &keys, "");
+    let before = files(dir.path());
+    keys.refuse_get.set(true);
+    assert_eq!(
+        meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys),
+        Err(Error::StoreFirstRunUnproven)
+    );
+    keys.refuse_get.set(false);
+    assert!(files(dir.path()) == before);
+    assert!(keys.get(&id).unwrap().is_some());
+}
+
+/// FIRST-01, FR-024 (break: the discard takes the lock itself, or lets it go): after a refused start the discard
+/// works under the lock that start still holds, and the next start goes on under the same one.
+#[test]
+fn a_refused_setup_is_discarded_and_started_again_under_one_lock() {
+    use meep_storage::startup::{self, FolderOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::new();
+    setup_without_key(dir.path(), &keys);
+    let FolderOutcome::Locked(folder) = startup::try_lock(dir.path()).unwrap() else {
+        panic!("the lock is free")
+    };
+    let refused = startup::start_holding(folder, &keys, Recovery::NotGiven, &clock())
+        .err()
+        .expect("an unproven setup");
+    assert_eq!(
+        refused.refusal,
+        Refusal::Failed(Error::StoreFirstRunUnproven)
+    );
+    startup::discard_unfinished_first_run_holding(&refused.folder, &keys).unwrap();
+    assert_eq!(names(dir.path()), vec!["store.lock"]);
+    assert_eq!(
+        start(dir.path(), &keys, Recovery::NotGiven).err(),
+        Some(Refusal::AlreadyOpen)
+    );
+    assert!(matches!(
+        startup::start_holding(refused.folder, &keys, Recovery::NotGiven, &clock()),
+        Ok(Started::Created { .. })
+    ));
 }
 
 /// XDL8 (break: discard without its marker): the explicit discard refuses when there is no
@@ -918,21 +1315,21 @@ fn a_working_database_link_beside_safety_is_not_missing() {
     assert_eq!(open.store().header().unwrap().store_id, id);
 }
 
+/// FIRST-01: a setup stopped before its slot file, with a pending log as a stop leaves it, is discarded, and the
+/// marker goes last.
 #[test]
-fn discard_removes_staging_and_flushes_before_unmarking() {
+fn discard_removes_the_database_and_flushes_before_unmarking() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(CREATING_FILE), b"").unwrap();
-    std::fs::write(dir.path().join("store.keys.new"), b"synthetic").unwrap();
+    for name in [STORE_FILE, support::WAL_FILE] {
+        std::fs::write(dir.path().join(name), b"synthetic").unwrap();
+    }
     meep_durable::probe::take();
     meep_storage::startup::discard_unfinished_first_run(dir.path(), &Keys::new()).unwrap();
     assert_eq!(names(dir.path()), vec!["store.lock"]);
     let flushes = meep_durable::probe::take_for(dir.path());
-    assert!(
-        flushes
-            .iter()
-            .any(|f| f.iter().any(|n| n == CREATING_FILE)
-                && !f.iter().any(|n| n == "store.keys.new"))
-    );
+    assert!(flushes.iter().any(|f| f.iter().any(|n| n == CREATING_FILE)
+        && !f.iter().any(|n| n == STORE_FILE || n == support::WAL_FILE)));
 }
 
 #[test]

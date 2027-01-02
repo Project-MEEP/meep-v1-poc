@@ -32,6 +32,8 @@ mod codes {
     pub const FOLDER_REFUSED: &str = "E-LAUNCH-FOLDER-REFUSED";
     pub const FOLDER_NOT_JUDGED: &str = "E-LAUNCH-FOLDER-NOT-JUDGED";
     pub const NO_LOCK: &str = "E-LAUNCH-NO-LOCK";
+    pub const NO_DATA_FOLDER: &str = "E-LAUNCH-NO-DATA-FOLDER";
+    pub const NO_RUNTIME: &str = "E-WEB-NO-RUNTIME";
 }
 
 /// Whether this program has let go of its store.
@@ -50,6 +52,10 @@ pub enum StoreEnd {
 pub enum StartFailure {
     /// Meep does not launch on macOS yet (D203, Q7).
     NotOnMacs,
+    /// This computer does not say where programs keep their data (`store_dir`).
+    NoDataFolder,
+    /// The operating system did not give the server its threads.
+    NoRuntime,
     /// The store was not opened.
     Refused(Refusal),
     /// No fresh address could be opened (N3).
@@ -75,6 +81,8 @@ impl fmt::Debug for StartFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotOnMacs => "NotOnMacs",
+            Self::NoDataFolder => "NoDataFolder",
+            Self::NoRuntime => "NoRuntime",
             Self::Refused(refusal) => return write!(f, "Refused({refusal:?})"),
             Self::NoAddress => "NoAddress",
             Self::PortNotExclusive => "PortNotExclusive",
@@ -160,6 +168,8 @@ impl StartFailure {
         };
         match self {
             Self::NotOnMacs => plain(MessageId::StartNotOnMacs),
+            Self::NoDataFolder => with_code(MessageId::InternalError, codes::NO_DATA_FOLDER),
+            Self::NoRuntime => with_code(MessageId::InternalError, codes::NO_RUNTIME),
             Self::Refused(refusal) => refusal.message(),
             Self::NoAddress => with_code(MessageId::StartNoAddress, codes::NO_ADDRESS),
             Self::PortNotExclusive => {
@@ -182,11 +192,14 @@ impl StartFailure {
 
     fn screen(&self) -> Screen {
         match self {
-            Self::NotOnMacs | Self::NoBrowser | Self::FolderRefused(_) | Self::FolderNotJudged => {
-                Screen::Nothing
-            }
+            Self::NotOnMacs
+            | Self::NoDataFolder
+            | Self::NoBrowser
+            | Self::FolderRefused(_)
+            | Self::FolderNotJudged => Screen::Nothing,
             Self::NoSignIn => Screen::PageUnlessReopened,
             Self::Refused(_)
+            | Self::NoRuntime
             | Self::NoAddress
             | Self::PortNotExclusive
             | Self::NoRandom
@@ -455,6 +468,26 @@ mod tests {
         let text = crate::i18n::render(&waiting_message()).unwrap();
         assert_eq!(String::from_utf8(err).unwrap(), text + "\n");
         assert_eq!(shown, Some(waiting_message()));
+    }
+
+    /// The same through `tell_waiting` itself, with the real page. The opener of a test build panics once the page is
+    /// written, so no browser opens. Not on macOS, where the folder is not judged and no page is written. (Breaks: the
+    /// page left out, or written into another folder; the text not on `err`.)
+    #[cfg(all(feature = "testing", not(target_os = "macos")))]
+    #[test]
+    fn a_wait_puts_its_page_into_the_launch_folder() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("Meep");
+        assert!(meep_durable::private_folder(&parent).is_ok());
+        let launch_folder = parent.join("launch");
+        let mut err = Vec::new();
+        let told = catch_unwind(AssertUnwindSafe(|| tell_waiting(&launch_folder, &mut err)));
+        assert!(told.is_err(), "the browser was not asked for");
+        let text = crate::i18n::render(&waiting_message()).unwrap();
+        let page = std::fs::read_to_string(launch_folder.join("meep-message.html")).unwrap();
+        assert!(page.contains(&crate::launch_page::escaped(&text)));
+        assert_eq!(String::from_utf8(err).unwrap(), text + "\n");
     }
 
     /// The whole of it on this computer. The store is held, so nothing is shown. A fault in this opens no
