@@ -11,6 +11,8 @@
 mod support;
 
 use meep_core::errors::Error;
+use meep_storage::boot_log::BOOT_FILE;
+use meep_storage::recovery::RecoveryKey;
 use meep_storage::slots;
 use meep_storage::startup::{CREATING_FILE, Recovery, Refusal};
 use std::path::{Path, PathBuf};
@@ -36,10 +38,21 @@ fn failure(dir: &Path, keys: &Keys) -> Error {
     }
 }
 
+/// A folder has the boot log's name, so a line for this start would go to standard error.
+fn mistyped_key_with_no_line_to_write(dir: &Path) {
+    std::fs::create_dir(dir).unwrap();
+    made_store(dir, &Keys::new());
+    std::fs::create_dir(dir.join(BOOT_FILE)).unwrap();
+    let wrong = RecoveryKey::from_bytes([0x99; 32]);
+    let refused = start(dir, &Keys::new(), Recovery::Key(&wrong)).err();
+    assert_eq!(refused, Some(Refusal::WrongKey));
+}
+
 const CHILD_ENV: &str = "MEEP_TEST_REFUSED_START_CHILD_ROOT";
 
 /// Where no line may be written, the code still comes out, alone. Standard error belongs to a whole
-/// process, so the start runs in one of its own.
+/// process, so the start runs in one of its own. A mistyped recovery key says nothing there either (owner,
+/// 2027-01-01: "Don't log typing slips").
 #[test]
 fn a_code_with_no_line_goes_to_standard_error() {
     let root = tempfile::tempdir().unwrap();
@@ -61,6 +74,7 @@ fn a_start_refused_beside_a_first_run() {
     let Some(root) = std::env::var_os(CHILD_ENV) else {
         return;
     };
+    mistyped_key_with_no_line_to_write(&Path::new(&root).join("mistyped"));
     let keys = Keys::new();
     let dir = made_without_slots(Path::new(&root), &keys);
     std::fs::write(dir.join(CREATING_FILE), b"").unwrap();

@@ -32,7 +32,7 @@ use crate::sql;
 use crate::store::{self, DbKey};
 use meep_core::clock::{Clock, to_rfc3339};
 use meep_core::errors::{Cause, Error};
-use meep_core::log::{self, DiagnosticCode, Entry, Place, StoredEntry};
+use meep_core::log::{self, DiagnosticCode, DiagnosticEvent, Entry, Place, StoredEntry};
 use rusqlite::{Connection, Row, params};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -166,10 +166,23 @@ pub(crate) fn connect_clock_sink() {
     let _ = meep_core::clock::set_diagnostic_sink(note_clock_code);
 }
 
+/// What becomes of the entries of a log that has no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WithoutFile {
+    /// They are lost, and counted.
+    Lost,
+    /// Their codes go to standard error.
+    StandardError,
+    /// Nothing: whoever uses the store tells of the same failure itself.
+    ToldByTheUser,
+}
+
 /// The Diagnostic log of an open store.
 pub struct DiagnosticLog {
     /// `None` for a store whose diagnostics are not kept.
     file: Option<Mutex<LogFile>>,
+    /// Counts only while `file` is `None`.
+    without_file: WithoutFile,
     lost: AtomicU64,
 }
 
@@ -192,15 +205,33 @@ impl DiagnosticLog {
         }
         DiagnosticLog {
             file: Some(Mutex::new(file)),
+            without_file: WithoutFile::Lost,
             lost: AtomicU64::new(0),
         }
     }
 
     /// A log that keeps nothing and counts every entry as lost: for a record store that start-up
-    /// did not give out, such as the one a restore stages.
+    /// did not give out.
     pub fn not_kept() -> DiagnosticLog {
+        DiagnosticLog::without_file(WithoutFile::Lost)
+    }
+
+    /// A log that writes each code to standard error and no file: for a store on a drive that fails, which is
+    /// only read (DMG-02).
+    pub(crate) fn on_standard_error() -> DiagnosticLog {
+        DiagnosticLog::without_file(WithoutFile::StandardError)
+    }
+
+    /// A log that takes nothing and misses nothing: for the store a restore stages. What fails there fails the
+    /// restore, whose one line is in the log of the store that is open afterwards.
+    pub(crate) fn told_by_the_restore() -> DiagnosticLog {
+        DiagnosticLog::without_file(WithoutFile::ToldByTheUser)
+    }
+
+    fn without_file(without_file: WithoutFile) -> DiagnosticLog {
         DiagnosticLog {
             file: None,
+            without_file,
             lost: AtomicU64::new(0),
         }
     }
@@ -210,18 +241,19 @@ impl DiagnosticLog {
         self.keep(entry);
     }
 
-    /// As `append`, saying whether the entry was kept.
+    /// As `append`, saying whether the entry was kept, or has gone where this log's entries go instead.
     pub(crate) fn keep(&self, entry: Entry) -> bool {
         self.keep_waiting_clock_code();
         self.keep_entry(entry)
     }
 
-    /// The clock's code, if one waits and this log can hold it. A log that keeps nothing leaves it
+    /// The clock's code, if one waits and this log can hold or say it. A log that does neither leaves it
     /// for one that does. The flag is cleared before the write, so a write that fails loses the
     /// code for this process, which reports once: the log then holds only the gap mark
     /// (`E-LOG-ENTRIES-LOST`), not the code.
     fn keep_waiting_clock_code(&self) {
-        if self.file.is_some() && CLOCK_CODE_WAITING.swap(false, Ordering::AcqRel) {
+        let takes_it = self.file.is_some() || self.without_file == WithoutFile::StandardError;
+        if takes_it && CLOCK_CODE_WAITING.swap(false, Ordering::AcqRel) {
             log::write_code(
                 |entry| self.keep_entry(entry),
                 DiagnosticCode::CLOCK_NO_LOCAL_OFFSET,
@@ -230,6 +262,17 @@ impl DiagnosticLog {
     }
 
     fn keep_entry(&self, entry: Entry) -> bool {
+        if self.file.is_none() {
+            match self.without_file {
+                WithoutFile::Lost => {}
+                WithoutFile::StandardError => {
+                    let DiagnosticEvent::Error(code) = entry.event();
+                    log::last_resort(code);
+                    return true;
+                }
+                WithoutFile::ToldByTheUser => return true,
+            }
+        }
         let kept = self
             .with_file(|file| file.append(entry.to_stored()))
             .is_some();

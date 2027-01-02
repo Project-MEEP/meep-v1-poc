@@ -80,7 +80,7 @@ fn text_that_is_not_a_recovery_key_gets_the_not_valid_message() {
 }
 
 /// T151: a key that passes every check digit but is not this store's fails to unwrap, is
-/// refused with `store-wrong-key`, and changes nothing but the boot log.
+/// refused with `store-wrong-key`, and changes nothing. A typing slip is not logged (owner, 2027-01-01).
 #[test]
 fn a_key_that_passes_every_check_digit_but_is_wrong_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -96,8 +96,7 @@ fn a_key_that_passes_every_check_digit_but_is_wrong_is_refused() {
         .unwrap();
     assert_eq!(refusal, Refusal::WrongKey);
     assert_eq!(refusal.message().id, MessageId::StoreWrongKey);
-    let lines = ["E-STORE-KEY-REJECTED"];
-    assert_eq!(files(dir.path()), with_boot_log(before, dir.path(), &lines));
+    assert_eq!(files(dir.path()), before);
     assert!(keys.get(&store_id).unwrap().is_none(), "nothing was stored");
 }
 

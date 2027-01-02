@@ -158,6 +158,9 @@ impl Snapshot for WithHead<'_> {
     fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
         self.inner.old_archive(limit)
     }
+    fn note(&self, entry: meep_core::log::Entry) {
+        self.inner.note(entry);
+    }
 }
 
 fn archive(fragments: &[&dyn BackupFragment]) -> Vec<u8> {
@@ -557,6 +560,67 @@ fn empty_means_no_records_and_no_history_beyond_the_first_entry() {
     let snapshot = saved.snapshot();
     assert!(snapshot.list(None).is_empty());
     assert!(!store_is_empty(&snapshot), "history beyond the first entry");
+}
+
+/// FR-042, T021, D208 (break: settings counted): the preview asks for no typed words over a store that holds only
+/// settings, and asks for them when anything else is there: a record, a deleted record, a record that does not
+/// read, an entry of a kind nobody here makes.
+#[test]
+fn the_preview_asks_for_the_words_unless_only_settings_exist() {
+    use meep_core::address::Address;
+    use meep_core::ports::{ChangeLog, EventKind, FoundationLog, Provenance};
+    use meep_core::ui::settings::{self, Choice, Theme};
+    let (notes, tasks) = support::fragments();
+    let needs = |snapshot: &dyn Snapshot| {
+        restore_preview(
+            LiveStore::Read(snapshot),
+            &mut source(&sample()),
+            &[&notes, &tasks],
+        )
+        .unwrap()
+        .needs_replace_everything
+    };
+    let made = || {
+        let (store, _) = support::store(0);
+        store
+            .register_address(Address::parse(settings::ADDRESS).unwrap())
+            .unwrap();
+        settings::change(&store, Choice::Theme(Theme::Dark)).unwrap();
+        store
+    };
+    let store = made();
+    let snapshot = store.snapshot();
+    assert!(store_is_empty(&snapshot));
+    assert!(!needs(&snapshot), "only settings: no words");
+
+    let store = made();
+    store
+        .save(
+            support::NOTES,
+            b"synthetic note".to_vec(),
+            Provenance::Entered,
+            vec![],
+        )
+        .unwrap();
+    assert!(needs(&store.snapshot()), "a record");
+    let id = store.list(Some(support::NOTES))[0].id;
+    store.delete(id, vec![]).unwrap();
+    assert!(needs(&store.snapshot()), "a deleted record");
+
+    let store = made();
+    let mut snapshot = store.snapshot();
+    let settings_id = snapshot.list(None)[0].id;
+    snapshot.set_unreadable(settings_id);
+    assert!(needs(&snapshot), "a settings record that does not read");
+
+    let store = made();
+    store
+        .register_kind(EventKind::new("future_kind"), &[])
+        .unwrap();
+    store
+        .append(EventKind::new("future_kind"), None, vec![])
+        .unwrap();
+    assert!(needs(&store.snapshot()), "an entry of an unknown kind");
 }
 
 /// T143 (break: left-out rows ignored): a store whose only record could not be read is not empty.
@@ -1227,6 +1291,9 @@ impl Snapshot for HistoryUnread<'_> {
     }
     fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
         self.0.old_archive(limit)
+    }
+    fn note(&self, entry: meep_core::log::Entry) {
+        self.0.note(entry);
     }
 }
 

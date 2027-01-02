@@ -9,11 +9,12 @@
 mod rescue_source;
 mod support;
 
-use meep_backup::{RescueOutcome, build_archive, codes, write_rescue};
+use meep_backup::{RescueOutcome, build_archive, write_rescue};
 use meep_core::address::Address;
 use meep_core::errors::Error;
 use meep_core::fragment::{BackupFragment, FormatVersion, Problem, RestoreSink, Snapshot};
 use meep_core::ids::RecordId;
+use meep_core::log::DiagnosticCode;
 use meep_core::testing::SampleFragment;
 use rescue_source::Damaged;
 use serde_json::Value;
@@ -125,7 +126,10 @@ fn a_rescue_backup_still_keeps_a_record_at_an_unnamed_address() {
     let RescueOutcome::Made(outcome) = made else {
         panic!("{made:?}");
     };
-    assert_eq!(outcome.diagnostics, [codes::BACKUP_ADDRESS_UNNAMED]);
+    assert_eq!(
+        outcome.diagnostics,
+        [DiagnosticCode::BACKUP_ADDRESS_UNNAMED]
+    );
 }
 
 /// A rescue backup whose records are all at named addresses carries no such code.

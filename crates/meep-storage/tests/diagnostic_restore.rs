@@ -39,6 +39,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// The code of issue #176.
 const FLUSH: &str = "W-BACKUP-FLUSH-UNCONFIRMED";
 const LOST: &str = "E-LOG-ENTRIES-LOST";
+/// The line of a step that an armed failpoint stopped, and of a store whose restore has a step left.
+const FULL: &str = "E-STORE-WRITE-FAILED";
+const PENDING: &str = "W-RESTORE-FINISH-PENDING";
 
 /// One test at a time in this binary, so an armed failpoint is never hit by another test.
 fn serial() -> MutexGuard<'static, ()> {
@@ -191,7 +194,8 @@ fn a_cancelled_restore_leaves_the_log_with_its_entries() {
     assert_eq!(logged(&records), [FLUSH]);
 }
 
-/// A restore undone at any step of the swap: the earlier store has its log, which never moved.
+/// A restore undone at any step of the swap: the earlier store has its log, which never moved, and the line of
+/// the restore that failed.
 #[test]
 fn an_undone_restore_leaves_the_log_with_its_entries() {
     let _serial = serial();
@@ -207,7 +211,7 @@ fn an_undone_restore_leaves_the_log_with_its_entries() {
             commit(prepared).err().expect(step)
         };
         let records = kit.records_of(refusal.reopened.expect(step).expect(step));
-        assert_eq!(logged(&records), [FLUSH], "{step}");
+        assert_eq!(logged(&records), [FLUSH, FULL], "{step}");
         assert!(!kit.dir.join("safety").exists(), "{step}");
     }
 }
@@ -471,11 +475,14 @@ fn a_log_is_kept_when_the_datas_move_has_to_wait() {
         let restored = commit(prepared).expect("committed");
         assert_eq!(restored.cleanup_pending, Some(CleanupStep::SafetyMove));
         let records = kit.records_of(restored.open.unwrap());
-        assert!(logged(&records).is_empty());
-        log_flush(&records);
+        assert_eq!(logged(&records), [PENDING, FULL]);
         log_flush(&records);
     }
-    assert_eq!(logged(&kit.records()), [FLUSH, FLUSH], "its own log stays");
+    assert_eq!(
+        logged(&kit.records()),
+        [PENDING, FULL, FLUSH],
+        "its own log stays"
+    );
     assert_eq!(logged_in_copy(&kit, &folder), [FLUSH]);
 }
 
@@ -499,7 +506,10 @@ fn a_log_left_behind_is_taken_along_after_the_store_files() {
     assert_eq!(names_in_copy(&kit, &restored.safety_folder), STORE_AND_LOG);
     assert_eq!(logged_in_copy(&kit, &restored.safety_folder), [FLUSH]);
     let records = kit.records_of(restored.open.unwrap());
-    assert!(logged(&records).is_empty(), "no gap claimed");
+    assert!(
+        logged(&records).is_empty(),
+        "no gap claimed, and no failure: the step that failed was done at once"
+    );
 }
 
 /// The new store opened before the restore could be finished, and has a log of its own by then. The start
@@ -521,7 +531,7 @@ fn the_new_stores_log_is_never_taken_for_the_earlier_one() {
         log_flush(&records);
     }
     let records = kit.records();
-    assert_eq!(logged(&records), [LOST, FLUSH]);
+    assert_eq!(logged(&records), [LOST, PENDING, FULL, FLUSH]);
     assert_eq!(names_in_copy(&kit, &folder), STORE_ONLY);
     let saved = meep_core::ports::RecordStore::save(
         &records,
