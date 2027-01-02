@@ -813,15 +813,17 @@ impl Records {
     /// `history_from_newer`, T155). A kind that is not a well-formed name is damage. A kind not registered
     /// yet is remembered, not judged (`Newer`).
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
-        let rows = match self.store() {
-            Ok(mut store) => log_store::read_rows(store.conn_mut(), range),
-            Err(e) => Err(e),
-        };
-        let Ok(rows) = rows else {
+        self.read_own_log(range).unwrap_or_else(|_| {
             self.count_left_out();
-            return Vec::new();
-        };
-        rows.into_iter()
+            Vec::new()
+        })
+    }
+
+    /// `read_log`, with a log that cannot be queried as the error it is and not counted.
+    fn read_own_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        let rows = log_store::read_rows(self.store()?.conn_mut(), range)?;
+        let entries = rows
+            .into_iter()
             .filter_map(|row| match row {
                 Reading::Entry(entry) => {
                     if !self.kind_is_registered(entry.kind.as_str()) {
@@ -838,7 +840,8 @@ impl Records {
                     None
                 }
             })
-            .collect()
+            .collect();
+        Ok(entries)
     }
 
     /// The owner's message when entries written by a newer Meep were read since this record
@@ -1131,6 +1134,12 @@ impl Records {
         self.store.lock().map_err(|_| poisoned())
     }
 
+    /// Whether this store takes changes. A page asks it before it offers one, so that it offers nothing a store
+    /// that can only be read would refuse (spec 010 FR-015, FR-032).
+    pub fn takes_changes(&self) -> bool {
+        self.access == Access::ReadWrite
+    }
+
     fn writable(&self) -> Result<(), Error> {
         match self.access {
             Access::ReadWrite => Ok(()),
@@ -1278,6 +1287,10 @@ impl ChangeLog for Records {
 
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         Records::read_log(self, range)
+    }
+
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        self.read_own_log(range)
     }
 }
 

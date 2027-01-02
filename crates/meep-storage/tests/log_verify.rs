@@ -15,7 +15,7 @@ mod support;
 use meep_core::address::Address;
 use meep_core::change_log::{ChainHash, StoredBody, stored_body_hash};
 use meep_core::clock::parse_rfc3339;
-use meep_core::detail::{DetailValue, NoticeId, PartRole};
+use meep_core::detail::{DetailValue, PartRole};
 use meep_core::errors::Error;
 use meep_core::ports::{Actor, EventKind, Outcome};
 use meep_storage::log_store::{self, NewEntry};
@@ -151,7 +151,7 @@ fn every_detail_value_append_writes_verifies() {
             DetailValue::RecordCount(3),
         ],
         vec![DetailValue::Date(parse_rfc3339(TS).unwrap().date())],
-        vec![DetailValue::NoticeId(NoticeId::ALL[0])],
+        vec![DetailValue::EntrySeq(1)],
     ];
     let count = u64::try_from(details.len()).unwrap();
     log_with(
@@ -371,7 +371,7 @@ fn a_genesis_entry_that_does_not_link_to_zero_breaks_at_zero() {
     assert_eq!(log_store::verify(&conn), broken(0));
 }
 
-// T077, T080, LOG-02 item B: an entry with a detail key or notice this version does not know
+// T077, T080, LOG-02 item B: an entry with a detail key or value code this version does not know
 // still verifies when its hash is right; reading it leaves it out, as one a newer Meep wrote (T155), not as damage.
 #[test]
 fn an_entry_from_a_newer_meep_still_verifies() {
@@ -380,7 +380,7 @@ fn an_entry_from_a_newer_meep_still_verifies() {
     let prev = stored_hash(&conn, 3);
     conn.execute(
         "INSERT INTO change_log SELECT 4, ts, record_alias, actor, outcome, 'a_future_kind',
-         '{\"a_future_key\":\"a-future-value\",\"notice_id\":\"a-future-notice\"}', ?1, hash
+         '{\"a_future_key\":\"a-future-value\",\"name_use\":\"a_future_use\"}', ?1, hash
          FROM change_log WHERE seq = 3",
         [&prev],
     )

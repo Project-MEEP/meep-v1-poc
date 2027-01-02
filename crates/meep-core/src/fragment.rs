@@ -133,9 +133,10 @@ pub trait BackupFragment {
     /// The version of this fragment's data, kept in the manifest (CHK042).
     fn fragment_version(&self) -> FormatVersion;
 
-    /// The most bytes this feature's data may take in a backup, as written there. A reader refuses a larger one
-    /// before it parses it, so a made-up backup cannot fill memory (CWE-400), and the writer makes no backup the
-    /// reader would refuse. The archive's own limit for a part (D159) holds for every feature.
+    /// The most bytes this feature's data may take in a backup, as written there. A reader checks the size the
+    /// backup declares for this part against it before it parses the part, and refuses a larger one (CWE-400). It
+    /// sets no peak for the memory of a whole restore. The writer makes no backup the reader would refuse. The
+    /// archive's own limit for a part (D159) holds for every feature.
     fn data_limit(&self) -> u64 {
         u64::MAX
     }

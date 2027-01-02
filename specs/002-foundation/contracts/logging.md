@@ -4,7 +4,7 @@ LOG-01, FR-046 to FR-050, PLAN-28. Two logs, both content-free.
 
 ## History log
 
-The change log of contracts/change-log-entry.md. Fixed fields: `ts`, `kind`, `record_alias`, `actor`, `outcome`, registered `details`, and the chain links. It is the owner-facing record and the transaction tail used for debugging. Notification-tray dismissals are appended as kind `notice_dismissed` with details `notice_id` (an enum, never text) (UI-02, UI-03).
+The change log of contracts/change-log-entry.md. Fixed fields: `ts`, `kind`, `record_alias`, `actor`, `outcome`, registered `details`, and the chain links. It is the owner-facing record and the transaction tail used for debugging. Notification-tray dismissals are appended as kind `notice_dismissed` with details `entry_seq` (the number of the dismissed entry, never text) (UI-02, UI-03).
 
 ## Diagnostic log
 

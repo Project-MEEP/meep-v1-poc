@@ -6,9 +6,9 @@
 
 mod support;
 
-use meep_core::change_log::record_notice_dismissed;
-use meep_core::detail::NoticeId;
+use meep_core::detail::DetailValue;
 use meep_core::errors::Error;
+use meep_core::ports::{EventKind, FoundationLog};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
@@ -29,6 +29,14 @@ fn opened(dir: &Path, raw: &[u8; 32], access: Access) -> Records {
     let store = Store::open(dir, &data_key.db_key().unwrap()).unwrap();
     let wrap = data_key.record_wrap_subkey().unwrap();
     Records::new(store, wrap, Arc::new(support::clock()), access).unwrap()
+}
+
+/// One more entry in the log, whichever.
+fn add_entry(records: &Records) {
+    let details = vec![DetailValue::EntrySeq(0)];
+    records
+        .append(EventKind::new("notice_dismissed"), None, details)
+        .unwrap();
 }
 
 /// A change made outside Meep to the closed store.
@@ -69,8 +77,8 @@ fn the_head_is_the_last_entry_and_moves_with_the_log() {
     let (dir, raw) = made();
     let records = opened(dir.path(), &raw, Access::ReadWrite);
     let at_first = shown(&records);
-    record_notice_dismissed(&records, NoticeId::BackupMade).unwrap();
-    record_notice_dismissed(&records, NoticeId::BackupMade).unwrap();
+    add_entry(&records);
+    add_entry(&records);
     let later = shown(&records);
     drop(records);
     let rows = stored(dir.path(), &raw);
@@ -85,7 +93,7 @@ fn the_head_is_the_last_entry_and_moves_with_the_log() {
 fn a_view_only_store_shows_its_head() {
     let (dir, raw) = made();
     let records = opened(dir.path(), &raw, Access::ReadWrite);
-    record_notice_dismissed(&records, NoticeId::BackupMade).unwrap();
+    add_entry(&records);
     drop(records);
     edited(
         dir.path(),
@@ -124,7 +132,7 @@ fn an_empty_log_is_broken_and_has_no_head() {
 fn a_log_cut_short_gives_the_break_and_no_head() {
     let (dir, raw) = made();
     let records = opened(dir.path(), &raw, Access::ReadWrite);
-    record_notice_dismissed(&records, NoticeId::BackupMade).unwrap();
+    add_entry(&records);
     drop(records);
     edited(
         dir.path(),

@@ -390,6 +390,10 @@ impl ChangeLog for FakeStore {
         Ok(state.log.len() as u64)
     }
 
+    fn try_read_log(&self, range: Range<u64>) -> Result<Vec<LogEntryView>, Error> {
+        Ok(self.read_log(range))
+    }
+
     fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {
         self.lock()
             .log

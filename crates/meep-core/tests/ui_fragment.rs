@@ -264,11 +264,11 @@ fn a_record_whose_key_was_destroyed_is_skipped() {
 fn records_at_other_addresses_are_not_claimed() {
     let source = store();
     source
-        .register_address(Address::parse("Alpha.Meep.Personal.Interface.Notices").unwrap())
+        .register_address(Address::parse("Alpha.Meep.Personal.Interface.Other").unwrap())
         .unwrap();
     source
         .save(
-            "Alpha.Meep.Personal.Interface.Notices",
+            "Alpha.Meep.Personal.Interface.Other",
             b"{}".to_vec(),
             Provenance::Entered,
             vec![],

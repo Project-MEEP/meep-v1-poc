@@ -82,13 +82,9 @@ fn entries_of_a_newer_meep_are_kept_unchanged_and_reported_once() {
         "record_created",
         r#"{"a_future_key":"a-future-value"}"#,
     );
-    let unknown_notice = add(
-        dir,
-        "notice_dismissed",
-        r#"{"notice_id":"a-future-notice"}"#,
-    );
+    let unknown_code = add(dir, "notice_dismissed", r#"{"name_use":"a_future_use"}"#);
     let unknown_kind = add(dir, "a_future_kind", "{}");
-    let rows: Vec<Row> = [unknown_key, unknown_notice, unknown_kind]
+    let rows: Vec<Row> = [unknown_key, unknown_code, unknown_kind]
         .iter()
         .map(|seq| row(dir, *seq))
         .collect();
@@ -101,7 +97,7 @@ fn entries_of_a_newer_meep_are_kept_unchanged_and_reported_once() {
     let message = records.history_from_newer().unwrap();
     assert_eq!(message.id, MessageId::HistoryFromNewerVersion);
     assert!(message.args.is_empty());
-    let after: Vec<Row> = [unknown_key, unknown_notice, unknown_kind]
+    let after: Vec<Row> = [unknown_key, unknown_code, unknown_kind]
         .iter()
         .map(|seq| row(dir, *seq))
         .collect();
@@ -113,7 +109,7 @@ fn entries_of_a_newer_meep_are_kept_unchanged_and_reported_once() {
 fn each_way_an_entry_can_be_newer_is_reported_alone() {
     for (kind, details) in [
         ("record_created", r#"{"a_future_key":"a-future-value"}"#),
-        ("notice_dismissed", r#"{"notice_id":"a-future-notice"}"#),
+        ("notice_dismissed", r#"{"name_use":"a_future_use"}"#),
         ("a_future_kind", "{}"),
     ] {
         let (root, _keys, records) = store();
@@ -165,7 +161,7 @@ fn a_damaged_row_still_counts_and_is_not_newer() {
         r#"{"a_future_key":"x","date":"not-a-date"}"#,
         r#"{"a_future_key":5}"#,
         r#"{"Bad-Key":"x"}"#,
-        r#"{"notice_id":"Bad Notice"}"#,
+        r#"{"name_use":"Bad Use"}"#,
     ] {
         let (root, _keys, records) = store();
         add(root.path(), "record_created", details);

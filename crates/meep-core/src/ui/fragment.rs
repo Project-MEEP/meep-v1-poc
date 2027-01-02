@@ -6,8 +6,7 @@
 //! `updated_at`, and then either `values`, the stored settings as a JSON object, or `text`, for content that
 //! is valid UTF-8 but no JSON object (damage, or a form `values` would not give back byte for byte), kept
 //! as it is so no backup refuses for it. Members of `values` that this Meep does not know travel as they
-//! are (data-model.md, FR-038). Notices (T036 to T038) join this part before the first release, still as
-//! version 1.0, beside `settings`; nothing for them is built here.
+//! are (data-model.md, FR-038). The notification tray is not in it: it is a view of the History (`tray.rs`).
 //!
 //! `validate` refuses only what no store can hold. A state a store can hold, such as two settings records
 //! or a very long value, is no problem: the writer never calls `validate`, so refusing it would make a
