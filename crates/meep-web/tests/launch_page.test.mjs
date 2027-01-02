@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // The CI job `page-script` runs this file alone, so it brings the tests of the other scripts along.
 import "./page_check.test.mjs";
+import "./print_button.test.mjs";
 import "./shown_once.test.mjs";
 
 const HOST = "127.1.2.3:4567";

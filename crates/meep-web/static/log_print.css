@@ -1,0 +1,12 @@
+/* The print view alone, beside `log.css`: the page with the table prints as the browser prints any page. */
+@page {
+  size: landscape;
+}
+
+@media print {
+  header,
+  nav,
+  .screen-only {
+    display: none;
+  }
+}

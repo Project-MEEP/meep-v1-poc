@@ -1,9 +1,9 @@
 {% extends "ui/layout.html" %}
 {% block title %}{{ content.title }}{% endblock %}
-{% block scripts %}<link rel="stylesheet" href="log.css"><script src="print_button.js" integrity="{{ integrity("print_button.js")? }}" defer></script>{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="log.css"><link rel="stylesheet" href="log_print.css"><script src="print_button.js" integrity="{{ integrity("print_button.js")? }}" defer></script>{% endblock %}
 {% block content %}
 <h1 id="title">{{ t("log-title", [])? }}</h1>
-{# What `log.css` leaves out in print. Everything else is in the PDF. #}
+{# What `log_print.css` leaves out in print. Everything else is in the PDF. #}
 <div class="screen-only">
 {% include "ui/form_notes.html" %}
 <p>{{ t("log-print-how", [])? }}</p>

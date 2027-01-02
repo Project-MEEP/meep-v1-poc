@@ -159,7 +159,7 @@ Note 2027-01-02: written before any build, as U8a was, so no test has been seen 
 Needs U8b (the sentence about encryption, the lines above the table) and the browser job (T003).
 
 Note 2027-01-02: written before any build, as U8a was, so no Rust test has been seen to fail or to pass yet; the boxes are ticked after the first green run. Where it differs from the tasks below:
-- The print rules stand in `static/log.css`, which both pages of the log load, until `meep.css` exists (T008). So they hold for the table's own page too.
+- The print rules stand in `static/log.css`, which both pages of the log load, until `meep.css` exists (T008). So they hold for the table's own page too. What holds for the print view alone, sideways and without the header, stands in `static/log_print.css`.
 - `at_2001_…` and `at_2000_…` are one test, `the_print_view_has_the_2000_newest_and_says_how_many_it_leaves_out`. What is printed is tested beside the code, in `ui/log/print.rs`.
 - The print view has its place in `a_planted_value_is_in_no_file` and in `a_view_that_keeps_no_log_offers_no_file_and_gives_none_by_address` (`log_files.rs`), in `the_sentence_about_encryption_stands_before_the_links_to_the_files` (`ui/log.rs`) and in the guard's test in `log_page.rs`, in place of tests of its own.
 - The script of the button runs in `crates/meep-web/tests/print_button.test.mjs`.

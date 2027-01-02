@@ -113,10 +113,13 @@ async fn no_print_view_where_nothing_can_be_printed_or_the_filter_is_unknown() {
 async fn the_print_view_writes_no_history_entry_and_changes_no_byte_of_the_store() {
     let served = Served::new().await;
     served.add(FAILED, 3);
-    let store = served.folder.path().join("store").join("store.db");
+    let folder = served.folder.path().join("store");
     let state = || {
         let head = served.records.history_head().unwrap();
-        (std::fs::read(&store).unwrap(), head, served.total())
+        let store = std::fs::read(folder.join("store.db")).unwrap();
+        // A write waits here until it is folded into the store.
+        let waiting = std::fs::read(folder.join("store.db-wal")).ok();
+        (store, waiting, head, served.total())
     };
     let before = state();
     view(&served, "log-print").await;
@@ -127,11 +130,10 @@ async fn the_print_view_writes_no_history_entry_and_changes_no_byte_of_the_store
 /// is for the browser test (T054); this one finds a rule that was lost.
 #[test]
 fn the_style_sheet_has_the_rules_for_paper() {
-    let sheet = include_str!("../static/log.css");
-    let squeezed: String = sheet.split_whitespace().collect();
-    let (_, paper) = squeezed.split_once("@page{").expect("the sheet");
+    let squeezed = |sheet: &str| -> String { sheet.split_whitespace().collect() };
+    let both = squeezed(include_str!("../static/log.css"));
+    let (_, paper) = both.split_once("@page{").expect("the sheet");
     for rule in [
-        "size:landscape;",
         "@top-center{content:\"\";}",
         "@bottom-center{content:counter(page);}",
     ] {
@@ -139,10 +141,17 @@ fn the_style_sheet_has_the_rules_for_paper() {
     }
     let (_, print) = paper.split_once("@mediaprint{").expect("print rules");
     for rule in [
-        "header,nav,.screen-only{display:none;}",
         "thead{display:table-header-group;}",
         "tr{break-inside:avoid;}",
     ] {
         assert!(print.contains(rule), "{rule}");
+    }
+    let view = squeezed(include_str!("../static/log_print.css"));
+    for rule in [
+        "@page{size:landscape;}",
+        "header,nav,.screen-only{display:none;}",
+    ] {
+        assert!(view.contains(rule), "{rule}");
+        assert!(!both.contains(rule), "the page with the table: {rule}");
     }
 }

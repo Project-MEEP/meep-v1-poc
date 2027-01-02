@@ -176,6 +176,7 @@ async fn no_page_without_the_cookie_or_for_another_site() {
         "log",
         "log?severity=error",
         "log.css",
+        "log_print.css",
         "log.csv",
         "log.md?code=backup",
         "log-print",

@@ -37,6 +37,7 @@ pub fn pages(records: Arc<Records>, clock: Arc<dyn Clock>) -> Router {
         .route("/log-print", get(print::view))
         .route("/print_button.js", get(print::button_script))
         .route("/log.css", get(style))
+        .route("/log_print.css", get(print::style))
         .with_state(Source {
             records,
             clock,
@@ -96,10 +97,11 @@ fn answer(
 }
 
 async fn style() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../../static/log.css"),
-    )
+    style_sheet(include_str!("../../static/log.css"))
+}
+
+fn style_sheet(rules: &'static str) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], rules)
 }
 
 #[derive(Template)]

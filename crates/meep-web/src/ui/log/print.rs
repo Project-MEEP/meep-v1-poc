@@ -3,7 +3,7 @@
 //! aliases and no value. It stands behind the guard, as the page does.
 
 use super::file::{columns, lines_above};
-use super::{Asked, Source, address, answer, asked_by, every_page};
+use super::{Asked, Source, address, answer, asked_by, every_page, style_sheet};
 use crate::script::PRINT_BUTTON;
 use crate::ui::form::FormKeys;
 use crate::ui::store::ask_in_turn;
@@ -11,7 +11,7 @@ use crate::ui::text::{Texts, page, text};
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use meep_core::log::{Filter, LogQuery, LogRow, MARKDOWN_COLUMNS, table_cells};
 use meep_core::messages::MessageId;
 use meep_core::time_text;
@@ -34,6 +34,10 @@ pub(super) async fn view(
 
 pub(super) async fn button_script() -> Response {
     PRINT_BUTTON.answer()
+}
+
+pub(super) async fn style() -> impl IntoResponse {
+    style_sheet(include_str!("../../../static/log_print.css"))
 }
 
 impl Source {
@@ -164,7 +168,7 @@ mod tests {
         page.replace(['\u{2068}', '\u{2069}'], "")
     }
 
-    /// What is left of the page in print: `log.css` leaves out the header and what is marked for the screen.
+    /// What is left of the page in print: `log_print.css` leaves out the header and what is marked for the screen.
     fn printed(page: &str) -> String {
         let (before, rest) = page.split_once("<div class=\"screen-only\">").unwrap();
         let (_, after) = rest.split_once("</div>").unwrap();

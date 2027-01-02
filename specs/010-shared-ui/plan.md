@@ -112,7 +112,7 @@ Tasks: [tasks.md](tasks.md). U2 to U5 can follow U1 in any order. U6 needs U3's 
 | Going on to older entries | The tray: newest first by number, no pages | Links with `before`. No page numbers, which would shift as entries arrive |
 | Rows and files | `DebugView` in `crates/meep-core/src/log/debug_view.rs`: lines of text, and an `export` that takes no resolver | The rows take the place of the lines. `export` had no caller and gave way to `FileKind::add_row` in `log/export.rs`, which takes no resolver either; its `compile_fail` example moved with it |
 | Download | `headers.rs`: the four headers on every answer stay | The route adds its content type and `Content-Disposition: attachment` |
-| Print | No print rules exist | A print view, and `@media print` rules in `log.css`, later `meep.css` (T008), which also leave the values out when the table's own page is printed |
+| Print | No print rules exist | A print view, and the rules for paper in `log_print.css` (the view alone) and `log.css` (the table's own page too: no address at the edge of a sheet). The names that a code stands for come on screen only with T055; the rules must leave them out then |
 | Time as text | `time_text::on_screen` in `meep-backup`, which `meep-web` does not use | The function moves to `meep-core`; `meep-backup` calls it there |
 | Canary test | `crates/meep-storage/tests/log_canaries.rs`, with a control for each surface | The same way: planted values, each file scanned, and a control that finds them |
 

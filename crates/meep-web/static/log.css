@@ -36,8 +36,6 @@ td {
 /* Paper, and a PDF. A browser prints the page's address, which holds the random part of this launch, at the edge of
    each sheet, unless the sheet has edge texts of its own (spec 010, data-model.md, "Print view"). */
 @page {
-  size: landscape;
-
   @top-center {
     content: "";
   }
@@ -50,12 +48,6 @@ td {
 @media print {
   :root {
     color-scheme: light;
-  }
-
-  header,
-  nav,
-  .screen-only {
-    display: none;
   }
 
   /* A part that scrolls would be cut off at the edge of the sheet. */
