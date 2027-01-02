@@ -323,8 +323,19 @@ fn setup_without_key(dir: &std::path::Path, keys: &Keys) -> meep_core::ids::Stor
 
 /// The discard refuses with `expected`, and every file and the keychain entry stay.
 fn never_discarded(dir: &std::path::Path, keys: &Keys, expected: Error, case: &str) {
+    never_discarded_from(dir, keys, &made_id(dir), expected, case);
+}
+
+/// As `never_discarded`, for a folder whose slot file does not name the store.
+fn never_discarded_from(
+    dir: &std::path::Path,
+    keys: &Keys,
+    id: &meep_core::ids::StoreId,
+    expected: Error,
+    case: &str,
+) {
     let (before, listed) = (files(dir), names(dir));
-    let had_key = keys.get(&made_id(dir)).unwrap().is_some();
+    let had_key = keys.get(id).unwrap().is_some();
     assert_eq!(
         meep_storage::startup::discard_unfinished_first_run(dir, keys),
         Err(expected),
@@ -332,11 +343,16 @@ fn never_discarded(dir: &std::path::Path, keys: &Keys, expected: Error, case: &s
     );
     assert!(files(dir) == before, "{case}");
     assert_eq!(names(dir), listed, "{case}");
-    assert_eq!(
-        keys.get(&made_id(dir)).unwrap().is_some(),
-        had_key,
-        "{case}"
-    );
+    assert_eq!(keys.get(id).unwrap().is_some(), had_key, "{case}");
+}
+
+/// The Diagnostic log stops the discard by itself, so a test of another sign takes it away.
+fn remove_diagnostic_log(dir: &std::path::Path) {
+    for name in names(dir) {
+        if name.starts_with("diagnostic.db") {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
 }
 
 fn made_id(dir: &std::path::Path) -> meep_core::ids::StoreId {
@@ -371,19 +387,14 @@ fn the_owner_can_discard_an_unproven_first_run() {
 }
 
 /// FIRST-01, XDL8 (break: the discard does not look into the store): records that Meep can read, or the history
-/// of deleted ones, stop the discard. Every file and the keychain entry stay. The Diagnostic log is taken away
-/// first, since it stops the discard by itself.
+/// of deleted ones, stop the discard. Every file and the keychain entry stay.
 #[test]
 fn a_store_with_readable_records_or_history_is_never_discarded() {
     for deleted in [0, 1] {
         let dir = tempfile::tempdir().unwrap();
         let keys = Keys::new();
         legacy_store_with_marker(dir.path(), &keys, 1, deleted);
-        for name in names(dir.path()) {
-            if name.starts_with("diagnostic.db") {
-                std::fs::remove_file(dir.path().join(name)).unwrap();
-            }
-        }
+        remove_diagnostic_log(dir.path());
         let case = format!("{deleted} deleted");
         never_discarded(dir.path(), &keys, Error::StoreFirstRunHoldsData, &case);
     }
@@ -512,13 +523,74 @@ fn a_slot_file_that_does_not_read_stops_the_discard() {
     let keys = Keys::new();
     let id = marked_store(dir.path(), &keys, "");
     std::fs::write(dir.path().join(SLOTS_FILE), b"broken").unwrap();
-    let before = files(dir.path());
-    assert_eq!(
-        meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys),
-        Err(Error::StoreFirstRunUnproven)
-    );
-    assert!(files(dir.path()) == before);
-    assert!(keys.get(&id).unwrap().is_some());
+    let expected = Error::StoreFirstRunUnproven;
+    never_discarded_from(dir.path(), &keys, &id, expected, "broken slots");
+}
+
+/// What makes Meep unable to look into a store: its slot file is away, or this computer has no key for it.
+fn lose(what: &str, dir: &std::path::Path, keys: &Keys, id: &meep_core::ids::StoreId) {
+    match what {
+        "slots" => std::fs::remove_file(dir.join(SLOTS_FILE)).unwrap(),
+        _ => keys.delete(id).unwrap(),
+    }
+}
+
+/// FIRST-01 (break: a store without its slot file or its key always counts as unfinished): a sync can bring the
+/// slots back later, and the recovery key needs no key here. So a store with more in it than a setup writes stays:
+/// one record of a page, or a few short ones.
+#[test]
+fn a_store_larger_than_a_setup_makes_is_kept_without_its_slots_or_key() {
+    for lost in ["slots", "key"] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let long_record = "INSERT INTO records VALUES
+            ('synthetic', 'synthetic', '', '', '', '', '', zeroblob(4096), zeroblob(24))";
+        let id = marked_store(dir.path(), &keys, long_record);
+        lose(lost, dir.path(), &keys, &id);
+        let expected = Error::StoreFirstRunHoldsData;
+        let case = format!("a long record, no {lost}");
+        never_discarded_from(dir.path(), &keys, &id, expected.clone(), &case);
+
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let id = legacy_store_with_marker(dir.path(), &keys, 30, 0);
+        remove_diagnostic_log(dir.path());
+        lose(lost, dir.path(), &keys, &id);
+        let case = format!("short records, no {lost}");
+        never_discarded_from(dir.path(), &keys, &id, expected, &case);
+    }
+}
+
+/// FIRST-01 (breaks: a log beside a store without slots is not counted; a limit below what a setup writes): the
+/// database and its log may each be as large as a setup leaves them, as a stop in the fold-in does, and no larger.
+/// `store.rs` proves the two sizes.
+#[test]
+fn without_slots_a_store_may_be_as_large_as_a_setup_makes_it_and_no_larger() {
+    const LOG: usize = 32 + 9 * (24 + 4096);
+    for (more_database, log, kept) in [
+        (0, 0, false),
+        (0, LOG, false),
+        (0, LOG + 1, true),
+        (1, 0, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::new();
+        let id = marked_store(dir.path(), &keys, "");
+        lose("slots", dir.path(), &keys, &id);
+        let database = dir.path().join(STORE_FILE);
+        let mut bytes = std::fs::read(&database).unwrap();
+        bytes.resize(bytes.len() + more_database, 0);
+        std::fs::write(&database, bytes).unwrap();
+        std::fs::write(dir.path().join(support::WAL_FILE), vec![0_u8; log]).unwrap();
+        let case = format!("database + {more_database}, log {log}");
+        if kept {
+            let expected = Error::StoreFirstRunHoldsData;
+            never_discarded_from(dir.path(), &keys, &id, expected, &case);
+        } else {
+            meep_storage::startup::discard_unfinished_first_run(dir.path(), &keys).unwrap();
+            assert_eq!(names(dir.path()), vec!["store.lock"], "{case}");
+        }
+    }
 }
 
 /// FIRST-01, WDP-7c (break: the discard looks only at the store): beside a restore or a copy, or with something

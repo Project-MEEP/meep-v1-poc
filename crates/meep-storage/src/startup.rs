@@ -1360,6 +1360,7 @@ fn discard_locked(dir: &Path, _lock: &StoreLock, key_store: &dyn KeyStore) -> Re
 /// | A staged slot file, or no plain file in the place of one | StoreFirstRunUnproven |
 /// | A Diagnostic log, or slots of different times | StoreFirstRunHoldsData |
 /// | A record, or history past the creation | StoreFirstRunHoldsData |
+/// | No slot file or no key, and more than a setup writes | StoreFirstRunHoldsData |
 /// | A newer store or slot file | StoreTooNew |
 /// | Anything that does not read, or a keychain that gives no answer | StoreFirstRunUnproven |
 fn check_discard(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
@@ -1376,8 +1377,8 @@ fn check_discard(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     check_store_unused(dir, key_store)
 }
 
-/// Setup makes plain files only, never stages slots, and has no Diagnostic log, which a store gets when it is
-/// used after its confirmation (`OpenStore::into_records`).
+/// Setup makes plain files only, never stages slots, and has no Diagnostic log: its file is made with the first
+/// entry, and only a store that was given out for use (`OpenStore::into_records`) writes one.
 fn check_setup_files(dir: &Path) -> Result<(), Error> {
     for name in FIRST_RUN_FILES {
         let found = entry(&dir.join(name))?;
@@ -1399,14 +1400,15 @@ fn check_setup_files(dir: &Path) -> Result<(), Error> {
 ///
 /// Two gaps do not refuse by themselves, because a setup that is stopped leaves them: there is no slot file yet,
 /// or this computer has no key yet for the one there (also after a discard that was stopped, which removes the key
-/// first). Meep cannot open such a store, and the owner is told that it could not check everything. Without these
-/// two, a stopped setup could never be discarded (FIRST-01). A key that is there but does not fit, or a
-/// keychain that gives no answer, is no such gap.
+/// first). Without these two, a stopped setup could never be discarded (FIRST-01). But a sync or a restore can also
+/// bring the slots back later, and the recovery key needs no key here, so the store must be no larger than a setup
+/// makes it (`check_size`). A key that is there but does not fit, or a keychain that gives no answer, is no such
+/// gap.
 fn check_store_unused(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error> {
     let unproven = |_: Error| Error::StoreFirstRunUnproven;
     let slots = match slots::read(dir) {
         Ok(slots) => slots,
-        Err(Error::StoreMissing) => return Ok(()),
+        Err(Error::StoreMissing) => return check_size(dir),
         Err(Error::StoreTooNew) => return Err(Error::StoreTooNew),
         Err(_) => return Err(Error::StoreFirstRunUnproven),
     };
@@ -1422,7 +1424,7 @@ fn check_store_unused(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error>
         return Err(Error::StoreFirstRunUnproven);
     }
     let Some(key) = key_store.get(&slots.store_id).map_err(unproven)? else {
-        return Ok(());
+        return check_size(dir);
     };
     let data_key = slots::open_keychain_slot(&slots, &key).map_err(unproven)?;
     match open_checked(dir, &data_key, &slots.store_id, Store::open_read_only) {
@@ -1434,8 +1436,24 @@ fn check_store_unused(dir: &Path, key_store: &dyn KeyStore) -> Result<(), Error>
 
 /// Whether the database's log holds anything.
 fn has_pending_log(dir: &Path) -> Result<bool, Error> {
-    let log = entry(&dir.join(store::STORE_WAL_FILE))?;
-    Ok(log.is_some_and(|log| log.len() != 0))
+    Ok(file_size(&dir.join(store::STORE_WAL_FILE))? != 0)
+}
+
+/// Refuse a store that Meep cannot look into when its database or its log is larger than a setup makes it. Each has
+/// its own limit: a stop while the log is folded in leaves both at theirs. A store in use that is still as small
+/// passes (known-issues, FIRST-01).
+fn check_size(dir: &Path) -> Result<(), Error> {
+    let database = file_size(&dir.join(STORE_FILE))?;
+    let log = file_size(&dir.join(store::STORE_WAL_FILE))?;
+    if database > store::NEW_STORE_BYTES || log > store::NEW_STORE_WAL_BYTES {
+        return Err(Error::StoreFirstRunHoldsData);
+    }
+    Ok(())
+}
+
+/// The size of a file, 0 when there is none.
+fn file_size(path: &Path) -> Result<u64, Error> {
+    Ok(entry(path)?.map_or(0, |file| file.len()))
 }
 
 /// What a store shows only once it has been used. Each question stops at the first row it finds.

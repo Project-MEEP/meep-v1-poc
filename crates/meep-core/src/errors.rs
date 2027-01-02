@@ -221,8 +221,8 @@ pub enum Error {
     /// D156). The owner may discard it explicitly (`startup::discard_unfinished_first_run`).
     StoreFirstRunUnproven,
     /// The owner asked Meep to discard an unfinished first run, and the store beside its marker shows that it
-    /// has been used: records, history, a Diagnostic log or a renewed key slot. Nothing is deleted or changed
-    /// (FIRST-01, XDL8).
+    /// has been used: records, history, a Diagnostic log, a renewed key slot, or a size above a new store's when
+    /// Meep cannot look into it. Nothing is deleted or changed (FIRST-01, XDL8).
     StoreFirstRunHoldsData,
     /// Creating or opening the store failed for another reason; the cause is content-free.
     StoreOpenFailed {
