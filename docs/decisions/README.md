@@ -56,6 +56,7 @@ Naming rules for IDs, files and statuses: [STD-01](STD-01.md) (Confirmed) and [N
 | [FOUND-13](FOUND-13.md) | Registered addresses | Confirmed | 2026-11-22 |
 | [FOUND-15](FOUND-15.md) | Warn when the store folder is inside a sync service: two deviations, `serde_json` in `meep-web`, the text | Confirmed (owner, 2026-12-29) | 2026-12-29 |
 | [FOUND-16](FOUND-16.md) | Pending log damage and retained copies | Confirmed (owner, 2026-12-29) | 2026-12-29 |
+| [FOUND-17](FOUND-17.md) | Rescue backup from a failing drive: image what reads onto another drive first, then recover from the image | Proposed; deferred by the owner until after V1 (2027-01-01) | 2027-01-01 |
 | [LOG-02](LOG-02.md) | Log content and erasure policy | Confirmed (D, E pending) | 2026-11-22 |
 | [PLAN-29](PLAN-29.md) | Recovery key format: digits, groups, check digits, key ID | Confirmed | 2026-11-20 |
 | [PLAN-30](PLAN-30.md) | Dependency license allow-list: Zlib; blessing and WTFPL for sqlcipher-src only | Confirmed | 2026-11-20 |
