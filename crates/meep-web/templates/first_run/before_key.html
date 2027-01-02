@@ -1,12 +1,14 @@
 {% extends "ui/layout.html" %}
 {% block title %}{{ t("first-run-title", [])? }}{% endblock %}
+{% block scripts %}<script src="shown_once.js" integrity="{{ integrity("shown_once.js")? }}" defer></script>{% endblock %}
 {% block content %}
 <h1>{{ t("first-run-title", [])? }}</h1>
+{# The words about an earlier key are no longer true once the setup is finished, and Back can still show this page. #}
 {% for notice in notices %}
-<p>{{ notice }}</p>
+<p data-until-left>{{ notice }}</p>
 {% endfor %}
 {% include "ui/form_notes.html" %}
-<form method="post" action="setup-key" autocomplete="off">
+<form method="post" action="setup-key" autocomplete="off" data-when-back="setup">
 <fieldset disabled data-off-until-checked>
 <input type="hidden" name="form_token" value="{{ form_token }}">
 <button type="submit">{{ t("first-run-show-key", [])? }}</button>

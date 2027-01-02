@@ -262,6 +262,25 @@ fn a_refused_store_is_told_on_a_page_and_by_the_exit_code() {
     assert_eq!(kept, b"unexpected");
 }
 
+/// D30-A, FR-002 (breaks: a setup whose last step fails ends with exit code 0; standard error says nothing). A folder
+/// in the marker's place cannot be removed as the marker is.
+#[test]
+fn a_setup_whose_last_step_fails_ends_as_a_refused_start() {
+    let home = Home::new();
+    let marker = home.store().join(CREATING_FILE);
+    let ((), end) = home.start(move |tab| {
+        let (page, key) = tab.show_key();
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        tab.finish(&page, &key);
+        let failed = tab.get("");
+        assert!(says(&failed, MessageId::StoreUnreadable));
+        tab.close(&failed);
+    });
+    assert_eq!(end.code, ExitCode::from(REFUSED_EXIT));
+    assert_eq!(end.err.lines().count(), 1, "{}", end.err);
+}
+
 /// SEC-08, D30-A (breaks: a start without a browser goes on, keeps the store or its launch file, or ends with exit
 /// code 0; the next start cannot open).
 #[test]

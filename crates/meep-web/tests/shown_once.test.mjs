@@ -25,6 +25,17 @@ const openPage = () => {
   return page;
 };
 
+// The page before the key: after a finished setup, its words about an earlier key are wrong, and Back can show it.
+test("the page before the key gives up its words about an earlier key and asks Meep again", () => {
+  const template = new URL("../templates/first_run/before_key.html", import.meta.url);
+  const page = readFileSync(template, "utf8");
+  const notices = page.split("{% for notice in notices %}")[1].split("{% endfor %}")[0];
+  assert.equal(notices.trim(), "<p data-until-left>{{ notice }}</p>");
+  assert.match(page, /<form method="post" action="setup-key"[^>]* data-when-back="setup">/);
+  assert.ok(page.includes(
+    '<script src="shown_once.js" integrity="{{ integrity("shown_once.js")? }}" defer></script>'));
+});
+
 test("the key stays while the page is open", () => {
   const { key, field, listeners } = openPage();
   assert.deepEqual(Object.keys(listeners), ["pagehide"]);

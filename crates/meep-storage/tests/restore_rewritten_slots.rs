@@ -26,8 +26,8 @@ use meep_storage::startup::{Recovery, Refusal, Started};
 use recovery_kit::Made;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use support::clock;
 use support::startup_kit::*;
+use support::{alone, clock};
 
 const COMPUTER: ComputerId = ComputerId::from_bytes([7; 16]);
 
@@ -52,7 +52,7 @@ impl Unfinished {
     /// A start that cannot reach the keychain, with `key` typed.
     fn start_with(&self, key: &RecoveryKey) -> Result<Started, Refusal> {
         self.keys.refuse_get.set(true);
-        start(self.dir(), &self.keys, Recovery::Key(key))
+        alone(|| start(self.dir(), &self.keys, Recovery::Key(key)))
     }
 
     /// The start with `key` is refused with `error`, and every file, and the keychain, is as it was.
@@ -120,7 +120,7 @@ fn unfinished() -> Unfinished {
     let case = interrupted(Phase::Committed);
     let before = std::fs::read(case.slot_file()).unwrap();
     case.keys.delete(&case.id).unwrap();
-    let first = start(case.dir(), &case.keys, Recovery::Key(&case.recovery)).unwrap();
+    let first = alone(|| start(case.dir(), &case.keys, Recovery::Key(&case.recovery))).unwrap();
     assert!(matches!(
         first,
         Started::Recovered {
@@ -174,6 +174,41 @@ fn another_key_is_asked_for_again_and_changes_nothing() {
     case.refuses(&RecoveryKey::generate(), ask_again(), "a stranger's key");
     case.refuses(&case.old.recovery, ask_again(), "the earlier store's key");
     assert!(opens(&case.start_with(&case.recovery)));
+}
+
+/// Owner, 2027-01-01: "Don't log typing slips". A typed key that is asked for again says nothing on standard error;
+/// the same restore with no key typed says its code there. Standard error belongs to a whole process, so the starts run
+/// in one of their own. (Break: the typed key's refusal is noted.)
+#[test]
+fn a_key_that_is_asked_for_again_leaves_no_line() {
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again.args([
+        "starts_with_and_without_a_typed_key",
+        "--exact",
+        "--ignored",
+    ]);
+    let child = alone(|| again.output()).unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+    let errors = String::from_utf8_lossy(&child.stderr);
+    assert_eq!(
+        errors.lines().collect::<Vec<_>>(),
+        ["E-RESTORE-CANNOT-TELL"]
+    );
+}
+
+#[test]
+#[ignore = "run by a_key_that_is_asked_for_again_leaves_no_line"]
+fn starts_with_and_without_a_typed_key() {
+    let case = unfinished();
+    let cannot_tell = Some(Refusal::Failed(Error::RestoreCannotTell {
+        which: Some(RestoreKeyFor::New),
+    }));
+    let typed = case.start_with(&RecoveryKey::generate()).err();
+    assert_eq!(typed, cannot_tell);
+    let not_asked_yet = start(case.dir(), &case.keys, Recovery::NotGiven).err();
+    assert_eq!(not_asked_yet, cannot_tell);
 }
 
 /// Another store's slot file is refused with every key, its own included (break RW3: the store id not

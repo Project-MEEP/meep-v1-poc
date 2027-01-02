@@ -6,7 +6,8 @@
 //! and a second tab get the page without the key. It never stands in an address, a title, a header or a log, and
 //! the guard forbids the browser to keep the answer (`headers.rs`). `shown_once.js` takes the key and what was
 //! typed out of a page that is left, because Back can show a page from the browser's memory, and with them the words
-//! about a new key, which a finished setup makes wrong. After a new proof such a page asks for `setup` again.
+//! about a new or an earlier key, which a finished setup makes wrong. After a new proof such a page asks for
+//! `setup` again.
 //!
 //! **Known limits** (`docs/known-issues.md`, KEY-PAGE): Meep's copy of the key is wiped once the page is made. The
 //! text of the page itself, and the form with the typed key, are not wiped from Meep's memory. What the browser, a

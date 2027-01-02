@@ -47,7 +47,7 @@ impl StoreLock {
     /// The store is viewed on a drive that fails, so nothing is written beside it: from here on a panic's line
     /// goes to standard error.
     pub(crate) fn take_no_crash_line(&self) {
-        self.crash_folder.forget();
+        self.hold.crash_folder.forget();
     }
 
     /// The store is closed, or a restore takes it over, and this lock is still held.

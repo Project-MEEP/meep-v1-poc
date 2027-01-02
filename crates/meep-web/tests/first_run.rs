@@ -268,8 +268,10 @@ async fn a_setup_that_starts_again_says_so_before_the_new_key() {
 
     let again = Setup::of(start_in(folder.path(), &keys)).await;
     let page = again.ask("GET", "setup").await;
-    assert!(says(&page.body_text(), MessageId::FirstRunRestarted));
-    assert!(says(&page.body_text(), MessageId::FirstRunShowKey));
+    let text = page.body_text();
+    let warning = between(&text, "<p data-until-left>", "</p>").expect("the words");
+    assert_eq!(warning, words(MessageId::FirstRunRestarted));
+    assert!(says(&text, MessageId::FirstRunShowKey));
     assert_no_key(&page, Some(&old), "the old key");
     let new = key_on(&again.press_show().await.body_text()).expect("the new key");
     assert!(new != old);
@@ -360,7 +362,7 @@ async fn a_page_takes_only_the_scripts_that_meep_gives() {
     let before = setup.ask("GET", "setup").await.body_text();
     let with_key = setup.press_show().await.body_text();
     let afterwards = setup.ask("GET", "setup").await.body_text();
-    for (page, expected) in [(before, 1), (with_key, 2), (afterwards, 2)] {
+    for (page, expected) in [(before, 2), (with_key, 2), (afterwards, 2)] {
         let tags: Vec<&str> = page.split("<script").skip(1).collect();
         assert_eq!(tags.len(), expected);
         for tag in tags {
@@ -388,6 +390,7 @@ async fn the_page_with_the_key_can_forget_it() {
     let kind = script.header(header::CONTENT_TYPE.as_str());
     assert_eq!(kind, Some("text/javascript; charset=utf-8"));
     assert!(script.body_text() == include_str!("../src/shown_once.js"));
+    let before = setup.ask("GET", "setup").await.body_text();
     let page = setup.press_show().await.body_text();
     let once = between(&page, "<div data-until-left>", "</div>").expect("the part");
     assert!(key_on(once).is_some() && says(once, MessageId::StoreCreatedRecoveryKey));
@@ -397,7 +400,7 @@ async fn the_page_with_the_key_can_forget_it() {
     let afterwards = setup.ask("GET", "setup").await.body_text();
     let promise = between(&afterwards, "<p data-until-left>", "</p>").expect("the words");
     assert_eq!(promise, words(MessageId::FirstRunKeyShownBefore));
-    for page in [page, afterwards] {
+    for page in [before, page, afterwards] {
         assert!(page.contains(" data-when-back=\"setup\">"));
     }
 }

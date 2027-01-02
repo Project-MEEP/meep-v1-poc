@@ -12,7 +12,8 @@
 //! 4. The launch, and the open Meep until a page asks for its end.
 //!
 //! **The exit code** is 0 for a Meep that was open, or that had another one answer. It is 1 (`REFUSED_EXIT`) for a
-//! start without a sign-in, and for a store that was refused, also after "Close Meep" on the page that said why.
+//! start without a sign-in, and for a store that was refused, also after "Close Meep" on the page that said why. It is
+//! 1 too for a setup whose last step failed; standard error then says why at the end.
 //!
 //! **The browser's opener can outlast Meep:** it may run for as long as the browser does. So nothing waits for its
 //! thread at the end.
@@ -22,11 +23,13 @@ use crate::refusal::{report, report_refusal};
 use crate::start::{Computer, Launched, launch_with, take_store_lock};
 use crate::start_failure::{StartFailure, StoreEnd, tell, tell_waiting};
 use crate::store_dir::{launch_folder_beside, store_dir};
+use crate::ui::store::ask;
 use crate::{first_run, start_page};
 use axum::Router;
 use meep_core::clock::SystemClock;
 use meep_storage::holder::{Stage, StoreHolder};
 use meep_storage::keychain::{KeyStore, OsKeyStore};
+use meep_storage::startup::Refusal;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -99,26 +102,34 @@ fn run_at(
     let served = runtime.block_on(serve(holder, computer));
     runtime.shutdown_background();
     match served {
-        Ok(()) => refused.unwrap_or(ExitCode::SUCCESS),
+        Ok(at_the_end) => match (refused, at_the_end) {
+            (Some(told), _) => told,
+            (None, Some(refusal)) => report_refusal(&refusal, err),
+            (None, None) => ExitCode::SUCCESS,
+        },
         Err((failure, store_end)) => place.tell(&failure, store_end, err),
     }
 }
 
 /// The launch, and the open Meep until a page has asked for its end.
+/// It gives why no store was open then, if none was.
 ///
 /// # Errors
 /// Why nobody signed in, and whether the store is closed.
 async fn serve(
     holder: Arc<StoreHolder>,
     computer: Computer,
-) -> Result<(), (StartFailure, StoreEnd)> {
+) -> Result<Option<Refusal>, (StartFailure, StoreEnd)> {
     let pages = pages(&holder);
+    let asked = Arc::clone(&holder);
     match launch_with(holder, pages, computer).await {
         Launched::Open(mut open) => {
             open.run().await;
+            // Before the store closes, which ends what it can say.
+            let refusal = ask(asked, StoreHolder::refusal).await.ok().flatten();
             // A store that is still held closes with the program, which ends now.
             let _ = open.close().await;
-            Ok(())
+            Ok(refusal)
         }
         Launched::Stopped { failure, store } => Err((failure, store)),
     }

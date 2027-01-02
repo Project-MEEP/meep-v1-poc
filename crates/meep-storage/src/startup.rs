@@ -299,6 +299,17 @@ impl OpenStore {
         }
     }
 
+    /// What this opening has to say, as lines of the boot log, by the clock `clock`: for the owner of a damaged store
+    /// that is kept for its rescue (`holder.rs`), where no Diagnostic log is open. `into_damaged_session` then says
+    /// none of it again.
+    pub(crate) fn note_opening(&mut self, clock: &dyn Clock) {
+        for entry in self.ready.opening_entries() {
+            let DiagnosticEvent::Error(code) = entry.event();
+            note_code(&self.ready.dir, &self.lock, code, clock);
+        }
+        self.ready.restore_failed = None;
+    }
+
     /// A damaged store as the session a rescue backup is made from (`Session::rescue_source`), over the copy
     /// this start made and under the same lock. `validate` gives the features' current warnings (FR-053).
     /// `None` for a store with nothing to rescue, which is closed: ask `offered` first. The code of a failure goes
@@ -411,6 +422,9 @@ impl OpenStore {
     /// The store gets its Diagnostic log here, and a boot log moves into it (T133). So does a store
     /// open for viewing only: the log is a file beside it, and no file of the store changes (FR-029). One that is
     /// viewed on the original, because the drive fails, has its lines on standard error, and its boot log stays.
+    ///
+    /// A store that cannot be used after all is closed, and that is one line: in the boot log as for a refused
+    /// start, or on standard error when the store is viewed on the original.
     pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
         let access = match self.ready.health {
             // Z5: a restore with a step left opens read-only until the next start finishes it.
@@ -429,7 +443,15 @@ impl OpenStore {
             clock.clone(),
             access,
             None,
-        )?
+        )
+        .inspect_err(|error| {
+            self.lock.store_closed();
+            if on_the_original {
+                log::last_resort(error.into());
+            } else {
+                note_code(&self.ready.dir, &self.lock, error.into(), &*clock);
+            }
+        })?
         .with_failed_check(damaged)
         .holding(self.ready.damage.map(|found| found.into_copy()), self.lock);
         let diagnostics = if on_the_original {
@@ -761,18 +783,6 @@ impl LockedFolder {
         }
     }
 
-    /// A store that had opened in this folder could not be used after all and is closed: one line, as for a
-    /// refused start.
-    pub(crate) fn opening_failed(&self, error: &Error, clock: &dyn Clock) {
-        self.lock.store_closed();
-        note_refusal(
-            &self.dir,
-            &self.lock,
-            &Refusal::Failed(error.clone()),
-            clock,
-        );
-    }
-
     /// The lock, lent to a step that must happen under it, such as writing the launch file.
     pub fn store_lock(&self) -> &StoreLock {
         &self.lock
@@ -874,10 +884,20 @@ pub fn start_holding(
     match start_under(&folder.dir, &folder.lock, key_store, recovery, clock) {
         Ok(ready) => Ok(ready.holding(folder.lock)),
         Err(refusal) => {
-            note_refusal(&folder.dir, &folder.lock, &refusal, clock);
+            if !is_typing_slip(&refusal, recovery) {
+                note_refusal(&folder.dir, &folder.lock, &refusal, clock);
+            }
             Err(Box::new(RefusedStart { refusal, folder }))
         }
     }
+}
+
+/// Whether the start was refused for the key the owner typed, which leaves no line anywhere (owner, 2027-01-01:
+/// "Don't log typing slips"). With a key typed, an interrupted restore is `RestoreCannotTell` only because that key
+/// does not open its store (`restore::at_start`). `WrongKey` has no code in the first place (`refusal_code`).
+fn is_typing_slip(refusal: &Refusal, recovery: Recovery<'_>) -> bool {
+    matches!(recovery, Recovery::Key(_))
+        && matches!(refusal, Refusal::Failed(Error::RestoreCannotTell { .. }))
 }
 
 /// Write a refused start to the boot log, the only log there is while the store is closed (LOG-01

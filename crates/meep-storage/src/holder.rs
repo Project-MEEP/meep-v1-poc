@@ -128,6 +128,11 @@ impl State {
     }
 }
 
+/// What the store counts as once a step has panicked.
+fn after_a_panic() -> Refusal {
+    Refusal::Failed(Error::StoreFailed { cause: Cause::None })
+}
+
 /// The owner of the store. See the module text.
 pub struct StoreHolder {
     /// Before the folder, so that the store closes before the last share of its lock goes: fields drop in this
@@ -159,10 +164,22 @@ impl StoreHolder {
         holder
     }
 
+    /// Why no store is open. Unlike `stage` it still says so once the end is asked for, until `close`. It waits for a
+    /// step that is under way.
+    pub fn refusal(&self) -> Option<Refusal> {
+        match self.state.lock() {
+            Err(_) => Some(after_a_panic()),
+            Ok(state) => match &*state {
+                State::Refused { refusal, .. } => Some(refusal.clone()),
+                _ => None,
+            },
+        }
+    }
+
     /// Waits for a step that is under way.
     pub fn stage(&self) -> Stage {
         match self.state.lock() {
-            Err(_) => Stage::Refused(Refusal::Failed(Error::StoreFailed { cause: Cause::None })),
+            Err(_) => Stage::Refused(after_a_panic()),
             Ok(_) if self.close_asked() => Stage::Closed,
             Ok(state) => state.stage(),
         }
@@ -320,24 +337,19 @@ impl StoreHolder {
     }
 
     /// What becomes of a store that has opened: its records, or the damaged store as it is. `notices` already
-    /// holds how it was opened.
-    fn opened(&self, open: OpenStore, mut notices: Vec<OwnerMessage>) -> Result<State, Error> {
+    /// holds how it was opened. Why a damaged one can only be rescued is a line in the boot log: it has no other log.
+    fn opened(&self, mut open: OpenStore, mut notices: Vec<OwnerMessage>) -> Result<State, Error> {
         notices.extend(open.warnings());
         let view_only = match open.offered() {
             Offered::Everything => false,
             Offered::ViewOnly => true,
             Offered::RescueBackup => {
+                open.note_opening(&*self.clock);
                 let open = Box::new(open);
                 return Ok(State::Damaged { open, notices });
             }
         };
-        let records = open
-            .into_records(Arc::clone(&self.clock))
-            .inspect_err(|error| {
-                if let Some(folder) = self.share() {
-                    folder.opening_failed(error, &*self.clock);
-                }
-            })?;
+        let records = open.into_records(Arc::clone(&self.clock))?;
         Ok(State::Open {
             records: Box::new(records),
             view_only,
