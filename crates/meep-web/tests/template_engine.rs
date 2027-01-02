@@ -31,11 +31,8 @@ const ENGINE: [(&str, &str); 4] = [
     ),
 ];
 
-/// The only packages that may use the engine, each with its manifest: the web part, and the trial of T001.
-const USERS: [(&str, &str); 2] = [
-    ("meep-web", "crates/meep-web/Cargo.toml"),
-    ("meep-template-trial", "tests/template-trial/Cargo.toml"),
-];
+/// The only package that may use the engine, with its manifest: the web part.
+const USERS: [(&str, &str); 1] = [("meep-web", "crates/meep-web/Cargo.toml")];
 
 fn read(name: &str) -> String {
     std::fs::read_to_string(format!("{WORKSPACE}/{name}"))

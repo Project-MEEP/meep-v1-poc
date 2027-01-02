@@ -45,7 +45,7 @@ const DAMM: [[u8; 10]; 10] = [
 /// look (FR-056); groups count from 1, as printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
-    /// Something other than digits, spaces and hyphens was typed.
+    /// Something other than digits, white space and hyphens was typed.
     NotDigits,
     /// The digit count is not 91.
     WrongLength { digits: usize },
@@ -119,8 +119,9 @@ impl RecoveryKey {
         out
     }
 
-    /// Reads a typed key. Spaces and hyphens are ignored; every group's check digit is checked
-    /// before the number is read.
+    /// Reads a typed key. Spaces, tabs, line breaks and hyphens are ignored, as where a new key is typed back
+    /// (`restore::confirm`): a pasted key can hold any of them. Every group's check digit is checked before the
+    /// number is read.
     pub fn parse(typed: &str) -> Result<RecoveryKey, FormatError> {
         let mut digits = Zeroizing::new([0u8; PRINTED_DIGITS]);
         let mut count = 0usize;
@@ -134,7 +135,7 @@ impl RecoveryKey {
                     }
                     count += 1;
                 }
-                ' ' | '-' => {}
+                c if c.is_whitespace() || c == '-' => {}
                 _ => return Err(FormatError::NotDigits),
             }
         }

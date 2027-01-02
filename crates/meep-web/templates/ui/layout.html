@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %}</title>
+{% block page_check %}<script src="page_check.js" integrity="{{ integrity("page_check.js")? }}" defer data-page-key="{{ page_key }}"></script>{% endblock %}
+{% block scripts %}{% endblock %}
+</head>
+<body>
+{% block close_meep %}{% include "ui/close_meep.html" %}{% endblock %}
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>
