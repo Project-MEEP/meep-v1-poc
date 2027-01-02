@@ -5,11 +5,12 @@
 
 mod support;
 
-use meep_core::errors::{Cause, Error};
+use meep_core::errors::{Cause, Error, RestoreKeyFor};
 use meep_core::ids::StoreId;
 use meep_core::messages::MessageId;
 use meep_storage::holder::{DiscardError, Stage, StoreHolder};
 use meep_storage::keychain::{InMemoryKeyStore, KeyStore, KeychainKey};
+use meep_storage::recovery::RecoveryKey;
 use meep_storage::slots::SLOTS_FILE;
 use meep_storage::startup::{
     self, CREATING_FILE, ConfirmationError, FolderOutcome, Recovery, Refusal,
@@ -300,6 +301,97 @@ fn a_retry_goes_on_only_from_a_refused_start() {
         "nothing is read"
     );
     close(&place, &holder);
+}
+
+/// A start that asks for the recovery key, because this computer has lost its own, and that recovery key.
+fn asked_for_the_recovery_key() -> (Place, Arc<StoreHolder>, RecoveryKey) {
+    let place = Place::new();
+    let holder = place.holder();
+    let key = shown(&holder);
+    holder.confirm(&key).unwrap();
+    assert!(holder.recovery_key_ids().is_empty(), "no key is asked for");
+    close(&place, &holder);
+    place.keys.forget_all();
+    let holder = place.holder();
+    assert_eq!(holder.stage(), Stage::Refused(Refusal::NeedsRecoveryKey));
+    (place, holder, RecoveryKey::parse(&key).unwrap())
+}
+
+/// FR-004, FR-056, T162 (breaks: a wrong key or "lost" ends the way back in, or the ID of the key is listed only the
+/// first time; the key that turns up needs a restart of Meep).
+#[test]
+fn a_recovery_key_that_turns_up_still_opens_the_store() {
+    let (place, holder, key) = asked_for_the_recovery_key();
+    let id = key.key_id().to_string();
+    let lists_the_id = || {
+        let listed = holder.recovery_key_ids();
+        listed.len() == 1
+            && listed[0].id == MessageId::RecoveryKeyId
+            && listed[0].args == [("key_id", id.clone())]
+    };
+    assert!(lists_the_id());
+    let wrong = RecoveryKey::from_bytes([0x18; 32]);
+    for (answer, refusal) in [
+        (Recovery::Key(&wrong), Refusal::WrongKey),
+        (Recovery::Lost, Refusal::LostBothKeys),
+        (Recovery::Key(&wrong), Refusal::WrongKey),
+    ] {
+        assert_eq!(holder.retry(answer), Stage::Refused(refusal));
+        assert!(lists_the_id());
+        assert!(is_held(place.dir()));
+    }
+    assert_eq!(holder.retry(Recovery::Key(&key)), Stage::Open);
+    assert!(holder.recovery_key_ids().is_empty());
+    let told: Vec<_> = holder.notices().iter().map(|one| one.id).collect();
+    assert_eq!(told, [MessageId::StoreRecoveredNewKey]);
+    close(&place, &holder);
+    let next = place.holder();
+    assert_eq!(next.stage(), Stage::Open, "with the fresh key");
+    close(&place, &next);
+}
+
+/// T162, FR-004 (break: a store whose files have gone while its key was asked for, as with a folder moved away, is
+/// replaced by a new, empty one).
+#[test]
+fn an_answer_about_the_recovery_key_never_makes_a_new_store() {
+    let (place, holder, key) = asked_for_the_recovery_key();
+    for name in ["store.db", SLOTS_FILE] {
+        std::fs::remove_file(place.dir().join(name)).unwrap();
+    }
+    assert!(holder.recovery_key_ids().is_empty(), "nothing to read");
+    let gone = Stage::Refused(Refusal::Failed(Error::StoreMissing));
+    for answer in [Recovery::Key(&key), Recovery::Lost] {
+        assert_eq!(holder.retry(answer), gone);
+        for name in ["store.db", SLOTS_FILE, CREATING_FILE] {
+            assert!(!place.dir().join(name).exists(), "{name}");
+        }
+    }
+    close(&place, &holder);
+}
+
+/// T162 (breaks: a page asks for the key where it cannot help, or does not ask where the message says to type it).
+#[test]
+fn the_recovery_key_is_asked_for_only_where_it_can_help() {
+    let for_a_restore = |which| Refusal::Failed(Error::RestoreCannotTell { which });
+    for refusal in [
+        Refusal::NeedsRecoveryKey,
+        Refusal::KeychainUnreachable,
+        Refusal::LostBothKeys,
+        Refusal::WrongKey,
+        for_a_restore(Some(RestoreKeyFor::Old)),
+        for_a_restore(Some(RestoreKeyFor::New)),
+        for_a_restore(None),
+    ] {
+        assert!(refusal.asks_for_recovery_key(), "{refusal:?}");
+    }
+    for refusal in [
+        Refusal::AlreadyOpen,
+        Refusal::Failed(Error::StoreTooNew),
+        Refusal::Failed(Error::StoreMissing),
+        Refusal::Failed(Error::StoreFirstRunUnproven),
+    ] {
+        assert!(!refusal.asks_for_recovery_key(), "{refusal:?}");
+    }
 }
 
 /// FR-024, ERR-01 (breaks: the start that panics takes the only lock with it; a later request goes on with what

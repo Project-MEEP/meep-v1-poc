@@ -17,12 +17,13 @@ mod support;
 
 use meep_core::errors::{Error, RestoreKeyFor};
 use meep_core::ids::StoreId;
+use meep_core::messages::{MessageId, OwnerMessage};
 use meep_storage::keychain::{ComputerId, KeyStore, KeychainKey};
 use meep_storage::keys::DataKey;
 use meep_storage::recovery::RecoveryKey;
 use meep_storage::restore::record::{Phase, encode, file_name};
 use meep_storage::slots::{self, SLOTS_FILE};
-use meep_storage::startup::{Recovery, Refusal, Started};
+use meep_storage::startup::{Recovery, Refusal, Started, recovery_prompt};
 use recovery_kit::Made;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -161,6 +162,28 @@ fn the_right_key_opens_the_store_after_its_slots_were_rewritten() {
     std::fs::remove_file(case.dir().join("safety")).unwrap();
     assert!(opens(&case.start_with(&case.recovery)), "can finish");
     assert!(!case.dir().join("restore.old").exists(), "finished");
+}
+
+/// FR-056, T162 (break: the ID of the store in the folder, whichever key is asked for): the prompt of an interrupted
+/// restore lists the ID of the key that it asks for, and none when it cannot tell which that is.
+#[test]
+fn the_prompt_of_an_interrupted_restore_lists_the_key_it_asks_for() {
+    for phase in [Phase::Swapping, Phase::RollingBack, Phase::Committed] {
+        let case = interrupted(phase);
+        let asked = if phase == Phase::Committed {
+            &case.recovery
+        } else {
+            &case.old.recovery
+        };
+        let expected = OwnerMessage {
+            id: MessageId::RecoveryKeyId,
+            args: vec![("key_id", asked.key_id().to_string())],
+        };
+        let listed = recovery_prompt(case.dir(), Vec::new());
+        assert_eq!(listed, Ok(vec![expected]), "{phase:?}");
+        std::fs::write(case.dir().join(file_name(3)), b"not a record").unwrap();
+        assert_eq!(recovery_prompt(case.dir(), Vec::new()), Ok(Vec::new()));
+    }
 }
 
 /// A key that does not open the file is asked for again, and never called wrong: with the file changed,

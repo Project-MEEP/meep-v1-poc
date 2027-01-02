@@ -1,22 +1,22 @@
 //! The first page of every launch, and the end of Meep (spec 002 T161; 010:FR-039).
 //!
 //! **The start page** shows where the store stands (`StoreHolder::stage`): a setup that is under way, the open
-//! Meep with what the start has to tell, or why the data is not open. A setup is shown here and not by a redirect,
-//! so that a browser that has just signed in gets its page at once.
+//! Meep with what the start has to tell, or why the data is not open, with the field for the recovery key where that
+//! key can still open it (`recovery_page.rs`). Each is shown here and not by a redirect, so that a browser that has just
+//! signed in gets its page at once.
 //!
 //! **"Close Meep"** is on every page (`templates/ui/close_meep.html`) and is a POST with the form token, so no
 //! link and no other page can close Meep. It asks the holder for the end, and its answer is the last page. The
 //! launch then ends the server after the answers that have begun (`start.rs`). Closing the tab leaves Meep running.
 //!
-//! **Still missing here:** the recovery page (T162), so a store that needs its recovery key only says so; the
-//! rescue backup of a damaged store (FR-028); and the buttons for a setup that Meep cannot prove unfinished, whose
-//! one place is `templates/start/unfinished_setup.html`.
+//! **Still missing here:** the rescue backup of a damaged store (FR-028); and the buttons for a setup that Meep cannot
+//! prove unfinished, whose one place is `templates/start/unfinished_setup.html`.
 
 use crate::first_run::setup_page;
-use crate::i18n::render;
+use crate::recovery_page::recovery_page;
 use crate::ui::form::FormKeys;
 use crate::ui::store::{ask, to_the_start_page};
-use crate::ui::text::{Texts, page};
+use crate::ui::text::{NAME, Texts, page, texts};
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
@@ -28,9 +28,6 @@ use meep_core::messages::OwnerMessage;
 use meep_storage::holder::{Stage, StoreHolder};
 use meep_storage::startup::Refusal;
 use std::sync::Arc;
-
-/// The title where nothing better is confirmed: the program's name, which no language changes.
-const NAME: &str = "Meep";
 
 /// The start page over the store of `holder`, and the button that ends Meep. Each address stands directly under
 /// the random part, as the page check needs it, and answers a GET.
@@ -74,11 +71,17 @@ async fn start(
     State(holder): State<Arc<StoreHolder>>,
     keys: FormKeys,
 ) -> Result<Response, StatusCode> {
-    let (stage, notices) = ask(holder, |holder| (holder.stage(), holder.notices())).await?;
+    let (stage, notices, key_ids) = ask(holder, |holder| {
+        (holder.stage(), holder.notices(), holder.recovery_key_ids())
+    })
+    .await?;
     Ok(match stage {
         Stage::Setup { key_shown } => setup_page(&keys, key_shown, &notices),
         Stage::Open | Stage::ViewOnly => open(&keys, &notices),
         Stage::Damaged => not_open(&keys, &notices, false),
+        Stage::Refused(refusal) if refusal.asks_for_recovery_key() => {
+            recovery_page(&keys, &refusal, &key_ids)
+        }
         Stage::Refused(refusal) => {
             let is_unfinished_setup = refusal == Refusal::Failed(Error::StoreFirstRunUnproven);
             not_open(&keys, &[refusal.message()], is_unfinished_setup)
@@ -114,8 +117,4 @@ fn not_open(keys: &FormKeys, reasons: &[OwnerMessage], is_unfinished_setup: bool
         reasons: &texts(reasons),
         is_unfinished_setup,
     })
-}
-
-fn texts(messages: &[OwnerMessage]) -> Vec<String> {
-    messages.iter().filter_map(render).collect()
 }

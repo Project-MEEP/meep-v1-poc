@@ -1,5 +1,6 @@
 //! Meep's web layer (spec 002 foundation). `program.rs` is the whole program, which `main` does not call yet. Its
-//! pages are the setup page (`first_run.rs`) and the start page (`start_page.rs`); specs 010 and 001 add the others.
+//! pages are the start page (`start_page.rs`), the setup page (`first_run.rs`) and the recovery page
+//! (`recovery_page.rs`); specs 010 and 001 add the others.
 #![forbid(unsafe_code)]
 
 pub mod address;
@@ -17,6 +18,7 @@ pub mod opener;
 pub mod page_check;
 pub mod program;
 pub mod random;
+pub mod recovery_page;
 pub mod refusal;
 mod script;
 mod second_start;

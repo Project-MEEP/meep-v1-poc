@@ -191,6 +191,21 @@ impl StoreHolder {
         self.enter().map_or_else(Vec::new, |state| state.notices())
     }
 
+    /// The ID of each recovery key that opens the data, one message each, while the start is refused for want of a key
+    /// (FR-056). Empty at any other time, and when the IDs cannot be read: the next try then says why.
+    pub fn recovery_key_ids(&self) -> Vec<OwnerMessage> {
+        let Some(state) = self.enter() else {
+            return Vec::new();
+        };
+        match &*state {
+            State::Refused { refusal, .. } if refusal.asks_for_recovery_key() => self
+                .share()
+                .and_then(|folder| folder.recovery_key_ids().ok())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Lends the new recovery key to `show`, the first time only (FR-002). `None` in a second tab, after a
     /// reload, and when there is no setup.
     ///

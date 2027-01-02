@@ -11,9 +11,10 @@
 //!    and its page shows it too.
 //! 4. The launch, and the open Meep until a page asks for its end.
 //!
-//! **The exit code** is 0 for a Meep that was open, or that had another one answer. It is 1 (`REFUSED_EXIT`) for a
-//! start without a sign-in, and for a store that was refused, also after "Close Meep" on the page that said why. It is
-//! 1 too for a setup whose last step failed; standard error then says why at the end.
+//! **The exit code** is 0 for a Meep that was open, also one that only the recovery key opened, or that had another one
+//! answer. It is 1 (`REFUSED_EXIT`) for a start without a sign-in, and for a store that was refused and stayed so, also
+//! after "Close Meep" on the page that said why. It is 1 too for a setup whose last step failed; standard error then
+//! says why at the end. What came of a typed recovery key stands on its page only.
 //!
 //! **The browser's opener can outlast Meep:** it may run for as long as the browser does. So nothing waits for its
 //! thread at the end.
@@ -24,7 +25,7 @@ use crate::start::{Computer, Launched, launch_with, take_store_lock};
 use crate::start_failure::{StartFailure, StoreEnd, tell, tell_waiting};
 use crate::store_dir::{launch_folder_beside, store_dir};
 use crate::ui::store::ask;
-use crate::{first_run, start_page};
+use crate::{first_run, recovery_page, start_page};
 use axum::Router;
 use meep_core::clock::SystemClock;
 use meep_storage::holder::{Stage, StoreHolder};
@@ -49,7 +50,9 @@ pub fn run() -> ExitCode {
 
 /// Every page of Meep, over the store of `holder`.
 pub fn pages(holder: &Arc<StoreHolder>) -> Router {
-    start_page::pages(Arc::clone(holder)).merge(first_run::pages(Arc::clone(holder)))
+    start_page::pages(Arc::clone(holder))
+        .merge(first_run::pages(Arc::clone(holder)))
+        .merge(recovery_page::pages(Arc::clone(holder)))
 }
 
 /// Where one start finds its two folders.
@@ -103,9 +106,9 @@ fn run_at(
     runtime.shutdown_background();
     match served {
         Ok(at_the_end) => match (refused, at_the_end) {
-            (Some(told), _) => told,
+            (_, None) => ExitCode::SUCCESS,
+            (Some(told), Some(_)) => told,
             (None, Some(refusal)) => report_refusal(&refusal, err),
-            (None, None) => ExitCode::SUCCESS,
         },
         Err((failure, store_end)) => place.tell(&failure, store_end, err),
     }

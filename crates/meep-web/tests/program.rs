@@ -14,6 +14,7 @@ mod support;
 
 use meep_core::messages::MessageId;
 use meep_storage::lock::{self, LockOutcome};
+use meep_storage::recovery::RecoveryKey;
 use meep_storage::startup::CREATING_FILE;
 use meep_web::opener::OpenerError;
 use meep_web::program::testing::run_at;
@@ -260,6 +261,66 @@ fn a_refused_store_is_told_on_a_page_and_by_the_exit_code() {
     assert_eq!(end.err.lines().count(), 1);
     let kept = fs::read(home.store().join(CREATING_FILE)).unwrap();
     assert_eq!(kept, b"unexpected");
+}
+
+/// A computer whose setup is finished and whose keychain has lost the key since, and the recovery key.
+fn without_its_key() -> (Home, String) {
+    let mut home = Home::new();
+    let (key, _) = home.start(|tab| {
+        let (page, key) = tab.show_key();
+        tab.finish(&page, &key);
+        tab.close(&tab.get(""));
+        key
+    });
+    home.keys = Arc::default();
+    (home, key)
+}
+
+/// T162, FR-004, D30-A (breaks: the right key opens the data only after a restart, or the next start asks again; a
+/// Meep that was open ends with exit code 1; a key typed wrong leaves a line on standard error).
+#[test]
+fn the_recovery_key_opens_the_data_in_the_same_run() {
+    let (home, key) = without_its_key();
+    let ((), end) = home.start(move |tab| {
+        let asked = tab.get("");
+        assert!(says(&asked, MessageId::StoreNeedsRecoveryKey));
+        let other = RecoveryKey::from_bytes([0x18; 32]).printed();
+        let wrong = tab.press(&asked, "recovery", &other).body_text();
+        assert!(says(&wrong, MessageId::StoreWrongKey));
+        assert_eq!(tab.press(&wrong, "recovery", &key).status, 303);
+        let open = tab.get("");
+        assert!(says(&open, MessageId::MeepOpen));
+        assert!(says(&open, MessageId::StoreRecoveredNewKey));
+        tab.close(&open);
+    });
+    assert_eq!(end.code, ExitCode::SUCCESS);
+    assert!(says(&end.err, MessageId::StoreNeedsRecoveryKey));
+    assert_eq!(end.err.lines().count(), 1, "{}", end.err);
+    let ((), end) = home.start(|tab| {
+        let page = tab.get("");
+        assert!(says(&page, MessageId::MeepOpen));
+        tab.close(&page);
+    });
+    assert_ended_well(&end);
+}
+
+/// T162, D30-A (breaks: a store that stayed closed ends with exit code 0; standard error says more than why the start
+/// was refused, such as that a typed key was wrong).
+#[test]
+fn a_store_that_no_key_opened_ends_as_a_refused_start() {
+    let (home, _) = without_its_key();
+    let ((), end) = home.start(|tab| {
+        let asked = tab.get("");
+        assert_eq!(tab.press(&asked, "recovery-lost", "").status, 303);
+        let lost = tab.get("");
+        assert!(says(&lost, MessageId::StoreLostBothKeys));
+        let other = RecoveryKey::from_bytes([0x18; 32]).printed();
+        let wrong = tab.press(&lost, "recovery", &other).body_text();
+        tab.close(&wrong);
+    });
+    assert_eq!(end.code, ExitCode::from(REFUSED_EXIT));
+    assert!(says(&end.err, MessageId::StoreNeedsRecoveryKey));
+    assert_eq!(end.err.lines().count(), 1, "{}", end.err);
 }
 
 /// D30-A, FR-002 (breaks: a setup whose last step fails ends with exit code 0; standard error says nothing). A folder

@@ -2,7 +2,7 @@
 #![allow(clippy::panic)]
 
 use meep_core::clock::SystemClock;
-use meep_core::errors::Error;
+use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_storage::holder::StoreHolder;
@@ -10,21 +10,42 @@ use meep_storage::keychain::{InMemoryKeyStore, KeyStore, KeychainKey};
 use meep_storage::startup::{self, FolderOutcome};
 use meep_web::i18n::render;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The in-memory keychain, shared by the threads of a server.
 #[derive(Default)]
-pub struct Keys(Mutex<InMemoryKeyStore>);
+pub struct Keys {
+    kept: Mutex<InMemoryKeyStore>,
+    is_unreachable: AtomicBool,
+}
+
+impl Keys {
+    /// A keychain that gives no answer.
+    pub fn unreachable() -> Arc<Keys> {
+        Arc::new(Keys {
+            is_unreachable: AtomicBool::new(true),
+            ..Keys::default()
+        })
+    }
+
+    fn reach(&self) -> Result<MutexGuard<'_, InMemoryKeyStore>, Error> {
+        if self.is_unreachable.load(Ordering::SeqCst) {
+            return Err(Error::StoreOpenFailed { cause: Cause::None });
+        }
+        Ok(self.kept.lock().unwrap())
+    }
+}
 
 impl KeyStore for Keys {
     fn get(&self, id: &StoreId) -> Result<Option<KeychainKey>, Error> {
-        self.0.lock().unwrap().get(id)
+        self.reach()?.get(id)
     }
     fn set(&self, id: &StoreId, key: &KeychainKey) -> Result<(), Error> {
-        self.0.lock().unwrap().set(id, key)
+        self.reach()?.set(id, key)
     }
     fn delete(&self, id: &StoreId) -> Result<(), Error> {
-        self.0.lock().unwrap().delete(id)
+        self.reach()?.delete(id)
     }
 }
 
@@ -46,11 +67,15 @@ pub fn key_on(page: &str) -> Option<String> {
     between(page, "<code dir=\"ltr\">", "</code>").map(str::to_owned)
 }
 
-/// The text of a message without values, as a page shows it: the engine writes some marks as numbers.
+/// The text of a message as a page shows it: the engine writes some marks as numbers.
+pub fn shown(message: &OwnerMessage) -> String {
+    render(message).unwrap().replace('\'', "&#39;")
+}
+
+/// The same for a message without values.
 pub fn words(id: MessageId) -> String {
     let args = Vec::new();
-    let text = render(&OwnerMessage { id, args }).unwrap();
-    text.replace('\'', "&#39;")
+    shown(&OwnerMessage { id, args })
 }
 
 pub fn says(page: &str, id: MessageId) -> bool {

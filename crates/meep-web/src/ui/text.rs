@@ -7,6 +7,9 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use meep_core::messages::{MessageId, OwnerMessage};
 
+/// The title where nothing better is confirmed: the program's name, which no language changes.
+pub(crate) const NAME: &str = "Meep";
+
 /// Gives a template the helpers `t` and `integrity`: the engine turns `t(...)` in a template into `self.t(...)`.
 /// `tests/ui_templates.rs` checks the IDs and the values of every template, and that every script has its hash.
 pub(crate) trait Texts {
@@ -32,6 +35,11 @@ pub(crate) trait Texts {
     fn integrity(&self, name: &str) -> askama::Result<String> {
         integrity_of(name).ok_or(askama::Error::Fmt)
     }
+}
+
+/// The catalog texts of `messages`, for a template that shows them one after the other.
+pub(crate) fn texts(messages: &[OwnerMessage]) -> Vec<String> {
+    messages.iter().filter_map(render).collect()
 }
 
 /// The page as an answer. The tests make every page, so a page that cannot be made is a fault of this build; the

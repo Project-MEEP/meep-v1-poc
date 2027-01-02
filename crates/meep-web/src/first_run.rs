@@ -19,9 +19,9 @@
 
 use crate::i18n::render;
 use crate::script::SHOWN_ONCE;
-use crate::ui::form::FormKeys;
+use crate::ui::form::{FormKeys, typed_key};
 use crate::ui::store::{ask, to_the_start_page};
-use crate::ui::text::{Texts, page};
+use crate::ui::text::{Texts, page, texts};
 use askama::Template;
 use axum::Router;
 use axum::extract::{Form, State};
@@ -35,9 +35,6 @@ use meep_storage::startup::ConfirmationError;
 use std::collections::HashMap;
 use std::sync::Arc;
 use zeroize::Zeroizing;
-
-/// The name of the field for the typed key, in `type_back_form.html` too.
-const TYPED_KEY_FIELD: &str = "recovery_key";
 
 /// The setup page over the store of `holder`. Each address stands directly under the random part, as the page check
 /// needs it, and answers a GET, so a reload or Enter in the address bar always leads to a page.
@@ -122,13 +119,13 @@ async fn show_key(
     }
 }
 
-/// The button "Finish setup". A form without the field counts as one with nothing typed.
+/// The button "Finish setup".
 async fn finish(
     State(holder): State<Arc<StoreHolder>>,
     keys: FormKeys,
-    Form(mut fields): Form<HashMap<String, String>>,
+    Form(fields): Form<HashMap<String, String>>,
 ) -> Result<Response, StatusCode> {
-    let typed = fields.remove(TYPED_KEY_FIELD).unwrap_or_default();
+    let typed = typed_key(fields);
     let (confirmed, typed) = ask(holder, move |holder| (holder.confirm(&typed), typed)).await?;
     Ok(match confirmed {
         Err(ConfirmationError::Mismatch(mismatch)) => {
@@ -155,11 +152,10 @@ pub(crate) fn setup_page(keys: &FormKeys, key_shown: bool, notices: &[OwnerMessa
 }
 
 fn before_key(keys: &FormKeys, notices: &[OwnerMessage]) -> Response {
-    let notices: Vec<String> = notices.iter().filter_map(render).collect();
     page(&BeforeKey {
         form_token: keys.form_token(),
         page_key: &keys.page_key(),
-        notices: &notices,
+        notices: &texts(notices),
     })
 }
 

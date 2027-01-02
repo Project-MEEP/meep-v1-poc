@@ -160,18 +160,44 @@ Written 2027-01-02, not yet run (`crates/meep-web/src/start_page.rs`, `templates
 | Setup | The setup page, in the same answer: a browser that has just signed in gets no redirect |
 | Open, or open to look at only | "Meep is open." and what the start has to tell |
 | Damaged | What the start has to tell. The rescue backup is not built here yet (FR-028) |
-| Refused | The refusal's text. The recovery key cannot be typed here yet (T162) |
+| Refused, and the recovery key can still open the data | The recovery page, below |
+| Refused for any other reason | The refusal's text |
 | Closing | "Meep is closed. You can close this tab." |
 
 - **The button is on every page** but the last, in a form of its own, off as sent like every form. Closing the tab leaves Meep running (Confirmed: owner, 2027-01-01).
 - **The last page** loads no script and holds no form, because the Meep that sent it is going. Another program that takes the address is asked for nothing.
 - **Buttons for a setup that Meep cannot prove unfinished** are open with the owner. Their one place is `templates/start/unfinished_setup.html`, which is empty. Until then the page offers only "Close Meep".
 
+## Recovery page (T162, FR-004, FR-056)
+
+Written 2027-01-02, not yet run (`crates/meep-web/src/recovery_page.rs`, `templates/recovery/`). The start page shows it when the key on this computer is missing or out of reach, and after an answer that did not open the data. The words are Confirmed (owner, 2027-01-02; `owner-messages.md`), but for its title, which is open.
+
+| Address | GET | POST, with the form token |
+|---|---|---|
+| `recovery` | To the start page; it tries nothing | Tries the typed key |
+| `recovery-lost` | To the start page | "I don't have my recovery key" |
+
+| Answer | What the owner sees |
+|---|---|
+| Not a recovery key: other characters, or another number of digits | `recovery-key-not-valid`; what was typed stays |
+| A group whose check digit does not fit | `recovery-key-group-mistyped` for each such group; what was typed stays |
+| A whole key that is not this store's | `store-wrong-key`; what was typed stays |
+| The right key | The start page of the open store, without a restart, with `store-recovered-new-key` or `store-recovered-key-not-stored` |
+| "I don't have my recovery key" | `store-lost-both-keys`; the field stays. Where the keychain is only out of reach, `store-keychain-unreachable` stays, since the key may not be lost |
+| The store is damaged, has gone, or its drive fails | The start page with that message. No new store is made in place of one whose key was asked for |
+
+- **The key ID** of the store's recovery key is on the page every time (FR-056). For an interrupted restore it is the ID of the key that the restore asks for, and none when Meep cannot tell which that is.
+- **Nothing is ever deleted** from this page.
+- **No line in any log, nor on standard error,** for a key typed wrong (Confirmed: owner, 2027-01-01). "I don't have my recovery key" leaves its line in the boot log, as any refused start (`logging.md`).
+- **Tries are not limited or slowed down:** the key is a random number of 256 bits, and no requirement asks for a limit.
+- **The field, the forms and the way back** are those of the setup page. The second button has a form of its own, so it never sends what stands in the field.
+- **Another Meep** cannot be open beside this page: this one holds the store's lock, and a second start opens this Meep in another tab.
+
 ## The whole program (T161, FR-035)
 
 Written 2027-01-02, not yet run (`crates/meep-web/src/program.rs`): the server's threads, the store's lock, the store, the launch, the open Meep until "Close Meep". **`main` does not call it:** the runs in real browsers come first ("Tests", "Start-up check").
 
-- **A refused store** is told on standard error at once and on the start page. The exit code is 1, also after "Close Meep" on that page. A setup whose last step failed ends with 1 too, and standard error says why at the end. That Meep stays until then, and holds the store's lock, is Proposed.
+- **A refused store** is told on standard error at once and on the start page. The exit code is 1, also after "Close Meep" on that page, unless the recovery key has opened the store since: then it is 0. A setup whose last step failed ends with 1 too, and standard error says why at the end. That Meep stays until then, and holds the store's lock, is Proposed.
 - **The browser's opener** may run for as long as the browser does, so the end of Meep does not wait for it.
 
 ## Responses
@@ -213,6 +239,7 @@ Rewritten 2026-12-13 for SHELL S1 (D203); the launch token tests came with S2.
 - Page check (`crates/meep-web/tests/page_check.rs`, `page_check.test.mjs`): over a real socket, the proof against the rule above, another key at every launch, every other query without a proof, nothing without the cookie, the script's type, and the key only in a page of this session; in `first_run.rs`, that each script's tag names the hash of the file Meep gives; in `start.rs`, that a request which ends after the port is free is refused. The script runs in Node against stand-ins for a browser: forms off until a valid proof, and off after every other answer, silence, and a page that comes back; before a sending, a new question, nothing sent without its proof, and what was typed kept.
 - Setup page (`crates/meep-web/tests/first_run.rs`, `shown_once.test.mjs`): over a real socket and a real setup, the key in the answer to the button and in no other, GET, HEAD, reload, second click and second tab included, and in no header or title; a request without the cookie or the form token uses nothing up; the right key, pasted too, finishes; a wrong group is named and the typed text stays, escaped; a setup that starts again warns first; no setup, no page; every form off as sent, with its token and both sentences; a slow store does not hold up other pages. No real browser has shown the page yet.
 - Start page and "Close Meep" (`crates/meep-web/tests/start_page.rs`): over a real socket and a real store, the page of a setup, an open and a refused store; the button on each, off as sent; nothing without the cookie or the form token, and no GET, closes Meep; the last page without script, form or link. Not tested: the pages of a damaged store and of one that can only be read.
+- Recovery page (`crates/meep-web/tests/recovery_page.rs`, `shown_once.test.mjs`): over a real socket and a real store whose key is missing or out of reach, the field, both buttons and the key ID; mistyped groups, text that is no key, another store's key, the right key as pasted, "I don't have my recovery key" and then the right key; no file changed and no line for a typing slip; a store that does not open; nothing tried without the cookie or the form token, by a GET, or where no key is asked for; every form off as sent. Not tested with a page: the prompt of an interrupted restore.
 - The whole program (`crates/meep-web/tests/program.rs`): with its own launch file and a stand-in for the browser, a first start to the open Meep, "Close Meep", and the next starts; a setup left before the key, with the key and after a mismatch, and begun again; a setup whose last step fails; a refused store; a start without a browser; each with its exit code, a free store and no launch file left.
 - Responses (`crates/meep-web/tests/response_headers.rs`): the four headers exactly, on an accepted response, a refusal and the router's own 404; no `Access-Control-*` header; an inner route cannot weaken them; the refusal has no `Location` and does not show the address, port or path.
 - These are Rust integration tests that send raw HTTP/1.x over a real socket to a server bound with `bind_fresh` and dummy routes. Raw requests are needed because a missing or repeated `Host`, HTTP/1.0, an absolute-form target and an HTTP/2 preface cannot be sent through tower `oneshot`, and S1 adds no dependency; no browser is needed (SEC-05). Browser-level tests stay with spec 010.

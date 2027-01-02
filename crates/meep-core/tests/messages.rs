@@ -72,8 +72,9 @@ fn message_ids_are_lowercase_hyphenated_and_unique() {
     // with `restore-unknown-parts` and `restore-later-backups-too-large` (T105), 115 with `history-from-newer-version` (T155),
     // 116 with `store-folder-unreadable` (LIST-01), 117 with `work-copy-kept` (#273),
     // 118 with `form-needs-javascript`, 119 with `page-check-failed` (010:FR-040),
-    // 125 with the six texts of the setup page, 128 with the three of the open and the closed Meep (T161).
-    assert_eq!(MessageId::ALL.len(), 128);
+    // 125 with the six texts of the setup page, 128 with the three of the open and the closed Meep (T161),
+    // 130 with the two buttons of the recovery page (T162).
+    assert_eq!(MessageId::ALL.len(), 130);
 }
 
 #[test]
@@ -122,7 +123,8 @@ fn the_owner_chosen_text_for_a_form_without_javascript_is_exact() {
     );
 }
 
-/// T161: the words of the setup page, of the open Meep and of its end, as the owner confirmed them (2027-01-01).
+/// T161, T162: the words of the setup page, of the recovery page, of the open Meep and of its end, as the owner
+/// confirmed them (2027-01-01).
 /// Exact; do not reword.
 #[test]
 fn the_owner_confirmed_words_of_the_first_pages_are_exact() {
@@ -140,6 +142,8 @@ fn the_owner_confirmed_words_of_the_first_pages_are_exact() {
             "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key.",
         ),
         ("recovery-key-field", "Recovery key"),
+        ("recovery-open-data", "Open my data"),
+        ("recovery-key-lost", "I don't have my recovery key"),
         ("meep-open", "Meep is open."),
         ("close-meep", "Close Meep"),
         ("meep-closed", "Meep is closed. You can close this tab."),

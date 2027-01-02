@@ -42,12 +42,15 @@ use crate::restore::{
     self,
     at_start::{KeptCopy, Proceed},
     fs::StdFs,
+    observe::folder_path,
+    record::RecordRead,
+    route::{Which, which},
 };
 use crate::slots::{self, Method};
 use crate::sql;
 use crate::store::{self, DbKey, Store};
 use meep_core::clock::Clock;
-use meep_core::errors::{Cause, Error};
+use meep_core::errors::{Cause, Error, RestoreFolder};
 use meep_core::ids::StoreId;
 use meep_core::log::{self, DiagnosticCode, DiagnosticEvent, Entry};
 use meep_core::messages::{MessageId, OwnerMessage};
@@ -707,6 +710,20 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// Whether the recovery key can still open the data, so that a page offers the field for it (FR-004, T162): also
+    /// after a wrong key and after "lost", because a key can turn up. An interrupted restore asks for the key of one
+    /// of its two stores.
+    pub fn asks_for_recovery_key(&self) -> bool {
+        matches!(
+            self,
+            Refusal::NeedsRecoveryKey
+                | Refusal::KeychainUnreachable
+                | Refusal::LostBothKeys
+                | Refusal::WrongKey
+                | Refusal::Failed(Error::RestoreCannotTell { .. })
+        )
+    }
+
     /// The owner message for this refusal (PLAN-26).
     pub fn message(&self) -> OwnerMessage {
         let id = match self {
@@ -732,16 +749,39 @@ impl Refusal {
 /// The messages of a recovery prompt: `lead`, which says why the recovery key is asked for (a
 /// refusal's message, or a typed key's `FormatError::messages`), then one `recovery-key-id` line
 /// per recovery slot, so the key ID is listed at every recovery prompt (FR-056, T152, owner
-/// decision D37-A). It reads `store.keys` only, takes no lock and changes nothing. Showing the
-/// prompt is the shell's.
+/// decision D37-A). It reads `store.keys`, and the record of an interrupted restore, which says whose
+/// key is asked for. It takes no lock and changes nothing. Showing the prompt is the shell's.
 pub fn recovery_prompt(dir: &Path, lead: Vec<OwnerMessage>) -> Result<Vec<OwnerMessage>, Refusal> {
-    let ids = slots::recovery_key_ids(dir).map_err(Refusal::Failed)?;
+    let ids = match folder_of_the_asked_store(dir) {
+        Some(folder) => slots::recovery_key_ids(&folder).map_err(Refusal::Failed)?,
+        None => Vec::new(),
+    };
     let mut messages = lead;
     messages.extend(ids.iter().map(|id| OwnerMessage {
         id: MessageId::RecoveryKeyId,
         args: vec![("key_id", id.to_string())],
     }));
     Ok(messages)
+}
+
+/// The folder with the slot file of the store whose recovery key is asked for. While a restore is unfinished, that is
+/// the store its phase names, which can lie set aside. `None` when Meep cannot tell which it is: the ID of another
+/// key would send the owner looking for the wrong one.
+fn folder_of_the_asked_store(dir: &Path) -> Option<PathBuf> {
+    let record = match restore::at_start::read_at_start(&StdFs, dir).ok()? {
+        RecordRead::None => return Some(dir.to_path_buf()),
+        RecordRead::Valid(record) => record,
+        RecordRead::Unreadable | RecordRead::TooNew => return None,
+    };
+    let asked = match which(record.phase) {
+        None => return Some(dir.to_path_buf()),
+        Some(Which::Old) => record.old_store_id,
+        Some(Which::New) => record.new_store_id,
+    };
+    let aside = folder_path(dir, RestoreFolder::Old);
+    [dir.to_path_buf(), aside]
+        .into_iter()
+        .find(|folder| slots::read(folder).is_ok_and(|slots| slots.store_id == asked))
 }
 
 /// A store folder that this program has checked and locked for a start, as one value: only `try_lock`
@@ -781,6 +821,11 @@ impl LockedFolder {
             Err(Error::StoreMissing) => false,
             Err(_) => true,
         }
+    }
+
+    /// The key IDs of a recovery prompt for the store in this folder, one message each (`recovery_prompt`).
+    pub(crate) fn recovery_key_ids(&self) -> Result<Vec<OwnerMessage>, Refusal> {
+        recovery_prompt(&self.dir, Vec::new())
     }
 
     /// The lock, lent to a step that must happen under it, such as writing the launch file.
@@ -963,7 +1008,6 @@ fn lists_any(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
 /// The marker of a first run, a restore's working folders, and every file in the namespace of its
 /// record, read or not. In any letter case, because the file system may not tell them apart.
 fn is_of_unfinished_work(name: &str) -> bool {
-    use meep_core::errors::RestoreFolder;
     let name = name.to_ascii_lowercase();
     let whole = [
         CREATING_FILE,
@@ -1035,6 +1079,11 @@ fn start_under(
         // is refused before anything is written, and kept (D26).
         (false, false) if has_side_file(dir).map_err(Refusal::Failed)? => {
             Err(Refusal::Failed(Error::StoreExists))
+        }
+        // A recovery key, given or lost, answers for a store that was here. One that has gone since is never
+        // replaced by a new, empty one (T162).
+        (false, false) if !restarted && !matches!(recovery, Recovery::NotGiven) => {
+            Err(Refusal::Failed(Error::StoreMissing))
         }
         (false, false) => create(dir, key_store, clock, restarted),
         (true, true) => {
@@ -1285,8 +1334,7 @@ fn has_marker(dir: &Path) -> Result<bool, Error> {
 }
 
 /// The first of the restore's working folders that is there.
-fn restore_folder(dir: &Path) -> Result<Option<meep_core::errors::RestoreFolder>, Error> {
-    use meep_core::errors::RestoreFolder;
+fn restore_folder(dir: &Path) -> Result<Option<RestoreFolder>, Error> {
     for folder in [RestoreFolder::Old, RestoreFolder::Staging] {
         if entry(&dir.join(folder.name()))?.is_some() {
             return Ok(Some(folder));
