@@ -1,0 +1,46 @@
+# The automated lines of docs/testing/browser-launch-runs.md on GitHub's
+# machines. It starts by hand only and is not part of
+# `all-green`: a browser update on GitHub's side must not block a pull request.
+name: browser-runs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-runs:
+    name: browser-runs (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: The kit's own tests
+        run: python -m unittest discover scripts/browser-runs/tests
+      # Alone: built with the tests, the program has the feature `testing` and refuses to run.
+      - name: Build the trial program
+        run: cargo build --locked -p meep-web --bin browser_trial --features browser-trial
+        env:
+          # Git Bash puts its own Perl first; the vendored OpenSSL build needs Strawberry Perl (DEV-SETUP).
+          OPENSSL_SRC_PERL: ${{ runner.os == 'Windows' && 'C:/Strawberry/perl/bin/perl.exe' || '' }}
+      - name: Run every automated line in Edge, Chrome and Firefox
+        run: python scripts/browser-runs/run.py all
+      - name: Show the table
+        if: always()
+        run: cat target/browser-runs/results-*.md >> "$GITHUB_STEP_SUMMARY"
