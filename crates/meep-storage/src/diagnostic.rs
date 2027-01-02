@@ -198,7 +198,7 @@ pub struct LogPage {
 pub struct WholeList<T> {
     /// What the caller made of the entries, newest first.
     pub rows: T,
-    /// How many entries are in `rows`.
+    /// How many entries the filter keeps. `rows` is made of all of them, or of fewer if the caller keeps fewer.
     pub matching: u64,
     /// Entries of the whole log.
     pub total: u64,

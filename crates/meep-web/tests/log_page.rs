@@ -178,6 +178,8 @@ async fn no_page_without_the_cookie_or_for_another_site() {
         "log.css",
         "log.csv",
         "log.md?code=backup",
+        "log-print",
+        "print_button.js",
     ] {
         let ask = served.ask(page);
         assert_eq!(served.meep.send(&ask).await.status, 200, "{page}");

@@ -27,6 +27,11 @@ pub(crate) const SHOWN_ONCE: Script = Script {
     text: include_str!("shown_once.js"),
 };
 
+pub(crate) const PRINT_BUTTON: Script = Script {
+    name: "print_button.js",
+    text: include_str!("print_button.js"),
+};
+
 impl Script {
     /// The file.
     pub(crate) fn answer(&self) -> Response {
@@ -43,7 +48,7 @@ impl Script {
 
 /// The `integrity` of the script `name`; `None` when Meep has no such script.
 pub(crate) fn integrity_of(name: &str) -> Option<String> {
-    let scripts = [PAGE_CHECK, SHOWN_ONCE];
+    let scripts = [PAGE_CHECK, SHOWN_ONCE, PRINT_BUTTON];
     let script = scripts.iter().find(|script| script.name == name)?;
     Some(script.integrity())
 }

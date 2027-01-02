@@ -9,7 +9,7 @@ use meep_core::clock::parse_rfc3339;
 use meep_core::detail::DetailKey;
 use meep_core::log::{
     AliasResolver, DebugView, DiagnosticCode, Entry, FileKind, LogRow, MARKDOWN_COLUMNS, RuleId,
-    ScriptClass, StoredEntry, csv_head, markdown_head,
+    ScriptClass, StoredEntry, csv_head, markdown_head, table_cells,
 };
 use meep_core::messages::Severity;
 
@@ -224,6 +224,27 @@ fn a_pipe_and_a_dependency_place_stay_in_their_cell() {
         "| 1 | 2027-01-01T14:05:02Z | error | E-PANIC | panic | | \
          place=a\\|b\\\\c \\`d\\` \\*e\\* \\[f\\](g) \\&amp; |\n"
     );
+}
+
+/// The print view shows these, and its page escapes them. (Break: the backslashes of the Markdown file on paper.)
+#[test]
+fn the_cells_of_an_entry_are_those_of_the_markdown_file_as_plain_text() {
+    let [_, stale, panic] = sample();
+    let time = "2027-01-01T13:58:40Z";
+    assert_eq!(
+        table_cells(&stale),
+        [
+            "213",
+            time,
+            "error",
+            "E-RECORD-STALE",
+            "record",
+            "K7XB-9PMD",
+            ""
+        ]
+    );
+    let [.., record, details] = table_cells(&panic);
+    assert_eq!([record, details], ["", "place=<dep> from_boot_log=true"]);
 }
 
 #[test]

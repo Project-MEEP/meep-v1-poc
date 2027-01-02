@@ -19,7 +19,7 @@ const CSV_ENTRY_COLUMNS: [&str; 6] = [
     "record_alias",
 ];
 
-/// The columns of the Markdown table: those of the page.
+/// The columns of the Markdown table and of the print view: those of the page.
 pub const MARKDOWN_COLUMNS: usize = 7;
 
 /// What makes a spreadsheet take a cell for a formula (OWASP, "CSV Injection"), the full-width signs included.
@@ -69,16 +69,14 @@ impl FileKind {
     /// }
     /// ```
     pub fn add_row(self, text: &mut String, row: &LogRow) {
-        let entry = entry_cells(row);
-        let entry = entry.iter().map(String::as_str);
         match self {
             Self::Csv => {
+                let entry = entry_cells(row);
                 let details = DETAIL_NAMES.map(|name| detail(row, name));
-                add_csv_line(text, entry.chain(details));
+                add_csv_line(text, entry.iter().map(String::as_str).chain(details));
             }
             Self::Markdown => {
-                let details = row.details_text();
-                add_markdown_line(text, entry.chain([details.as_str()]));
+                add_markdown_line(text, table_cells(row).iter().map(String::as_str));
             }
         }
     }
@@ -111,6 +109,28 @@ pub fn markdown_head(
     text.push_str(&"---|".repeat(MARKDOWN_COLUMNS));
     text.push('\n');
     text
+}
+
+/// What the Markdown table and the print view say of an entry, as plain text: whoever writes it escapes it. As for
+/// `add_row`, nothing here knows a value:
+///
+/// ```
+/// use meep_core::log::{LogRow, table_cells};
+/// fn cells(row: &LogRow) {
+///     table_cells(row);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use meep_core::log::{AliasResolver, LogRow, table_cells};
+/// fn cells(row: &LogRow, resolver: &impl AliasResolver) {
+///     table_cells(row, resolver);
+/// }
+/// ```
+pub fn table_cells(row: &LogRow) -> [String; MARKDOWN_COLUMNS] {
+    let [number, time, severity, code, area, record] = entry_cells(row);
+    let details = row.details_text();
+    [number, time, severity, code, area, record, details]
 }
 
 /// What both files say of an entry, before its details.

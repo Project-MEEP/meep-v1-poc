@@ -1,8 +1,10 @@
 //! The page of the technical log (spec 010 Story 6, FR-045, FR-046, FR-050): one table, newest first, 50
-//! entries at a time, with its filter, and the same entries as a file (`file.rs`). It only reads. The filter is
-//! the query of the address, and what the lists do not hold is refused by `LogQuery` before anything here sees it.
+//! entries at a time, with its filter, and the same entries as a file (`file.rs`) or to print (`print.rs`). It only
+//! reads. The filter is the query of the address, and what the lists do not hold is refused by `LogQuery` before
+//! anything here sees it.
 
 mod file;
+mod print;
 
 use super::form::FormKeys;
 use super::store::ask_in_turn;
@@ -25,12 +27,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-/// The routes of the page and its files, for `server::guarded`. `clock` gives the local time of an entry.
+/// The routes of the page, its files and its print view, for `server::guarded`. `clock` gives the local time of an
+/// entry.
 pub fn pages(records: Arc<Records>, clock: Arc<dyn Clock>) -> Router {
     Router::new()
         .route("/log", get(show))
         .route("/log.csv", get(file::csv))
         .route("/log.md", get(file::markdown))
+        .route("/log-print", get(print::view))
+        .route("/print_button.js", get(print::button_script))
         .route("/log.css", get(style))
         .with_state(Source {
             records,
@@ -44,7 +49,7 @@ pub fn pages(records: Arc<Records>, clock: Arc<dyn Clock>) -> Router {
 struct Source {
     records: Arc<Records>,
     clock: Arc<dyn Clock>,
-    /// Each page and each file goes through the whole log, so one request at a time does.
+    /// Each page, file and print view goes through the whole log, so one request at a time does.
     turn: Arc<Semaphore>,
     /// A file is whole in memory until it has been sent, so there is one at a time. It is not the turn: a browser
     /// that takes its time over a file must not hold up the page.
@@ -187,9 +192,10 @@ struct List {
     /// The addresses of the next page, and of the first one when this is not it.
     older: Option<String>,
     newest: Option<String>,
-    /// The addresses of the two files. They are offered when there is an entry to put in.
+    /// The addresses of the two files and of the print view. They are offered when there is an entry to put in.
     csv: String,
     markdown: String,
+    print: String,
 }
 
 /// One choice in a list of the filter.
@@ -235,6 +241,7 @@ impl List {
             newest: before.map(|_| page_before(None)),
             csv: file_address(FileKind::Csv, filter),
             markdown: file_address(FileKind::Markdown, filter),
+            print: format!("log-print{}", question(every_page(filter))),
             rows: found
                 .rows
                 .iter()
@@ -251,11 +258,14 @@ fn address(asked: LogQuery) -> String {
 
 /// The same for a file, which holds the entries of every page.
 fn file_address(kind: FileKind, filter: Filter) -> String {
-    let every_page = LogQuery {
+    format!("log.{}{}", kind.extension(), question(every_page(filter)))
+}
+
+fn every_page(filter: Filter) -> LogQuery {
+    LogQuery {
         filter,
         before: None,
-    };
-    format!("log.{}{}", kind.extension(), question(every_page))
+    }
 }
 
 fn question(asked: LogQuery) -> String {
@@ -451,6 +461,7 @@ mod tests {
             assert!(!page.contains("<table"), "{id:?}");
             // Nothing to take along, and no word about files (Story 6, scenarios 7 and 8).
             assert!(!page.contains("log.csv") && !page.contains("log.md"));
+            assert!(!page.contains("log-print"), "{id:?}");
             assert!(!has(&page, MessageId::LogFileNotEncrypted), "{id:?}");
             // Only a log with entries has something to choose from.
             let can_filter = id == MessageId::LogNoneMatch;
@@ -570,6 +581,7 @@ mod tests {
         for (name, id) in [
             ("log.csv", MessageId::LogDownloadCsv),
             ("log.md", MessageId::LogDownloadMarkdown),
+            ("log-print", MessageId::LogPrint),
         ] {
             let words = text(id, Vec::new()).unwrap();
             let link = format!("<a href=\"{name}?severity=error&#38;code=backup\">{words}</a>");

@@ -25,8 +25,8 @@ use meep_storage::diagnostic::WholeList;
 use std::sync::Arc;
 use tokio::sync::OwnedSemaphorePermit;
 
-/// What stands between two choices where the filter is told in words. The one thing in the files that is not among
-/// the texts the owner confirmed (Proposed).
+/// What stands between two choices where the filter is told in words. The one thing in the files, and in the
+/// text of the print view, that is not among the texts the owner confirmed (Proposed).
 const BETWEEN_CHOICES: &str = ", ";
 
 pub(super) async fn csv(
@@ -141,6 +141,20 @@ fn markdown_before_rows(
     filter: Filter,
     list: &WholeList<String>,
 ) -> askama::Result<String> {
+    let title = text(MessageId::LogTitle, Vec::new())?;
+    Ok(markdown_head(
+        &title,
+        &lines_above(made, filter, list)?,
+        &columns()?,
+    ))
+}
+
+/// The sentences above the table, in the Markdown file and in the print view.
+pub(super) fn lines_above<T>(
+    made: &str,
+    filter: Filter,
+    list: &WholeList<T>,
+) -> askama::Result<Vec<String>> {
     let about = [
         text(MessageId::LogMadeAt, vec![("time", made.to_owned())])?,
         text(
@@ -154,11 +168,10 @@ fn markdown_before_rows(
         lines.push(left_out_text(list.left_out)?);
     }
     lines.push(text(MessageId::LogAliasNote, Vec::new())?);
-    let title = text(MessageId::LogTitle, Vec::new())?;
-    Ok(markdown_head(&title, &lines, &columns()?))
+    Ok(lines)
 }
 
-fn columns() -> askama::Result<[String; MARKDOWN_COLUMNS]> {
+pub(super) fn columns() -> askama::Result<[String; MARKDOWN_COLUMNS]> {
     let name = |id| text(id, Vec::new());
     Ok([
         name(MessageId::LogColumnNumber)?,

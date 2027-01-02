@@ -14,7 +14,7 @@ const CATALOGS: [&str; 2] = [
 ];
 
 /// A value for every named value a message uses.
-const VALUES: [(&str, &str); 16] = [
+const VALUES: [(&str, &str); 18] = [
     ("seq", "42"),
     ("time", "2026-11-30 09:15"),
     ("problems", "the file is cut short"),
@@ -36,6 +36,9 @@ const VALUES: [(&str, &str); 16] = [
     ("total", "180"),
     // U8b: `log-made-filter`.
     ("filter", "All"),
+    // U8c: `log-print-limited`.
+    ("shown", "2000"),
+    ("left_out", "1"),
 ];
 
 /// The catalog's `id = text` lines (every foundation message is a single line).

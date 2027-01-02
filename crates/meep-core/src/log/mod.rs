@@ -19,7 +19,7 @@ mod stored;
 pub use area::Area;
 pub use codes::DiagnosticCode;
 pub use debug_view::{AliasResolver, DebugView, DisplayedLine};
-pub use export::{FileKind, MARKDOWN_COLUMNS, csv_head, markdown_head};
+pub use export::{FileKind, MARKDOWN_COLUMNS, csv_head, markdown_head, table_cells};
 pub use filter::{CodeChoice, Filter, LogQuery, TimeSpan, UnknownFilter};
 pub use place::Place;
 pub use row::LogRow;

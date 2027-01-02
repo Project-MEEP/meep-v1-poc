@@ -158,6 +158,14 @@ Note 2027-01-02: written before any build, as U8a was, so no test has been seen 
 
 Needs U8b (the sentence about encryption, the lines above the table) and the browser job (T003).
 
+Note 2027-01-02: written before any build, as U8a was, so no Rust test has been seen to fail or to pass yet; the boxes are ticked after the first green run. Where it differs from the tasks below:
+- The print rules stand in `static/log.css`, which both pages of the log load, until `meep.css` exists (T008). So they hold for the table's own page too.
+- `at_2001_…` and `at_2000_…` are one test, `the_print_view_has_the_2000_newest_and_says_how_many_it_leaves_out`. What is printed is tested beside the code, in `ui/log/print.rs`.
+- The print view has its place in `a_planted_value_is_in_no_file` and in `a_view_that_keeps_no_log_offers_no_file_and_gives_none_by_address` (`log_files.rs`), in `the_sentence_about_encryption_stands_before_the_links_to_the_files` (`ui/log.rs`) and in the guard's test in `log_page.rs`, in place of tests of its own.
+- The script of the button runs in `crates/meep-web/tests/print_button.test.mjs`.
+- Still open: `the_print_view_works_in_a_store_that_can_only_be_read_with_a_readable_log`, as for the files of U8b.
+- For T054: what is not printed is `header`, `nav` and `.screen-only`; the button is `[data-opens-print-window]`. `the_style_sheet_has_the_rules_for_paper` finds only a rule that was lost, not what a browser makes of it.
+
 - [ ] T058 [P] [US6] Failing router tests in `crates/meep-web/tests/log_print.rs`: `the_print_view_holds_the_entries_of_the_filter_that_is_on`; `at_2001_matches_the_print_view_has_the_2000_newest` **(b)**, which also finds "Left out: 1" in what is printed; `at_2000_matches_the_print_view_leaves_nothing_out_and_says_nothing`; `a_planted_value_is_not_in_the_print_view` **(b) (c)**, scanned as in T052; `the_sentence_about_encryption_stands_before_the_print_link`; `the_print_view_works_in_a_store_that_can_only_be_read_with_a_readable_log`; `no_print_view_where_the_log_cannot_be_read_or_is_not_kept_or_the_filter_is_unknown` **(b)**; `the_print_view_writes_no_history_entry_and_changes_no_byte_of_the_store`
 - [ ] T059 [US6] The route, `templates/ui/log_print.html`, the print rules in `meep.css`, the script of the print button, which is not shown without JavaScript, and the texts
 - [ ] T054 [US6] Browser test: in print the header and the navigation are gone, the header row repeats, no row is split, and a PDF made by the test browser holds no address. By a person: "Save as PDF" in the browsers SHELL supports. Quickstart step 23, and steps 24 and 27 for the PDF

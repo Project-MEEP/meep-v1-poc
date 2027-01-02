@@ -214,6 +214,11 @@ messages! {
     LogNotKept => "log-not-kept", Info;
     LogDownloadCsv => "log-download-csv", Info;
     LogDownloadMarkdown => "log-download-markdown", Info;
+    LogPrint => "log-print", Info;
+    LogPrintHow => "log-print-how", Info;
+    LogPrintTitle => "log-print-title", Info;
+    LogPrintButton => "log-print-button", Info;
+    LogPrintBack => "log-print-back", Info;
     LogMadeAt => "log-made-at", Info;
     LogMadeFilter => "log-made-filter", Info;
     LogFilterUnknown => "log-filter-unknown", Warning;
@@ -221,6 +226,7 @@ messages! {
     LogTooNew => "log-too-new", Warning;
     LogEntriesLeftOut => "log-entries-left-out", Warning;
     LogFileNotEncrypted => "log-file-not-encrypted", Warning;
+    LogPrintLimited => "log-print-limited", Warning;
 }
 
 /// A message to show the owner: its ID and the named values the catalog text uses.

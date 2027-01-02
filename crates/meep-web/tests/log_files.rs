@@ -145,11 +145,12 @@ async fn a_view_that_keeps_no_log_offers_no_file_and_gives_none_by_address() {
     let wrap = key.record_wrap_subkey().unwrap();
     let records = Records::new(store, wrap, clock.clone(), Access::ReadWrite).unwrap();
     let served = Served::over(folder, Arc::new(records), clock).await;
-    for address in ["log", "log.csv", "log.md"] {
+    for address in ["log", "log.csv", "log.md", "log-print"] {
         let reply = served.get(address).await;
         assert_page(&reply, MessageId::LogNotKept);
         let page = reply.body_text();
         assert!(!page.contains("log.csv") && !page.contains("log.md"));
+        assert!(!page.contains("log-print"), "{address}");
     }
 }
 
@@ -205,6 +206,10 @@ async fn a_planted_value_is_in_no_file() {
         assert!(text.contains(alias.as_str()), "{file}: {text}");
         assert_eq!(numbers(&text), [2, 1], "{file}: {text}");
     }
+    // The print view leaves Meep as they do (T058).
+    let view = served.get("log-print").await;
+    assert!(!holds_it(&view.body));
+    assert!(view.body_text().contains(&format!("<td>{alias}</td>")));
 }
 
 /// FR-050: taking a file along is no event.
