@@ -8,7 +8,7 @@ The change log of contracts/change-log-entry.md. Fixed fields: `ts`, `kind`, `re
 
 ## Diagnostic log
 
-Levelled (`error`, `warn`, `info`, `debug`), size-capped with rotation (oldest entries dropped first), kept on this computer only, never sent anywhere (FR-027). It is stored at the same protection level as the record store: encrypted under a subkey of the store key (PLAN-28). Before the store is unlocked, diagnostics go to the **boot log**: a plaintext file that holds only a fixed error code and a timestamp per line, and for a panic its place in Meep's own code (no paths of the computer, no user names, no free text; the code type is a closed enum), size-capped (oldest lines dropped first). After unlock its entries are moved into the encrypted Diagnostic log and the boot log is cleared. If the store never unlocks, the boot log stays, and it is the only place a start-up failure is recorded (LOG-01 item 3).
+Levelled, size-capped with rotation (oldest entries dropped first), kept on this computer only, never sent anywhere (FR-027). It is stored at the same protection level as the record store: encrypted under a subkey of the store key (PLAN-28). Before the store is unlocked, diagnostics go to the **boot log**: a plaintext file that holds only a fixed error code and a timestamp per line, and for a panic its place in Meep's own code (no paths of the computer, no user names, no free text; the code type is a closed enum), size-capped (oldest lines dropped first). After unlock its entries are moved into the encrypted Diagnostic log and the boot log is cleared. If the store never unlocks, the boot log stays, and it is the only place a start-up failure is recorded (LOG-01 item 3).
 
 ### As built (T133)
 
@@ -39,7 +39,7 @@ The documents left these points open. The owner answered them on 2026-12-30; how
 
 | Member | Type |
 |---|---|
-| `level` | enum |
+| `level` | The severity of the code's owner message: `info`, `warning`, `error` or `blocking` (contracts/diagnostic-codes.md). The caller does not choose it. Until 2027-01-01 the log had levels of its own (`error`, `warn`, `info`, `debug`) |
 | `event` | enum of registered diagnostic events |
 | `cause` | Content-free `Cause` from the error, including `Cause::None` when absent (ERR-01 item 3) |
 | `detail_key` | `DetailKey` from a refused detail, absent for all other errors (ERR-01 item 4) |

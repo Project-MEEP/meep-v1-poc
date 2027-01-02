@@ -5,7 +5,7 @@
 
 use crate::detail::DetailKey;
 use crate::ids::RecordId;
-use crate::messages::{MessageId, OwnerMessage};
+use crate::messages::{MessageId, OwnerMessage, Severity};
 use std::fmt;
 
 /// The reserved folders where a copy can survive the main store.
@@ -583,7 +583,14 @@ impl Error {
         Some(OwnerMessage { id, args })
     }
 
-    /// A short, stable code for developers and support, `E-<AREA>-<CONDITION>` (NAMING.md §2).
+    /// How serious it is: the severity of its owner message, which the Diagnostic log takes as its level (FR-046).
+    pub fn severity(&self) -> Severity {
+        self.message()
+            .map_or(Severity::Error, |message| message.id.severity())
+    }
+
+    /// A short, stable code for developers and support, `<E or W>-<AREA>-<CONDITION>` (NAMING.md §2); W for a
+    /// warning and for nothing else.
     /// Codes are permanent once shipped. It never holds record content or a key.
     pub fn diagnostic_code(&self) -> &'static str {
         match self {
@@ -607,8 +614,8 @@ impl Error {
             Error::KindExists => "E-KIND-EXISTS",
             Error::UnknownKind => "E-KIND-UNKNOWN",
             Error::DetailRefused { .. } => "E-DETAIL-REFUSED",
-            Error::ChainBroken { .. } => "E-HISTORY-UNVERIFIED",
-            Error::RecordsMissing { .. } => "E-RECORDS-MISSING",
+            Error::ChainBroken { .. } => "W-HISTORY-UNVERIFIED",
+            Error::RecordsMissing { .. } => "W-RECORDS-MISSING",
             Error::RecordKeyDestroyed => "E-RECORD-DELETED",
             Error::StoreKeyRejected => "E-STORE-KEY-REJECTED",
             Error::WorkCopyCleanupFailed { .. } => "E-WORK-COPY-CLEANUP-FAILED",
@@ -616,7 +623,7 @@ impl Error {
             Error::WorkCopyNoSpace { .. } => "E-WORK-COPY-NO-SPACE",
             Error::WorkCopyFailed { .. } => "E-WORK-COPY-FAILED",
             Error::WorkCopyRemoveFailed { .. } => "E-WORK-COPY-REMOVE-FAILED",
-            Error::WorkCopyKept { .. } => "E-WORK-COPY-KEPT",
+            Error::WorkCopyKept { .. } => "W-WORK-COPY-KEPT",
             Error::StoreOriginalChanged { .. } => "E-STORE-ORIGINAL-CHANGED",
             Error::StoreMissingWithCopy { .. } => "E-STORE-MISSING-WITH-COPY",
             Error::StoreMissing => "E-STORE-MISSING",
@@ -655,8 +662,8 @@ impl Error {
             Error::RestoreMismatch { .. } => "E-RESTORE-MISMATCH",
             Error::RestoreNoSpace { .. } => "E-RESTORE-NO-SPACE",
             Error::RestoreKeyNotConfirmed => "E-RESTORE-KEY-NOT-CONFIRMED",
-            Error::RestoreNeedsReplaceEverything => "E-RESTORE-NEEDS-REPLACE-EVERYTHING",
-            Error::RestoreOtherAccount => "E-RESTORE-OTHER-ACCOUNT",
+            Error::RestoreNeedsReplaceEverything => "W-RESTORE-NEEDS-REPLACE-EVERYTHING",
+            Error::RestoreOtherAccount => "W-RESTORE-OTHER-ACCOUNT",
             Error::RestoreNoSafetyCopy => "E-RESTORE-NO-SAFETY-COPY",
             Error::RestoreCannotTell { .. } => "E-RESTORE-CANNOT-TELL",
             Error::RestoreSafetyFolderExists => "E-RESTORE-SAFETY-FOLDER-EXISTS",

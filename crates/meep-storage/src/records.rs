@@ -809,7 +809,7 @@ impl Records {
     /// queried reads as nothing; each is counted (`left_out`, D51-C, D54-A). An entry left out
     /// here is still checked by `verify`. An entry a newer Meep wrote (a kind this record store has
     /// not registered, or a detail key or value code it does not know, each well formed) is kept
-    /// unchanged and is not counted: it is reported once for the record store (`E-HISTORY-NEWER`,
+    /// unchanged and is not counted: it is reported once for the record store (`W-HISTORY-NEWER`,
     /// `history_from_newer`, T155). A kind that is not a well-formed name is damage. A kind not registered
     /// yet is remembered, not judged (`Newer`).
     pub fn read_log(&self, range: Range<u64>) -> Vec<LogEntryView> {

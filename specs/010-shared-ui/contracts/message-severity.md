@@ -1,6 +1,6 @@
 # Contract: the severity of every message (FR-033)
 
-**Status: Confirmed, every row (owner, 2027-01-01, button card).** The owner accepted the levels of all messages as one batch, and can move any message to another level after seeing it in the real screens. A message that is added later starts as Proposed. To confirm or change a row, change it here; a changed severity also changes its line in `crates/meep-core/src/ui/severity.rs`. The status stands only here. A message with a second use has one severity, for its first; the row names the other.
+**Status: Confirmed, every row (owner, 2027-01-01, button card).** The owner accepted the levels of all messages as one batch, and can move any message to another level after seeing it in the real screens. A message that is added later starts as Proposed. To confirm or change a row, change it here; a changed severity also changes its line in `crates/meep-core/src/messages.rs`, and with it the level in the Diagnostic log and the first letter of its codes (spec 002, contracts/diagnostic-codes.md). The status stands only here. A message with a second use has one severity, for its first; the row names the other.
 
 `crates/meep-core/tests/ui_severity.rs` reads the tables below: every message has one row, and the code gives the severity of that row. The texts are in spec 002, `contracts/owner-messages.md`.
 

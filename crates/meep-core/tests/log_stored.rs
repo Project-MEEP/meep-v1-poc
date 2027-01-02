@@ -8,8 +8,9 @@ use meep_core::alias::Alias;
 use meep_core::detail::{DetailKey, PartRole};
 use meep_core::errors::{Cause, Error, OpenStep};
 use meep_core::log::{
-    self, DiagnosticCode, Entry, FieldRef, Level, Place, RuleId, ScriptClass, Shape, StoredEntry,
+    self, DiagnosticCode, Entry, FieldRef, Place, RuleId, ScriptClass, Shape, StoredEntry,
 };
+use meep_core::messages::Severity;
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 
@@ -65,10 +66,12 @@ fn only_a_registered_code_is_found() {
 }
 
 #[test]
-fn a_code_alone_becomes_an_entry_with_its_own_level_and_nothing_else() {
+fn a_code_alone_becomes_an_entry_with_its_severity_and_nothing_else() {
     for (text, level) in [
-        ("E-BACKUP-FLUSH-UNCONFIRMED", Level::Error),
-        ("W-WAL-REMINDER-SKIPPED", Level::Warn),
+        ("W-BACKUP-FLUSH-UNCONFIRMED", Severity::Warning),
+        ("E-PANIC", Severity::Error),
+        ("E-STORE-LOST-BOTH-KEYS", Severity::Blocking),
+        ("W-WAL-REMINDER-SKIPPED", Severity::Warning),
     ] {
         let entry = log::write_code(|entry| entry, DiagnosticCode::find(text).unwrap());
         assert_eq!(entry.event().code(), text);
@@ -82,8 +85,22 @@ fn a_code_alone_becomes_an_entry_with_its_own_level_and_nothing_else() {
     }
 }
 
+/// FR-046, spec 010 FR-033: a code begins with W when it is a warning, and only then. (Break: a code goes with a
+/// message of another severity than its first letter says.)
+#[test]
+fn the_first_letter_of_a_code_says_whether_it_is_a_warning() {
+    for code in DiagnosticCode::registered() {
+        assert_eq!(
+            code.as_str().starts_with("W-"),
+            code.severity() == Severity::Warning,
+            "{}",
+            code.as_str()
+        );
+    }
+}
+
 fn entry(error: &Error) -> Entry {
-    log::write(|entry| entry, Level::Info, error, None, None, None, None)
+    log::write(|entry| entry, error, None, None, None, None)
 }
 
 fn round_trip(entry: &Entry) -> Option<Entry> {
@@ -94,7 +111,6 @@ fn round_trip(entry: &Entry) -> Option<Entry> {
 fn every_member_survives_the_stored_form() {
     let full = log::write(
         |entry| entry,
-        Level::Warn,
         &Error::DetailRefused {
             key: DetailKey::Address,
         },
@@ -112,8 +128,8 @@ fn every_member_survives_the_stored_form() {
         }),
     );
     assert_eq!(round_trip(&full), Some(full));
-    for level in Level::ALL {
-        let one = log::write(|e| e, *level, &Error::Stale, None, None, None, None);
+    for code in DiagnosticCode::registered() {
+        let one = log::write_code(|e| e, code);
         assert_eq!(round_trip(&one), Some(one));
     }
 }
@@ -191,7 +207,7 @@ fn the_stored_form_has_no_record_id() {
     assert_eq!(
         stored,
         StoredEntry {
-            level: "info".into(),
+            level: "error".into(),
             code: "E-RECORD-UNREADABLE".into(),
             cause: "none".into(),
             ..StoredEntry::default()

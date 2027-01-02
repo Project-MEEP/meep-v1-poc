@@ -38,7 +38,7 @@ use std::sync::Arc;
 const NOTES: &str = "Alpha.Meep.Sample.Notes.Item";
 const TASKS: &str = "Alpha.Meep.Sample.Tasks.Item";
 /// The live store's one log entry.
-const LOGGED: &str = "E-BACKUP-FLUSH-UNCONFIRMED";
+const LOGGED: &str = "W-BACKUP-FLUSH-UNCONFIRMED";
 
 pub(super) struct Row {
     _tmp: tempfile::TempDir,

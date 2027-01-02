@@ -1,6 +1,6 @@
 //! T155: history entries that a newer Meep wrote (a kind this Meep has not registered, or a
 //! detail key or value code it does not know, each well formed) are kept unchanged, are not
-//! counted as unreadable, and are reported once for each opened store: code `E-HISTORY-NEWER`,
+//! counted as unreadable, and are reported once for each opened store: code `W-HISTORY-NEWER`,
 //! message `history-from-newer-version`. A damaged row, and a kind that is not a well-formed
 //! name, stay damage. Synthetic values only.
 #![cfg(feature = "in-memory-key-store")]
@@ -102,7 +102,7 @@ fn entries_of_a_newer_meep_are_kept_unchanged_and_reported_once() {
         .map(|seq| row(dir, *seq))
         .collect();
     assert_eq!(rows, after);
-    assert_eq!(told_at_close(dir, records), ["E-HISTORY-NEWER"]);
+    assert_eq!(told_at_close(dir, records), ["W-HISTORY-NEWER"]);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn a_kind_no_feature_registers_is_newer_when_asked_and_at_the_close() {
         .register_kind(EventKind::new("name_added"), &[])
         .unwrap();
     assert!(records.history_from_newer().is_some());
-    assert_eq!(told_at_close(root.path(), records), ["E-HISTORY-NEWER"]);
+    assert_eq!(told_at_close(root.path(), records), ["W-HISTORY-NEWER"]);
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn a_view_only_store_keeps_and_reports_a_newer_entry() {
     let told = told_at_close(root.path(), records);
     assert_eq!(
         told.iter()
-            .filter(|code| **code == "E-HISTORY-NEWER")
+            .filter(|code| **code == "W-HISTORY-NEWER")
             .count(),
         1
     );

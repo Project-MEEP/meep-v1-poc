@@ -164,7 +164,7 @@ fn a_move_that_could_not_be_written_is_no_gap() {
     let log = unlock_at(dir.path(), clock.clone());
     drop(full);
     clock.set(clock_after(1).now());
-    let code = DiagnosticCode::find("E-BACKUP-FLUSH-UNCONFIRMED").unwrap();
+    let code = DiagnosticCode::find("W-BACKUP-FLUSH-UNCONFIRMED").unwrap();
     meep_core::log::write_code(|entry| log.append(entry), code);
     let codes: Vec<&str> = log
         .read()
@@ -173,7 +173,7 @@ fn a_move_that_could_not_be_written_is_no_gap() {
         .iter()
         .map(|logged| logged.entry.event().code())
         .collect();
-    assert_eq!(codes, ["E-BACKUP-FLUSH-UNCONFIRMED"]);
+    assert_eq!(codes, ["W-BACKUP-FLUSH-UNCONFIRMED"]);
     assert_eq!(log.lost(), 0);
 }
 

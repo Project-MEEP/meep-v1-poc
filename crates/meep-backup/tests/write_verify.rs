@@ -121,7 +121,7 @@ fn the_final_name_is_flushed_into_its_folder() {
 }
 
 /// Review of #140, N3 (break: the flush result ignored): when the folder cannot be flushed after the final
-/// name is made, the backup still counts as made and says so: `E-BACKUP-FLUSH-UNCONFIRMED`, and the partial
+/// name is made, the backup still counts as made and says so: `W-BACKUP-FLUSH-UNCONFIRMED`, and the partial
 /// name is kept rather than removed before the final name is durable.
 #[test]
 fn an_unconfirmed_flush_is_reported_and_the_backup_still_counts() {
