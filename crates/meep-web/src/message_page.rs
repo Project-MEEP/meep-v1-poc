@@ -144,11 +144,13 @@ mod tests {
         }
     }
 
-    /// T137: a right-to-left override in a value reaches the page between the isolation marks.
+    /// T137: a right-to-left override in a value does not reach the page, and the value stands between the isolation
+    /// marks.
     #[test]
-    fn a_right_to_left_override_reaches_the_page_isolated() {
+    fn a_right_to_left_override_does_not_reach_the_page() {
         let page = page_for(&refused("a\u{202e}b"));
-        assert!(page.contains("\u{2068}a\u{202e}b\u{2069}"));
+        assert!(page.contains("\u{2068}ab\u{2069}"));
+        assert!(!page.contains('\u{202e}'));
     }
 
     #[test]

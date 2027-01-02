@@ -15,7 +15,7 @@ Every message the foundation shows or returns, with its Fluent message ID (R10, 
 | `recovery-key-print` | Beside the key. There is no print button. Confirmed (owner, 2027-01-01) | "Print it on paper. Anyone who can open a PDF or screenshot of it can read your key." |
 | `recovery-key-field` | The label of the field for the typed key. Confirmed (owner, 2027-01-01) | "Recovery key" |
 | `recovery-open-data` | The button under the recovery key, on the page when Meep cannot open the data by itself (T162). Confirmed (owner, 2027-01-01) | "Open my data" |
-| `recovery-key-lost` | The second button of that page. It shows `store-lost-both-keys`; the field stays, so a key that turns up still works. Nothing is ever deleted from that page. Confirmed (owner, 2027-01-01) | "I don't have my recovery key" |
+| `recovery-key-lost` | The second button of that page. It shows `store-lost-both-keys`; the field stays, so a key that turns up still works. None of the person's data is deleted from that page; the one exception to "nothing is deleted" is the roll-back of an interrupted restore, which removes what that restore had prepared (`local-access.md`, "Recovery page"). Confirmed (owner, 2027-01-01) | "I don't have my recovery key" |
 | `meep-open` | The title of the start page while the data is open (T161). Confirmed (owner, 2027-01-01) | "Meep is open." |
 | `close-meep` | The button on every page that ends Meep (010:FR-039). Confirmed (owner, 2027-01-01) | "Close Meep" |
 | `meep-closed` | The last page, after that button. Confirmed (owner, 2027-01-01) | "Meep is closed. You can close this tab." |
@@ -170,6 +170,7 @@ history-from-newer-version = Some history was written by a newer version of Meep
 - The two fixed owner-specified texts are `store-already-open` and `backup-changes-after` (with `{time}`); tests assert them exactly.
 - Messages never contain a key, a recovery key (except the one-time display messages, which show it in a separate element), record content, or an implication of an intruder (FR-033).
 - `history-does-not-verify` and `store-damaged-readonly` are different messages: one is about history, the other about unreadable data (FR-033). The same holds for `store-damaged-readonly-interim` (D75-A).
+- A value goes into a message without the direction characters that SEC-05 item 4 refuses in a name (U+202A to U+202E, U+2066 to U+2069), because one of them could end the isolation around the value and turn the text beside it. The plain marks U+200E, U+200F and U+061C and the joiners stay, since Arabic and Hebrew text can hold them. Only the copy in the message changes, never what is stored. One place does it: `render_in` in `crates/meep-web/src/i18n.rs`.
 - A lint test fails the build if any foundation code path produces owner-visible text that is not one of these IDs (R10).
 
-The notification tray shows a History entry with the message of its kind: a new one gets its line in the list of `crates/meep-core/src/ui/tray.rs` in the same PR (spec 010, data-model.md "Notice").
+The notification tray shows a History entry with the message of its kind: a new one gets its line in the list of `crates/meep-core/src/ui/tray.rs` in the same PR, and its change a line in `raise` in `crates/meep-storage/tests/notice_dismissed.rs`, which fails when that change writes no notice (spec 010, data-model.md "Notice").

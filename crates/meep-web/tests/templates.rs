@@ -100,8 +100,6 @@ mod build_check {
 /// First strong isolate and pop directional isolate (SEC-05 item 5).
 const FSI: &str = "\u{2068}";
 const PDI: &str = "\u{2069}";
-/// Right-to-left override: without isolation it reverses the text that follows it, beyond the value.
-const RLO: &str = "\u{202e}";
 
 fn code_message(value: &str) -> OwnerMessage {
     OwnerMessage {
@@ -110,16 +108,39 @@ fn code_message(value: &str) -> OwnerMessage {
     }
 }
 
-/// A right-to-left override in an argument stands between the isolation marks, so it cannot reorder
-/// the text around it; the text after the argument is the message's own.
+/// The direction characters that SEC-05 item 4 refuses in a name do not get from an argument into the text, so the
+/// only marks there are Fluent's own pair, and nothing in an argument can end its isolation or turn the text around
+/// it. The message keeps the argument as it was. (Breaks: one of the nine left in; the argument without its marks.)
 #[test]
-fn a_right_to_left_override_in_an_argument_is_isolated() {
-    let text = render(&code_message(&format!("E-MADE-UP{RLO}abc"))).unwrap();
-    let isolated = format!("{FSI}E-MADE-UP{RLO}abc{PDI}");
-    assert!(text.ends_with(&isolated), "{text:?}");
-    assert_eq!(text.matches(RLO).count(), 1, "{text:?}");
-    let before = &text[..text.find(FSI).unwrap()];
-    assert!(!before.contains(RLO), "the override comes before the mark");
+fn a_direction_character_in_an_argument_cannot_leave_its_isolation() {
+    for c in ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}') {
+        for value in [format!("{c}E-MADE{c}-UP{c}"), format!("E-MADE-UP\n{c}")] {
+            let message = code_message(&value);
+            let text = render(&message).unwrap();
+            let kept = value.replace(c, "");
+            assert!(text.ends_with(&format!("{FSI}{kept}{PDI}")), "{text:?}");
+            assert_eq!(
+                text.matches(['\u{2068}', '\u{2069}']).count(),
+                2,
+                "{text:?}"
+            );
+            assert_eq!(message, code_message(&value));
+        }
+    }
+}
+
+/// A name in Arabic or Hebrew comes through whole, also with the plain direction marks U+200E, U+200F and U+061C and
+/// the joiners U+200C and U+200D. (Break: every invisible character taken out.) Synthetic values only.
+#[test]
+fn an_arabic_or_hebrew_argument_is_unchanged() {
+    for value in [
+        "\u{645}\u{62b}\u{627}\u{644}",
+        "\u{5d3}\u{5d5}\u{5d2}\u{5de}\u{5d4}",
+        "\u{5d3}\u{200f}-\u{200e}1 \u{61c}\u{645}\u{200c}\u{62b}\u{200d}",
+    ] {
+        let text = render(&code_message(value)).unwrap();
+        assert!(text.ends_with(&format!("{FSI}{value}{PDI}")), "{text:?}");
+    }
 }
 
 /// Hostile markup is not changed by Fluent: it is isolated, and the page that shows it escapes it

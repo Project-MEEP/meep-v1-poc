@@ -4,7 +4,7 @@
 //! (contracts/ports.md). Synthetic values only.
 
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
@@ -16,7 +16,7 @@ use meep_core::ids::RecordId;
 use meep_core::ports::{
     Actor, BackupLedger, EventKind, FoundationLog, LogEntryView, Outcome, Provenance, RecordStore,
 };
-use meep_core::ui::tray::{dismiss, entries};
+use meep_core::ui::tray::{NOTICES, dismiss, entries};
 use meep_storage::keys::DataKey;
 use meep_storage::records::{Access, Records};
 use meep_storage::store::Store;
@@ -128,6 +128,29 @@ fn only_an_entry_written_as_a_notice_is_listed() {
     assert_eq!(in_tray(&records), [first]);
     let next = backup(&records);
     assert_eq!(in_tray(&records), [next, first]);
+}
+
+/// Do the change that writes the History entry of a listed kind, as the program does it; gives the entry's number.
+/// A kind added to the tray's list gets its line here, or the test below fails.
+fn raise(records: &Records, kind: &str) -> u64 {
+    match kind {
+        "backup_made" => backup(records),
+        other => panic!("{other}: add the change that writes it, so that its notice is tested"),
+    }
+}
+
+/// FR-012, FR-013: for every kind in the tray's list, the change that writes its entry raises the notice. (Breaks: a
+/// writer that leaves out the detail `notice` or a value its text needs; a listed kind whose writer no test runs.)
+#[test]
+fn every_listed_kind_is_shown_when_its_change_is_made() {
+    for notice in NOTICES {
+        let (dir, raw) = made();
+        let records = opened(dir.path(), &raw, Access::ReadWrite);
+        let seq = raise(&records, notice.kind);
+        let written = log(&records).into_iter().find(|entry| entry.seq == seq);
+        assert_eq!(written.unwrap().kind, EventKind::new(notice.kind));
+        assert_eq!(in_tray(&records), [seq], "{}", notice.kind);
+    }
 }
 
 /// FR-044: a dismissal this version cannot read does not count, so its entry is listed. (Break: any entry of that

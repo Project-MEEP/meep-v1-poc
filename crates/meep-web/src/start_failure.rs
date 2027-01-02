@@ -470,6 +470,26 @@ mod tests {
         assert_eq!(shown, Some(waiting_message()));
     }
 
+    /// The same through `tell_waiting` itself, with the real page. The opener of a test build panics once the page is
+    /// written, so no browser opens. Not on macOS, where the folder is not judged and no page is written. (Breaks: the
+    /// page left out, or written into another folder; the text not on `err`.)
+    #[cfg(all(feature = "testing", not(target_os = "macos")))]
+    #[test]
+    fn a_wait_puts_its_page_into_the_launch_folder() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("Meep");
+        assert!(meep_durable::private_folder(&parent).is_ok());
+        let launch_folder = parent.join("launch");
+        let mut err = Vec::new();
+        let told = catch_unwind(AssertUnwindSafe(|| tell_waiting(&launch_folder, &mut err)));
+        assert!(told.is_err(), "the browser was not asked for");
+        let text = crate::i18n::render(&waiting_message()).unwrap();
+        let page = std::fs::read_to_string(launch_folder.join("meep-message.html")).unwrap();
+        assert!(page.contains(&crate::launch_page::escaped(&text)));
+        assert_eq!(String::from_utf8(err).unwrap(), text + "\n");
+    }
+
     /// The whole of it on this computer. The store is held, so nothing is shown. A fault in this opens no
     /// browser either: the opener of a test build panics.
     #[test]

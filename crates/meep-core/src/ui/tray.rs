@@ -21,7 +21,8 @@ pub struct NoticeKind {
 
 /// Every kind the tray lists. A change that raises a notice gets its line here, with its message, and writes the
 /// detail `notice` in its entry: without it an entry is never listed, so a kind added later shows no event from
-/// before the update (FR-013; data-model.md, "Only new events"). Before a deletion gets one:
+/// before the update (FR-013; data-model.md, "Only new events"). A test makes the change of every kind here and fails
+/// when no notice comes of it (`notice_dismissed.rs` in the storage crate). Before a deletion gets one:
 /// the exact time of its dismissal would hint at the time of the deletion, of which the History keeps only the date (spec 002 FR-011; data-model.md, "Notice").
 pub const NOTICES: &[NoticeKind] = &[NoticeKind {
     kind: "backup_made",

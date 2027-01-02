@@ -142,7 +142,7 @@ pub(crate) fn check_file(
 /// may have marked it since it was written (`named_file`). It then counts only when every byte is the one that was
 /// written (owner decision of 2026-12-31) and its attributes, before the first read and after the last, did not say
 /// that content is elsewhere. The SHA-256 is of exactly as many bytes as the file is long, so an equal one is also
-/// the same size.
+/// the same size. What was written is hashed for a marked file only, since no other needs it.
 pub(crate) fn check_finished_rescue(
     path: &Path,
     fragments: &[&dyn BackupFragment],
@@ -152,12 +152,9 @@ pub(crate) fn check_finished_rescue(
     let all_here = named_file::is_all_here(&file);
     let same_manifest = |found: &Manifest| *found == built.manifest;
     check_open(file, fragments, same_manifest, |file, sha256| {
-        let same_bytes = sha256.is_some_and(|read| read == layout::sha256_hex(&built.bytes));
-        if all_here && same_bytes {
-            named_file::is_still_at_marked(file, path)
-        } else {
-            named_file::is_still_at(file, path)
-        }
+        named_file::is_still_at_marked(file, path, || {
+            all_here && sha256.is_some_and(|read| read == layout::sha256_hex(&built.bytes))
+        })
     })
     .map(|_| ())
 }

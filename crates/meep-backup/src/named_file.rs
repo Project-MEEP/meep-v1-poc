@@ -5,7 +5,7 @@
 //! - **Windows:** a link itself is opened, not what it leads to, and the handle does not share "delete", so the
 //!   name cannot be moved or replaced while the handle lives. A link never passes. Another reparse point, such as
 //!   a file that a folder synchroniser marked or keeps as a placeholder, says nothing about the content: it passes
-//!   only `is_still_at_marked`, whose caller has proved every byte.
+//!   only `is_still_at_marked`, whose caller proves every byte.
 //! - **Unix:** the name must be a regular file with the handle's device and file number.
 //!
 //! "No" and "it cannot be told" are different answers: after the first there is no backup under that name, after
@@ -41,17 +41,25 @@ pub(crate) fn is_still_at(file: &File, _path: &Path) -> io::Result<bool> {
     is_plain(open.is_file(), attributes(&open))
 }
 
-/// `is_still_at` for a file whose every byte was read and is right: then a reparse point that is no link passes
-/// too, if all its content is on this drive.
+/// `is_still_at` for a file that was read to its end: a reparse point that is no link passes too, if all its content
+/// is on this drive and `proved` says that every byte read is right. Only such a file is asked for that proof.
 #[cfg(windows)]
-pub(crate) fn is_still_at_marked(file: &File, _path: &Path) -> io::Result<bool> {
+pub(crate) fn is_still_at_marked(
+    file: &File,
+    _path: &Path,
+    proved: impl FnOnce() -> bool,
+) -> io::Result<bool> {
     let open = file.metadata()?;
-    is_plain_or_marked(open.is_file(), attributes(&open))
+    is_plain_or_marked(open.is_file(), attributes(&open), proved)
 }
 
 /// Only Windows has such marks.
 #[cfg(not(windows))]
-pub(crate) fn is_still_at_marked(file: &File, path: &Path) -> io::Result<bool> {
+pub(crate) fn is_still_at_marked(
+    file: &File,
+    path: &Path,
+    _proved: impl FnOnce() -> bool,
+) -> io::Result<bool> {
     is_still_at(file, path)
 }
 
@@ -96,9 +104,13 @@ fn is_plain(is_file: bool, attributes: u32) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn is_plain_or_marked(is_file: bool, attributes: u32) -> io::Result<bool> {
+fn is_plain_or_marked(
+    is_file: bool,
+    attributes: u32,
+    proved: impl FnOnce() -> bool,
+) -> io::Result<bool> {
     match is_plain(is_file, attributes) {
-        Err(_) if holds_all(attributes) => Ok(true),
+        Err(_) if holds_all(attributes) && proved() => Ok(true),
         answer => answer,
     }
 }
@@ -269,7 +281,8 @@ mod tests {
         assert_eq!(answer.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
         // Breaks: Windows's own mark refused although the caller has proved the content, or taken for a placeholder's.
         assert!(super::is_all_here(&file));
-        assert!(super::is_still_at_marked(&file, &path).unwrap());
+        assert!(super::is_still_at_marked(&file, &path, || true).unwrap());
+        assert!(super::is_still_at_marked(&file, &path, || false).is_err());
     }
 
     /// Breaks: a link passed because its content was right; a placeholder whose content is elsewhere passed; a mark
@@ -285,14 +298,50 @@ mod tests {
             ARCHIVE | REPARSE_POINT,
             ARCHIVE | REPARSE_POINT | PINNED,
         ] {
-            assert!(is_plain_or_marked(true, passes).unwrap(), "{passes:#x}");
+            assert!(
+                is_plain_or_marked(true, passes, || true).unwrap(),
+                "{passes:#x}"
+            );
         }
         for elsewhere in [OFFLINE, RECALL_ON_DATA_ACCESS] {
-            let answer = is_plain_or_marked(true, REPARSE_POINT | elsewhere);
+            let answer = is_plain_or_marked(true, REPARSE_POINT | elsewhere, || true);
             assert!(answer.is_err(), "{elsewhere:#x}");
         }
         // A link or a junction: no file for the standard library.
-        assert!(!is_plain_or_marked(false, REPARSE_POINT).unwrap());
+        assert!(!is_plain_or_marked(false, REPARSE_POINT, || true).unwrap());
+    }
+
+    /// Breaks: the costly proof made for a file without a mark; a marked file passed without it.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_marked_file_is_asked_for_the_proof() {
+        use super::is_plain_or_marked;
+        use super::marks::{OFFLINE, REPARSE_POINT};
+        const ARCHIVE: u32 = 0x20;
+        let asked = |is_file, attributes, proof: bool| {
+            let mut asked = false;
+            let answer = is_plain_or_marked(is_file, attributes, || {
+                asked = true;
+                proof
+            });
+            (answer.ok(), asked)
+        };
+        assert_eq!(asked(true, ARCHIVE, false), (Some(true), false));
+        assert_eq!(asked(false, REPARSE_POINT, true), (Some(false), false));
+        assert_eq!(asked(true, REPARSE_POINT | OFFLINE, true), (None, false));
+        assert_eq!(asked(true, REPARSE_POINT, true), (Some(true), true));
+        assert_eq!(asked(true, REPARSE_POINT, false), (None, true));
+    }
+
+    /// Break: the costly proof made for a file without a mark, on any system.
+    #[test]
+    fn a_file_without_a_mark_passes_without_the_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.zip");
+        fs::write(&path, b"synthetic").unwrap();
+        let file = open(&path).unwrap();
+        let still = super::is_still_at_marked(&file, &path, || panic!("the proof was made"));
+        assert!(still.unwrap());
     }
 
     /// Break: a link to a file, opened for what it leads to or passed for its mark.
@@ -308,7 +357,7 @@ mod tests {
         std::os::windows::fs::symlink_file(&aside, &path).unwrap();
         let file = open(&path).unwrap();
         assert!(!is_still_at(&file, &path).unwrap());
-        assert!(!super::is_still_at_marked(&file, &path).unwrap());
+        assert!(!super::is_still_at_marked(&file, &path, || true).unwrap());
     }
 
     /// Breaks: the path as written compared, and not the file; a name that nothing has taken for an answer.
