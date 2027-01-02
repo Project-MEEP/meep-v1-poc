@@ -60,7 +60,7 @@ const isProofOf = async (pageKey, number, proof) => {
 };
 
 // A GET: a change would have to carry the form token, and nobody gets that before the proof.
-const reachedMeep = async ({ address, pageKey }) => {
+const askForProof = async ({ address, pageKey }, signal) => {
   const number = toHex(crypto.getRandomValues(new Uint8Array(16)));
   const answer = await fetch(address + "?number=" + number, {
     mode: "same-origin",
@@ -68,11 +68,20 @@ const reachedMeep = async ({ address, pageKey }) => {
     redirect: "error",
     cache: "no-store",
     referrerPolicy: "no-referrer",
-    signal: AbortSignal.timeout(waitMilliseconds),
+    signal,
   });
   const hasProofForm =
     answer.status === 200 && answer.headers.get("Content-Type") === proofType;
   return hasProofForm && isProofOf(pageKey, number, await readProof(answer));
+};
+
+// The time bounds all of it: no signal stops a calculation, so a proof that is checked too late is none.
+const reachedMeep = (page) => {
+  const signal = AbortSignal.timeout(waitMilliseconds);
+  const tooLate = new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason));
+  });
+  return Promise.race([askForProof(page, signal), tooLate]);
 };
 
 // A page that comes back while an older question is open asks anew, and only the newest answer counts.
