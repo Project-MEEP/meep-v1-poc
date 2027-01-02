@@ -25,8 +25,9 @@ use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::failpoint::{Action, armed};
 use meep_core::messages::MessageId;
-use meep_core::ports::{Provenance, Record, RecordStore};
+use meep_core::ports::{BackupLedger, Provenance, Record, RecordStore};
 use meep_core::restore::{PreviewPin, ReplaceConfirmation};
+use meep_core::ui::tray::entries;
 use meep_storage::records::Records;
 use meep_storage::restore::space::{D168_MARGIN, FreeSpace};
 use meep_storage::restore::{Prepared, RestoreRefusal, Restored, restore_commit, restore_prepare};
@@ -202,6 +203,25 @@ fn stripped(records: &[Record]) -> Vec<(String, Vec<u8>)> {
 
 fn contents(records: &Records) -> Vec<(String, Vec<u8>)> {
     stripped(&kit::all(records))
+}
+
+/// Spec 010 FR-013, FR-016: the tray is empty after a restore, and the first backup after it is listed. First from a
+/// rescue backup, then from an owner backup of a store whose tray held one. (Breaks: the old History read as the
+/// store's own; the detail `notice` not written in a restored store.)
+#[test]
+fn the_tray_starts_empty_after_a_restore_and_lists_the_first_event() {
+    let _serial = serial();
+    let mut bytes = rescued(Case::Both).0;
+    for _ in 0..2 {
+        let kit = Kit::new();
+        let records = kit.records();
+        let records = restore(&kit, records, &bytes, |_| ReplaceConfirmation::NotNeeded);
+        assert!(entries(&records).unwrap().is_empty());
+        let first = records.record_backup(kit.clock.now(), 2).unwrap();
+        let listed: Vec<u64> = entries(&records).unwrap().iter().map(|e| e.seq).collect();
+        assert_eq!(listed, [first]);
+        bytes = kit::backup(&records);
+    }
 }
 
 /// FR-030, FR-053: a record that only breaks a rule its feature checks now is rescued with a warning and restored to

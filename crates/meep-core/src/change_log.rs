@@ -322,7 +322,10 @@ const FOUNDATION_KINDS: &[(&str, &[DetailKey])] = &[
     ("record_created", &[DetailKey::Address]),
     ("record_updated", &[DetailKey::Address]),
     ("record_deleted", &[]),
-    ("backup_made", &[DetailKey::AsOf, DetailKey::RecordCount]),
+    (
+        "backup_made",
+        &[DetailKey::AsOf, DetailKey::RecordCount, DetailKey::Notice],
+    ),
     ("restored_from_rescue_backup", RESTORE_DETAILS),
     ("restored_from_backup", RESTORE_DETAILS),
     ("notice_dismissed", &[DetailKey::EntrySeq]),

@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use meep_core::address::Address;
-use meep_core::detail::{DetailKey, DetailValue, NameUse, PartRole, StoredValueError};
+use meep_core::detail::{DetailKey, DetailValue, NameUse, NoticeMark, PartRole, StoredValueError};
 use meep_core::errors::Error;
 use std::collections::BTreeSet;
 use time::macros::{date, datetime};
@@ -30,7 +30,7 @@ fn every_detail_key_has_a_unique_snake_case_code() {
         assert!(seen.insert(code), "duplicate {code}");
         assert_eq!(k.to_string(), code);
     }
-    assert_eq!(DetailKey::ALL.len(), 14);
+    assert_eq!(DetailKey::ALL.len(), 15);
 }
 
 #[test]
@@ -90,6 +90,11 @@ fn a_typed_value_knows_its_key_and_stores_as_canonical_text() {
             DetailValue::EntrySeq(u64::MAX),
             DetailKey::EntrySeq,
             "18446744073709551615",
+        ),
+        (
+            DetailValue::Notice(NoticeMark::Raised),
+            DetailKey::Notice,
+            "raised",
         ),
     ];
     for (value, key, text) in cases {
@@ -176,6 +181,11 @@ fn each_key_accepts_only_canonical_text_of_its_own_type() {
                 "18446744073709551616",
                 "backup-made",
             ],
+        ),
+        (
+            DetailKey::Notice,
+            &["raised"],
+            &["", "Raised", "raised ", "1", "true", "backup-made"],
         ),
     ];
     for (key, good, bad) in cases {

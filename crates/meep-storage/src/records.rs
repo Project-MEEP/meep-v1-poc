@@ -40,7 +40,7 @@ use meep_core::address::Address;
 use meep_core::alias::Alias;
 use meep_core::change_log::{HistoryHead, Registry};
 use meep_core::clock::{Clock, parse_rfc3339, to_rfc3339};
-use meep_core::detail::{DetailKey, DetailValue};
+use meep_core::detail::{DetailKey, DetailValue, NoticeMark};
 use meep_core::envelope::AUTHORITY;
 use meep_core::errors::{Cause, Error};
 use meep_core::fragment::{RestoreSink, RestoredRecord};
@@ -1430,6 +1430,7 @@ impl BackupLedger for Records {
         let details = vec![
             DetailValue::AsOf(as_of),
             DetailValue::RecordCount(record_count),
+            DetailValue::Notice(NoticeMark::Raised),
         ];
         self.registry()?.check_details(&kind, &details)?;
         let now = self.now();

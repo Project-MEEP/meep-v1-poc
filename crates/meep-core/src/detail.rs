@@ -88,6 +88,7 @@ closed_set! {
         FormerAlias => "former_alias",
         PriorFingerprint => "prior_fingerprint",
         PronounSetting => "pronoun_setting",
+        Notice => "notice",
     }
 }
 
@@ -158,6 +159,13 @@ closed_set! {
         Visibility => "visibility",
     }
 }
+closed_set! {
+    /// That an entry of the History is a notice: written with the event, so an entry from before its kind was a
+    /// notice never becomes one (spec 010 FR-013).
+    NoticeMark ['_'] {
+        Raised => "raised",
+    }
+}
 
 /// One detail value, typed so that only a number, a time or date, or a member of a closed set
 /// can be built.
@@ -182,6 +190,8 @@ pub enum DetailValue {
     FormerAlias(Alias),
     PriorFingerprint(PriorFingerprint),
     PronounSetting(PronounSetting),
+    /// The tray lists the entry (spec 010 FR-013).
+    Notice(NoticeMark),
 }
 
 /// The most role and position pairs one `ChangedParts` value may carry.
@@ -205,6 +215,7 @@ impl DetailValue {
             DetailValue::FormerAlias(_) => DetailKey::FormerAlias,
             DetailValue::PriorFingerprint(_) => DetailKey::PriorFingerprint,
             DetailValue::PronounSetting(_) => DetailKey::PronounSetting,
+            DetailValue::Notice(_) => DetailKey::Notice,
         }
     }
 
@@ -229,6 +240,7 @@ impl DetailValue {
             DetailValue::FormerAlias(n) => n.to_string(),
             DetailValue::PriorFingerprint(n) => n.as_str().to_owned(),
             DetailValue::PronounSetting(n) => n.to_string(),
+            DetailValue::Notice(n) => n.to_string(),
             DetailValue::Date(d) | DetailValue::EndDate(d) => {
                 format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
             }
@@ -270,6 +282,7 @@ impl DetailValue {
             DetailKey::PronounSetting => {
                 DetailValue::PronounSetting(PronounSetting::from_code(text)?)
             }
+            DetailKey::Notice => DetailValue::Notice(NoticeMark::from_code(text)?),
         };
         // Only the canonical spelling is accepted: no leading zeros, no offset, no stray text.
         if value.to_stored() == text {

@@ -106,6 +106,30 @@ fn the_tray_is_the_same_after_a_restart() {
     assert_eq!(in_tray(&records), [second]);
 }
 
+/// FR-013, data-model.md "Only new events": in a new store the first backup is listed, and an entry without the detail
+/// `notice`, as an earlier Meep wrote it, is not, also after a restart. (Breaks: the store does not write the detail;
+/// the tray does not look at it.)
+#[test]
+fn only_an_entry_written_as_a_notice_is_listed() {
+    let (dir, raw) = made();
+    let records = opened(dir.path(), &raw, Access::ReadWrite);
+    assert!(in_tray(&records).is_empty());
+    let first = backup(&records);
+    records
+        .append(
+            EventKind::new("backup_made"),
+            None,
+            vec![DetailValue::AsOf(support::clock().now())],
+        )
+        .unwrap();
+    assert_eq!(in_tray(&records), [first]);
+    drop(records);
+    let records = opened(dir.path(), &raw, Access::ReadWrite);
+    assert_eq!(in_tray(&records), [first]);
+    let next = backup(&records);
+    assert_eq!(in_tray(&records), [next, first]);
+}
+
 /// FR-044: a dismissal this version cannot read does not count, so its entry is listed. (Break: any entry of that
 /// kind hides the entry before it.)
 #[test]

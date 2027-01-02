@@ -49,7 +49,7 @@ The record of owner backups. `meep-backup` reaches the store only through it, so
 
 | Operation | Behavior | Fails with |
 |---|---|---|
-| `record_backup(as_of, record_count)` | In one transaction, sets the store's last successful backup time to `as_of` and appends `backup_made` with `AsOf` and `RecordCount` (owner decision D97-A). Returns the `seq` of that entry | `StoreReadOnly`; `StoreFailed` (both writes roll back) |
+| `record_backup(as_of, record_count)` | In one transaction, sets the store's last successful backup time to `as_of` and appends `backup_made` with `AsOf`, `RecordCount` and `Notice` (owner decision D97-A; `Notice`: spec 010 FR-013). Returns the `seq` of that entry | `StoreReadOnly`; `StoreFailed` (both writes roll back) |
 | `changed_after(snapshot_seq, own)` | Whether the change log holds an entry after `snapshot_seq` other than `own`, the seq `record_backup` returned. With `own` none, because recording failed (D98-A), every later entry counts (FR-042, SC-016) | `StoreFailed` |
 | `last_successful_backup()` | The last successful backup time, or none before the first one (FR-044). Stored text that does not read is an error, never none | `StoreFailed` |
 

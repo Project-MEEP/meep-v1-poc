@@ -1,8 +1,9 @@
 //! The notification tray (spec 010 T038; UI-03, FR-012 to FR-016, FR-043, FR-044): a view of the History.
-//! The History entry of a change that worked is its tray entry, until a `notice_dismissed` entry carries its
-//! number. Nothing else is stored, so nothing can be damaged, out of order or left behind (data-model.md).
+//! The History entry of a change that worked is its tray entry, if it was written as a notice, until a
+//! `notice_dismissed` entry carries its number. Nothing else is stored, so nothing can be damaged,
+//! out of order or left behind (data-model.md).
 
-use crate::detail::{DetailKey, DetailValue};
+use crate::detail::{DetailKey, DetailValue, NoticeMark};
 use crate::errors::Error;
 use crate::messages::MessageId;
 use crate::ports::{ChangeLog, EventKind, FoundationLog, LogEntryView, Outcome};
@@ -18,9 +19,10 @@ pub struct NoticeKind {
     pub values: &'static [(&'static str, DetailKey)],
 }
 
-/// Every kind the tray lists. A change that raises a notice gets its line here, with its message. Before a
-/// deletion gets one: the exact time of its dismissal would hint at the time of the deletion, of which the
-/// History keeps only the date (spec 002 FR-011; data-model.md, "Notice").
+/// Every kind the tray lists. A change that raises a notice gets its line here, with its message, and writes the
+/// detail `notice` in its entry: without it an entry is never listed, so a kind added later shows no event from
+/// before the update (FR-013; data-model.md, "Only new events"). Before a deletion gets one:
+/// the exact time of its dismissal would hint at the time of the deletion, of which the History keeps only the date (spec 002 FR-011; data-model.md, "Notice").
 pub const NOTICES: &[NoticeKind] = &[NoticeKind {
     kind: "backup_made",
     message: MessageId::BackupMade,
@@ -81,10 +83,18 @@ fn dismissed_number(entry: &LogEntryView) -> Option<u64> {
     })
 }
 
+/// Whether the entry was written as a notice.
+fn was_raised(entry: &LogEntryView) -> bool {
+    entry
+        .details
+        .contains(&DetailValue::Notice(NoticeMark::Raised))
+}
+
 fn shown(entry: &LogEntryView) -> Option<TrayEntry> {
     let notice = NOTICES
         .iter()
-        .find(|notice| notice.kind == entry.kind.as_str() && entry.outcome == Outcome::Ok)?;
+        .find(|notice| notice.kind == entry.kind.as_str())
+        .filter(|_| entry.outcome == Outcome::Ok && was_raised(entry))?;
     let values = notice
         .values
         .iter()

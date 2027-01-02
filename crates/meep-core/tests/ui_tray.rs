@@ -7,11 +7,12 @@
 
 use meep_core::address::Address;
 use meep_core::clock::FixedClock;
-use meep_core::detail::{DetailKey, DetailValue};
+use meep_core::detail::{DetailKey, DetailValue, NoticeMark};
 use meep_core::errors::Error;
 use meep_core::messages::MessageId;
 use meep_core::ports::{
-    Actor, BackupLedger, ChangeLog, EventKind, LogEntryView, Outcome, Provenance, RecordStore,
+    Actor, BackupLedger, ChangeLog, EventKind, FoundationLog, LogEntryView, Outcome, Provenance,
+    RecordStore,
 };
 use meep_core::testing::FakeStore;
 use meep_core::ui::tray::{self, TrayEntry, dismiss, entries};
@@ -82,6 +83,14 @@ fn written(seq: u64, kind: &str, outcome: Outcome, details: Vec<DetailValue>) ->
     }
 }
 
+/// The details of a backup's entry that is a notice.
+fn raised() -> Vec<DetailValue> {
+    vec![
+        DetailValue::AsOf(T0),
+        DetailValue::Notice(NoticeMark::Raised),
+    ]
+}
+
 /// FR-012, FR-013, SC-004: the change's own entry is the tray entry, with its time and the values its text needs.
 /// (Breaks: the time of reading instead of the entry's; the value left out; a second entry written.)
 #[test]
@@ -113,6 +122,25 @@ fn other_history_is_not_in_the_tray() {
         .unwrap();
     assert!(!history(&s).is_empty());
     assert!(entries(&s).unwrap().is_empty());
+}
+
+/// FR-013, data-model.md "Only new events": an entry an earlier Meep wrote, before its kind was a notice, is not
+/// listed and cannot be dismissed; the first one after the update is, and only that one. (Break: the detail is not
+/// looked at, so the kind alone decides.)
+#[test]
+fn an_event_from_before_its_kind_was_a_notice_is_never_listed() {
+    let (_, s) = store();
+    s.append(
+        EventKind::new("backup_made"),
+        None,
+        vec![DetailValue::AsOf(T0), DetailValue::RecordCount(1)],
+    )
+    .unwrap();
+    let old = history(&s).last().unwrap().seq;
+    assert!(entries(&s).unwrap().is_empty());
+    assert_eq!(dismiss(&s, old), Err(Error::NotFound));
+    let first = backup(&s, 1);
+    assert_eq!(numbers(&s), [first]);
 }
 
 /// FR-013: newest first, by the number: a clock can be set back. (Break: sorted by time.)
@@ -173,15 +201,15 @@ fn a_store_that_can_only_be_read_refuses_and_the_entry_stays() {
 /// the list stops at the first such entry; the outcome is not looked at.)
 #[test]
 fn an_entry_this_version_cannot_show_hides_no_other() {
-    let made = |seq, outcome| written(seq, "backup_made", outcome, vec![DetailValue::AsOf(T0)]);
+    let made = |seq, outcome| written(seq, "backup_made", outcome, raised());
     let log = Written(vec![
         made(0, Outcome::Ok),
-        written(1, "a_future_kind", Outcome::Ok, vec![DetailValue::AsOf(T0)]),
+        written(1, "a_future_kind", Outcome::Ok, raised()),
         written(
             2,
             "backup_made",
             Outcome::Ok,
-            vec![DetailValue::RecordCount(1)],
+            vec![DetailValue::Notice(NoticeMark::Raised)],
         ),
         made(3, Outcome::Failed),
         made(4, Outcome::Refused),
@@ -195,7 +223,7 @@ fn an_entry_this_version_cannot_show_hides_no_other() {
 #[test]
 fn only_a_dismissal_with_a_number_hides_an_entry() {
     let log = Written(vec![
-        written(0, "backup_made", Outcome::Ok, vec![DetailValue::AsOf(T0)]),
+        written(0, "backup_made", Outcome::Ok, raised()),
         written(1, "notice_dismissed", Outcome::Ok, vec![]),
         written(
             2,
@@ -208,8 +236,8 @@ fn only_a_dismissal_with_a_number_hides_an_entry() {
 }
 
 /// FR-027: each listed kind is one the foundation registers with the details its text needs, and the catalog's text
-/// uses exactly those values. Test-only file access; product code does no I/O (PLAN-13). (Break: a value of another
-/// name than the text's.)
+/// uses exactly those values. Each may carry the detail that lists it. Test-only file access; product
+/// code does no I/O (PLAN-13). (Breaks: a value of another name than the text's; a listed kind without the detail.)
 #[test]
 fn every_listed_kind_has_a_text_with_the_values_it_gives() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../meep-web/locales/en");
@@ -240,5 +268,6 @@ fn every_listed_kind_has_a_text_with_the_values_it_gives() {
         for (_, key) in notice.values {
             assert!(allowed.contains(key), "{id}: {key}");
         }
+        assert!(allowed.contains(&DetailKey::Notice), "{id}: never listed");
     }
 }

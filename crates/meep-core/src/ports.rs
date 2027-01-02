@@ -210,7 +210,7 @@ pub trait KeyCustody {
 /// it, so the backup crate never depends on storage (clean code A1).
 pub trait BackupLedger {
     /// In one transaction, set the store's last successful backup time to `as_of` and append
-    /// `backup_made` with `AsOf` and `RecordCount` (D97-A). Returns the `seq` of that entry, so
+    /// `backup_made` with `AsOf`, `RecordCount` (D97-A) and `Notice`. Returns the `seq` of that entry, so
     /// "changed after" can leave the ledger's own entry out (FR-042).
     fn record_backup(&self, as_of: OffsetDateTime, record_count: u32) -> Result<u64, Error>;
 

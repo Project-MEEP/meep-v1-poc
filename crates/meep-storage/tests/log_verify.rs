@@ -15,7 +15,7 @@ mod support;
 use meep_core::address::Address;
 use meep_core::change_log::{ChainHash, StoredBody, stored_body_hash};
 use meep_core::clock::parse_rfc3339;
-use meep_core::detail::{DetailValue, PartRole};
+use meep_core::detail::{DetailValue, NoticeMark, PartRole};
 use meep_core::errors::Error;
 use meep_core::ports::{Actor, EventKind, Outcome};
 use meep_storage::log_store::{self, NewEntry};
@@ -152,6 +152,7 @@ fn every_detail_value_append_writes_verifies() {
         ],
         vec![DetailValue::Date(parse_rfc3339(TS).unwrap().date())],
         vec![DetailValue::EntrySeq(1)],
+        vec![DetailValue::Notice(NoticeMark::Raised)],
     ];
     let count = u64::try_from(details.len()).unwrap();
     log_with(
