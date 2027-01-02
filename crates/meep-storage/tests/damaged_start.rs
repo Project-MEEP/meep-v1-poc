@@ -156,7 +156,9 @@ fn the_rescue_is_made_from_the_copy_the_start_made() {
     let before = store_bytes(&f.kit.dir);
     let warn = |_: &meep_core::ports::Record| vec!["SAMPLE-CONTROL"];
     let open = start(&f).unwrap();
-    let session = open.into_damaged_session(warn).unwrap().expect("damaged");
+    let clock = f.kit.clock.as_ref();
+    let session = open.into_damaged_session(warn, clock).unwrap();
+    let session = session.expect("damaged");
     assert!(matches!(lock::acquire(&f.kit.dir), LockOutcome::Held));
     {
         let source = session.rescue_source(f.kit.clock.as_ref()).unwrap();
@@ -179,7 +181,7 @@ fn the_rescue_is_made_from_the_copy_the_start_made() {
 
     let sound = Fixture::new(Case::Healthy);
     let sound = start(&sound).unwrap();
-    assert!(sound.into_damaged_session(warn).unwrap().is_none());
+    assert!(sound.into_damaged_session(warn, clock).unwrap().is_none());
 }
 
 /// FR-029, FR-045: a disk that fills up as the copy is begun, or between its two files, refuses the start in

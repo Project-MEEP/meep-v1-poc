@@ -127,12 +127,11 @@ fn make_rescue_backup(computer: &mut Computer) {
         .session
         .take()
         .expect("a damaged store open for viewing");
+    let clock = clock();
     let outcome = {
-        let source = session
-            .rescue_source(&clock())
-            .expect("what can be rescued");
+        let source = session.rescue_source(&clock).expect("what can be rescued");
         with_installed(&BOTH, |fragments| {
-            write_rescue(&source, fragments, &clock(), &folder)
+            write_rescue(&source, fragments, &clock, &folder)
         })
         .expect("the rescue backup")
     };

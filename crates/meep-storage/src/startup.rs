@@ -49,7 +49,7 @@ use crate::store::{self, DbKey, Store};
 use meep_core::clock::Clock;
 use meep_core::errors::{Cause, Error};
 use meep_core::ids::StoreId;
-use meep_core::log::{self, DiagnosticCode, DiagnosticEvent};
+use meep_core::log::{self, DiagnosticCode, DiagnosticEvent, Entry};
 use meep_core::messages::{MessageId, OwnerMessage};
 use meep_core::ports::Record;
 use std::fmt;
@@ -118,6 +118,50 @@ struct ReadyStore {
     work_copy: Leftover,
     /// An earlier kept copy could not be checked; for the Diagnostic log.
     wal_reminder_skipped: bool,
+    /// Why the restore before this opening did not go ahead, or has a step left; for the Diagnostic log.
+    restore_failed: Option<Error>,
+}
+
+impl ReadyStore {
+    /// What this opening has to say in the Diagnostic log (contracts/logging.md, "Failed actions"): that the
+    /// reminder about kept log copies was skipped, why the store can only be read, that a working copy was
+    /// kept, and how the restore before it failed.
+    fn opening_entries(&self) -> Vec<Entry> {
+        let code = |code| log::write_code(|entry| entry, code);
+        let mut entries = Vec::new();
+        if self.wal_reminder_skipped {
+            entries.push(code(DiagnosticCode::WAL_REMINDER_SKIPPED));
+        }
+        match self.health {
+            Health::Sound => {}
+            Health::HistoryBroken { first_seq } => {
+                let broken = Error::ChainBroken { first_seq };
+                entries.push(log::write_failure(|entry| entry, &broken));
+            }
+            Health::Unreadable => entries.push(code(DiagnosticCode::STORE_DAMAGED)),
+            Health::RecordsMissing { count } => {
+                let missing = DiagnosticCode::from(&Error::RecordsMissing { count });
+                entries.push(log::write_count(|entry| entry, missing, count));
+            }
+        }
+        if self.restore == Some(RestoreOutcome::FinishPending) {
+            entries.push(code(DiagnosticCode::RESTORE_FINISH_PENDING));
+        }
+        if self.work_copy == Leftover::Kept {
+            let kept = Error::WorkCopyKept { cause: Cause::None };
+            entries.push(log::write_failure(|entry| entry, &kept));
+        }
+        if let Some(reason) = &self.restore_failed {
+            entries.push(log::write_failure(|entry| entry, reason));
+        }
+        entries
+    }
+
+    /// The drive cannot read this damaged store's files whole, so it is viewed on the original. Nothing is
+    /// written beside it then, no log either (DMG-02; owner, 2027-01-01: "MEEP writes nothing to it").
+    fn is_viewed_on_the_original(&self) -> bool {
+        self.health != Health::Sound && self.damage.is_none()
+    }
 }
 
 /// What the restore's part of a start did that the owner is told about (7c2b3; texts Confirmed, D199).
@@ -193,13 +237,16 @@ impl ReadyStore {
             wal_copies: Vec::new(),
             work_copy: Leftover::Settled,
             wal_reminder_skipped: false,
+            restore_failed: None,
         })
     }
 
     /// The start is over. A restore with a step left is not: only the next start finishes it.
     fn holding(self, lock: StoreLock) -> OpenStore {
         let open = OpenStore { ready: self, lock };
-        if !open.restore_finish_pending() {
+        if open.ready.is_viewed_on_the_original() {
+            open.lock.take_no_crash_line();
+        } else if !open.restore_finish_pending() {
             open.lock.store_opened();
         }
         open
@@ -246,17 +293,29 @@ impl OpenStore {
 
     /// A damaged store as the session a rescue backup is made from (`Session::rescue_source`), over the copy
     /// this start made and under the same lock. `validate` gives the features' current warnings (FR-053).
-    /// `None` for a store with nothing to rescue, which is closed: ask `offered` first.
+    /// `None` for a store with nothing to rescue, which is closed: ask `offered` first. The code of a failure goes
+    /// to standard error, as for `damaged::view`: no log is open. Why a restore before this opening did not go
+    /// ahead is a line in the boot log, by the clock `clock`: no Diagnostic log takes it on this way.
     pub fn into_damaged_session(
         self,
         validate: impl Fn(&Record) -> Vec<&'static str>,
+        clock: &dyn Clock,
     ) -> Result<Option<Box<Session>>, Error> {
+        if let Some(reason) = &self.ready.restore_failed {
+            if self.ready.is_viewed_on_the_original() {
+                log::last_resort(reason.into());
+            } else {
+                note_code(&self.ready.dir, &self.lock, reason.into(), clock);
+            }
+        }
         let Some(damage) = self.ready.damage else {
             return Ok(None);
         };
         drop(self.ready.store);
         let (db_key, wrap) = (self.ready.db_key, self.ready.record_wrap);
-        let session = damage.into_session(db_key, wrap, self.lock, validate)?;
+        let session = damage
+            .into_session(db_key, wrap, self.lock, validate)
+            .inspect_err(|error| log::last_resort(DiagnosticCode::from(error)))?;
         Ok(Some(Box::new(session)))
     }
 
@@ -342,7 +401,8 @@ impl OpenStore {
     /// `StoreReadOnly` (D72-A).
     ///
     /// The store gets its Diagnostic log here, and a boot log moves into it (T133). So does a store
-    /// open for viewing only: the log is a file beside it, and no file of the store changes (FR-029).
+    /// open for viewing only: the log is a file beside it, and no file of the store changes (FR-029). One that is
+    /// viewed on the original, because the drive fails, has its lines on standard error, and its boot log stays.
     pub fn into_records(self, clock: Arc<dyn Clock>) -> Result<Records, Error> {
         let access = match self.ready.health {
             // Z5: a restore with a step left opens read-only until the next start finishes it.
@@ -353,6 +413,8 @@ impl OpenStore {
             }
         };
         let damaged = self.ready.health != Health::Sound;
+        let opening_entries = self.ready.opening_entries();
+        let on_the_original = self.ready.is_viewed_on_the_original();
         let records = Records::with_lock(
             self.ready.store,
             self.ready.record_wrap,
@@ -362,18 +424,23 @@ impl OpenStore {
         )?
         .with_failed_check(damaged)
         .holding(self.ready.damage.map(|found| found.into_copy()), self.lock);
-        let diagnostics = DiagnosticLog::open(
-            &self.ready.dir,
-            self.ready.diagnostic_key,
-            self.ready.diagnostic_cap,
-            clock,
-        );
-        diagnostics.take_boot_log(&BootLog::in_folder(&self.ready.dir));
-        let skipped = DiagnosticCode::WAL_REMINDER_SKIPPED;
-        if self.ready.wal_reminder_skipped
-            && !log::write_code(|entry| diagnostics.keep(entry), skipped)
-        {
-            log::last_resort(skipped);
+        let diagnostics = if on_the_original {
+            DiagnosticLog::on_standard_error()
+        } else {
+            let log = DiagnosticLog::open(
+                &self.ready.dir,
+                self.ready.diagnostic_key,
+                self.ready.diagnostic_cap,
+                clock,
+            );
+            log.take_boot_log(&BootLog::in_folder(&self.ready.dir));
+            log
+        };
+        for entry in opening_entries {
+            let DiagnosticEvent::Error(code) = entry.event();
+            if !diagnostics.keep(entry) {
+                log::last_resort(code);
+            }
         }
         Ok(records
             .with_diagnostics(diagnostics)
@@ -421,6 +488,15 @@ impl FirstRun {
     /// Compare against this setup's own key, with the same paste and group rules as restore.
     /// A mismatch changes nothing. Only a durable removal releases the store to the caller.
     pub fn confirm_first_run(&mut self, typed: &str) -> Result<OpenStore, ConfirmationError> {
+        self.confirm(typed).inspect_err(|error| {
+            // No line in a file: the first run is unfinished until this is done.
+            if let ConfirmationError::Failed(error) = error {
+                log::last_resort(error.into());
+            }
+        })
+    }
+
+    fn confirm(&mut self, typed: &str) -> Result<OpenStore, ConfirmationError> {
         let (_, key) = self
             .pending
             .as_ref()
@@ -710,13 +786,17 @@ pub fn start_holding(
 }
 
 /// Write a refused start to the boot log, the only log there is while the store is closed (LOG-01
-/// item 3; owner, 2026-12-30: every refused start but one that finds Meep open). One line, a time
-/// and a code. Where no line can be written the code goes to standard error. The refusal goes to
-/// the owner either way.
+/// item 3; owner, 2026-12-30 and 2027-01-01: every refused start but one that finds Meep open and one with a
+/// mistyped recovery key). The refusal goes to the owner either way.
 fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clock) {
-    let Some(code) = refusal_code(refusal) else {
-        return;
-    };
+    if let Some(code) = refusal_code(refusal) {
+        note_code(dir, lock, code, clock);
+    }
+}
+
+/// One line in the boot log, a time and a code. Where no line can be written, beside unfinished work among
+/// others, the code goes to standard error.
+pub(crate) fn note_code(dir: &Path, lock: &StoreLock, code: DiagnosticCode, clock: &dyn Clock) {
     let noted = !is_unfinished(dir)
         && BootLog::in_folder(dir)
             .append(lock, clock.now(), code)
@@ -726,23 +806,18 @@ fn note_refusal(dir: &Path, lock: &StoreLock, refusal: &Refusal, clock: &dyn Clo
     }
 }
 
-/// The code a refusal leaves in the boot log. A wrong recovery key has the code of a key that does
-/// not open the store; the three refusals that were never errors have codes of their own. Only
-/// `AlreadyOpen` has none: it is another program's store, and the start writes nothing there.
-fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
+/// The code a refusal leaves in a log or on standard error. The three refusals that were never errors have
+/// codes of their own. `AlreadyOpen` has none: it is another program's store, and the start writes nothing
+/// there. `WrongKey` has none: only a key the owner typed is refused so, and a typing slip is not logged
+/// (owner, 2027-01-01: "Don't log typing slips").
+pub(crate) fn refusal_code(refusal: &Refusal) -> Option<DiagnosticCode> {
     match refusal {
-        Refusal::AlreadyOpen => None,
+        Refusal::AlreadyOpen | Refusal::WrongKey => None,
         Refusal::NeedsRecoveryKey => Some(DiagnosticCode::STORE_NEEDS_RECOVERY_KEY),
         Refusal::KeychainUnreachable => Some(DiagnosticCode::STORE_KEYCHAIN_UNREACHABLE),
         Refusal::LostBothKeys => Some(DiagnosticCode::STORE_LOST_BOTH_KEYS),
-        Refusal::WrongKey => Some(error_code(&Error::StoreKeyRejected)),
-        Refusal::Failed(error) => Some(error_code(error)),
+        Refusal::Failed(error) => Some(DiagnosticCode::from(error)),
     }
-}
-
-pub(crate) fn error_code(error: &Error) -> DiagnosticCode {
-    let DiagnosticEvent::Error(code) = DiagnosticEvent::from(error);
-    code
 }
 
 /// Whether a first run or a restore is unfinished in `dir`, or that cannot be told. Such a folder is
@@ -799,7 +874,8 @@ fn start_under(
     // any wrong recovery key is, and changes nothing (M10).
     let proceed = restore::at_start::at_start_with(&StdFs, dir, key_store, recovery).map_err(
         |e| match e {
-            Error::StoreKeyRejected => Refusal::WrongKey,
+            // Only a typed key is a wrong one, which leaves no line. Any other failure keeps its own.
+            Error::StoreKeyRejected if matches!(recovery, Recovery::Key(_)) => Refusal::WrongKey,
             other => Refusal::Failed(other),
         },
     )?;
@@ -873,17 +949,45 @@ fn start_under(
 /// W4, N10, N14): the restore's part of the start first, as every start does, so a Done record a
 /// rollback left has its keychain work retried, then the normal open with the key kept on this
 /// computer. A store whose files are gone is never created here.
+///
+/// `failed` is why the restore did not go ahead, or what it left to do. It is a line in the log of the store
+/// that opens, unless that opening did what was left. When none opens, it and the refusal are two lines in the
+/// boot log, as of a refused start.
 pub(crate) fn reopen(
     dir: &Path,
     key_store: &dyn KeyStore,
     clock: &dyn Clock,
     lock: StoreLock,
+    failed: Option<&Error>,
 ) -> Result<OpenStore, Refusal> {
+    match reopen_under(dir, key_store, clock, &lock) {
+        Ok(mut store) => {
+            if !matches!(store.restore, Some(RestoreOutcome::RolledForward(_))) {
+                store.restore_failed = failed.cloned();
+            }
+            Ok(store.holding(lock))
+        }
+        Err(refusal) => {
+            if let Some(reason) = failed {
+                note_code(dir, &lock, reason.into(), clock);
+            }
+            note_refusal(dir, &lock, &refusal, clock);
+            Err(refusal)
+        }
+    }
+}
+
+fn reopen_under(
+    dir: &Path,
+    key_store: &dyn KeyStore,
+    clock: &dyn Clock,
+    lock: &StoreLock,
+) -> Result<ReadyStore, Refusal> {
     #[cfg(unix)]
     check_link_before_routing(dir)?;
     let proceed = restore::at_start::at_start(&StdFs, dir, key_store).map_err(Refusal::Failed)?;
-    match open(dir, key_store, Recovery::NotGiven, clock, &lock)? {
-        Ready::Opened(store) => Ok(store.with_restore(proceed).holding(lock)),
+    match open(dir, key_store, Recovery::NotGiven, clock, lock)? {
+        Ready::Opened(store) => Ok(store.with_restore(proceed)),
         Ready::Created { .. } | Ready::Recovered { .. } => {
             Err(Refusal::Failed(Error::RestoreInconsistent))
         }
@@ -1148,6 +1252,7 @@ pub fn discard_unfinished_first_run(dir: &Path, key_store: &dyn KeyStore) -> Res
         key_store,
         &crate::test_features::BuildProfile::current(),
     )
+    .inspect_err(|error| log::last_resort(error.into()))
 }
 
 /// `discard_unfinished_first_run` under `profile`: tests inject the build profile, as they do for

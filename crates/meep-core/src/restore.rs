@@ -4,11 +4,15 @@
 //! streaming check (`StreamingImport`), so the whole-file SHA-256 prepare checks comes from the same
 //! pass that hands the records to the staged store (streaming condition a).
 
+use crate::detail::DetailValue;
 use crate::errors::Error;
 use crate::fragment::{FormatVersion, Problem, RestoreSink, Snapshot};
 use crate::ids::AccountId;
 use crate::messages::OwnerMessage;
+use crate::ports::{Actor, LogEntryView, Outcome};
 use crate::rescue::{OldEntry, OldImport, UnreadRecord};
+use crate::ui::settings;
+use std::collections::BTreeSet;
 use time::OffsetDateTime;
 
 /// The words the owner types to replace a store that holds data (FR-017, T143, NAMES-07, DL18).
@@ -268,12 +272,77 @@ impl ReplaceConfirmation {
     }
 }
 
-/// Whether a store is "empty" for a restore (FR-017, T143): no records, none left out, and no
-/// log entry other than the first. Each clause can decide alone. A snapshot with no log head is a
-/// broken store, never an empty one, so it needs "Replace everything" (D152; WDP-7c N2). One rule
-/// for the preview (`meep-backup`) and prepare (`meep-storage`).
+/// The most entries after the first that `store_is_empty` reads to tell a history of settings from any other.
+/// A longer history is not theirs: the words are asked (FR-042).
+pub const MOST_OWN_ENTRIES: u64 = 10_000;
+
+/// Whether a store is "empty" for a restore (spec 002 FR-017, T143; amended by spec 010 FR-042, D208). Only
+/// settings, and the log entries they make themselves, do not count. Every clause must hold, and every doubt
+/// ends in "not empty":
+///
+/// - the store was not opened read-only for damage, and no record was left out;
+/// - every record is at exactly the settings address (case and length count:
+///   `Alpha.Meep.Personal.Interface.Settings.More` is another record), is listed, has its key and reads;
+/// - the log has a head, and after its first entry only what `entries_are_settings_own` proves.
+///
+/// A snapshot with no log head is a broken store, never an empty one, so it needs "Replace everything" (D152;
+/// WDP-7c N2). One rule for the preview (`meep-backup`) and prepare (`meep-storage`). It decides three
+/// things: whether the words are typed, whether another account's backup needs them twice (`live_account`),
+/// and whether the histories are compared (`live_head`).
 pub fn store_is_empty(snapshot: &dyn Snapshot) -> bool {
-    snapshot.list(None).is_empty()
+    !snapshot.opened_read_only_for_damage()
         && snapshot.left_out() == 0
-        && snapshot.log_head().is_some_and(|head| head.seq == 0)
+        && snapshot
+            .log_head()
+            .is_some_and(|head| history_is_settings_own(snapshot, head.seq))
+        && holds_only_settings(snapshot)
+}
+
+fn holds_only_settings(snapshot: &dyn Snapshot) -> bool {
+    let destroyed = snapshot.key_destroyed();
+    snapshot.list(None).iter().all(|envelope| {
+        envelope.address.as_str() == settings::ADDRESS
+            && !destroyed.contains(&envelope.id)
+            && snapshot.read(envelope.id).is_ok()
+    })
+}
+
+fn history_is_settings_own(snapshot: &dyn Snapshot, last_seq: u64) -> bool {
+    if last_seq == 0 {
+        return true;
+    }
+    last_seq <= MOST_OWN_ENTRIES
+        && snapshot
+            .log_entries_after_first()
+            .is_some_and(|entries| entries_are_settings_own(&entries, last_seq))
+}
+
+/// Whether `entries`, the log from seq 1 to `last_seq`, hold nothing but what settings make themselves (FR-042):
+/// the `record_created` of a settings record, and its `record_updated`, each with exactly the settings address
+/// as its one detail, by the owner and ended `ok`. An update is the settings' only after the `record_created` of
+/// the same alias in this same log (aliases are never reused, D43-A).
+///
+/// Everything else is other history: a deletion, because Meep never deletes settings; `backup_made`; a
+/// restore's own entry. So is a dismissal in the tray, which needs no rule of its own: what it dismisses is
+/// an entry of this log that settings did not make.
+pub fn entries_are_settings_own(entries: &[LogEntryView], last_seq: u64) -> bool {
+    let mut made: BTreeSet<&str> = BTreeSet::new();
+    u64::try_from(entries.len()) == Ok(last_seq)
+        && (1..).zip(entries).all(|(seq, entry)| {
+            let by_owner = entry.actor == Actor::Owner && entry.outcome == Outcome::Ok;
+            let at_settings = matches!(
+                entry.details.as_slice(),
+                [DetailValue::Address(address)] if address.as_str() == settings::ADDRESS
+            );
+            let own =
+                entry
+                    .record_alias
+                    .as_deref()
+                    .is_some_and(|alias| match entry.kind.as_str() {
+                        "record_created" => made.insert(alias),
+                        "record_updated" => made.contains(alias),
+                        _ => false,
+                    });
+            entry.seq == seq && by_owner && at_settings && own
+        })
 }

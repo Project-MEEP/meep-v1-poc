@@ -49,6 +49,30 @@ impl DiagnosticCode {
     /// With a count: checkpoints after a deletion that could not finish (D56-A). Proposed.
     pub const CHECKPOINTS_FAILED: DiagnosticCode = DiagnosticCode("W-STORE-CHECKPOINT-FAILED");
 
+    /// A store opened read-only because part of its data file does not read. Proposed.
+    pub const STORE_DAMAGED: DiagnosticCode = DiagnosticCode("W-STORE-DAMAGED");
+    /// A store opened read-only because a restore past its commit has a step left. Proposed.
+    pub const RESTORE_FINISH_PENDING: DiagnosticCode = DiagnosticCode("W-RESTORE-FINISH-PENDING");
+
+    /// The verified backup is in place, but recording it failed, so the last-backup time stays older
+    /// (owner decision D98-A). This and the four below are of a backup that counts as made.
+    pub const BACKUP_RECORD_FAILED: DiagnosticCode = DiagnosticCode("W-BACKUP-RECORD-FAILED");
+    /// Whether a change came after the backup could not be read, so the changes-after messages are
+    /// shown, the safe direction.
+    pub const BACKUP_CHANGES_UNKNOWN: DiagnosticCode = DiagnosticCode("W-BACKUP-CHANGES-UNKNOWN");
+    /// A `.partial` file left by an earlier crash is still there: an ordinary backup could not remove it
+    /// (owner decision D103-A) or kept it, because a finished backup's name is a link that may lead to it, or
+    /// a rescue backup found it, which removes none. The backup goes on (warn, never block).
+    pub const BACKUP_STALE_PARTIAL_KEPT: DiagnosticCode =
+        DiagnosticCode("W-BACKUP-STALE-PARTIAL-KEPT");
+    /// The backup has its final name, but a folder flush after publishing failed, so the name may not
+    /// survive a power loss (review of #140, N3).
+    pub const BACKUP_FLUSH_UNCONFIRMED: DiagnosticCode =
+        DiagnosticCode("W-BACKUP-FLUSH-UNCONFIRMED");
+    /// A rescue backup holds a record at an address no fragment names. A restore of it lists the record and
+    /// refuses, until a Meep that names the address reads it (T154; log only).
+    pub const BACKUP_ADDRESS_UNNAMED: DiagnosticCode = DiagnosticCode("W-BACKUP-ADDRESS-UNNAMED");
+
     /// The registered code with exactly this text.
     pub fn find(text: &str) -> Option<DiagnosticCode> {
         DiagnosticCode::registered().find(|code| code.0 == text)
@@ -177,9 +201,11 @@ codes! {
     "W-HISTORY-NEWER" => message HistoryFromNewerVersion;
     "W-HISTORY-UNVERIFIED" => message HistoryDoesNotVerify;
     "W-RECORDS-MISSING" => message RecordsMissingReadonly;
+    "W-RESTORE-FINISH-PENDING" => message RestoreFinishedReadOnly;
     "W-RESTORE-NEEDS-REPLACE-EVERYTHING" => message RestoreNeedsReplaceEverything;
     "W-RESTORE-OTHER-ACCOUNT" => message RestoreOtherAccount;
     "W-STORE-CHECKPOINT-FAILED" => own Warning;
+    "W-STORE-DAMAGED" => message StoreDamagedReadonlyInterim;
     "W-WAL-REMINDER-SKIPPED" => own Warning;
     "W-WORK-COPY-KEPT" => message WorkCopyKept;
 }

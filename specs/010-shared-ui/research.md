@@ -89,7 +89,7 @@ The engine was decided before: PLAN-07 (D210) confirms `askama`. T002 covered on
 |---|---|---|
 | Q-A | Forms stay off with JavaScript off, with a sentence that says why. Pages can still be read (D207). Note 2026-12-27 (owner, SEC-08): only in a Meep that is already open; without JavaScript Meep does not start, which the question of 2026-12-10 did not say | FR-040, T012. Spec 001's screens contract follows when that spec is next revised |
 | Q-D | A notice that can't be saved shows until Meep closes, and says so (D209). **Replaced 2027-01-01 (owner, button card):** no notice is held unsaved; the tray holds only changes that worked, a failure stays on screen until closed | FR-012, FR-041 (withdrawn), FR-043, FR-044, T036 |
-| Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves. Since 2027-01-01 a notice is no record; the entries of its dismissals still do not count | FR-042, T021 |
+| Q-E | Only settings and notices: no typed confirmation before a restore (D208). The owner changed the answer of 2026-11-20 (CHK033) knowingly. By the desk's reading, history still counts, except the entries that settings and notices make themselves. Since 2027-01-01 a notice is no record, and the entry a dismissal is about is history that counts, so the rule is about settings alone | FR-042, T021 |
 | Q-F | A "Close Meep" button on every page (D206) | FR-039, T012 |
 | Q-G | PLAN-07 (`askama`) is confirmed (D210) | #239 (merged): PLAN-07 Confirmed, with the two outdated notes corrected |
 

@@ -113,16 +113,21 @@ impl CrashFolder {
             folder.store_open = store_open;
         }
     }
-}
 
-/// It waits for a line that is being written, so the store's lock is not released under it.
-impl Drop for CrashFolder {
-    fn drop(&mut self) {
+    /// No crash line goes to this folder any more. It waits for a line that is being written.
+    pub(crate) fn forget(&self) {
         if let Ok(mut held) = HELD.lock()
             && held.as_ref().is_some_and(|folder| folder.dir == self.0)
         {
             *held = None;
         }
+    }
+}
+
+/// So the store's lock is not released under a line that is being written.
+impl Drop for CrashFolder {
+    fn drop(&mut self) {
+        self.forget();
     }
 }
 

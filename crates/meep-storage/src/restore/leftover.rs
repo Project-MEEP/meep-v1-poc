@@ -16,6 +16,7 @@ use super::observe::folder_path;
 use crate::lock::{self, LockOutcome};
 use crate::test_features::{self, BuildProfile};
 use meep_core::errors::{Cause, Error, RestoreFolder};
+use meep_core::log;
 use std::io;
 use std::path::Path;
 
@@ -23,8 +24,10 @@ use std::path::Path;
 /// is `Ok`. One that holds anything is `RestoreLeftoverNotEmpty`, and nothing is changed; so is a
 /// store a Meep holds (`RestoreLeftoverStoreOpen`).
 pub fn remove_empty_leftover(dir: &Path, folder: RestoreFolder) -> Result<(), Error> {
-    test_features::check(&BuildProfile::current())?;
-    remove_empty_leftover_with(&StdFs, dir, folder)
+    test_features::check(&BuildProfile::current())
+        .and_then(|()| remove_empty_leftover_with(&StdFs, dir, folder))
+        // The folder is what a restore left, so the boot log takes no line beside it.
+        .inspect_err(|error| log::last_resort(error.into()))
 }
 
 /// `remove_empty_leftover` over the file-system port `fs`, for the tests.

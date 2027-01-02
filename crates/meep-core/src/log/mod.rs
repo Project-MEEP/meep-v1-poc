@@ -36,9 +36,15 @@ pub fn last_resort_panic(place: &Place) {
     let _ = writeln!(std::io::stderr().lock(), "{code} {}", place.as_str());
 }
 
+impl From<&Error> for DiagnosticCode {
+    fn from(error: &Error) -> Self {
+        DiagnosticCode(error.diagnostic_code())
+    }
+}
+
 impl From<&Error> for DiagnosticEvent {
     fn from(error: &Error) -> Self {
-        Self::Error(DiagnosticCode(error.diagnostic_code()))
+        Self::Error(DiagnosticCode::from(error))
     }
 }
 
@@ -214,6 +220,12 @@ pub fn write<R>(
         count: None,
         place: None,
     })
+}
+
+/// As [`write`], for an action that failed with `error` and has nothing else to say: no field, record,
+/// rule or shape. The one line of a failed action (contracts/logging.md, "Failed actions").
+pub fn write_failure<R>(sink: impl FnOnce(Entry) -> R, error: &Error) -> R {
+    write(sink, error, None, None, None, None)
 }
 
 /// Send an entry for `code` alone to the adapter: a registered condition that is no [`Error`], such

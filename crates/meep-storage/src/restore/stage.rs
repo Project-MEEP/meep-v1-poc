@@ -4,6 +4,7 @@
 //! through the file-system port.
 
 use super::prepare::{Fill, NewKeys, PrepareStore};
+use crate::diagnostic::DiagnosticLog;
 use crate::lock::StoreLock;
 use crate::old_log::WrittenHistory;
 use crate::records::{Access, Records};
@@ -135,7 +136,8 @@ impl PrepareStore for SqlitePrepare {
             Access::ReadWrite,
         )?
         .with_snapshot_source(folder, keys.data_key.db_key()?)
-        .with_registry(self.registry.clone());
+        .with_registry(self.registry.clone())
+        .with_diagnostics(DiagnosticLog::told_by_the_restore());
         self.staged = Some(records);
         Ok(())
     }
@@ -227,5 +229,54 @@ mod tests {
         sql::execute_batch(live.store().unwrap().conn(), "DROP TABLE store_header").unwrap();
         assert!(live.store_id().is_err());
         assert_eq!(prepare.live_store_id(), Ok(id), "the slot file's id");
+    }
+
+    /// The staged store has no log, and what fails in it is told by the restore it fails, so no entry counts as
+    /// lost there: the closing log would say `E-LOG-ENTRIES-LOST` for it. (Break: the staged store's log counts.)
+    #[test]
+    fn a_staged_store_that_fails_its_checks_loses_no_log_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FixedClock::new(
+            parse_rfc3339("2026-12-10T09:00:00Z").unwrap(),
+        ));
+        let data_key = DataKey::from_bytes(rand::random());
+        let store = Store::create(dir.path(), &data_key.db_key().unwrap(), clock.as_ref()).unwrap();
+        let LockOutcome::Acquired(lock) = lock::acquire(dir.path()) else {
+            panic!("the lock is free");
+        };
+        let records = Records::with_lock(
+            store,
+            data_key.record_wrap_subkey().unwrap(),
+            clock.clone(),
+            Access::ReadWrite,
+            Some(lock),
+        )
+        .unwrap()
+        .with_snapshot_source(dir.path(), data_key.db_key().unwrap());
+        let mut prepare = SqlitePrepare::new(records, clock).unwrap();
+        let folder = dir.path().join("staged");
+        std::fs::create_dir(&folder).unwrap();
+        let keys = NewKeys {
+            data_key: DataKey::from_bytes(rand::random()),
+            keychain_key: KeychainKey::from_bytes(rand::random()),
+            recovery_key: RecoveryKey::generate(),
+        };
+        prepare
+            .create_staged(
+                &folder,
+                StoreId::new(),
+                AccountId::new(),
+                RestoredFrom::OwnerBackup,
+                &keys,
+            )
+            .unwrap();
+        {
+            let staged = prepare.staged().unwrap().store().unwrap();
+            sql::execute_batch(staged.conn(), "DROP TABLE change_log").unwrap();
+        }
+        assert!(prepare.verify_staged().is_err());
+        let staged = prepare.staged().unwrap();
+        assert!(staged.snapshot().is_err());
+        assert_eq!(staged.diagnostics().lost(), 0);
     }
 }

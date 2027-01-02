@@ -146,6 +146,9 @@ impl Snapshot for Damaged {
     fn old_archive(&self, limit: u64) -> Result<Option<meep_core::rescue::KeptArchive>, Error> {
         self.inner.old_archive(limit)
     }
+    fn note(&self, entry: meep_core::log::Entry) {
+        self.inner.note(entry);
+    }
 }
 
 impl RescueSource for Damaged {
