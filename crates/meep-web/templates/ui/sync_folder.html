@@ -1,0 +1,4 @@
+{# The one place of this warning (D163): on every page but the last, while the start's check says so. It refuses nothing. #}
+{% if in_sync_folder %}
+<p>{{ t("store-in-sync-folder", [])? }}</p>
+{% endif %}

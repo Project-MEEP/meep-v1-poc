@@ -10,6 +10,9 @@
 // ERR-01: helpers outside #[test] functions may unwrap and expect in test code.
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+pub mod browser;
+pub mod store_pages;
+
 use axum::Router;
 use axum::http::header;
 use axum::routing::get;

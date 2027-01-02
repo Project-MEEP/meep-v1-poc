@@ -222,7 +222,7 @@ fn rolls_back(phase: Phase) -> bool {
 }
 
 /// The store the recovery key must open: the old one for a rollback, the new one forward (Y3).
-fn which(phase: Phase) -> Option<Which> {
+pub(crate) fn which(phase: Phase) -> Option<Which> {
     match phase {
         Phase::Prepared | Phase::Staged | Phase::Swapping | Phase::RollingBack => Some(Which::Old),
         Phase::Committed => Some(Which::New),

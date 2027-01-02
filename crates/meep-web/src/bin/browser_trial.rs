@@ -364,7 +364,7 @@ fn open_made_up_store(
 ) -> Result<Option<Arc<Records>>, (StartFailure, StoreEnd)> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let started = startup::start_holding(locked, &NoKeychain, Recovery::NotGiven, clock.as_ref())
-        .map_err(|refusal| (StartFailure::from(refusal), StoreEnd::Released))?;
+        .map_err(|refused| (StartFailure::from(refused.refusal), StoreEnd::Released))?;
     let Started::Created { mut setup } = started else {
         return Ok(None);
     };
